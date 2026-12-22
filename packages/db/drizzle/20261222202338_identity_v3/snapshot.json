@@ -1,0 +1,241 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "6b961aa3-6379-4d27-af8b-8861e9c56e3f",
+    "prevIds": ["70d25d59-310e-4562-85a2-8da6482a6fdf"],
+    "footprints": [
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identities"],
+            "writes": ["s|ck|public.account_identities.account_identities_versions_valid"],
+            "reads": [
+                "n|tbl|public.account_identities",
+                "n|sch|public",
+                "n|col|public.account_identities.version",
+                "n|col|public.account_identities.key_version",
+                "e|col|public.account_identities.version",
+                "e|col|public.account_identities.key_version"
+            ],
+            "sqlHash": "513725a95afe8844"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identities"],
+            "writes": ["s|ck|public.account_identities.account_identities_kem_valid"],
+            "reads": [
+                "n|tbl|public.account_identities",
+                "n|sch|public",
+                "n|col|public.account_identities.kem_public_key",
+                "n|col|public.account_identities.kem_seed_nonce",
+                "n|col|public.account_identities.encrypted_kem_seed",
+                "n|col|public.account_identities.kem_signature",
+                "n|col|public.account_identities.version",
+                "e|col|public.account_identities.kem_public_key",
+                "e|col|public.account_identities.kem_seed_nonce",
+                "e|col|public.account_identities.encrypted_kem_seed",
+                "e|col|public.account_identities.kem_signature"
+            ],
+            "sqlHash": "232072e6f39b968d"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identity_history"],
+            "writes": [
+                "s|ck|public.account_identity_history.account_identity_history_versions_valid"
+            ],
+            "reads": [
+                "n|tbl|public.account_identity_history",
+                "n|sch|public",
+                "n|col|public.account_identity_history.version",
+                "n|col|public.account_identity_history.key_version",
+                "n|col|public.account_identity_history.replaced_by_key_version",
+                "e|col|public.account_identity_history.version",
+                "e|col|public.account_identity_history.key_version",
+                "e|col|public.account_identity_history.replaced_by_key_version"
+            ],
+            "sqlHash": "97248458874895f8"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identity_history"],
+            "writes": ["s|ck|public.account_identity_history.account_identity_history_kem_valid"],
+            "reads": [
+                "n|tbl|public.account_identity_history",
+                "n|sch|public",
+                "n|col|public.account_identity_history.kem_public_key",
+                "n|col|public.account_identity_history.kem_seed_nonce",
+                "n|col|public.account_identity_history.encrypted_kem_seed",
+                "n|col|public.account_identity_history.kem_signature",
+                "n|col|public.account_identity_history.version",
+                "e|col|public.account_identity_history.kem_public_key",
+                "e|col|public.account_identity_history.kem_seed_nonce",
+                "e|col|public.account_identity_history.encrypted_kem_seed",
+                "e|col|public.account_identity_history.kem_signature"
+            ],
+            "sqlHash": "5dbad6d11864a12b"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identity_history"],
+            "writes": [
+                "s|ck|public.account_identity_history.account_identity_history_lengths_valid"
+            ],
+            "reads": [
+                "n|tbl|public.account_identity_history",
+                "n|sch|public",
+                "n|col|public.account_identity_history.wrapping_salt",
+                "n|col|public.account_identity_history.encryption_public_key",
+                "n|col|public.account_identity_history.encryption_private_key_nonce",
+                "n|col|public.account_identity_history.encrypted_encryption_private_key",
+                "n|col|public.account_identity_history.signing_public_key",
+                "n|col|public.account_identity_history.signing_seed_nonce",
+                "n|col|public.account_identity_history.encrypted_signing_seed",
+                "n|col|public.account_identity_history.new_encryption_public_key",
+                "n|col|public.account_identity_history.new_signing_public_key",
+                "n|col|public.account_identity_history.new_kem_public_key",
+                "n|col|public.account_identity_history.new_ml_dsa_public_key",
+                "e|col|public.account_identity_history.wrapping_salt",
+                "e|col|public.account_identity_history.encryption_public_key",
+                "e|col|public.account_identity_history.encryption_private_key_nonce",
+                "e|col|public.account_identity_history.encrypted_encryption_private_key",
+                "e|col|public.account_identity_history.signing_public_key",
+                "e|col|public.account_identity_history.signing_seed_nonce",
+                "e|col|public.account_identity_history.encrypted_signing_seed",
+                "e|col|public.account_identity_history.new_encryption_public_key",
+                "e|col|public.account_identity_history.new_signing_public_key",
+                "e|col|public.account_identity_history.new_kem_public_key"
+            ],
+            "sqlHash": "d02e99e2c73c7293"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identities"],
+            "writes": ["s|ck|public.account_identities.account_identities_ml_dsa_valid"],
+            "reads": [
+                "n|tbl|public.account_identities",
+                "n|sch|public",
+                "n|col|public.account_identities.version",
+                "n|col|public.account_identities.ml_dsa_public_key",
+                "n|col|public.account_identities.ml_dsa_seed_nonce",
+                "n|col|public.account_identities.encrypted_ml_dsa_seed",
+                "n|col|public.account_identities.keys_signature",
+                "n|col|public.account_identities.kem_public_key",
+                "n|col|public.account_identities.kem_signature",
+                "e|col|public.account_identities.version",
+                "e|col|public.account_identities.ml_dsa_public_key",
+                "e|col|public.account_identities.ml_dsa_seed_nonce",
+                "e|col|public.account_identities.encrypted_ml_dsa_seed",
+                "e|col|public.account_identities.keys_signature",
+                "e|col|public.account_identities.kem_public_key",
+                "e|col|public.account_identities.kem_signature"
+            ],
+            "sqlHash": "267373011e3a9e83"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identity_history"],
+            "writes": [
+                "s|ck|public.account_identity_history.account_identity_history_ml_dsa_valid"
+            ],
+            "reads": [
+                "n|tbl|public.account_identity_history",
+                "n|sch|public",
+                "n|col|public.account_identity_history.version",
+                "n|col|public.account_identity_history.ml_dsa_public_key",
+                "n|col|public.account_identity_history.ml_dsa_seed_nonce",
+                "n|col|public.account_identity_history.encrypted_ml_dsa_seed",
+                "n|col|public.account_identity_history.keys_signature",
+                "n|col|public.account_identity_history.new_ml_dsa_public_key",
+                "n|col|public.account_identity_history.succession_signature",
+                "n|col|public.account_identity_history.kem_public_key",
+                "n|col|public.account_identity_history.new_signing_public_key",
+                "n|col|public.account_identity_history.signing_public_key",
+                "e|col|public.account_identity_history.version",
+                "e|col|public.account_identity_history.ml_dsa_public_key",
+                "e|col|public.account_identity_history.ml_dsa_seed_nonce",
+                "e|col|public.account_identity_history.encrypted_ml_dsa_seed",
+                "e|col|public.account_identity_history.keys_signature",
+                "e|col|public.account_identity_history.new_ml_dsa_public_key",
+                "e|col|public.account_identity_history.succession_signature",
+                "e|col|public.account_identity_history.kem_public_key"
+            ],
+            "sqlHash": "c2ccff0f77fc283a"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_identity_history"],
+            "writes": [
+                "s|ck|public.account_identity_history.account_identity_history_consent_valid"
+            ],
+            "reads": [
+                "n|tbl|public.account_identity_history",
+                "n|sch|public",
+                "n|col|public.account_identity_history.succession_consent",
+                "n|col|public.account_identity_history.version",
+                "n|col|public.account_identity_history.new_ml_dsa_public_key",
+                "e|col|public.account_identity_history.succession_consent",
+                "e|col|public.account_identity_history.version"
+            ],
+            "sqlHash": "cdc07d62b3d1b813"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identities\",\"account_identities_versions_valid\"]",
+            "set": {
+                "value": "\"version\" in (1, 2, 3) and \"key_version\" > 0"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identities\",\"account_identities_kem_valid\"]",
+            "set": {
+                "value": "(\"kem_public_key\" is null and \"kem_seed_nonce\" is null and \"encrypted_kem_seed\" is null and \"kem_signature\" is null) or (\"kem_public_key\" is not null and \"kem_seed_nonce\" is not null and \"encrypted_kem_seed\" is not null and (octet_length(\"kem_public_key\") = 1184 and \"version\" in (1, 2) or octet_length(\"kem_public_key\") = 1568 and \"version\" = 3) and octet_length(\"kem_seed_nonce\") = 24 and octet_length(\"encrypted_kem_seed\") = 80 and (\"kem_signature\" is null or octet_length(\"kem_signature\") = 64))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identity_history\",\"account_identity_history_versions_valid\"]",
+            "set": {
+                "value": "\"version\" in (1, 2, 3) and \"key_version\" > 0 and \"replaced_by_key_version\" > \"key_version\""
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identity_history\",\"account_identity_history_kem_valid\"]",
+            "set": {
+                "value": "(\"kem_public_key\" is null and \"kem_seed_nonce\" is null and \"encrypted_kem_seed\" is null and \"kem_signature\" is null) or ((octet_length(\"kem_public_key\") = 1184 and \"version\" in (1, 2) or octet_length(\"kem_public_key\") = 1568 and \"version\" = 3) and octet_length(\"kem_seed_nonce\") = 24 and octet_length(\"encrypted_kem_seed\") = 80 and (\"kem_signature\" is null or octet_length(\"kem_signature\") = 64))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identity_history\",\"account_identity_history_lengths_valid\"]",
+            "set": {
+                "value": "octet_length(\"wrapping_salt\") = 32 and octet_length(\"encryption_public_key\") = 32 and octet_length(\"encryption_private_key_nonce\") = 24 and octet_length(\"encrypted_encryption_private_key\") = 48 and octet_length(\"signing_public_key\") = 32 and octet_length(\"signing_seed_nonce\") = 24 and octet_length(\"encrypted_signing_seed\") = 48 and octet_length(\"new_encryption_public_key\") = 32 and octet_length(\"new_signing_public_key\") = 32 and (octet_length(\"new_kem_public_key\") = 1184 and (\"new_ml_dsa_public_key\" is null or octet_length(\"new_ml_dsa_public_key\") = 1952) or octet_length(\"new_kem_public_key\") = 1568 and \"new_ml_dsa_public_key\" is not null and octet_length(\"new_ml_dsa_public_key\") = 2592)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identities\",\"account_identities_ml_dsa_valid\"]",
+            "set": {
+                "value": "(\"version\" = 1 and \"ml_dsa_public_key\" is null and \"ml_dsa_seed_nonce\" is null and \"encrypted_ml_dsa_seed\" is null and \"keys_signature\" is null) or (\"version\" in (2, 3) and \"kem_public_key\" is not null and \"kem_signature\" is null and \"ml_dsa_public_key\" is not null and \"ml_dsa_seed_nonce\" is not null and \"encrypted_ml_dsa_seed\" is not null and \"keys_signature\" is not null and octet_length(\"ml_dsa_seed_nonce\") = 24 and octet_length(\"encrypted_ml_dsa_seed\") = 48 and (\"version\" = 2 and octet_length(\"ml_dsa_public_key\") = 1952 and octet_length(\"keys_signature\") = 3373 or \"version\" = 3 and octet_length(\"ml_dsa_public_key\") = 2592 and octet_length(\"keys_signature\") = 4691))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identity_history\",\"account_identity_history_ml_dsa_valid\"]",
+            "set": {
+                "value": "(\"version\" = 1 and \"ml_dsa_public_key\" is null and \"ml_dsa_seed_nonce\" is null and \"encrypted_ml_dsa_seed\" is null and \"keys_signature\" is null and \"new_ml_dsa_public_key\" is null and octet_length(\"succession_signature\") = 64) or (\"version\" in (2, 3) and \"kem_public_key\" is not null and \"ml_dsa_public_key\" is not null and \"ml_dsa_seed_nonce\" is not null and \"encrypted_ml_dsa_seed\" is not null and \"keys_signature\" is not null and \"new_ml_dsa_public_key\" is not null and octet_length(\"ml_dsa_seed_nonce\") = 24 and octet_length(\"encrypted_ml_dsa_seed\") = 48 and (\"version\" = 2 and octet_length(\"ml_dsa_public_key\") = 1952 and octet_length(\"keys_signature\") = 3373 and octet_length(\"new_ml_dsa_public_key\") = 1952 and octet_length(\"succession_signature\") = 3373 or \"version\" = 2 and octet_length(\"ml_dsa_public_key\") = 1952 and octet_length(\"keys_signature\") = 3373 and octet_length(\"new_ml_dsa_public_key\") = 2592 and octet_length(\"succession_signature\") = 8000 and \"new_signing_public_key\" = \"signing_public_key\" or \"version\" = 3 and octet_length(\"ml_dsa_public_key\") = 2592 and octet_length(\"keys_signature\") = 4691 and octet_length(\"new_ml_dsa_public_key\") = 2592 and octet_length(\"succession_signature\") = 9382))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_identity_history\",\"account_identity_history_consent_valid\"]",
+            "set": {
+                "value": "\"succession_consent\" is null or (\"version\" = 2 and octet_length(\"new_ml_dsa_public_key\") = 1952 and octet_length(\"succession_consent\") = 6746)"
+            }
+        }
+    ]
+}

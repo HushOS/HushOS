@@ -624,7 +624,6 @@ export const identityCommon = {
     encryptedSigningSeed: t.String({ minLength: 64, maxLength: 64 }),
 };
 const wrappedKemSeed = base64urlLength(SIZES.mlKem[768].wrappedSeed);
-const wrappedMlDsaSeed = base64urlLength(SIZES.mlDsa[65].wrappedSeed);
 const ed25519Signature = base64urlLength(SIZES.ed25519.signature);
 /* An ML-KEM-768 public key and its wrapped seed. */
 export const kemHalf = {
@@ -632,9 +631,25 @@ export const kemHalf = {
     seedNonce: t.String({ minLength: 32, maxLength: 32 }),
     encryptedSeed: t.String({ minLength: wrappedKemSeed, maxLength: wrappedKemSeed }),
 };
+/* A half kept as its seed: the public key, and the seed wrapped with its nonce apart. */
+const seedHalf = (sizes: { publicKey: number; wrappedSeed: number }) =>
+    t.Object({
+        publicKey: bytesSchema(sizes.publicKey),
+        seedNonce: t.String({ minLength: 32, maxLength: 32 }),
+        encryptedSeed: bytesSchema(sizes.wrappedSeed),
+    });
+/* Version 3 (docs/identity-v3-design.md): version 2's fields with the larger keys. */
+export const identityV3Schema = t.Object({
+    version: t.Literal(3),
+    ...identityCommon,
+    kem: seedHalf(SIZES.mlKem[1024]),
+    mlDsa: seedHalf(SIZES.mlDsa[87]),
+    keysSignature: bytesSchema(SIZES.identity[3].hybridSignature),
+});
 /*
  * Version 2 (docs/identity-pq-design.md): all four halves and the keys
- * statement, a hybrid signature. Version 1 is accepted only where an
+ * statement, a hybrid signature. The domain takes version 3 for a new identity
+ * only with the server's switch on. Version 1 is accepted only where an
  * existing one is rewrapped (master-key rotation, its history); the domain
  * refuses it anywhere a new identity is stored.
  */
@@ -643,13 +658,10 @@ export const identitySchema = t.Union([
         version: t.Literal(2),
         ...identityCommon,
         kem: t.Object(kemHalf),
-        mlDsa: t.Object({
-            publicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
-            seedNonce: t.String({ minLength: 32, maxLength: 32 }),
-            encryptedSeed: t.String({ minLength: wrappedMlDsaSeed, maxLength: wrappedMlDsaSeed }),
-        }),
+        mlDsa: seedHalf(SIZES.mlDsa[65]),
         keysSignature: hybridSignatureSchema,
     }),
+    identityV3Schema,
     t.Object({
         version: t.Literal(1),
         ...identityCommon,

@@ -110,6 +110,7 @@ const authActions = new Set([
     'delete/finish',
     'identity',
     'identity/upgrade',
+    'identity/upgrade/v3',
     'identity/succession',
     'identity/succession/consent',
     'identity/history',
