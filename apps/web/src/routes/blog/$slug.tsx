@@ -1,20 +1,48 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
+import { createIsomorphicFn } from '@tanstack/react-start';
 import { Cover } from '@/components/site/cover';
 import { ReadingPage } from '@/components/site/legal-layout';
 import { Mdx, mdxComponents } from '@/components/site/mdx';
 import type { MDXComponents } from 'mdx/types';
 import type { ComponentProps, ReactNode } from 'react';
-import { formatDate, posts } from '@/lib/site/content';
-import { postBodies, postHeadings } from '@/lib/site/post-bodies';
-import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { formatDate } from '@/lib/site/dates';
+import { MissingFile } from '@/lib/platform/release';
+import { loadedPost } from '@/lib/site/post-bodies';
+import { cardUrl, pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
+
+/* What the loader and head need is imported on demand: their own code is in every page's bundle. */
+async function loadBody(slug: string) {
+    const { loadPost } = await import('@/lib/site/post-bodies');
+    await loadPost(slug);
+}
+
+/*
+ * The server's page links the post's own files, so they download with the rest. The browser takes
+ * over that page without running the loader, but not before `head` is done, so `head` waits for the
+ * article: without it React would have nothing to match the page's text with.
+ */
+const bodyLinks = createIsomorphicFn()
+    .server(async (slug: string) => (await import('@/lib/site/post-assets')).postAssets[slug] ?? [])
+    .client(async (slug: string) => {
+        // The page says so itself when the article is missing.
+        await loadBody(slug).catch(() => {});
+        return [];
+    });
 
 export const Route = createFileRoute('/blog/$slug')({
-    loader: ({ params }) => {
+    loader: async ({ params }) => {
+        const [{ posts }] = await Promise.all([
+            import('@/lib/site/content'),
+            loadBody(params.slug),
+        ]).catch((cause: unknown) => {
+            throw new MissingFile('A post did not load.', { cause });
+        });
         const post = posts.find((entry) => entry.slug === params.slug);
         if (!post) throw notFound();
         return { origin: publicOrigin(), slug: post.slug, meta: post.meta };
     },
-    head: ({ loaderData }) =>
+    head: async ({ loaderData }) =>
         loaderData
             ? {
                   meta: [
@@ -27,30 +55,49 @@ export const Route = createFileRoute('/blog/$slug')({
                           type: 'article',
                       }),
                       { name: 'author', content: loaderData.meta.author },
-                      { property: 'article:published_time', content: loaderData.meta.date },
+                      {
+                          property: 'article:published_time',
+                          content: day(loaderData.meta.date),
+                      },
+                      ...(loaderData.meta.updated
+                          ? [
+                                {
+                                    property: 'article:modified_time',
+                                    content: day(loaderData.meta.updated),
+                                },
+                            ]
+                          : []),
                       { property: 'article:author', content: loaderData.meta.author },
                   ],
                   links: [
                       { rel: 'canonical', href: `${loaderData.origin}/blog/${loaderData.slug}` },
+                      ...(await bodyLinks(loaderData.slug)),
                   ],
                   scripts: [
-                      {
-                          type: 'application/ld+json',
-                          children: JSON.stringify({
-                              '@context': 'https://schema.org',
+                      jsonLd(
+                          organization(loaderData.origin),
+                          {
                               '@type': 'Article',
                               headline: loaderData.meta.title,
                               description: loaderData.meta.description,
-                              datePublished: loaderData.meta.date,
-                              author: { '@type': 'Organization', name: loaderData.meta.author },
-                              publisher: {
+                              image: cardUrl(loaderData.origin, `blog-${loaderData.slug}`),
+                              datePublished: day(loaderData.meta.date),
+                              dateModified: day(loaderData.meta.updated ?? loaderData.meta.date),
+                              // Every post is HushOS's own, so its author is the organization.
+                              author: {
                                   '@type': 'Organization',
-                                  name: 'HushOS',
-                                  logo: `${loaderData.origin}/brand/hushos-logo.svg`,
+                                  name: loaderData.meta.author,
+                                  url: `${loaderData.origin}/about`,
                               },
+                              publisher: { '@id': `${loaderData.origin}/#organization` },
+                              isPartOf: { '@id': `${loaderData.origin}/blog#blog` },
                               mainEntityOfPage: `${loaderData.origin}/blog/${loaderData.slug}`,
-                          }),
-                      },
+                          },
+                          breadcrumbs(loaderData.origin, [
+                              { name: 'Blog', path: '/blog' },
+                              { name: loaderData.meta.title, path: `/blog/${loaderData.slug}` },
+                          ]),
+                      ),
                   ],
               }
             : {},
@@ -84,8 +131,8 @@ const postComponents: MDXComponents = {
 
 function PostPage() {
     const { slug, meta } = Route.useLoaderData();
-    const Content = postBodies[slug];
-    if (!Content) return null;
+    const post = loadedPost(slug);
+    if (!post) throw new MissingFile('A post did not load.');
     return (
         <ReadingPage
             identity="blog"
@@ -96,14 +143,14 @@ function PostPage() {
             }
             title={meta.title}
             summary={meta.description}
-            headings={postHeadings[slug]}
+            headings={post.headings}
             banner={
                 <div className="cover-wipe">
                     <Cover word={meta.cover ?? 'HUSH'} tone={meta.tone} seed={slug} rows={16} />
                 </div>
             }
         >
-            <Mdx document={Content} components={postComponents} />
+            <Mdx document={post.default} components={postComponents} />
         </ReadingPage>
     );
 }

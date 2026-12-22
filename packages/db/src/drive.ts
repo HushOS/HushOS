@@ -26,7 +26,8 @@ import {
     type ShareRecordInput,
 } from './family-shares';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
-import { dropKept, keepKey, keepName } from './kept';
+import { SIZES } from '@hushos/crypto/sizes';
+import { dropKept, inFrozen, isFrozen, isHolder, keepKey, keepName, maySaveFrom } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
@@ -59,6 +60,7 @@ import {
     workspaces,
     workspaceDocuments,
 } from './schema';
+import { bytes } from './schema/bytes';
 
 /*
  * The Drive tree, as docs/drive-design.md fixes it. Every write is one
@@ -277,6 +279,7 @@ export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
             nodeId: driveRotations.nodeId,
             targetEpoch: driveRotations.targetEpoch,
             walkedAt: driveRotations.walkedAt,
+            frozen: driveRotations.frozen,
         })
         .from(driveRotations)
         .where(and(eq(driveRotations.workspaceId, workspaceId), isNull(driveRotations.finishedAt)));
@@ -381,8 +384,18 @@ const walkedByNow = (rotation: { walkedAt: Date }) =>
  * the subtree it is no work any more, so the rotation would finish without it
  * and none of it would open again. Asked by every write that changes a
  * parent: a move, and a restore to the top folder.
+ *
+ * In a family folder it also keeps the folders above what it re-keys where they are, but for whoever
+ * manages the family: what is inside is wrapped under a path that opens from the top, and noise over
+ * a wrap of it would hold the rotation up, while the rotation holds up the new keys that mend it.
  */
-async function heldByRotation(tx: Tx, workspaceId: string, node: Walk, destination: Walk) {
+async function heldByRotation(
+    tx: Tx,
+    workspaceId: string,
+    node: Walk,
+    destination: Walk,
+    writer: string | undefined,
+) {
     const rotation = await activeRotation(tx, workspaceId);
     if (!rotation) return false;
     const [self] = await tx
@@ -393,7 +406,24 @@ async function heldByRotation(tx: Tx, workspaceId: string, node: Walk, destinati
         walked.node.id === rotation.nodeId ||
         walked.ancestors.some((ancestor) => ancestor.id === rotation.nodeId);
     if (self?.prev || (inside(node) && !inside(destination))) return true;
+    if (await aboveRotation(tx, workspaceId, node, rotation.nodeId, writer)) return true;
     return underUnrotatedParent(tx, workspaceId, destination);
+}
+
+async function aboveRotation(
+    tx: Tx,
+    workspaceId: string,
+    node: Walk,
+    rootId: string,
+    writer: string | undefined,
+) {
+    const root = await walk(tx, rootId);
+    if (!root?.ancestors.some((ancestor) => ancestor.id === node.node.id)) return false;
+    const [workspace] = await tx
+        .select({ ownerKind: workspaces.ownerKind })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    return workspace?.ownerKind === 'group' && !(await isHolder(tx, workspaceId, writer ?? null));
 }
 
 /*
@@ -687,6 +717,8 @@ const nodeColumns = {
     metadataRekeySignature: driveNodes.metadataRekeySignature,
     metadataDroppedSignerId: driveNodes.metadataDroppedSignerId,
     metadataOriginDroppedBy: driveNodes.metadataOriginDroppedBy,
+    metadataUnopened: driveNodes.metadataUnopened,
+    frozen: isFrozen('drive_nodes').mapWith(Boolean),
     workspaceId: driveNodes.workspaceId,
     parentId: driveNodes.parentId,
     kind: driveNodes.kind,
@@ -727,6 +759,7 @@ const versionColumns = {
     rekeySignature: fileVersions.rekeySignature,
     droppedSignerId: fileVersions.droppedSignerId,
     originDroppedBy: fileVersions.originDroppedBy,
+    unopened: fileVersions.unopened,
 };
 /*
  * What every write that sets a record's envelope outside a rotation clears: the
@@ -740,6 +773,8 @@ export const NO_METADATA_ORIGIN = {
     metadataOriginSignerId: null,
     metadataOriginSignature: null,
     metadataRekeySignature: null,
+    // Nor is it the envelope a key change carried as it was.
+    metadataUnopened: false,
 } as const;
 export const NO_VERSION_ORIGIN = {
     originEnvelope: null,
@@ -747,12 +782,28 @@ export const NO_VERSION_ORIGIN = {
     originSignerId: null,
     originSignature: null,
     rekeySignature: null,
+    unopened: false,
 } as const;
 /*
  * A purge clears a dropped origin's trace with everything else; a rename does
  * not, so writing a record again never hides that its origin was dropped
  * (drive_origin_drops keeps the evidence either way).
  */
+/* No name from before a member's batch kept (driveNodes.prevMetadataEnvelope): after a key change, or a purge. */
+export const NO_NAME_BEFORE = {
+    prevMetadataKeyEpoch: null,
+    prevMetadataVersion: null,
+    prevMetadataEnvelope: null,
+    prevMetadataSignerId: null,
+    prevMetadataSignature: null,
+    prevMetadataOriginEnvelope: null,
+    prevMetadataOriginKeyEnvelope: null,
+    prevMetadataOriginSignerId: null,
+    prevMetadataOriginSignature: null,
+    prevMetadataRekeySignature: null,
+    prevMetadataUnopened: null,
+} as const;
+
 export const PURGED_METADATA_ORIGIN = {
     ...NO_METADATA_ORIGIN,
     metadataDroppedSignerId: null,
@@ -771,8 +822,11 @@ export const PURGED_VERSION_ORIGIN = {
 export type Signer = { id: string };
 type RawNodeRow = Omit<
     typeof driveNodes.$inferSelect,
-    'createdBy' | 'purgedAt' | 'purgedAncestorIds'
->;
+    'createdBy' | 'purgedAt' | 'purgedAncestorIds' | keyof typeof NO_NAME_BEFORE
+> & {
+    /* A key change went by and nothing opened its key (kept.ts, isFrozen). */
+    frozen: boolean;
+};
 export type NodeRow = RawNodeRow & { metadataSigner: Signer | null };
 type RawVersionRow = Omit<VersionRow, 'signer'>;
 export type VersionRow = {
@@ -791,6 +845,8 @@ export type VersionRow = {
     /* A dropped origin's signer and who dropped it (see fileVersions); null otherwise. */
     droppedSignerId: string | null;
     originDroppedBy: string | null;
+    /* A key change carried its envelope as it was: no reader tries it. */
+    unopened: boolean;
     status: 'pending' | 'ready' | 'purged';
     /* Suite 1 only; null under suite 2, where the envelope carries it. */
     plaintextSize: bigint | null;
@@ -813,6 +869,48 @@ function withVersionSigner(version: RawVersionRow): VersionRow {
 /* Node rows read without their versions (an update's returning clause), with their signers. */
 function signNodes(nodes: RawNodeRow[]): NodeRow[] {
     return nodes.map((node) => ({ ...node, metadataSigner: signerOf(node.metadataSignerId) }));
+}
+
+/* The name record a member's batch replaced in a key change (prevMetadataEnvelope), as it was. */
+export type NameBefore = {
+    metadataVersion: number;
+    envelope: Buffer;
+    signerId: string | null;
+    signature: Buffer | null;
+    originEnvelope: Buffer | null;
+    originKeyEnvelope: Buffer | null;
+    originSignerId: string | null;
+    originSignature: Buffer | null;
+    rekeySignature: Buffer | null;
+};
+/* Those of `ids` that have one, by id. */
+export async function namesBefore(tx: Tx, ids: readonly string[]) {
+    const found = new Map<string, NameBefore>();
+    if (!ids.length) return found;
+    const rows = await tx
+        .select({
+            id: driveNodes.id,
+            metadataVersion: driveNodes.prevMetadataVersion,
+            envelope: driveNodes.prevMetadataEnvelope,
+            signerId: driveNodes.prevMetadataSignerId,
+            signature: driveNodes.prevMetadataSignature,
+            originEnvelope: driveNodes.prevMetadataOriginEnvelope,
+            originKeyEnvelope: driveNodes.prevMetadataOriginKeyEnvelope,
+            originSignerId: driveNodes.prevMetadataOriginSignerId,
+            originSignature: driveNodes.prevMetadataOriginSignature,
+            rekeySignature: driveNodes.prevMetadataRekeySignature,
+        })
+        .from(driveNodes)
+        .where(
+            and(
+                inArray(driveNodes.id, [...ids]),
+                isNotNull(driveNodes.prevMetadataEnvelope),
+                eq(driveNodes.prevMetadataKeyEpoch, driveNodes.prevKeyEpoch),
+            ),
+        );
+    for (const { id, metadataVersion, envelope, ...rest } of rows)
+        found.set(id, { metadataVersion: metadataVersion!, envelope: envelope!, ...rest });
+    return found;
 }
 
 export async function selectNodes(tx: Tx, ids: string[]) {
@@ -1116,6 +1214,8 @@ export async function createFolders(input: {
                     return { status: 'parent-trashed' as const, id: folder.parentId };
                 if (await underUnrotatedParent(tx, input.workspaceId, chain))
                     return { status: 'rotating' as const, id: folder.parentId };
+                if (await inFrozen(tx, folder.parentId))
+                    return { status: 'frozen' as const, id: folder.parentId };
                 parentDepth = chain.depth;
                 parentEpoch = chain.node.key_epoch;
                 ancestors = [
@@ -1205,6 +1305,7 @@ export async function renameNode(input: {
             const [current] = await selectNodes(tx, [input.nodeId]);
             return { status: 'stale' as const, node: current! };
         }
+        if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
         const { workspaceId, nodeId, userId: writer } = input;
         if (
             !(await keepName(tx, {
@@ -1242,6 +1343,11 @@ export async function renameNode(input: {
         const [current] = await selectNodes(tx, [input.nodeId]);
         return { status: 'stale' as const, node: current! };
     });
+}
+
+/* Whether an item may get another folder: anything but what is in a frozen one, which only the repair takes out. */
+async function mayLeave(tx: Tx, input: Parameters<typeof maySaveFrom>[1]) {
+    return !(await inFrozen(tx, input.nodeId, input.nodeId)) || (await maySaveFrom(tx, input));
 }
 
 /*
@@ -1301,8 +1407,13 @@ export async function moveNode(input: {
             return { status: 'cycle' as const };
         if (destination.depth + 1 + chain.node.height_bound > MAX_DEPTH)
             return { status: 'too-deep' as const };
-        if (await heldByRotation(tx, input.workspaceId, chain, destination))
+        if (await heldByRotation(tx, input.workspaceId, chain, destination, input.writer))
             return { status: 'rotating' as const };
+        if (
+            (await inFrozen(tx, input.parentId)) ||
+            !(await mayLeave(tx, { ...input, seen: input.changeSeq !== undefined }))
+        )
+            return { status: 'frozen' as const };
         if (input.parentKeyEpoch !== destination.node.key_epoch) {
             const [current] = await selectNodes(tx, [input.parentId]);
             return { status: 'stale' as const, node: current! };
@@ -1669,8 +1780,11 @@ export async function restoreNode(input: {
             const root = await walk(tx, chain.rootId);
             if (!root) return { status: 'not-found' as const };
             // A new parent, as a move gives: what a move may not take out of a rotation stays here too.
-            if (await heldByRotation(tx, input.workspaceId, chain, root))
+            if (await heldByRotation(tx, input.workspaceId, chain, root, input.writer))
                 return { status: 'rotating' as const };
+            const { changeSeq: named, sameKey } = input.toRoot;
+            if (!(await mayLeave(tx, { ...input, seen: named !== undefined, sameKey })))
+                return { status: 'frozen' as const };
             if (input.toRoot.parentKeyEpoch !== root.node.key_epoch) {
                 const [current] = await selectNodes(tx, [chain.rootId]);
                 return { status: 'stale' as const, node: current! };
@@ -1896,7 +2010,7 @@ async function adjustStorage(tx: Tx, workspaceId: string, used: bigint, reserved
 
 /* The version envelope's length follows the object's suite: the key alone (1), or the key with the sizes (2 and 3). */
 export function envelopeLengthFor(contentSuite: number) {
-    return contentSuite === 1 ? 72 : 84;
+    return SIZES.versionEnvelope[contentSuite === 1 ? 1 : 3];
 }
 
 /*
@@ -2189,6 +2303,7 @@ async function beginUploadOnce(input: UploadBegin) {
             // a removed member may hold (the same rule as for a new node's parent).
             if (await underUnrotatedParent(tx, input.workspaceId, chain))
                 return { status: 'rotating' as const };
+            if (await inFrozen(tx, input.node.id)) return { status: 'frozen' as const };
             const [current] = await tx
                 .select({ currentVersionId: driveNodes.currentVersionId })
                 .from(driveNodes)
@@ -2240,6 +2355,7 @@ async function beginUploadOnce(input: UploadBegin) {
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
+            if (await inFrozen(tx, input.node.parentId)) return { status: 'frozen' as const };
             if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
             if (input.node.envelopes.parentKeyEpoch !== parent.node.key_epoch)
                 return { status: 'stale' as const };
@@ -2825,6 +2941,9 @@ async function settleCompletion(
     // changes no epoch, so nothing else here would stop it landing in the trash. Released, as
     // begin refuses it (`parent-trashed`): an upload, an editor's copy or a tool's result alike.
     if (row.newNode && chain.trashed) return released({ status: 'parent-trashed' as const });
+    // Frozen since begin: what landed would be under a key that is owed. Its bytes go, and begin
+    // refuses another try.
+    if (await inFrozen(tx, row.nodeId)) return released({ status: 'frozen' as const });
     let conflicted = chain.node.key_epoch !== row.keyEpoch;
     const [node] = await tx
         .select({
@@ -3100,6 +3219,10 @@ async function attachUploadOnce(
             }
             if (await underUnrotatedParent(tx, workspaceId, chain))
                 return { status: 'rotating' as const };
+            if (await inFrozen(tx, row.nodeId)) {
+                await releaseUpload(tx, row, 'aborted');
+                return { status: 'frozen' as const };
+            }
             if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
             const [node] = await tx
                 .select({
@@ -3164,6 +3287,10 @@ async function attachUploadOnce(
         if (parent.trashed) return { status: 'parent-trashed' as const };
         if (await underUnrotatedParent(tx, workspaceId, parent))
             return { status: 'rotating' as const };
+        if (await inFrozen(tx, input.node.parentId)) {
+            await releaseUpload(tx, row, 'aborted');
+            return { status: 'frozen' as const };
+        }
         if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
         if (input.node.parentKeyEpoch !== parent.node.key_epoch)
             return { status: 'stale' as const };
@@ -3451,6 +3578,7 @@ async function copyFileOnce(input: CopyFile) {
         if (parent.trashed) return { status: 'parent-trashed' as const };
         if (await underUnrotatedParent(tx, input.workspaceId, parent))
             return { status: 'rotating' as const };
+        if (await inFrozen(tx, input.node.parentId)) return { status: 'frozen' as const };
         if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
         if (input.node.envelopes.parentKeyEpoch !== parent.node.key_epoch)
             return { status: 'stale' as const };
@@ -3594,6 +3722,7 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
         const chain = await walk(tx, row.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
+        if (await inFrozen(tx, row.nodeId)) return { status: 'frozen' as const };
         const [node] = await tx
             .select({ currentVersionId: driveNodes.currentVersionId })
             .from(driveNodes)
@@ -3778,6 +3907,11 @@ async function purgeOne(
             metadataSignerId: null,
             metadataSignature: null,
             ...PURGED_METADATA_ORIGIN,
+            // What a key change kept, which a frozen folder's contents hold after it finished.
+            prevKeyEnvelope: null,
+            prevKeyEpoch: null,
+            prevParentKeyEpoch: null,
+            ...NO_NAME_BEFORE,
             changeSeq,
             updatedAt: now,
         })
@@ -4715,7 +4849,7 @@ export async function authorizeUpload(userId: string, workspaceId: string, uploa
  * 1, 2 or 3 left from before grants nothing and is shown to nobody but its
  * granter, whose next upgrade pass re-seals it, or who revokes it.
  */
-export const SHARE_ENVELOPE_BYTES = 4565;
+export const SHARE_ENVELOPE_BYTES = SIZES.share[4];
 
 /*
  * The most shares, and links, not yet ended that one item may have: what a key change
@@ -4731,8 +4865,8 @@ export const MAX_SHARES_PER_NODE = 1000;
 export const MAX_LINKS_PER_NODE = 1000;
 const servedShare = sql`octet_length(${driveShares.shareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`;
 
-/* A share's suite, told apart by length: 72 bytes is 1, 1160 is 2 (hybrid), 1256 is 3 (signed), 4565 is 4 (hybrid signature). */
-const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when 72 then 1 when 1160 then 2 when 1256 then 3 else 4 end`;
+/* A share's suite, told apart by length (SIZES.share): 2 is hybrid, 3 signed, 4 has the hybrid signature. */
+const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when ${bytes(SIZES.share[1])} then 1 when ${bytes(SIZES.share[2])} then 2 when ${bytes(SIZES.share[3])} then 3 else 4 end`;
 
 /*
  * Someone's public identity as a share shows it (docs/identity-pq-design.md):
@@ -4855,6 +4989,7 @@ export async function createShare(input: CreateShare) {
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
+        if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch || !asSeen(chain, input.changeSeq))
             return { status: 'stale' as const };
         if (input.granteeUserId === input.granterUserId) return { status: 'self' as const };
@@ -5190,6 +5325,7 @@ export async function resealShare(input: {
             return { status: 'not-found' as const };
         const chain = await walk(tx, share.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
+        if (await inFrozen(tx, share.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         await sealedOnNode(tx, share.nodeId, changeSeq);
         await tx
@@ -5345,6 +5481,7 @@ export async function createLink(input: CreateLink) {
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
+        if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch || !asSeen(chain, input.changeSeq))
             return { status: 'stale' as const };
         const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
@@ -5496,6 +5633,7 @@ export async function updateLink(input: {
             return { status: 'forbidden' as const };
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
+        if (await inFrozen(tx, link.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
         if (changeSeq !== null) await sealedOnNode(tx, link.nodeId, changeSeq);

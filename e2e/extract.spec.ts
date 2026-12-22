@@ -17,7 +17,6 @@ import {
     grip,
     holdFirstLanded,
     newPersistentContext,
-    openFolder,
     registerAccount,
 } from './helpers';
 
@@ -127,6 +126,17 @@ async function liveNodes() {
             )
             select count(*)::int as n from live`;
         return count.n as number;
+    } finally {
+        await database.close();
+    }
+}
+
+/* The folder a file is in. */
+async function folderOf(id: string) {
+    const database = new SQL(e2eDatabase().url);
+    try {
+        const [node] = await database`select parent_id from drive_nodes where id = ${id}`;
+        return node.parent_id as string;
     } finally {
         await database.close();
     }
@@ -413,22 +423,30 @@ test('a cancel leaves in the Trash, not deleted, a folder in which another tab s
     const named = dialog(page).getByText(/Into a new folder, “extract-tree/);
     await expect(named).toBeVisible({ timeout: 30_000 });
     const folder = /“(.+)”/.exec((await named.textContent())!)![1]!;
-    await dialog(page).getByRole('button', { name: 'Extract', exact: true }).click();
+    // The files upload side by side, so which of them lands first is anyone's guess: ask the server.
+    const [landed] = await Promise.all([
+        page.waitForResponse(
+            (response) =>
+                /\/api\/drive\/uploads\/[^/]+\/complete$/.test(new URL(response.url()).pathname) &&
+                response.ok(),
+            { timeout: 60_000 },
+        ),
+        dialog(page).getByRole('button', { name: 'Extract', exact: true }).click(),
+    ]);
+    const file = ((await landed.json()) as { node: { id: string } }).node.id;
     await expect.poll(() => held.length, { timeout: 60_000 }).toBeGreaterThan(0);
 
     const other = await context!.newPage();
-    await other.goto('/app/drive');
-    await openFolder(other, folder);
-    await openFolder(other, 'Photos');
-    await expect(row(other, 'beach.txt')).toBeVisible({ timeout: 60_000 });
-    const file = await row(other, 'beach.txt').getAttribute('data-node-id');
+    await other.goto(`/app/drive/f/${await folderOf(file)}`);
+    const saved = other.locator(`[data-node-id="${file}"]`);
+    await expect(saved).toBeVisible({ timeout: 60_000 });
+    const more = await saved.locator('[aria-label^="More for "]').getAttribute('aria-label');
+    const name = more!.slice('More for '.length);
     await other
         .locator('input[type=file]')
         .first()
-        .setInputFiles([
-            { name: 'beach.txt', mimeType: 'text/plain', buffer: Buffer.from('written since\n') },
-        ]);
-    await expect(dialog(other)).toContainText('“beach.txt” is already here');
+        .setInputFiles([{ name, mimeType: 'text/plain', buffer: Buffer.from('written since\n') }]);
+    await expect(dialog(other)).toContainText(`“${name}” is already here`);
     await dialog(other).getByRole('button', { name: 'Continue' }).click();
     const versions = async () => {
         const database = new SQL(e2eDatabase().url);
@@ -467,9 +485,9 @@ test('a cancel leaves in the Trash, not deleted, a folder in which another tab s
     await other.goto('/app/drive');
     await expect(row(other, folder)).toBeVisible({ timeout: 60_000 });
     const got = await downloaded(other, folder);
-    expect(got.files[`${folder}/Photos/beach.txt`]).toBe(
-        createHash('sha256').update('written since\n').digest('hex'),
-    );
+    const since = createHash('sha256').update('written since\n').digest('hex');
+    const changed = Object.keys(got.files).filter((path) => got.files[path] === since);
+    expect(changed.map((path) => basename(path))).toEqual([name]);
     await other.close();
 });
 

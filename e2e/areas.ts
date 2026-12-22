@@ -213,11 +213,20 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: [...SESSION, ...TWO_STEP, 'account'],
     },
     {
-        paths: ['apps/web/src/components/account/', `${LIB}/account/`, `${APP}/account`],
+        paths: [
+            'apps/web/src/components/account/',
+            `${LIB}/account/`,
+            `${APP}/account`,
+            `${APP}/settings/`,
+        ],
         specs: [...SESSION, ...TWO_STEP, 'account'],
     },
     {
-        paths: [`${APP}/recovery-key`, 'apps/web/src/routes/_authenticated/setup/'],
+        paths: [
+            `${APP}/recovery-key`,
+            `${APP}/settings/security/recovery-phrase`,
+            'apps/web/src/routes/_authenticated/setup/',
+        ],
         specs: ['recover'],
     },
     {
@@ -241,7 +250,12 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: ['referrals'],
     },
     {
-        paths: [`${LIB}/billing/`, `${APP}/billing`, 'packages/billing/src/'],
+        paths: [
+            `${LIB}/billing/`,
+            `${APP}/billing`,
+            `${APP}/settings/storage`,
+            'packages/billing/src/',
+        ],
         specs: ['account', 'referrals'],
     },
     // The public site: no spec reads its words, and CORE has the headers and sign-in.

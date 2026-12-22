@@ -19,6 +19,7 @@ Most of the group core needs no migration: groups, rosters, seals and area grant
 4. **Resumable and idempotent.** Each item names the version it expects; a changed item is reported stale and retried later; batches are at most 200. Stopping halfway leaves every item in one form or the other, and each form reads.
 5. **Never downgrade.** A device that has seen the newer form of something for an account refuses the older one: local marks for the identity as `(keyVersion, identityVersion)`, pins that refuse fewer keys, and the settings high-water mark.
 6. **Retirement is its own release.** A reader is removed only by a release that says so, after the server's counts show what is left. If something is lost, the release says what, as Round 3 did for the three settings version 1 rows. Nothing is retired silently.
+7. **A new suite is a new row in the tables of sizes.** `packages/crypto/src/primitives/sizes.ts` (the web, the server, the API and the database's checks) and `crates/hushos-core/src/primitives/sizes.rs` (the phones and the Mac) hold every length that belongs to a suite. Tests compare both with `crates/hushos-core/fixtures/sizes.json`, and a migrated database's own checks with the first. An old row stays for as long as anything reads its suite.
 
 ## Inventory
 

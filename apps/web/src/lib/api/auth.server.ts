@@ -4,11 +4,13 @@ import * as auth from '@hushos/auth/server';
 import { authCookie, guardAuthMutation } from '@hushos/auth/http';
 import * as billing from '@hushos/billing/server';
 import * as growth from '@hushos/billing/growth';
+import { SIZES } from '@hushos/crypto/sizes';
 import { authRepository, growthRepository } from '@hushos/db';
 import { intentSchema } from '@/lib/auth/signup-intent';
 import { useLogger } from '@/lib/platform/server/logging.server';
 import {
     bytes32Schema,
+    bytesSchema,
     clientMethodsSchema,
     describeFailure,
     deviceRemovalSchema,
@@ -310,7 +312,7 @@ export const authApi = new Elysia()
             response: { 200: successResponse },
         },
         async ({ sessionToken, body, set }) => {
-            const result = await auth.finishAccountDeletion(sessionToken, body, async (userId) => {
+            const stopBilling = async (userId: string) => {
                 try {
                     await billing.revokeForDeletion(userId);
                 } catch (error) {
@@ -320,7 +322,13 @@ export const authApi = new Elysia()
                         throw new auth.AuthError(error.message, 409, { cause: error });
                     throw error;
                 }
-            });
+            };
+            const result = await auth.finishAccountDeletion(
+                sessionToken,
+                body,
+                // Without billing there is no plan to stop, nor to say was stopped.
+                billing.billingEnabled() ? stopBilling : undefined,
+            );
             set.headers['set-cookie'] = [
                 authCookie('session', null),
                 authCookie('enrollment', null),
@@ -691,10 +699,8 @@ export const authApi = new Elysia()
             body: t.Object({
                 identity: identitySchema,
                 signature: hybridSignatureSchema,
-                // The successor's consent: two hybrid signatures, 6746 bytes.
-                consent: t.Optional(
-                    t.String({ minLength: 8995, maxLength: 8995, pattern: '^[A-Za-z0-9_-]+$' }),
-                ),
+                // The successor's consent: two hybrid signatures.
+                consent: t.Optional(bytesSchema(SIZES.identity[2].successionConsent)),
             }),
             response: { 200: successionResponse },
         },
@@ -709,11 +715,7 @@ export const authApi = new Elysia()
         {
             body: t.Object({
                 oldKeyVersion: t.Integer({ minimum: 1, maximum: 2147483646 }),
-                consent: t.String({
-                    minLength: 8995,
-                    maxLength: 8995,
-                    pattern: '^[A-Za-z0-9_-]+$',
-                }),
+                consent: bytesSchema(SIZES.identity[2].successionConsent),
             }),
             response: { 200: consentStoredResponse },
         },

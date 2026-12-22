@@ -11,6 +11,7 @@ use crate::primitives::envelope::{
     context, open, open_key, open_with_nonce, opening_key, rekey, seal, seal_with_nonce,
 };
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::sizes;
 use blake2::digest::consts::U32;
 use blake2::digest::{Mac, Update, VariableOutput};
 use blake2::{Blake2bMac, Blake2bVar};
@@ -22,9 +23,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use zeroize::Zeroizing;
 
-pub(crate) const KEY_ENVELOPE_BYTES: usize = NONCE_BYTES + KEY_BYTES + TAG_BYTES; // 72
-const VERSION_RECORD_BYTES: usize = KEY_BYTES + 8 + 4;
-pub(crate) const VERSION_ENVELOPE_BYTES: usize = NONCE_BYTES + VERSION_RECORD_BYTES + TAG_BYTES; // 84
+pub(crate) const KEY_ENVELOPE_BYTES: usize = sizes::KEY_ENVELOPE;
+const VERSION_RECORD_BYTES: usize = sizes::VERSION_RECORD;
+pub(crate) const VERSION_ENVELOPE_BYTES: usize = sizes::VERSION_ENVELOPE;
 const METADATA_MAX_BYTES: usize = 4096;
 /* The longest metadata envelope: the padded maximum, its nonce and its tag. */
 pub(crate) const METADATA_ENVELOPE_MAX_BYTES: usize = NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES;
@@ -413,13 +414,20 @@ fn unique_attributes<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_map(Unique)
 }
 
+/* `ambiguous_json`'s limits, the same on the web. */
+const JSON_DEPTH: usize = 64;
+const JSON_NUMBER_CHARS: usize = 64;
 /*
  * Whether JSON text reads differently on the web, as `ambiguousJson` in
  * drive.ts reads it: an object names one key twice, escapes decoded; or a
  * string anywhere, key or value, unknown fields included, does not decode
  * (a lone surrogate such as "\ud800", which serde may skip unread in an
- * ignored value while JSON.parse keeps it). Text that is not JSON is refused
- * too; serde refuses it before this runs.
+ * ignored value while JSON.parse keeps it); or it holds what JSON.parse reads
+ * and serde, reading it as a `Value`, has a limit for: arrays and objects more
+ * than JSON_DEPTH deep, or a number that may be past what an f64 holds. That
+ * one goes by its text, so that no rounding decides: more than
+ * JSON_NUMBER_CHARS characters, or an exponent of three digits. Text that is
+ * not JSON is refused too; serde refuses it before this runs.
  */
 fn ambiguous_json(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -462,7 +470,22 @@ fn ambiguous_json(text: &str) -> bool {
                 key_next = false;
             }
             b',' => key_next = matches!(open.last(), Some(Some(_))),
+            b'-' | b'0'..=b'9' => {
+                let length = bytes[i..]
+                    .iter()
+                    .take_while(|byte| matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+                    .count();
+                let number = &text[i..i + length];
+                let exponent = number.split(['e', 'E']).nth(1).unwrap_or_default();
+                if length > JSON_NUMBER_CHARS || exponent.trim_start_matches(['-', '+']).len() > 2 {
+                    return true;
+                }
+                i += length - 1;
+            }
             _ => {}
+        }
+        if open.len() > JSON_DEPTH {
+            return true;
         }
         i += 1;
     }
@@ -622,7 +645,7 @@ pub fn metadata_open(ctx: MetadataContext, node_key: Vec<u8>, envelope: Vec<u8>)
         String::from_utf8(plaintext).map_err(|_| CoreError::Sealed("Metadata is not UTF-8.".into()))?;
     let metadata: NodeMetadata = serde_json::from_str(text.trim_end())
         .map_err(|_| CoreError::Sealed("Metadata is not JSON.".into()))?;
-    // Any key named twice or string that does not decode, unknown fields included: the web refuses the same text.
+    // What `ambiguous_json` names, unknown fields included: the web refuses the same text.
     if ambiguous_json(text.trim_end()) {
         return Err(CoreError::Sealed("This item could not be opened. It may be damaged.".into()));
     }
@@ -1965,8 +1988,8 @@ mod tests {
         }
     }
 
-    /* The same cases as drive.test.ts ("a key named twice or a lone surrogate anywhere is refused"): refused alike. */
-    const DOUBLED: [&str; 11] = [
+    /* The same cases as drive.test.ts ("text the core would read differently is refused"): refused alike. */
+    const DOUBLED: [&str; 15] = [
         r#"{"name":"P","attributes":{"colour":1,"colour":"blue"}}"#,
         r#"{"name":"P","attributes":{"colour":"red","colour":"blue"}}"#,
         r#"{"name":"P","attributes":{"colour":"red","\u0063olour":"blue"}}"#,
@@ -1979,11 +2002,17 @@ mod tests {
         r#"{"name":"P","\ud800":1}"#,
         r#"{"name":"P","x":"\ud800"}"#,
         r#"{"name":"P","x":["\udc00"]}"#,
+        // A number past a double, or that may be.
+        r#"{"name":"P","x":1e999}"#,
+        r#"{"name":"P","x":[-1.5E+100]}"#,
+        r#"{"name":"P","x":0.5e-100}"#,
+        r#"{"name":"P","x":{"y":10000000000000000000000000000000000000000000000000000000000000000}}"#,
     ];
-    const SINGLE: [&str; 4] = [
+    const SINGLE: [&str; 5] = [
         r#"{"name":"P","x":{"name":"y"},"attributes":{"name":"z"}}"#,
         r#"{"name":"P","x":[{"a":1},{"a":2}]}"#,
         r#"{"name":"P","attributes":{"a":"\"b\":1,\"b\"","b":"x"}}"#,
+        r#"{"name":"P","x":[-1.5E+99,0.5e-99,1000000000000000000000000000000000000000000000000000000000000000,"1e999"]}"#,
         // A pair written as escapes is one character, in a name, a value or an unknown field.
         r#"{"name":"P\ud83d\ude00","attributes":{"colour":"\ud83d\ude00"},"x":"\ud83d\ude00"}"#,
     ];
@@ -1999,7 +2028,7 @@ mod tests {
             let opened = metadata_open(metadata_ctx(), key.clone(), sealed_as(text, &key));
             assert!(opened.is_ok_and(|m| m.name.starts_with('P')), "{text}");
         }
-        let paired = metadata_open(metadata_ctx(), key.clone(), sealed_as(SINGLE[3], &key)).unwrap();
+        let paired = metadata_open(metadata_ctx(), key.clone(), sealed_as(SINGLE[4], &key)).unwrap();
         assert_eq!(paired.name, "P\u{1F600}");
         assert_eq!(paired.attributes, attributes_of(&[("colour", "\u{1F600}")]));
         // Each layer on its own: serde refuses a struct field named twice, and the attributes reader a key named twice.
@@ -2012,6 +2041,14 @@ mod tests {
         );
         assert!(ambiguous_json(r#"{"a":{"b":1,"\u0062":2}}"#));
         assert!(!ambiguous_json(r#"{"a":"{\"b\":1,\"b\":2}"}"#));
+        // As deep as any may be, and one deeper; side by side is no depth.
+        let nested =
+            |deep: usize| format!(r#"{{"name":"P","x":{}{}}}"#, "[".repeat(deep - 1), "]".repeat(deep - 1));
+        let wide = format!(r#"{{"name":"P","x":[{}[]]}}"#, "[],".repeat(100));
+        for (text, opens) in [(nested(64), true), (nested(65), false), (wide, true)] {
+            let opened = metadata_open(metadata_ctx(), key.clone(), sealed_as(&text, &key));
+            assert_eq!(opened.is_ok(), opens, "{text}");
+        }
     }
 
     /* Sealed past `metadata_seal`'s own check, as a changed client could: a name that is a path out of a file's folder. */

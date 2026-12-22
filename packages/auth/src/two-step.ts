@@ -230,7 +230,7 @@ function notice(userId: string, kind: StepNotice, extra: { count?: number; metho
         await sendSecurityNotice(user.email, {
             kind,
             when: noticeWhen(),
-            accountUrl: new URL('/app/account', authEnv.APP_ORIGIN).href,
+            accountUrl: new URL('/app/settings/security', authEnv.APP_ORIGIN).href,
             ...extra,
         });
     })();

@@ -300,6 +300,10 @@ async function browser(
         }) as Promise<T>;
     };
     const api = {
+        // As a server from before looks were served: the walk goes on without one.
+        lookAt: async () => {
+            throw new DriveApiError('Not found.', 'not-found', 404);
+        },
         workspace: async () => ({ ...(await server.getWorkspace(me)), grant }),
         children: (_: string, id: string, after?: string) =>
             asked('children', () => server.listChildren(me, ws, id, after)),
@@ -382,6 +386,23 @@ const settled: Omit<KeptPass, 'confirmed' | 'rekeyed' | 'restored'> = {
     next: undefined,
 };
 const changesKept = async () => (await server.changes(owner.userId, owner.workspaceId, 0)).kept;
+
+describe('a version a key change carried as it was', () => {
+    test('is opened by no reader on any device, though the file’s key opens it', async () => {
+        const doc = await file(shared, 'report.txt');
+        const { client: before } = await browser();
+        const [was] = (await before.listFolder(shared.id)).children.filter((n) => n.id === doc.id);
+        expect(was!.openError).toBeNull();
+        await db.$client.query('update file_versions set unopened = true where node_id = $1', [
+            doc.id,
+        ]);
+        // A device that sees the mark served: nothing it reads tries a key on that version.
+        const { client } = await browser();
+        const [row] = (await client.listFolder(shared.id)).children.filter((n) => n.id === doc.id);
+        expect(row!.currentVersion?.unopened).toBe(true);
+        await expect(client.exportKeys(row!)).rejects.toThrow('could not be opened');
+    });
+});
 
 describe('an editor sends a move whose key opens for nobody', () => {
     test('twice, of a folder with files in it: every file opens again, where it is, with new keys', async () => {

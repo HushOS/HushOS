@@ -2,10 +2,16 @@ import { areaKeyCommitment } from './area-keys';
 import { uuid } from '../primitives/canonical';
 import type { AcceptedRosters } from './group-trust';
 import { areaWriteVersion, checkAreaRoot, sameGroupKey } from './groups';
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, UnopenedError } from '../primitives/errors';
 import { checkId } from '../primitives/ids';
-import { decode } from '../primitives/keys';
-import { generateKey, openNodeKey, openPreviousRootKey, wrapNodeKey } from '../drive/drive';
+import { decode, encode } from '../primitives/keys';
+import {
+    generateKey,
+    KEY_ENVELOPE_BYTES,
+    openNodeKey,
+    openPreviousRootKey,
+    wrapNodeKey,
+} from '../drive/drive';
 import {
     GUARD_NOT_KEPT,
     ITEM_CHANGED,
@@ -51,6 +57,7 @@ export type AreaBlock =
     | 'root-behind';
 
 export { OLDER_CHAIN, SPLIT_CHAIN };
+const OLDER_FOLDER_KEY = 'This item was wrapped under an older folder key.';
 const NO_CHAIN = 'Check the family’s member list first.';
 const NOT_THE_FAMILYS = 'This folder does not belong to the family.';
 const NOT_LISTED = 'This folder is not on the family’s member list.';
@@ -722,7 +729,7 @@ export function createAreaLedger() {
         const previous = prevNodeKeysOf(workspaceId).get(slot(workspaceId, parentId));
         if (previous && previous.epoch === parentKeyEpoch)
             return { key: previous.key, rootedAt: null };
-        throw new CryptoError('This item was wrapped under an older folder key.');
+        throw new CryptoError(OLDER_FOLDER_KEY);
     }
     /*
      * What a node made under `parentId` at `parentKeyEpoch` is rooted at: what
@@ -902,7 +909,7 @@ export function createAreaLedger() {
             try {
                 const parent = parentKeyAndRoot(workspaceId, node.parentId, node.parentKeyEpoch);
                 rootedAt = parent.rootedAt;
-                key = (await openNodeKey(decode(node.keyEnvelope, 72), parent.key, {
+                key = (await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), parent.key, {
                     workspaceId,
                     nodeId: node.id,
                     parentId: node.parentId,
@@ -959,7 +966,7 @@ export function createAreaLedger() {
                     parentKeyEpoch: node.prevParentKeyEpoch,
                     keyEpoch: node.prevKeyEpoch,
                 };
-                const envelope = decode(node.prevKeyEnvelope, 72);
+                const envelope = decode(node.prevKeyEnvelope, KEY_ENVELOPE_BYTES);
                 // An area root's previous key under the new area key is option A's,
                 // under its own label; one a Drive batch kept is a plain node key.
                 previous = (
@@ -1042,9 +1049,16 @@ export function createAreaLedger() {
     async function openedKeyOf(
         workspaceId: string,
         node: RotatingNodeKey,
-    ): Promise<{ key: Uint8Array<ArrayBuffer>; kept: boolean }> {
+        /*
+         * A holder's key change only: one that fails under its label's key is tried with its folder's
+         * present key at that label. A released app once wrapped a child that way mid-change. Only a
+         * key that opens its name and every version counts (`relabeled`, checked by the caller); a key
+         * swapped in can't pass, its envelope being made under the folder's key before.
+         */
+        relabel = false,
+    ): Promise<{ key: Uint8Array<ArrayBuffer>; kept: boolean; relabeled?: true }> {
         const open = async (parentKey: Uint8Array) =>
-            (await openNodeKey(decode(node.keyEnvelope, 72), parentKey, {
+            (await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), parentKey, {
                 workspaceId,
                 nodeId: node.id,
                 parentId: node.parentId,
@@ -1075,6 +1089,16 @@ export function createAreaLedger() {
             const opened = await open(key).catch(() => null);
             if (opened) return { key: opened, kept: true };
         }
+        const present = relabel ? nodeKey(workspaceId, node.parentId) : undefined;
+        if (present && present.epoch !== node.wrappedParentKeyEpoch) {
+            const opened = await open(present.key).catch(() => null);
+            if (opened) return { key: opened, kept: false, relabeled: true };
+        }
+        // Its folder is open here, with no key at the epoch this one names: a batch wrapped it under
+        // one its folder has lost since. Trying again changes nothing, as for one that doesn't open,
+        // so it is said as that, and a look decides (docs/drive-design.md, "The look").
+        if (failure instanceof CryptoError && failure.message === OLDER_FOLDER_KEY)
+            throw new UnopenedError(OLDER_FOLDER_KEY);
         throw failure;
     }
     /* The same for a family folder's top folder (groupStage): never by a kept key. */
@@ -1091,9 +1115,9 @@ export function createAreaLedger() {
      * under an older area key and wrap that key, or cache it, as the root's
      * current one.
      */
-    async function rotationOldKey(workspaceId: string, node: RotatingNodeKey) {
+    async function rotationOldKey(workspaceId: string, node: RotatingNodeKey, relabel = false) {
         if (node.parentId === workspaceId && isArea(workspaceId)) throw new CryptoError(AREA_ROOT);
-        return openedKeyOf(workspaceId, node);
+        return openedKeyOf(workspaceId, node, relabel);
     }
     /*
      * A walk's node already at its target, only wrapped under an unrotated
@@ -1164,6 +1188,25 @@ export function createAreaLedger() {
         if (before) zeroPending(before);
         pendingNodeKeys.set(at, pending);
     }
+    /* A node's key wrapped under its folder's key at the epoch its envelope names, where that is held. */
+    async function wrappedAsNamed(workspaceId: string, node: RotatingNodeKey, key: Uint8Array) {
+        let parentKey: Uint8Array;
+        try {
+            parentKey = parentKeyFor(workspaceId, node.parentId, node.wrappedParentKeyEpoch);
+        } catch (error) {
+            if (error instanceof CryptoError) return null;
+            throw error;
+        }
+        return encode(
+            await wrapNodeKey(key, parentKey, {
+                workspaceId,
+                nodeId: node.id,
+                parentId: node.parentId,
+                parentKeyEpoch: node.wrappedParentKeyEpoch,
+                keyEpoch: node.keyEpoch,
+            }),
+        );
+    }
     /*
      * One node of a walk to `targetEpoch` (rotateOne's key half): a node
      * already at the target is re-wrapped, only if its key is rooted at the
@@ -1183,13 +1226,30 @@ export function createAreaLedger() {
             others: readonly Uint8Array[];
             fresh: Uint8Array;
             parentKey: Uint8Array;
+            /* The key opened only with the folder's present key at its label: nothing may be carried. */
+            relabeled: boolean;
+            /*
+             * With `relabeled`: its key wrapped as it should have been, under its folder's key at the
+             * epoch it names. Kept as its previous envelope, a device that resumes the walk opens what
+             * is still wrapped under that key with it. Null where this device has no key of the folder
+             * at that epoch: the envelope it has is kept then, as for any other.
+             */
+            correctedPrev: string | null;
         }) => Promise<T>,
+        relabel = false,
     ): Promise<
-        | { rewrap: true; keyEnvelope: Uint8Array; key: Uint8Array<ArrayBuffer> }
+        | {
+              rewrap: true;
+              keyEnvelope: Uint8Array;
+              key: Uint8Array<ArrayBuffer>;
+              relabeled: boolean;
+          }
         | { rewrap: false; result: T }
     > {
         requireWritable(workspaceId);
-        const { key: old, kept } = await rotationOldKey(workspaceId, node);
+        const opened = await rotationOldKey(workspaceId, node, relabel);
+        const { key: old, kept } = opened;
+        const relabeled = opened.relabeled === true;
         // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
         if (node.keyEpoch >= targetEpoch) {
             const key = old.slice();
@@ -1198,6 +1258,7 @@ export function createAreaLedger() {
                     rewrap: true,
                     keyEnvelope: await rewrapAtTarget(workspaceId, node, { key: old, kept }),
                     key,
+                    relabeled,
                 };
             } catch (error) {
                 key.fill(0);
@@ -1216,11 +1277,17 @@ export function createAreaLedger() {
             const others = keptAt(workspaceId, node.id, node.keyEpoch)
                 .filter((key) => key.some((byte, at) => byte !== old[at]))
                 .map((key) => key.slice());
-            const result = await rekey({ old, others, fresh, parentKey: parent.key }).finally(
-                () => {
-                    for (const key of others) key.fill(0);
-                },
-            );
+            const correctedPrev = relabeled ? await wrappedAsNamed(workspaceId, node, old) : null;
+            const result = await rekey({
+                old,
+                others,
+                fresh,
+                parentKey: parent.key,
+                relabeled,
+                correctedPrev,
+            }).finally(() => {
+                for (const key of others) key.fill(0);
+            });
             setPending(workspaceId, node.id, {
                 fresh,
                 epoch: targetEpoch,
@@ -1269,7 +1336,7 @@ export function createAreaLedger() {
         if (held?.epoch !== row.keyEpoch) return false;
         try {
             const opened = await openNodeKey(
-                decode(row.keyEnvelope, 72),
+                decode(row.keyEnvelope, KEY_ENVELOPE_BYTES),
                 parentKeyFor(workspaceId, row.parentId, row.parentKeyEpoch),
                 {
                     workspaceId,

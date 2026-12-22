@@ -251,7 +251,7 @@ Not in a family:
 
 In a family:
 
-- Home, **My files**, **the family** (its avatar and name, opening `/app/family/folders`, the family's folders (`/app/s/<groupId>` until 2026-11-30), and active there and on Account → Family, which Family settings on the folders' page opens; a small still count while people wait to be let in or members wait to be checked, for those who manage it), Shared, Tags, Contacts, Trash. Until 2026-11-09 the family's name headed the sidebar under the brand, linking to Account → Family, with Family folders as a second item; the owner merged them. The family's item is where the switcher goes later.
+- Home, **My files**, **the family** (its avatar and name, opening `/app/family/folders`, the Folders tab of the family's page (`/app/s/<groupId>` until 2026-11-30), and active on every tab; a small still count while people wait to be let in or members wait to be checked, for those who manage it), Shared, Tags, Contacts, Trash. Until 2026-11-09 the family's name headed the sidebar under the brand, linking to Account → Family, with Family folders as a second item; the owner merged them. The family's item is where the switcher goes later.
 - **Trash** shows My files' Trash and the family folders' Trash as two lists of one screen: two tabs on the web (the family's is `/app/trash?view=family`), a segmented control on the phones (docs/folder-capabilities.md, Lists outside the folder screen).
 - **The storage meter** shows the pool everywhere, not only inside the family folders: "312 GB of 800 GB used" (the family's name in its accessible name only, since 2026-11-09: the family's item names it), and "The family's storage is full" when it is. With no live plan it shows the person's own allowance, labelled My files, as today.
 
@@ -259,7 +259,7 @@ With companies, later: the family's item becomes a switcher with "You" (the fami
 
 ### 7.2 Account → Family
 
-A new page, `/app/family`, linked from Account as **Family**:
+A new page, `/app/family`, linked from Account as **Family**. Since 2026-12-22 it is the People tab of one page with the family's folders (`/app/family/folders`), Sharing (`/app/family/sharing`) and Plan and storage (`/app/family/plan`); DESIGN.md, Families, says what is where.
 
 - **In a family:** today's family page (members, roles, invitations, pending admissions with the word check, the plan for those who manage it), with the per-member usage list (7.3) for managers, and Leave at the foot with the figures from 3.4.
 - **Not in a family:** what a family is, in two sentences, Create a family, and how invitations work ("Someone in a family invites you by email; you join from the link in it").
@@ -271,7 +271,7 @@ For managers, under the plan: one row per member, name and rounded size, largest
 
 ### 7.4 The Plans page and the pricing page
 
-- **Plans (`/app/billing`):** the family tiers sit beside the personal plans, each with Create a family. Choosing one names the family, creates it (the creation flow of groups-design 3.1, on the device) and goes straight to checkout for that tier, carrying the choice the way a personal plan choice is carried through sign-up (`account_intents`). A pooled member sees "Your storage comes from Lindqvist family's plan" in place of the personal plan picker.
+- **Plans (`/app/settings/storage`):** the family tiers sit beside the personal plans, each with Create a family. Choosing one names the family, creates it (the creation flow of groups-design 3.1, on the device) and goes straight to checkout for that tier, carrying the choice the way a personal plan choice is carried through sign-up (`account_intents`). A pooled member sees "Your storage comes from Lindqvist family's plan" in place of the personal plan picker.
 - **Codes** (2026-10-27, the owner's call): a family's checkout carries the discount a personal one would for its payer (a creator they came through, a creator's or operator's code they were given; an operator's offer limited to other products is left off, since Polar would refuse it), and uses the signup intent. Its paid orders earn as a personal plan's do, with the payer as owner: the creator's commission (by the order's discount, else the payer's signup) and the paid bonus for whoever invited the payer. Creators' discounts are made for every product, so they already cover family plans.
 - **The pricing page** (2026-10-27): each family tier has its own button, as a personal plan does. Signed out, it signs up with the tier as the intent's plan; sign-up says it's a family plan; `getSummary` names it as `intendedFamily` (any offered family tier, whether or not the server serves families now), and the app's first landing after sign-up (`apps/web/src/routes/_authenticated/app/route.tsx`, `familyLanding`) opens `/app/family?create=<tier>&currency=<c>`, the name filled in, then asks the server to forget it (`POST /api/billing/intended-family/forget`, which clears the plan and keeps a code that came with it). Where families aren't served it goes to Plans; someone already in a family lands on theirs. Signed in and in no family, the tier opens the same dialog directly; in a family, the section offers only Open <family>.
 - **`FAMILY_POOL_LINE`** (`apps/web/src/lib/billing/plans.ts`) becomes: "One pool for the whole family: everyone's own files and the family folders. Each person's files stay private to them."

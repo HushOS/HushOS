@@ -18,6 +18,7 @@ import {
 } from 'react';
 import type { DriveNode } from '@hushos/drive/client';
 import { FirstPaintContext, useHoldFirstPaint } from '@/components/drive/first-paint';
+import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
 import { RestoredLineWith, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { Spinner } from '@/components/shared/motion';
@@ -410,13 +411,16 @@ export function RowName({
     tags,
     onSelect,
 }: {
-    node: Pick<DriveNode, 'id' | 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'>;
+    node: Pick<DriveNode, 'id' | 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'> &
+        Partial<Pick<DriveNode, 'frozen' | 'openError'>>;
     thumbnail: ReactNode;
     name: ReactNode;
     tags?: ReactNode;
     onSelect: (event: MouseEvent) => void;
 }) {
     const { restored, id: restoredId } = useRestoredLine(node);
+    const frozen = useFrozen(node);
+    const lineId = frozen ? `frozen-${node.id}` : restoredId;
     return (
         <span className="inline-flex max-w-full min-w-0 items-stretch">
             <button
@@ -433,7 +437,7 @@ export function RowName({
                     <button
                         type="button"
                         data-row-name
-                        aria-describedby={restoredId}
+                        aria-describedby={lineId}
                         className="block min-w-0 cursor-default truncate text-left text-[14px] font-medium outline-none md:text-[15px]"
                         onClick={onSelect}
                     >
@@ -441,7 +445,9 @@ export function RowName({
                     </button>
                     <UnverifiedMark node={node} variant="icon" />
                 </span>
-                {restored ? (
+                {frozen ? (
+                    <FrozenLine id={lineId} />
+                ) : restored ? (
                     <RestoredLineWith restored={restored} id={restoredId} tags={tags} />
                 ) : (
                     tags

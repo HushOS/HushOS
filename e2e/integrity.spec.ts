@@ -39,16 +39,19 @@ const row = (p: Page, name: string) =>
 const mark = (p: Page, name: string) => row(p, name).locator('[data-integrity]');
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 
-/* Account's Advanced group, opened once the page listens: a press before hydration does nothing. */
-async function showAdvanced(p: Page) {
-    await p.goto('/app/account', { waitUntil: 'networkidle' });
+/* Sign-in and security's Keys, once the page listens: a press before hydration does nothing. */
+async function showKeys(p: Page) {
+    await p.goto('/app/settings/security', { waitUntil: 'networkidle' });
     // Unlocked again from this browser's saved access: a device restore still running
     // when a security change starts would wipe the change's state in the worker.
     await expect(p.getByText(/ of .+ used$/)).toBeVisible({ timeout: 60_000 });
-    const show = p.getByRole('button', { name: 'Advanced', exact: true });
-    await hydrated(show);
-    await show.click();
-    await expect(show).toHaveAttribute('aria-expanded', 'true');
+    // In plain sight: nothing has to be opened to find them.
+    const keys = p.getByRole('region', { name: 'Keys' });
+    await expect(keys).toBeVisible();
+    await expect(keys.getByRole('button', { name: 'Replace sharing keys' })).toBeVisible();
+    const rotate = keys.getByRole('button', { name: 'Rotate account key' });
+    await expect(rotate).toBeVisible();
+    await hydrated(rotate);
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -301,7 +304,7 @@ test('after Sam replaces his sharing keys, Maya follows when she opens what he s
         maya.locator('[data-shared="From Sam"]').getByRole('link', { name: 'From Sam' }),
     ).toBeVisible({ timeout: 60_000 });
 
-    await showAdvanced(sam);
+    await showKeys(sam);
     await sam.getByRole('button', { name: 'Replace sharing keys' }).click();
     await dialog(sam).getByRole('button', { name: 'Replace sharing keys' }).click();
     await expect(sam.getByText('Sharing keys replaced')).toBeVisible({ timeout: 60_000 });
@@ -397,7 +400,7 @@ test('a copy of what no longer verifies keeps its Unverified mark', async () => 
 test('rotating Sam’s account key carries his earlier keys and his settings key over', async () => {
     // A new master key rewraps every identity Sam has had and the key his settings are under:
     // a share sealed to his first keys and his pins must both still open afterwards.
-    await showAdvanced(sam);
+    await showKeys(sam);
     await sam.getByRole('button', { name: 'Rotate account key' }).click();
     await dialog(sam).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog(sam).getByRole('button', { name: 'Rotate account key' }).click();

@@ -1,19 +1,25 @@
-import type { Heading } from '@/components/site/legal-layout';
 import type { ComponentType } from 'react';
+import type { Heading } from '@/components/site/legal-layout';
 import { postSlug } from '@/lib/site/content';
 
-/* The compiled posts, keyed by slug. Only the post page imports this, so only it carries them. */
-const modules = import.meta.glob<{ default: ComponentType; headings: Heading[] }>(
-    '../../content/blog/*.mdx',
-    {
-        eager: true,
-    },
-);
+type PostBody = { default: ComponentType; headings: Heading[] };
 
-export const postBodies = Object.fromEntries(
-    Object.entries(modules).map(([path, module]) => [postSlug(path), module.default]),
+/*
+ * The compiled posts, by slug, each a chunk of its own: a post's page downloads that post and the
+ * parts it uses. Loaded before the page draws, and kept. Not the router's lazy component: that
+ * reloads the tab by itself when a chunk is gone, open drive or not (see MissingFile).
+ */
+const modules = new Map(
+    Object.entries(import.meta.glob<PostBody>('../../content/blog/*.mdx')).map(([path, load]) => [
+        postSlug(path),
+        load,
+    ]),
 );
+const loaded = new Map<string, PostBody>();
 
-export const postHeadings = Object.fromEntries(
-    Object.entries(modules).map(([path, module]) => [postSlug(path), module.headings]),
-);
+export async function loadPost(slug: string) {
+    const load = modules.get(slug);
+    if (load && !loaded.has(slug)) loaded.set(slug, await load());
+}
+
+export const loadedPost = (slug: string) => loaded.get(slug);

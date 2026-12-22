@@ -15,6 +15,7 @@ export {
     billingQueryOptions,
     catalogueQueryOptions,
     localeHintQueryOptions,
+    maxFileQueryOptions,
 } from '@/lib/billing/billing';
 
 /* Whether this server sells plans; false on self-hosted instances, so billing UI never shows. */

@@ -1,7 +1,8 @@
 ---
-title: 'Lean at HushOS, part 1: proving the rules your files sync by'
-description: The rules HushOS's shared sync code follows are written again in Lean and proved. Whatever order things happen in, a sync that says it finished has what the server has, a sync cut off halfway leaves nothing wrong behind, and the copy on your device never goes back. How that works, what it assumes, and what it caught.
+title: 'Proving our sync rules in Lean, part 1'
+description: We wrote the sync rules our iPhone app follows in Lean and proved them. Nothing missed, nothing deleted coming back. What’s proved, assumed and caught.
 date: 2026-12-16
+updated: 2026-12-22
 author: HushOS
 cover: LEAN
 tone: graphite
@@ -87,3 +88,5 @@ Your file list is built on your device, from what only your device can read, so 
 </Note>
 
 Part 2 will look at applying Lean to `hushos-core`, the cryptographic core.
+
+Read next: [one Rust core behind both phone apps](/blog/one-core) and, in plain words, [a private drive that opens almost at once](/blog/fast-open).

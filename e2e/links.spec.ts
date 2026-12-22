@@ -278,9 +278,15 @@ test('a link can be shown again, given a password, and shown as a QR code, witho
 
     // The Shared page manages the same link from one place.
     await owner.goto('/app/shared?view=by-me');
-    const managed = owner.locator('[data-link]').filter({ hasText: 'Public' }).first();
+    const managed = owner.locator('[data-outgoing="Public"]');
     await expect(managed).toBeVisible({ timeout: 60_000 });
-    await expect(managed.getByRole('button', { name: 'Copy link' })).toBeVisible();
+    await managed.getByRole('button', { name: 'More for Public' }).click();
+    // One Copy link for each of its two links, and the first copies the very URL the share sheet did.
+    const copies = owner.getByRole('menuitem', { name: /^Copy link/ });
+    await expect(copies).toHaveCount(2);
+    await owner.evaluate(() => navigator.clipboard.writeText(''));
+    await copies.first().click();
+    await expect.poll(() => owner.evaluate(() => navigator.clipboard.readText())).toBe(plainUrl);
     await owner.goto('/app/drive');
     await expect(row(owner, 'Public')).toBeVisible({ timeout: 60_000 });
 });
@@ -295,9 +301,13 @@ test('a stopped link stops, and the Shared page lists what is left', async ({ br
     await expect(dialog(owner).locator('[data-link]')).toHaveCount(1);
     await owner.keyboard.press('Escape');
     await owner.goto('/app/shared?view=by-me');
-    await expect(owner.locator('[data-link]').filter({ hasText: 'Public' })).toHaveCount(1, {
-        timeout: 60_000,
-    });
+    const left = owner.locator('[data-outgoing="Public"]');
+    await expect(left).toHaveCount(1, { timeout: 60_000 });
+    // One row holds an item's links, however many: this one has one link left to turn off.
+    await left.getByRole('button', { name: 'More for Public' }).click();
+    await expect(owner.getByRole('menuitem', { name: /^Turn off link/ })).toHaveCount(1);
+    await expect(owner.getByRole('menuitem', { name: /^Copy link/ })).toHaveCount(1);
+    await owner.keyboard.press('Escape');
 
     const visitor = await (await newContext(browser)).newPage();
     await visitor.goto(plainUrl);

@@ -1,6 +1,16 @@
 import { sql } from 'drizzle-orm';
 import { db } from './client';
-import { inBatch, lockWorkspace, MAX_NODE_BATCH, selectNodes, walkAll, type Tx } from './drive';
+import {
+    changeable,
+    inBatch,
+    lockWorkspace,
+    MAX_NODE_BATCH,
+    namesBefore,
+    selectNodes,
+    walkAll,
+    type Tx,
+    type Walk,
+} from './drive';
 import { dropKept, isHolder, NO_JIT } from './kept';
 
 /*
@@ -96,6 +106,7 @@ export type KeptKeyRow = {
     parent_key_epoch: number;
     replaced_by: string | null;
     repaired: boolean;
+    frozen: boolean;
 };
 export type KeptStepRow = {
     node_id: string;
@@ -117,6 +128,7 @@ export type KeptNameRow = {
     metadata_origin_signer: string | null;
     metadata_origin_signature: Buffer | null;
     metadata_rekey_signature: Buffer | null;
+    unopened: boolean;
 };
 
 /*
@@ -170,31 +182,48 @@ function byNode<Row extends { node_id: string }>(rows: readonly Row[]) {
     }
     return found;
 }
-async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number) {
+type Ref = { id: string; epoch: number };
+const refOf = ({ id, epoch }: Ref) => `${id}:${epoch}`;
+/* `look`: the folders and epochs the items' own envelopes name, and those whose keys the device has. */
+async function aroundItems(
+    tx: Tx,
+    workspaceId: string,
+    page: Page,
+    most: number,
+    look: { wrapped: ReadonlyMap<string, readonly Ref[]>; had: ReadonlySet<string> } | null = null,
+) {
     const there = thereOf(page);
     if (!there.length) return { items: [], above: [], steps: [], cut: false };
     const items = new Set(there);
+    /* Whether the device has the keys of every folder an item's own envelopes are under. */
+    const placed = (id: string) =>
+        look !== null && look.wrapped.get(id)!.every((ref) => look.had.has(refOf(ref)));
     // The folders their kept keys are under, where they still have the key they had: in a family folder
     // a key is put back only where its folder is seen to be as it was.
-    const { rows: from } = await tx.execute<{ id: string }>(sql`
-        select distinct n.id from drive_kept_keys k
+    const { rows: from } = await tx.execute<Ref>(sql`
+        select distinct n.id, n.key_epoch as epoch from drive_kept_keys k
         join drive_nodes n on n.id = k.parent_id and n.workspace_id = ${workspaceId}
                           and n.key_epoch = k.parent_key_epoch and n.purged_at is null
         where k.node_id = any(string_to_array(${there.join(',')}, ',')::uuid[])`);
-    const former = from.map(({ id }) => id);
+    const former = from.filter((ref) => !look?.had.has(refOf(ref))).map(({ id }) => id);
     const walks = await walkAll(
         tx,
         former.filter((id) => !page.walks.has(id)),
     );
-    const above = [
-        ...new Set([
-            ...there.flatMap((id) => page.walks.get(id)!.ancestors.map((each) => each.id)),
-            ...former.flatMap((id) => {
-                const walk = walks.get(id) ?? page.walks.get(id);
-                return walk?.purged === false ? [...walk.ancestors.map((each) => each.id), id] : [];
-            }),
-        ]),
-    ].filter((id) => !items.has(id));
+    const aboveThem = (ids: readonly string[]) =>
+        ids.flatMap((id) => page.walks.get(id)!.ancestors.map((each) => each.id));
+    const outside = (ids: readonly string[]) => [...new Set(ids)].filter((id) => !items.has(id));
+    // Whose kept keys and names go along: not those above an item whose folder's keys the device has.
+    const unopened = outside([
+        ...aboveThem(there.filter((id) => !placed(id))),
+        ...former.flatMap((id) => {
+            const walk = walks.get(id) ?? page.walks.get(id);
+            return walk?.purged === false ? [...walk.ancestors.map((each) => each.id), id] : [];
+        }),
+    ]);
+    // The folders above are sent as they are now either way: where an item is, and what key its folder
+    // has by now, are asked of every page.
+    const above = outside([...aboveThem(there), ...unopened]);
     if (above.length > most && there.length > 1)
         return { items: [], above: [], steps: [], cut: true };
     const nodes = new Map(
@@ -202,13 +231,13 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
     );
     // The items' own whole; the folders', the first kept first, as far as there is room.
     const own = sql`string_to_array(${there.join(',')}, ',')::uuid[]`;
-    const folders = sql`string_to_array(${above.join(',')}, ',')::uuid[]`;
+    const folders = sql`string_to_array(${unopened.join(',')}, ',')::uuid[]`;
     const keys = (
         await tx.execute<KeptKeyRow>(sql`
-            select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired
+            select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired, frozen
             from drive_kept_keys where node_id = any(${own})
             union all
-            (select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired
+            (select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired, frozen
              from drive_kept_keys where node_id = any(${folders})
              order by replaced_seq limit ${most + 1})
         `)
@@ -221,9 +250,24 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
              order by metadata_version limit ${most + 1})
         `)
     ).rows;
+    // An item's own envelopes name folders that are above it, at the key they have or had before this
+    // change; or, of one frozen in an earlier one, at a key only the steps still have.
+    const current = new Set(
+        [...nodes.values()].flatMap(({ id, keyEpoch, prevKeyEpoch }) => [
+            refOf({ id, epoch: keyEpoch }),
+            refOf({ id, epoch: prevKeyEpoch ?? keyEpoch }),
+        ]),
+    );
     const refs = [
         ...new Map(
-            keys.map((key) => [`${key.parent_id}:${key.parent_key_epoch}`, key] as const),
+            [
+                ...keys.map((key) => ({ id: key.parent_id, epoch: key.parent_key_epoch })),
+                ...there.flatMap((id) =>
+                    (look?.wrapped.get(id) ?? []).filter((ref) => !current.has(refOf(ref))),
+                ),
+            ]
+                .filter((ref) => !look?.had.has(refOf(ref)))
+                .map((ref) => [refOf(ref), ref] as const),
         ).values(),
     ];
     // Limited inside as well, where the rows come one by one: the folders the kept keys are under, then
@@ -233,8 +277,8 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
               await tx.execute<KeptStepRow>(sql`
                   with recursive up as (
                       select * from unnest(
-                          string_to_array(${refs.map((ref) => ref.parent_id).join(',')}, ',')::uuid[],
-                          string_to_array(${refs.map((ref) => ref.parent_key_epoch).join(',')}, ',')::int[]
+                          string_to_array(${refs.map((ref) => ref.id).join(',')}, ',')::uuid[],
+                          string_to_array(${refs.map((ref) => ref.epoch).join(',')}, ',')::int[]
                       ) as r(node_id, key_epoch)
                       union
                       select s.parent_id, s.parent_key_epoch
@@ -263,13 +307,181 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
         const kept = keysOf.get(id) ?? [];
         return {
             node,
-            // A key was put back and the item has had no new keys since.
-            needsNewKeys: kept.some((key) => key.repaired && key.key_epoch === node.keyEpoch),
+            // A key was put back, or the item frozen, and it has had no new keys since.
+            needsNewKeys: kept.some(
+                (key) => (key.repaired || key.frozen) && key.key_epoch === node.keyEpoch,
+            ),
             keys: kept,
             names: namesOf.get(id) ?? [],
         };
     };
     return { items: there.map(itemOf), above: above.map(itemOf), steps, cut };
+}
+
+/* A folder's keys at one epoch that a device found on an earlier look, and the newest change number above and at it then. */
+export type HadPath = { nodeId: string; keyEpoch: number; changeSeq: number };
+export type LookVersionRow = {
+    id: string;
+    node_id: string;
+    object_id: string;
+    content_suite: number;
+    content_key_envelope: Buffer;
+    origin_envelope: Buffer | null;
+    unopened: boolean;
+};
+/*
+ * A look at items a key change could not re-key (docs/drive-design.md, "Items that don't open in a key
+ * change"): each as listKept has an item, whether or not anything is kept for it, with its versions,
+ * the folders above it and the steps its own envelopes need as well. All of one moment.
+ *
+ * Decided per folder and epoch, so that thousands of items under one buried path cost one: what is kept
+ * for a folder whose keys the device already has (`had`), and for those above it, is left out, for as
+ * long as nothing at or above that folder changed. Where there is too much around several, it answers
+ * for those under some of the folders and names the rest (`left`); around one folder alone, what is too
+ * much is cut.
+ */
+export async function lookAt(input: {
+    workspaceId: string;
+    userId: string;
+    items: readonly string[];
+    had: readonly HadPath[];
+}) {
+    const { workspaceId, userId } = input;
+    const asked = [...new Set(input.items.map((id) => id.toLowerCase()))];
+    if (asked.length < 1 || asked.length > MAX_NODE_BATCH || input.had.length > MAX_NODE_BATCH)
+        throw new RangeError(`Look at between 1 and ${MAX_NODE_BATCH} items at a time.`);
+    return db.transaction(
+        async (tx) => {
+            if (!(await isHolder(tx, workspaceId, userId)))
+                return { status: 'not-holder' as const };
+            const walks = await walkAll(tx, asked);
+            const there = asked.filter((id) => changeable(walks.get(id) ?? null, workspaceId));
+            const left: string[] = [];
+            let ids = await withinRows(tx, there, left);
+            const had = await stillHad(tx, workspaceId, input.had);
+            const wrapped = await wrapsNamed(tx, ids);
+            await tx.execute(NO_JIT);
+            for (;;) {
+                // Items in one folder, under the same folders at the same epochs, share one path.
+                const paths = new Map<string, string[]>();
+                for (const id of ids) {
+                    const missing = [...wrapped.around.get(id)!]
+                        .map(refOf)
+                        .filter((ref) => !had.has(ref));
+                    // By its folder too: that one and those above it come along, whatever the device has.
+                    const folder = walks.get(id)!.node.parent_id;
+                    const at = [folder, ...[...new Set(missing)].sort()].join();
+                    paths.set(at, [...(paths.get(at) ?? []), id]);
+                }
+                const several = paths.size > 1;
+                const around = await aroundItems(
+                    tx,
+                    workspaceId,
+                    { ids, walks, nextCursor: null },
+                    several ? KEPT_PAGE_AROUND : KEPT_ALONE_AROUND,
+                    { wrapped: wrapped.own, had },
+                );
+                if (!around.cut || !several) {
+                    const versions = await lookVersions(tx, ids);
+                    const before = await namesBefore(tx, ids);
+                    const items = around.items.map((item) => ({
+                        ...item,
+                        versions: versions.get(item.node.id) ?? [],
+                        nameBefore: before.get(item.node.id) ?? null,
+                    }));
+                    return { status: 'ok' as const, ...around, items, left };
+                }
+                const groups = [...paths.values()];
+                const half = Math.floor(groups.length / 2);
+                left.push(...groups.slice(half).flat());
+                ids = groups.slice(0, half).flat();
+            }
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+}
+const idList = (ids: readonly string[]) => sql`string_to_array(${ids.join(',')}, ',')::uuid[]`;
+/* As many of the items, the first one always, as have KEPT_PAGE_ROWS kept rows between them; the others go in `left`. */
+async function withinRows(tx: Tx, ids: readonly string[], left: string[]) {
+    const { rows } = await tx.execute<{ node_id: string; n: number }>(sql`
+        select node_id, count(*)::int as n from (
+            select node_id from drive_kept_keys where node_id = any(${idList(ids)})
+            union all select node_id from drive_kept_names where node_id = any(${idList(ids)})
+        ) t group by node_id`);
+    const count = new Map(rows.map((row) => [row.node_id, row.n]));
+    const within: string[] = [];
+    let total = 0;
+    for (const id of ids) {
+        const n = count.get(id) ?? 0;
+        if (n > 0 && within.length > 0 && total + n > KEPT_PAGE_ROWS) left.push(id);
+        else within.push(id);
+        total += n;
+    }
+    return within;
+}
+/* Of the paths a device has, those of folders nothing has changed at or above since. */
+async function stillHad(tx: Tx, workspaceId: string, had: readonly HadPath[]) {
+    const still = new Set<string>();
+    if (!had.length) return still;
+    const walks = await walkAll(
+        tx,
+        had.map((path) => path.nodeId),
+    );
+    const { rows } = await tx.execute<{ id: string; newest: string }>(sql`
+        with recursive up as (
+            select id as origin, parent_id, change_seq, 1 as depth from drive_nodes
+            where id = any(${idList(had.map((path) => path.nodeId))})
+            union all
+            select up.origin, p.parent_id, p.change_seq, up.depth + 1
+            from drive_nodes p join up on p.id = up.parent_id where up.depth < 128
+        )
+        select origin as id, max(change_seq) as newest from up group by origin`);
+    const newest = new Map(rows.map((row) => [row.id, Number(row.newest)]));
+    for (const { nodeId, keyEpoch, changeSeq } of had) {
+        const walk: Walk | null = walks.get(nodeId) ?? null;
+        if (walk?.node.workspace_id !== workspaceId || walk.purged) continue;
+        if (newest.get(nodeId)! <= changeSeq) still.add(refOf({ id: nodeId, epoch: keyEpoch }));
+    }
+    return still;
+}
+/*
+ * The folders, and the epoch of each, that the items' envelopes name: their own, and with what is kept
+ * for them. And the folder an item is in at its present epoch, whatever the item names: a released app
+ * wrapped under that key with the label of the one before.
+ */
+async function wrapsNamed(tx: Tx, ids: readonly string[]) {
+    const { rows } = await tx.execute<{ id: string; parent_id: string; at: number; own: boolean }>(
+        sql`
+        select id, parent_id, parent_key_epoch as at, true as own from drive_nodes
+        where id = any(${idList(ids)}) and parent_id is not null
+        union all
+        select id, parent_id, prev_parent_key_epoch, true from drive_nodes
+        where id = any(${idList(ids)}) and parent_id is not null and prev_parent_key_epoch is not null
+        union all
+        select n.id, n.parent_id, p.key_epoch, true from drive_nodes n
+        join drive_nodes p on p.id = n.parent_id
+        where n.id = any(${idList(ids)}) and p.key_epoch <> n.parent_key_epoch
+        union all
+        select node_id, parent_id, parent_key_epoch, false from drive_kept_keys
+        where node_id = any(${idList(ids)})`,
+    );
+    const own = new Map<string, Ref[]>(ids.map((id) => [id, []]));
+    const around = new Map<string, Ref[]>(ids.map((id) => [id, []]));
+    for (const row of rows) {
+        const ref = { id: row.parent_id, epoch: row.at };
+        around.get(row.id)!.push(ref);
+        if (row.own) own.get(row.id)!.push(ref);
+    }
+    return { own, around };
+}
+async function lookVersions(tx: Tx, ids: readonly string[]) {
+    const { rows } = await tx.execute<LookVersionRow>(sql`
+        select v.id, v.node_id, v.object_id, o.content_suite, v.content_key_envelope,
+               v.origin_envelope, v.unopened
+        from file_versions v join drive_objects o on o.id = v.object_id
+        where v.node_id = any(${idList(ids)}) and v.status = 'ready'
+        order by v.id`);
+    return byNode(rows);
 }
 
 export type ConfirmRefusal = 'not-found' | 'stale' | 'needs-new-keys' | 'rotating';
@@ -291,7 +503,9 @@ export type ConfirmOutcome =
  *
  * - `stale` when the item has another change number than `changeSeq`, the one it was checked at: a
  *   move may have replaced its key since;
- * - `needs-new-keys` once a key was put back (keepKey), until a key change has moved the epoch;
+ * - `needs-new-keys` once a key was put back (keepKey) or the item was frozen (isFrozen), until a key
+ *   change has moved the epoch. A frozen item moved by someone with a wrap that opens looks fine, and is
+ *   under a key they have;
  * - `rotating` while a key change has re-keyed it but hasn't finished: a kept key may be the only one
  *   that opens what is still to be re-keyed inside. The finish drops those.
  *
@@ -323,6 +537,7 @@ export async function confirmKept(input: {
             tx,
             workspaceId,
             results.filter((result) => result.status === 'confirmed').map((result) => result.id),
+            true,
         );
         inTime();
         return { status: 'ok' as const, results };
@@ -346,7 +561,8 @@ async function confirmRefusals(
                n.id is not null as there,
                n.change_seq <> i.seen as changed,
                exists (select 1 from drive_kept_keys k
-                       where k.node_id = n.id and k.repaired and k.key_epoch = n.key_epoch) as repaired,
+                       where k.node_id = n.id and (k.repaired or k.frozen)
+                         and k.key_epoch = n.key_epoch) as repaired,
                n.prev_key_envelope is not null and exists (
                    select 1 from drive_kept_keys k
                    where k.node_id = n.id and k.key_epoch < n.key_epoch) as rotating

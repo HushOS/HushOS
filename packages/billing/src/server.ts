@@ -357,8 +357,8 @@ export async function startCheckout(
         external_customer_id: user.id,
         customer_ip_address: address && address !== 'unknown' ? address : null,
         currency: (currency as models.PresentmentCurrency | undefined) ?? null,
-        success_url: `${appEnv.APP_ORIGIN}/app/billing?checkout_id={CHECKOUT_ID}`,
-        return_url: `${appEnv.APP_ORIGIN}/app/billing`,
+        success_url: `${appEnv.APP_ORIGIN}/app/settings/storage?checkout_id={CHECKOUT_ID}`,
+        return_url: `${appEnv.APP_ORIGIN}/app/settings/storage`,
         allow_trial: false,
         // An affiliate's code carried from sign-up is applied here; anyone may also type one.
         discount_id: await discountFor(user.id),
@@ -731,7 +731,7 @@ export async function createPortalSession(user: BillingUser) {
     try {
         const session = await polar().customerSessions.create({
             external_customer_id: user.id,
-            return_url: `${appEnv.APP_ORIGIN}/app/billing`,
+            return_url: `${appEnv.APP_ORIGIN}/app/settings/storage`,
         });
         return { url: session.customer_portal_url };
     } catch (error) {

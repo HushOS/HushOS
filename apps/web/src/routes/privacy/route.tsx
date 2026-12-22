@@ -12,8 +12,9 @@ export const Route = createFileRoute('/privacy')({
                   origin: loaderData.origin,
                   path: '/privacy',
                   card: 'privacy',
-                  title: String(frontmatter.title),
-                  description: String(frontmatter.summary),
+                  title: 'Privacy Policy',
+                  description:
+                      'What HushOS stores about you, what it never sees, and how long anything is kept.',
               })
             : [{ title: `${String(frontmatter.title)} · HushOS` }],
         links: loaderData ? [{ rel: 'canonical', href: `${loaderData.origin}/privacy` }] : [],

@@ -7,7 +7,7 @@ import {
     affiliateEmail,
     cancellationSchema,
     guards,
-    requestAddress,
+    requestIp,
     requestCountry,
     uuidSchema,
 } from '@/lib/api/shared.server';
@@ -55,7 +55,7 @@ export const billingApi = new Elysia()
                     billing.startCheckout(
                         user,
                         body.productId,
-                        requestAddress(request),
+                        requestIp(request),
                         // The page's currency is a display choice; Polar is told it only when
                         // the visitor's country pays in it, else Polar decides from the address.
                         chargeableCurrency(body.currency, requestCountry(request)) ?? undefined,
@@ -139,7 +139,7 @@ export const billingApi = new Elysia()
                         productId: body.productId,
                         units: body.units,
                         endLapsed: body.endLapsed,
-                        address: requestAddress(request),
+                        address: requestIp(request),
                         currency:
                             chargeableCurrency(body.currency, requestCountry(request)) ?? undefined,
                     }),

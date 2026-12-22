@@ -1,11 +1,17 @@
+import type { Catalogue } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { cn } from 'cn';
+import type { ReactNode } from 'react';
 import { Cover } from '@/components/site/cover';
 import { container, H1, H2, Lede, SitePage, StartFree } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
+import { quoteStartingPrice } from '@/lib/billing/billing';
+import { familyPrice, priceOf, TAX_LINE, tiersOf } from '@/lib/billing/plans';
+import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { type Answer, type Comparison, comparisons, findComparison } from '@/lib/site/compare';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
 
 /*
  * One page per service people ask about, from the same data: the questions a
@@ -15,11 +21,89 @@ import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
  * reader decides.
  */
 
+/*
+ * HushOS's yearly prices in US dollars, from the live catalogue so they never drift from what
+ * checkout charges. Null where there are none in dollars, or this server sells nothing.
+ */
+function hushosPrice(catalogue: Catalogue): Answer | null {
+    const dollars = (cents: number) => formatMoney(cents, 'usd');
+    const plans = tiersOf(catalogue.plans).flatMap(({ year }) => {
+        const price = year && priceOf(year, 'usd');
+        return price?.currency === 'usd'
+            ? [{ year: dollars(price.amount), storage: formatQuota(year!.quotaBytes) }]
+            : [];
+    });
+    const first = plans[0];
+    const each = plans.map((plan) => `${plan.year} for ${plan.storage}`);
+    if (!catalogue.enabled || !first) return null;
+    const family = catalogue.families.find((plan) => plan.interval === 'year');
+    const price = family && familyPrice(family, 'usd');
+    return {
+        short: `From ${first.year} a year.`,
+        detail: [
+            `${each.length > 1 ? `${each.slice(0, -1).join(', ')} and ${each.at(-1)}` : each[0]}.`,
+            family && price?.currency === 'usd'
+                ? `Family plans start at ${dollars(price.base)} for ${family.includedMembers} people and ${formatQuota(family.quotaBytes)}, and each person more is ${dollars(price.perMember)}, up to ${family.maxMembers}.`
+                : '',
+            TAX_LINE,
+        ]
+            .filter(Boolean)
+            .join(' '),
+    };
+}
+
+/* The comparison with its price row, after the free storage; without one if HushOS's prices can't be read. */
+function withPrices(comparison: Comparison, hushos: Answer | null): Comparison {
+    const { price } = comparison;
+    if (!price || !hushos) return comparison;
+    const at = comparison.rows.findIndex((row) => row.topic === 'Free storage') + 1;
+    const other = {
+        short: price.short,
+        detail: `${price.detail} Checked on ${formatDate(price.checked)}.`,
+    };
+    return {
+        ...comparison,
+        rows: [
+            ...comparison.rows.slice(0, at),
+            { topic: 'Price, in US dollars, paid yearly', hushos, other },
+            ...comparison.rows.slice(at),
+        ],
+    };
+}
+
+/* The comparison as data, naming both products. No dateModified: `checked` is when facts were read, not when the page changed. */
+function comparisonData(origin: string, { slug, name, title, description }: Comparison) {
+    const path = `/vs/${slug}`;
+    return jsonLd(
+        organization(origin),
+        {
+            '@type': 'WebPage',
+            url: `${origin}${path}`,
+            name: title,
+            description,
+            publisher: { '@id': `${origin}/#organization` },
+            about: [
+                { '@type': 'SoftwareApplication', '@id': `${origin}/#app`, name: 'HushOS' },
+                { '@type': 'SoftwareApplication', name },
+            ],
+        },
+        breadcrumbs(origin, [{ name: `HushOS vs ${name}`, path }]),
+    );
+}
+
 export const Route = createFileRoute('/vs/$slug')({
-    loader: ({ params }) => {
+    loader: async ({ params, context }) => {
         const comparison = findComparison(params.slug);
         if (!comparison) throw notFound();
-        return { origin: publicOrigin(), comparison };
+        // Billing that's slow or can't be read leaves the price out, never holds up the page.
+        const quote =
+            comparison.price && context.billingEnabled
+                ? await quoteStartingPrice(context.queryClient)
+                : null;
+        return {
+            origin: publicOrigin(),
+            comparison: withPrices(comparison, quote && hushosPrice(quote.catalogue)),
+        };
     },
     head: ({ loaderData }) =>
         loaderData
@@ -28,8 +112,8 @@ export const Route = createFileRoute('/vs/$slug')({
                       origin: loaderData.origin,
                       path: `/vs/${loaderData.comparison.slug}`,
                       card: `vs-${loaderData.comparison.slug}`,
-                      title: `HushOS vs ${loaderData.comparison.name}`,
-                      description: loaderData.comparison.summary,
+                      title: loaderData.comparison.title,
+                      description: loaderData.comparison.description,
                   }),
                   links: [
                       {
@@ -37,6 +121,7 @@ export const Route = createFileRoute('/vs/$slug')({
                           href: `${loaderData.origin}/vs/${loaderData.comparison.slug}`,
                       },
                   ],
+                  scripts: [comparisonData(loaderData.origin, loaderData.comparison)],
               }
             : {},
     component: ComparePage,
@@ -172,6 +257,7 @@ function ComparePage() {
  * same type.
  */
 function Questions({ comparison }: { comparison: Comparison }) {
+    const { familiesSold } = Route.useRouteContext();
     const row = 'md:grid md:grid-cols-[24%_1fr_1fr] md:gap-x-6';
     return (
         <div className="border-t border-rule md:border-t-0">
@@ -192,7 +278,19 @@ function Questions({ comparison }: { comparison: Comparison }) {
                     className={cn(row, 'flex flex-col gap-3 border-b border-rule py-5')}
                 >
                     <h3 className="text-[17px] font-bold md:text-base">{entry.topic}</h3>
-                    <Reply who="HushOS" answer={entry.hushos} />
+                    <Reply who="HushOS" answer={entry.hushos}>
+                        {entry.topic === 'Can the company read your files?' && (
+                            <Link to="/security" className={moreLink}>
+                                How we lock them
+                            </Link>
+                        )}
+                        {/* The family page exists only where this server sells family plans. */}
+                        {entry.topic === 'Family plans' && familiesSold && (
+                            <Link to="/family-cloud-storage" className={moreLink}>
+                                Family plans compared
+                            </Link>
+                        )}
+                    </Reply>
                     <Reply who={comparison.name} answer={entry.other} />
                 </div>
             ))}
@@ -200,7 +298,9 @@ function Questions({ comparison }: { comparison: Comparison }) {
     );
 }
 
-function Reply({ who, answer }: { who: string; answer: Answer }) {
+const moreLink = 'text-link w-fit text-[15px]';
+
+function Reply({ who, answer, children }: { who: string; answer: Answer; children?: ReactNode }) {
     return (
         <p className="flex min-w-0 flex-col gap-0.5 md:gap-1">
             <span className="text-[13px] font-semibold text-muted-foreground md:sr-only">
@@ -212,6 +312,7 @@ function Reply({ who, answer }: { who: string; answer: Answer }) {
                     {answer.detail}
                 </span>
             )}
+            {children}
         </p>
     );
 }

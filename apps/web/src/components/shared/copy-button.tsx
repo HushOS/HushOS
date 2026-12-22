@@ -1,5 +1,10 @@
+import { cn } from 'cn';
+import { CheckIcon } from 'lucide-react';
 import { m } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { type ComponentProps, useEffect, useState } from 'react';
+import { IconSwap } from '@/components/shared/motion';
+import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/toast';
 import { cue } from '@/lib/platform/sounds';
 
 const spring = { type: 'spring', duration: 0.35, bounce: 0 } as const;
@@ -43,16 +48,8 @@ export function CopyCheckIcon({ done, className = '' }: { done: boolean; classNa
     );
 }
 
-/* A small copy affordance beside a value (IDs, emails, phrases). */
-export function CopyButton({
-    value,
-    label,
-    className = '',
-}: {
-    value: string;
-    label: string;
-    className?: string;
-}) {
+/* Copies, then says so for a moment. */
+function useCopied(value: string) {
     const [copied, setCopied] = useState(false);
     useEffect(() => {
         if (!copied) return;
@@ -64,10 +61,26 @@ export function CopyButton({
             await navigator.clipboard.writeText(value);
             cue('success', { volume: 0.4 });
             setCopied(true);
+            return true;
         } catch {
             cue('error');
+            return false;
         }
     }
+    return { copied, copy };
+}
+
+/* A small copy affordance beside a value (IDs, emails, phrases). */
+export function CopyButton({
+    value,
+    label,
+    className = '',
+}: {
+    value: string;
+    label: string;
+    className?: string;
+}) {
+    const { copied, copy } = useCopied(value);
     return (
         <button
             type="button"
@@ -78,5 +91,57 @@ export function CopyButton({
         >
             <CopyCheckIcon done={copied} className="size-3.5" />
         </button>
+    );
+}
+
+/*
+ * A button's words that turn into a check for a moment, in place. The words keep their room while
+ * the check stands in for them, so nothing beside the button moves.
+ */
+export function DoneSwap({ done, children }: { done: boolean; children: string }) {
+    return (
+        <span className="grid place-items-center *:col-start-1 *:row-start-1">
+            <span aria-hidden="true" className="invisible">
+                {children}
+            </span>
+            <IconSwap id={done ? 'done' : 'words'}>
+                {done ? <CheckIcon strokeWidth={2.5} /> : children}
+            </IconSwap>
+        </span>
+    );
+}
+
+/* A row's Copy: its value's own button, in the column of the others. `text` is what it says. */
+export function CopyRowButton({
+    value,
+    label,
+    text = 'Copy',
+    className,
+    ...props
+}: { value: string; label: string; text?: string } & Pick<
+    ComponentProps<typeof Button>,
+    'variant' | 'size' | 'className'
+>) {
+    const { copied, copy } = useCopied(value);
+    return (
+        <Button
+            type="button"
+            variant="outline"
+            {...props}
+            className={cn('min-w-20', className)}
+            aria-label={copied ? 'Copied' : `Copy ${label}`}
+            onClick={() =>
+                void copy().then((done) => {
+                    if (done) return;
+                    toast.add({
+                        type: 'error',
+                        title: 'Copy failed',
+                        description: 'Select the value and copy it instead.',
+                    });
+                })
+            }
+        >
+            <DoneSwap done={copied}>{text}</DoneSwap>
+        </Button>
     );
 }

@@ -1,5 +1,4 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
 import { Spinner } from '@/components/shared/motion';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -38,10 +37,8 @@ export function KeyChangeNotice({
     const nameOf = (workspaceId: string) =>
         areas.find((area) => area.workspaceId === workspaceId)?.name ?? 'A family folder';
     const running = areas.filter((area) => area.view.rotation !== null);
-    // What only a manager can put right is said to managers alone.
-    const failed = walks.filter(
-        (walk) => walk.error !== null && !walk.waiting && (manager || !walk.unopened),
-    );
+    // What only a manager's device can put right: a member is told who finishes it.
+    const failed = walks.filter((walk) => walk.error !== null && !walk.waiting);
     // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
     const waiting = walks.find((walk) => walk.waiting)?.error ?? null;
     const done = walks.reduce((sum, walk) => sum + walk.done, 0);
@@ -55,43 +52,47 @@ export function KeyChangeNotice({
                             ? `${nameOf(running[0]!.workspaceId)} is getting new keys.`
                             : `${running.length} folders are getting new keys.`}{' '}
                         {done > 0 ? `${done} ${done === 1 ? 'item' : 'items'} done so far. ` : ''}
-                        Everything stays readable meanwhile; an upload to a folder waits until its
-                        new keys reach it.{waiting ? ` ${waiting}` : ''}
+                        You can still open everything; uploads wait until it’s done.
+                        {waiting ? ` ${waiting}` : ''}
                     </AlertDescription>
                 </Alert>
             )}
             {failed.map((walk) => (
                 <Alert key={walk.workspaceId} variant="warning" data-key-change="stopped">
                     <AlertTitle>
-                        {walk.unopened?.title ??
+                        {(manager && walk.unopened?.title) ||
                             `Replacing keys in ${nameOf(walk.workspaceId)} stopped`}
                     </AlertTitle>
                     <AlertDescription>
-                        {walk.unopened?.description ?? walk.error} {retryWords(walk.retry, family)}
+                        {walk.unopened && !manager
+                            ? MANAGER_FINISHES
+                            : `${walk.unopened?.description ?? walk.error} ${retryWords(walk.retry)}`}
                     </AlertDescription>
                 </Alert>
             ))}
             {work.error && (
                 <Alert variant="warning" data-family-work="stopped">
                     <AlertTitle>HushOS couldn’t finish an earlier change to {family}</AlertTitle>
-                    <AlertDescription>
-                        {work.error} It tries again the next time it checks the family.
-                    </AlertDescription>
+                    <AlertDescription>{work.error} HushOS tries again by itself.</AlertDescription>
                 </Alert>
             )}
         </>
     );
 }
 
+/* Said to a member whose walk met what only a manager's newer app can put right. */
+export const MANAGER_FINISHES =
+    'This finishes once a family manager opens HushOS on an updated app.';
+
 /* When a stopped walk is tried again, as this tab has it lined up (lib/families/spaces.ts FamilyWalk). */
-function retryWords(retry: number | 'online' | null, family: string) {
-    if (retry === 'online') return 'HushOS tries again once this device is back online.';
-    if (retry === null) return `HushOS tries again the next time it checks ${family}.`;
+function retryWords(retry: number | 'online' | null) {
+    if (retry === 'online') return 'HushOS tries again when you’re back online.';
+    if (retry === null) return 'HushOS tries again by itself.';
     const at = new Date(retry).toLocaleTimeString(undefined, {
         hour: 'numeric',
         minute: '2-digit',
     });
-    return `HushOS tries again by itself at ${at}, while it’s open here.`;
+    return `HushOS tries again at ${at}, while it’s open here.`;
 }
 
 /* Technical details: each family folder's key version, and Replace keys for managers. */
@@ -101,15 +102,19 @@ export function FolderKeys({
     family,
     areas,
     manager,
+    busy,
+    setBusy,
 }: {
     userId: string;
     groupId: string;
     family: string;
     areas: readonly AreaState[];
     manager: boolean;
+    /* The folder whose keys are being replaced: kept by whoever shows this, which may close meanwhile. */
+    busy: string | null;
+    setBusy: (workspaceId: string | null) => void;
 }) {
     const queryClient = useQueryClient();
-    const [busy, setBusy] = useState<string | null>(null);
 
     async function replace(area: AreaState) {
         const name = area.name ?? 'the family folder';
@@ -126,7 +131,6 @@ export function FolderKeys({
             toast.add({
                 type: 'success',
                 title: `Replacing the keys of “${name}”`,
-                description: 'Everything in it gets the new keys in the background.',
             });
         } catch (cause) {
             cue('error');

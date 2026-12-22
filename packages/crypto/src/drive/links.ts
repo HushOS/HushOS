@@ -2,6 +2,7 @@ import { argon2id } from 'hash-wasm';
 import sodium from 'libsodium-wrappers';
 import { CryptoError } from '../primitives/errors';
 import { decryptKey, encryptKey } from '../primitives/aead';
+import { normalizePassword } from '../primitives/password';
 import { KEY_STRETCHING } from '../protocol';
 
 /*
@@ -28,7 +29,10 @@ const LINK_KEY_LABEL = new TextEncoder().encode('hushos/drive/link/key/v2');
 /* Whoever holds the URL can guess a link's password offline, so a short one is refused. */
 export const LINK_PASSWORD_MIN_LENGTH = 8;
 export function checkLinkPassword(password: string | null) {
-    if (password !== null && Array.from(password).length < LINK_PASSWORD_MIN_LENGTH)
+    if (
+        password !== null &&
+        Array.from(normalizePassword(password)).length < LINK_PASSWORD_MIN_LENGTH
+    )
         throw new CryptoError(
             `A link password needs at least ${LINK_PASSWORD_MIN_LENGTH} characters.`,
         );
@@ -54,8 +58,14 @@ export function linkContext(ctx: LinkContext) {
     );
 }
 
-/* The password's contribution: argon2id under the account profile, or zeros without one. */
-export async function passwordKey(password: string | null, salt: Uint8Array) {
+/*
+ * The password's contribution: argon2id under the account profile, or zeros without one. In
+ * Unicode NFC, as account passwords are, so an accent opens the link however it was typed.
+ */
+export function passwordKey(password: string | null, salt: Uint8Array) {
+    return stretch(password === null ? null : normalizePassword(password), salt);
+}
+async function stretch(password: string | null, salt: Uint8Array) {
     if (password === null) return new Uint8Array(32);
     if (salt.length !== LINK_SALT_BYTES) throw new CryptoError('Invalid link salt.');
     const profile = KEY_STRETCHING['argon2id-custom'];
@@ -86,8 +96,8 @@ export async function linkKeyFrom(secret: Uint8Array, fromPassword: Uint8Array) 
         input.fill(0);
     }
 }
-async function linkKey(secret: Uint8Array, password: string | null, salt: Uint8Array) {
-    const fromPassword = await passwordKey(password, salt);
+async function linkKey(secret: Uint8Array, stretched: Promise<Uint8Array>) {
+    const fromPassword = await stretched;
     try {
         return await linkKeyFrom(secret, fromPassword);
     } finally {
@@ -110,7 +120,7 @@ export async function sealLinkKey(
     ctx: LinkContext,
 ) {
     checkLinkPassword(password);
-    const key = await linkKey(secret, password, salt);
+    const key = await linkKey(secret, passwordKey(password, salt));
     try {
         return await sealUnderLinkKey(nodeKey, key, ctx);
     } finally {
@@ -140,6 +150,16 @@ async function sealUnderLinkKey(nodeKey: Uint8Array, key: Uint8Array, ctx: LinkC
     return envelope;
 }
 
+/*
+ * The ways a typed password may have been stretched. NFC first: what every link is made with
+ * now. Links from before took the characters as the owner's keyboard made them, so then as typed
+ * here, and then taken apart (NFD). One try for a password without accents.
+ */
+function passwordForms(password: string | null) {
+    if (password === null) return [null];
+    return [...new Set([normalizePassword(password), password, password.normalize('NFD')])];
+}
+
 export async function openLinkKey(
     envelope: Uint8Array,
     secret: Uint8Array,
@@ -148,17 +168,23 @@ export async function openLinkKey(
     ctx: LinkContext,
 ) {
     if (envelope.length !== LINK_ENVELOPE_BYTES) throw new CryptoError('Invalid link envelope.');
-    const key = await linkKey(secret, password, salt);
-    try {
-        return (await decryptKey(
-            envelope.subarray(24),
-            key,
-            envelope.subarray(0, 24),
-            linkContext(ctx),
-        )) as Uint8Array<ArrayBuffer>;
-    } finally {
-        key.fill(0);
+    let refused: unknown;
+    for (const form of passwordForms(password)) {
+        const key = await linkKey(secret, stretch(form, salt));
+        try {
+            return (await decryptKey(
+                envelope.subarray(24),
+                key,
+                envelope.subarray(0, 24),
+                linkContext(ctx),
+            )) as Uint8Array<ArrayBuffer>;
+        } catch (error) {
+            refused = error;
+        } finally {
+            key.fill(0);
+        }
     }
+    throw refused;
 }
 
 /*

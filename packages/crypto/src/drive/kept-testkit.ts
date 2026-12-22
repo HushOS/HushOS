@@ -2,8 +2,16 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
-import { metadataContext, sealMetadata, wrapNodeKey, wrapPreviousRootKey } from './drive';
+import {
+    CONTENT_SUITE,
+    metadataContext,
+    sealMetadata,
+    sealVersion,
+    wrapNodeKey,
+    wrapPreviousRootKey,
+} from './drive';
 import type { KeptInput, KeptItem } from './kept';
+import type { LookInput, LookItem, LookVersion } from './look';
 
 /*
  * A drive whose server keeps what moves and renames replace, by the rules of packages/db/src/kept.ts,
@@ -16,10 +24,10 @@ export function idOf(label: string) {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 export const keyOf = (label: string) => digest(`key ${label}`);
-export const garbage = (label: string) => {
-    const out = new Uint8Array(72);
-    for (let at = 0; at < 72; at += 32)
-        out.set(digest(`garbage ${label} ${at}`).subarray(0, Math.min(32, 72 - at)), at);
+export const garbage = (label: string, length = 72) => {
+    const out = new Uint8Array(length);
+    for (let at = 0; at < length; at += 32)
+        out.set(digest(`garbage ${label} ${at}`).subarray(0, Math.min(32, length - at)), at);
     return encode(out);
 };
 export const [OWNER, CAROL, DAVE] = ['owner', 'carol', 'dave'].map(idOf) as [
@@ -47,8 +55,13 @@ type Held = {
     trashedAt: string | null;
     changeSeq: number;
     suite: number;
-    keys: (Key & { repaired: boolean })[];
+    /* `repaired`: put back by the owner. `frozen`: nothing opened it as a key change went by. */
+    keys: (Key & { repaired: boolean; frozen?: boolean })[];
     names: Name[];
+    /* A key change carried the name as it was, and the writer's own envelope kept beside a name. */
+    unopened?: boolean;
+    origin?: string;
+    versions: LookVersion[];
 };
 
 export async function keptDrive(label: string, options: { family?: boolean } = {}) {
@@ -128,6 +141,7 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
             suite: 1,
             keys: [],
             names: [],
+            versions: [],
         };
         nodes.set(id, node);
         return node;
@@ -231,7 +245,13 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
             !(by === OWNER && sent.seen) &&
             (node.signer !== by || !node.names.some((name) => name.keyEpoch === keyEpoch))
         )
-            node.names.push({ keyEpoch, metadataVersion, metadataEnvelope });
+            node.names.push({
+                keyEpoch,
+                metadataVersion,
+                metadataEnvelope,
+                ...(node.unopened ? { unopened: true } : {}),
+            });
+        delete node.unopened;
         node.metadataVersion++;
         node.metadataEnvelope =
             sent.envelope ??
@@ -286,6 +306,47 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
         Object.assign(node, { prev: null, keys: [] });
         for (const child of nodes.values()) if (child.parentId === node.id) await change(child);
     }
+    /* A version of a file, under the item's key or another; or as `envelope` has it. */
+    async function version(
+        node: Held,
+        name: string,
+        sealed: { key?: Uint8Array; envelope?: string } = {},
+    ) {
+        const id = idOf(`${label} ${name} version`);
+        const objectId = idOf(`${label} ${name} object`);
+        const contentKeyEnvelope =
+            sealed.envelope ??
+            encode(
+                await sealVersion(
+                    { contentKey: keyOf(`${label} ${name}`), plaintextSize: 5, thumbnailBytes: 0 },
+                    sealed.key ?? node.nowKey,
+                    {
+                        workspaceId,
+                        nodeId: node.id,
+                        versionId: id,
+                        objectId,
+                        suite: CONTENT_SUITE,
+                    },
+                ),
+            );
+        const made: LookVersion = { id, objectId, contentSuite: CONTENT_SUITE, contentKeyEnvelope };
+        node.versions.push(made);
+        return made;
+    }
+    /* Nothing opened the item as a key change went by: its envelope kept, with the path above. */
+    function freeze(node: Held) {
+        keepPath(node);
+        node.keys.push({
+            keyEpoch: node.keyEpoch,
+            keyEnvelope: node.keyEnvelope,
+            parentId: node.parentId!,
+            parentKeyEpoch: node.parentKeyEpoch,
+            replacedBy: null,
+            repaired: false,
+            frozen: true,
+        });
+        node.changeSeq = ++seq;
+    }
     /* The owner's device confirmed the item. */
     function confirm(node: Held) {
         Object.assign(node, { keys: [], names: [] });
@@ -303,17 +364,43 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
             metadataVersion: node.metadataVersion,
             metadataEnvelope: node.metadataEnvelope,
             metadataSigner: { id: node.signer },
+            ...(node.unopened ? { metadataUnopened: true } : {}),
             trashedAt: node.trashedAt,
             changeSeq: node.changeSeq,
             envelopeSuite: node.suite,
         },
-        needsNewKeys: node.keys.some((key) => key.repaired && key.keyEpoch === node.keyEpoch),
+        needsNewKeys: node.keys.some(
+            (key) => (key.repaired || key.frozen) && key.keyEpoch === node.keyEpoch,
+        ),
         keys: node.keys,
         names: node.names,
     });
     /* The whole of what is kept, as one page (listKept), for the device of someone with every key. */
     function read(): KeptInput {
-        const items = [...nodes.values()].filter((node) => node.keys.length || node.names.length);
+        return pageOf([...nodes.values()].filter((node) => node.keys.length || node.names.length));
+    }
+    /* The server's look at some items, whatever is kept for them (lookAt in packages/db/src/kept-repair.ts). */
+    function look(...items: Held[]): LookInput {
+        const {
+            page,
+            workspaceKeys: keys,
+            family,
+        } = pageOf(
+            items,
+            items.flatMap((item) => [
+                `${item.parentId}:${item.parentKeyEpoch}`,
+                ...(item.prev ? [`${item.parentId}:${item.prev.parentEpoch}`] : []),
+            ]),
+        );
+        const whole = (item: Held): LookItem => {
+            const kept = itemOf(item);
+            const node = { ...kept.node, ...(item.origin ? { origin: item.origin } : {}) };
+            return { ...kept, node, versions: item.versions };
+        };
+        const at = { workspaceId, workspaceKeys: keys, family };
+        return { ...at, page: { ...page, items: items.map(whole) } };
+    }
+    function pageOf(items: Held[], wrapped: string[] = []): KeptInput {
         const above = new Set<Held>();
         const upFrom = (from: Held | null) => {
             for (let folder = from; folder; folder = parentOf(folder))
@@ -327,11 +414,12 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
             }
         }
         // Of the steps, those the items' kept keys and the folders' lead through.
-        const there = new Set(
-            [...items, ...above]
+        const there = new Set([
+            ...[...items, ...above]
                 .flatMap((node) => node.keys)
                 .map((key) => `${key.parentId}:${key.parentKeyEpoch}`),
-        );
+            ...wrapped,
+        ]);
         const ahead = [...there];
         const page: Step[] = [];
         for (let at = ahead.pop(); at; at = ahead.pop())
@@ -370,9 +458,12 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
         rekeyFamily,
         change,
         confirm,
+        freeze,
+        version,
         wrap,
         named,
         read,
+        look,
         remove: (node: Held) => nodes.delete(node.id),
     };
 }

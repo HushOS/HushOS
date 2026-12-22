@@ -69,25 +69,29 @@ import { RemoveDialog } from './remove-dialog';
  * The family page's three lists (docs/optional-verification.md 6.8, 6.9): who
  * waits to join (for managers, each with Let them in, one click, no words),
  * the members (route 3's names with their address beside them, roles in
- * words, and at the right whether this person checked them), and open
- * invitations. Rows are at least 56px with 36px marks. Anyone's row menu
- * offers Check it's Sam; a manager's also changes roles and, last, removes
- * them. No role waits for a check (the manager rule was dropped 2026-12-01,
- * 3.6): checking stays optional, in the row menu.
+ * words, and Verified at the right for someone this person checked), and
+ * open invitations. Rows are at least 56px with 36px marks. Anyone's row menu
+ * offers Check it's Sam, and says Not verified there: checking is optional, so
+ * a row nobody checked says nothing. A manager's menu also changes roles and,
+ * last, removes them. No role waits for a check (the manager rule was dropped
+ * 2026-12-01, 3.6).
  */
 
 /* A list on the family page, in the page's one section pattern (SettingsGroup); `footer` ends it. */
 function Section({
     title,
+    status,
     footer,
     children,
 }: {
     title: string;
+    /* Beside the title: how many wait. */
+    status?: ReactNode;
     footer?: ReactNode;
     children: ReactNode;
 }) {
     return (
-        <SettingsGroup title={title}>
+        <SettingsGroup title={title} status={status}>
             <ul className="flex flex-col">{children}</ul>
             {footer}
         </SettingsGroup>
@@ -181,17 +185,27 @@ function RoleBadges({ roles }: { roles: readonly string[] }) {
     );
 }
 
-/* "Verified" with its check, or "Not verified": muted 13px text, never a badge (6.1). */
-function CheckedLabel({ standing }: { standing: MemberStanding | undefined }) {
-    if (!standing) return null;
+/*
+ * What the row says of the check, muted 13px text, never a badge (6.1): "Verified" with its
+ * tick, or that this device couldn't read who was checked. Someone not verified has nothing
+ * here: that is the row menu's to say, beside Check it's Sam.
+ */
+function CheckedLabel({
+    standing,
+    unread,
+}: {
+    standing: MemberStanding | undefined;
+    unread: boolean;
+}) {
     const verified = standing === 'verified';
+    if (!verified && !unread) return null;
     return (
         <span
             className="inline-flex shrink-0 items-center gap-1 text-[13px] text-muted-foreground"
-            data-checked={verified ? 'verified' : 'not-verified'}
+            data-checked={verified ? 'verified' : 'unread'}
         >
             {verified && <CheckIcon className="size-3.5" aria-hidden="true" />}
-            {verified ? 'Verified' : 'Not verified'}
+            {verified ? 'Verified' : 'Couldn’t check'}
         </span>
     );
 }
@@ -261,6 +275,7 @@ export function PendingList({
     waitingForPlan = false,
     opening,
     onOpened,
+    onChoosePlan,
 }: {
     userId: string;
     groupId: string;
@@ -275,6 +290,8 @@ export function PendingList({
     opening?: string;
     /* Called once `opening` was acted on, opened or not. */
     onOpened?: () => void;
+    /* Choose a plan, from a refusal for want of one: where the plans are. */
+    onChoosePlan?: () => void;
 }) {
     const queryClient = useQueryClient();
     const target = letInTarget(pending, opening);
@@ -310,7 +327,14 @@ export function PendingList({
     }, [settled]);
     if (pending.length === 0) return null;
     return (
-        <Section title="Waiting to join">
+        <Section
+            title="Waiting to join"
+            status={
+                <Badge variant="secondary" data-waiting-count className="tabular-nums">
+                    {pending.length}
+                </Badge>
+            }
+        >
             {pending.map((person) => (
                 <PendingRow
                     key={person.userId}
@@ -322,6 +346,7 @@ export function PendingList({
                     blocked={blocked}
                     waitingForPlan={waitingForPlan}
                     openAtFirst={target === person.userId}
+                    onChoosePlan={onChoosePlan}
                 />
             ))}
         </Section>
@@ -348,6 +373,7 @@ function PendingRow({
     blocked,
     waitingForPlan,
     openAtFirst = false,
+    onChoosePlan = () => {},
 }: {
     userId: string;
     groupId: string;
@@ -358,6 +384,7 @@ function PendingRow({
     waitingForPlan: boolean;
     /* A notification asked for this person's Let them in: it opens with the row. */
     openAtFirst?: boolean;
+    onChoosePlan?: () => void;
 }) {
     const queryClient = useQueryClient();
     const ctx = familyContext(userId);
@@ -592,9 +619,8 @@ function PendingRow({
                                     className="flex flex-col items-start gap-2 rounded-xl bg-warning-soft px-3.5 py-3 text-sm text-foreground"
                                 >
                                     <p>
-                                        An earlier Let them in for {first} hasn’t reached the
-                                        server, and it was made before {first}’s account changed.
-                                        Drop it and let {first} in again.
+                                        An earlier Let them in for {first} wasn’t sent, and {first}
+                                        ’s account has changed since. Drop it and start again.
                                     </p>
                                     <Button
                                         variant="outline"
@@ -617,14 +643,7 @@ function PendingRow({
                                     roles={roles}
                                     reason={seat.reason}
                                     url={seat.url}
-                                    onChoosePlan={() =>
-                                        requestAnimationFrame(() =>
-                                            document.getElementById('choose-plan')?.scrollIntoView({
-                                                behavior: 'smooth',
-                                                block: 'start',
-                                            }),
-                                        )
-                                    }
+                                    onChoosePlan={onChoosePlan}
                                 />
                             )}
                         </div>
@@ -817,7 +836,7 @@ export function MemberList({
     groupId: string;
     family: string;
     members: FamilyMember[];
-    /* What ends the list: Invite someone, for those who manage the family, and the places taken. */
+    /* What ends the list: the places taken. */
     footer?: ReactNode;
     view: GroupView | null;
     manager: boolean;
@@ -994,7 +1013,13 @@ export function MemberList({
                         badges={<RoleBadges roles={roles} />}
                         note={!self && changed(member) ? 'Account changed' : undefined}
                     >
-                        {!self && <CheckedLabel standing={standingOf(member)} />}
+                        {!self && (
+                            <CheckedLabel
+                                standing={standingOf(member)}
+                                // The last reading stands while there is one.
+                                unread={standings.isError && !standings.data}
+                            />
+                        )}
                         {!self && (
                             // A bare ⋯ sits where Drive's, People's and Shared's do: the row's
                             // gutter is for bordered buttons, which a ghost button would sit inside.
@@ -1012,8 +1037,21 @@ export function MemberList({
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="w-64">
                                         <DropdownMenuGroup>
-                                            <DropdownMenuItem onClick={() => check(member)}>
-                                                {verified ? 'Check again' : `Check it’s ${who}`}
+                                            <DropdownMenuItem
+                                                onClick={() => check(member)}
+                                                className="flex-col items-start gap-0.5"
+                                            >
+                                                <span>
+                                                    {verified ? 'Check again' : `Check it’s ${who}`}
+                                                </span>{' '}
+                                                {standingOf(member) && !verified && (
+                                                    <span
+                                                        className="text-[13px] text-muted-foreground"
+                                                        data-checked="not-verified"
+                                                    >
+                                                        Not verified
+                                                    </span>
+                                                )}
                                             </DropdownMenuItem>
                                             {manager &&
                                                 (roles.includes('members') ? (
@@ -1271,7 +1309,7 @@ export function ChangedMembers({
                 </AlertTitle>
                 <AlertDescription>
                     <p>
-                        This happens when someone starts their HushOS account over. Continue to give{' '}
+                        This happens when someone starts their account over. Continue to give{' '}
                         {namesInWords(whos)} the family folders again.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -1293,7 +1331,7 @@ export function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcom
             ? `${ctx?.family ?? 'The family'} looks different on this device.`
             : `Couldn’t check ${ctx?.family ?? 'the family'}. Try again.`;
     if (staged.status === 'nothing') return null;
-    return 'An earlier change to this person is still waiting to be sent. Try again from Let them in.';
+    return 'An earlier change to them hasn’t been sent yet. Try Let them in again.';
 }
 
 function RoleConfirm({
@@ -1317,7 +1355,7 @@ function RoleConfirm({
         },
         stop: {
             title: `Stop ${who} managing the family?`,
-            body: `${who} stays in ${family} and keeps the family folders, but can’t change who’s in it any more.`,
+            body: `${who} keeps the family folders, but can’t change who’s in ${family} any more.`,
             action: 'Stop managing',
         },
         organizer: {
@@ -1406,6 +1444,7 @@ export function InvitationList({
                     }
                     line={`Open until ${formatDay(invitation.expiresAt)}`}
                     note={`Invited by ${inviter(invitation.invitedBy)}`}
+                    wrap
                 >
                     <Button
                         variant="destructive-ghost"

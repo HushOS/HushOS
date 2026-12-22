@@ -28,6 +28,14 @@ const rekey = t.Nullable(
         signature: t.String(),
     }),
 );
+/* NameBeforeView: the name a member's batch replaced in a running key change, as it was. */
+const nameBefore = t.Object({
+    metadataVersion: t.Integer(),
+    metadataEnvelope: t.String(),
+    metadataSigner: t.Nullable(signer),
+    metadataSignature: t.Nullable(t.String()),
+    metadataRekey: rekey,
+});
 /* DroppedView: who the server says dropped a kept origin; or null. */
 const dropped = t.Nullable(t.Object({ by: signer }));
 
@@ -46,6 +54,8 @@ const visitorVersionFields = {
     plaintextSize: t.Nullable(t.String()),
     ciphertextSize: t.String(),
     readyAt: t.Nullable(t.String()),
+    // Only where a key change carried the record as it was, for every reader: it doesn't open.
+    unopened: t.Optional(t.Literal(true)),
 };
 /* VersionView: null signer and signature before signatures, null rekey unless a rotation kept one. */
 const versionFields = {
@@ -81,6 +91,8 @@ const visitorNodeFields = {
     createdAt: t.String(),
     updatedAt: t.String(),
     envelopeSuite: t.Integer(),
+    // As `unopened` on a version, of the name.
+    metadataUnopened: t.Optional(t.Literal(true)),
 };
 const nodeFields = {
     ...visitorNodeFields,
@@ -89,6 +101,8 @@ const nodeFields = {
     metadataSignature: t.Nullable(t.String()),
     metadataRekey: rekey,
     metadataOriginDropped: dropped,
+    // Set aside as the keys around it changed. Never to a grantee (granteeView) or a visitor.
+    frozen: t.Optional(t.Literal(true)),
 };
 export const node = t.Object(nodeFields);
 const visitorNode = t.Object({ ...visitorNodeFields, currentVersion: t.Nullable(visitorVersion) });
@@ -334,7 +348,7 @@ export const changesResponse = t.Object({
  * GET /drive/workspaces/:id/kept: what moves and renames replaced, with the wrapped keys above each
  * kept key (KeptPage). Its own reply, for the owner or a family's manager: nothing of it is on a node.
  */
-const keptItem = t.Object({
+const keptItemFields = {
     node,
     needsNewKeys: t.Boolean(),
     keys: t.Array(
@@ -354,11 +368,12 @@ const keptItem = t.Object({
             metadataSigner: t.Nullable(signer),
             metadataSignature: t.Nullable(t.String()),
             metadataRekey: rekey,
+            unopened: t.Optional(t.Literal(true)),
         }),
     ),
-});
-export const keptResponse = t.Object({
-    items: t.Array(keptItem),
+};
+const keptItem = t.Object(keptItemFields);
+const keptAround = {
     above: t.Array(keptItem),
     cut: t.Boolean(),
     steps: t.Array(
@@ -371,7 +386,32 @@ export const keptResponse = t.Object({
             previous: t.Boolean(),
         }),
     ),
+};
+export const keptResponse = t.Object({
+    items: t.Array(keptItem),
+    ...keptAround,
     nextCursor: t.Nullable(t.String()),
+});
+/* POST /drive/workspaces/:id/kept/look: items a key change could not re-key (LookPage). */
+export const lookResponse = t.Object({
+    items: t.Array(
+        t.Object({
+            ...keptItemFields,
+            versions: t.Array(
+                t.Object({
+                    id: t.String(),
+                    objectId: t.String(),
+                    contentSuite: t.Integer(),
+                    contentKeyEnvelope: t.String(),
+                    origin: t.Nullable(t.String()),
+                    unopened: t.Optional(t.Literal(true)),
+                }),
+            ),
+            nameBefore: t.Optional(nameBefore),
+        }),
+    ),
+    ...keptAround,
+    left: t.Array(t.String()),
 });
 
 /* POST /drive/workspaces/:id/kept/confirm: each item's outcome, in order. */
@@ -419,6 +459,7 @@ export const shareChangesResponse = t.Object({
 export const rotationWorkNode = t.Object({
     ...nodeFields,
     depth: t.Integer(),
+    nameBefore: t.Optional(nameBefore),
     versions: t.Array(
         t.Object({
             id: t.String(),
@@ -429,6 +470,7 @@ export const rotationWorkNode = t.Object({
             signer: t.Nullable(signer),
             signature: t.Nullable(t.String()),
             rekey,
+            unopened: t.Optional(t.Literal(true)),
         }),
     ),
     // In a family folder each carries the record its maker signed, null for none.
@@ -462,6 +504,9 @@ export const rotationWorkResponse = t.Object({
     nextCursor: t.Nullable(t.String()),
     done: t.Boolean(),
 });
+
+/* POST /drive/nodes/:id/rotation/items: items of the running change, as its work has them. */
+export const rotationItemsResponse = t.Object({ nodes: t.Array(rotationWorkNode) });
 
 /* GET /drive/links/open: the link a visitor's token names, and its node as a visitor sees it. */
 export const openLinkResponse = t.Object({
@@ -745,6 +790,24 @@ export const rotateNodesResponse = t.Object({
                 t.Literal('unsupported'),
                 t.Literal('forbidden'),
             ]),
+        }),
+    ),
+});
+
+/* POST /drive/nodes/:id/rotation/freeze: each item's outcome, in order. */
+export const freezeNodesResponse = t.Object({
+    results: t.Array(
+        t.Object({
+            id: t.String(),
+            status: t.Union([
+                t.Literal('ok'),
+                t.Literal('stale'),
+                t.Literal('not-found'),
+                t.Literal('parent-not-ready'),
+                t.Literal('forbidden'),
+            ]),
+            // The item's change number once frozen.
+            changeSeq: t.Optional(t.Integer()),
         }),
     ),
 });

@@ -281,7 +281,7 @@ function TagForm({
                     <div className="-mx-2 flex max-h-64 flex-col overflow-y-auto">
                         {registry.data.tags.length === 0 && !typed && (
                             <p className="px-2 py-3 text-sm text-muted-foreground">
-                                No tags yet. Type a name above to make the first one.
+                                No tags yet. Type a name to make one.
                             </p>
                         )}
                         {typed && !anyMatch && (

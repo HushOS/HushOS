@@ -348,7 +348,7 @@ async function familyFolder(p: Page, name: string) {
 }
 /*
  * Maya and Jonas as a family: she makes it, invites him by email, he accepts while signed in,
- * she lets him in, and they check each other's words, so neither row reads Not verified. Then
+ * she lets him in, and they check each other's words, so both rows read Verified. Then
  * a second family folder, and a few files in each.
  */
 async function makeFamily(maya: Page, jonas: Page, jonasEmail: string) {
@@ -543,10 +543,10 @@ async function wideShots(p: Page, suffix: string, scale: Scale) {
     await settle(p);
     await shoot(p, `drive-wide${suffix}`, scale);
 
-    // The family's page, from Family settings on its folders: who is in it, checked.
+    // The family's page, from its folders' People tab: who is in it, checked.
     await familyItem(p).click();
     await expect(p).toHaveURL(/\/app\/family\/folders$/);
-    await p.getByRole('link', { name: 'Family settings', exact: true }).click();
+    await p.getByRole('tab', { name: 'People', exact: true }).click();
     await expect(p).toHaveURL(/\/app\/family$/);
     await expect(p.getByRole('heading', { level: 1, name: FAMILY })).toBeVisible({
         timeout: 60_000,

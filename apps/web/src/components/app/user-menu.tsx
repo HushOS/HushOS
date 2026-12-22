@@ -3,24 +3,22 @@ import { Link, useRouter } from '@tanstack/react-router';
 import {
     ChevronsUpDownIcon,
     CircleHelpIcon,
-    CreditCardIcon,
     GiftIcon,
-    KeyRoundIcon,
     LockKeyholeIcon,
     LockKeyholeOpenIcon,
     LogOutIcon,
     SettingsIcon,
-    TextQuoteIcon,
-    Volume2Icon,
 } from 'lucide-react';
 import { cn } from 'cn';
 import { useEffect, useState } from 'react';
-import type { NavItem } from '@/components/app/app-sidebar';
+import {
+    onAccountDialog,
+    openAccountDialog,
+    type AccountDialog,
+} from '@/components/app/account-dialog';
 import { lockDevice, openDeviceDialog } from '@/components/account/device-control';
 import { TextSwap } from '@/components/shared/motion';
-import { OwnWordsDialog } from '@/components/account/own-words-dialog';
 import { PersonAvatar } from '@/components/shared/person-avatar';
-import { ThemeRadioItems } from '@/components/theme/theme-toggle';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
     AlertDialog,
@@ -34,7 +32,6 @@ import { Button } from '@/components/ui/button';
 import { useSidebar } from '@/components/ui/sidebar';
 import {
     DropdownMenu,
-    DropdownMenuCheckboxItem,
     DropdownMenuContent,
     DropdownMenuGroup,
     DropdownMenuItem,
@@ -43,41 +40,13 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { useBillingEnabled } from '@/lib/billing/queries';
 import { helpContactQueryOptions } from '@/lib/site/social';
-import { cue, setSoundsEnabled, useSoundsEnabled } from '@/lib/platform/sounds';
+import { cue } from '@/lib/platform/sounds';
 import { leaveApp } from '@/lib/auth/sign-out';
 
-const under = (prefix: string) => (pathname: string) =>
-    pathname === prefix || pathname.startsWith(`${prefix}/`);
-/* The account's own pages. They live in the account menu; the command palette lists them too. */
-export const account: NavItem[] = [
-    { to: '/app/account', label: 'Account', icon: SettingsIcon, active: under('/app/account') },
-    {
-        to: '/app/billing',
-        label: 'Plan and storage',
-        icon: CreditCardIcon,
-        active: under('/app/billing'),
-        billing: true,
-    },
-    {
-        to: '/app/recovery-key',
-        label: 'Recovery phrase',
-        icon: KeyRoundIcon,
-        active: under('/app/recovery-key'),
-    },
-    {
-        to: '/app/referrals',
-        label: 'Invite friends',
-        icon: GiftIcon,
-        active: under('/app/referrals'),
-    },
-];
-
 /*
- * The account menu, opened from the avatar: on a desk at the end of the brand's line in the
- * sidebar, below that at the right of the compact top bar. Identity, the account's pages, Help,
- * appearance, sounds, lock and sign out. It is the one place preferences live inside the app.
+ * The account menu, opened from the sidebar's last row: who is signed in, Settings, Invite
+ * friends, Help, Lock and Sign out. Everything a person sets is in Settings.
  */
 export function UserMenu({
     user,
@@ -93,8 +62,6 @@ export function UserMenu({
     folded?: boolean;
     className?: string;
 }) {
-    const soundsEnabled = useSoundsEnabled();
-    const billing = useBillingEnabled();
     const { data: contact } = useQuery(helpContactQueryOptions);
     const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
     const restoring = useAuthView((state) => state.restoring);
@@ -145,19 +112,12 @@ export function UserMenu({
                     </DropdownMenuGroup>
                     <DropdownMenuSeparator />
                     <DropdownMenuGroup>
-                        {account
-                            .filter((item) => !item.billing || billing)
-                            .map((item) => (
-                                <DropdownMenuItem key={item.to} render={<Link to={item.to} />}>
-                                    <item.icon aria-hidden="true" /> {item.label}
-                                </DropdownMenuItem>
-                            ))}
-                        {/* Read aloud while someone adds you, from whatever page is open. */}
-                        {unlocked && (
-                            <DropdownMenuItem onClick={() => ask('words')}>
-                                <TextQuoteIcon aria-hidden="true" /> Your twelve words
-                            </DropdownMenuItem>
-                        )}
+                        <DropdownMenuItem render={<Link to="/app/settings" />}>
+                            <SettingsIcon aria-hidden="true" /> Settings
+                        </DropdownMenuItem>
+                        <DropdownMenuItem render={<Link to="/app/referrals" />}>
+                            <GiftIcon aria-hidden="true" /> Invite friends
+                        </DropdownMenuItem>
                         {contact && (
                             <DropdownMenuItem
                                 render={<a href={`mailto:${contact}`} aria-label="Help" />}
@@ -167,19 +127,10 @@ export function UserMenu({
                         )}
                     </DropdownMenuGroup>
                     <DropdownMenuSeparator />
-                    <ThemeRadioItems />
-                    <DropdownMenuSeparator />
-                    <DropdownMenuCheckboxItem
-                        checked={soundsEnabled}
-                        onCheckedChange={setSoundsEnabled}
-                        closeOnClick={false}
-                    >
-                        <Volume2Icon aria-hidden="true" /> Interface sounds
-                    </DropdownMenuCheckboxItem>
-                    <DropdownMenuSeparator />
                     {/* The device control owns the lock and unlock dialogs; this only opens them. */}
                     <DropdownMenuItem
                         disabled={restoring}
+                        aria-label={unlocked ? 'Lock on this browser' : 'Unlock on this browser'}
                         onClick={() => {
                             setOpenMobile(false);
                             openDeviceDialog();
@@ -190,7 +141,7 @@ export function UserMenu({
                         ) : (
                             <LockKeyholeOpenIcon aria-hidden="true" />
                         )}
-                        {unlocked ? 'Lock on this browser' : 'Unlock on this browser'}
+                        {unlocked ? 'Lock' : 'Unlock'}
                     </DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" onClick={() => ask('sign-out')}>
                         <LogOutIcon aria-hidden="true" />
@@ -204,29 +155,15 @@ export function UserMenu({
 
 /*
  * The dialogs the account menu opens, mounted once by the app's layout and asked for from the
- * menu. The menu's own place is the sidebar, which on a phone is a modal sheet: a dialog mounted
- * there would open inside the sheet and go when it closes.
+ * menu (account-dialog.ts). The menu's own place is the sidebar, which on a phone is a modal
+ * sheet: a dialog mounted there would open inside the sheet and go when it closes.
  */
-type AccountDialog = 'sign-out' | 'words';
-const openers = new Set<(which: AccountDialog) => void>();
-function openAccountDialog(which: AccountDialog) {
-    for (const open of openers) open(which);
-}
-
 export function AccountDialogs({ user }: { user: { id: string } }) {
     const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
     const [open, setOpen] = useState<AccountDialog | null>(null);
-    useEffect(() => {
-        openers.add(setOpen);
-        return () => void openers.delete(setOpen);
-    }, []);
+    useEffect(() => onAccountDialog(setOpen), []);
     const close = (next: boolean) => !next && setOpen(null);
-    return (
-        <>
-            <SignOutDialog open={open === 'sign-out'} onOpenChange={close} unlocked={unlocked} />
-            <OwnWordsDialog userId={user.id} open={open === 'words'} onOpenChange={close} />
-        </>
-    );
+    return <SignOutDialog open={open === 'sign-out'} onOpenChange={close} unlocked={unlocked} />;
 }
 
 /* Sign out asks first, and offers the lighter choice: lock, which keeps the session. */
@@ -267,15 +204,13 @@ function SignOutDialog({
                 <AlertDialogHeader>
                     <AlertDialogTitle>Sign out of HushOS?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        This browser leaves your list of devices, and you’ll need your email and
-                        password to get back in.
+                        You’ll need your email and password to get back in.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 {failed && (
                     <Alert variant="destructive">
                         <AlertDescription>
-                            HushOS is locked here, but signing out didn’t finish. Check your
-                            connection and try again.
+                            Locked, but not signed out. Check your connection, then try again.
                         </AlertDescription>
                     </Alert>
                 )}

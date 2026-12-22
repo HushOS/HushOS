@@ -1,13 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, Navigate } from '@tanstack/react-router';
 import { RotateCcwIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
+import { useDrive } from '@/components/drive/drive-shell';
 import { FamilyAreaProvider, type FamilyArea } from '@/components/drive/family-area';
 import { FolderView } from '@/components/drive/folder-view';
+import { FamilySpaceScope } from '@/components/families/family-space';
 import { Button } from '@/components/ui/button';
 import { driveError, driveKeys } from '@/lib/drive/drive';
+import { activeFamily, familiesQueryOptions } from '@/lib/families/families';
 import { areaOf, membersById, openArea, useAreaFeed, useFamilySpace } from '@/lib/families/spaces';
+import { errorCopy } from '@/lib/groups/copy';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/$folderId')({
     head: () => ({ meta: [{ title: 'Family folder · HushOS' }] }),
@@ -16,8 +20,34 @@ export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/
         typeof search.preview === 'string' && /^[0-9a-f-]{36}$/.test(search.preview)
             ? { preview: search.preview }
             : {},
-    component: FamilyFolderPage,
+    component: FamilyFolderRoute,
 });
+
+/*
+ * The one family the account is in (docs/families-shared-pool.md decision 2), whose folders these
+ * are. In none, the family page says so and offers to make one.
+ */
+function FamilyFolderRoute() {
+    const { userId } = useDrive();
+    const families = useQuery(familiesQueryOptions(userId));
+    if (families.isPending) return <SkeletonRows rows={3} />;
+    if (families.isError)
+        return (
+            <EmptyState title="Your family couldn’t be opened" body={errorCopy(families.error)}>
+                <Button variant="outline" onClick={() => void families.refetch()}>
+                    <RotateCcwIcon />
+                    Try again
+                </Button>
+            </EmptyState>
+        );
+    const family = activeFamily(families.data);
+    if (!family) return <Navigate to="/app/family" replace />;
+    return (
+        <FamilySpaceScope key={family.id} groupId={family.id}>
+            <FamilyFolderPage />
+        </FamilySpaceScope>
+    );
+}
 
 /*
  * A folder inside one of the family's folders: the same page as a folder in
@@ -116,6 +146,7 @@ function FamilyFolderPage() {
         write: state.write,
         rotation: state.view.rotation,
         members,
+        manager: space.manager,
         mayShare: space.mayShare,
         recheck: space.recheck,
     };

@@ -17,12 +17,13 @@ use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest as _};
 use serde_json::json;
 use std::fmt;
+use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
 pub(crate) const LINK_SECRET_BYTES: usize = 32;
 pub(crate) const LINK_TOKEN_BYTES: usize = 32;
 pub(crate) const LINK_SALT_BYTES: usize = 16;
-const LINK_ENVELOPE_BYTES: usize = NONCE_BYTES + KEY_BYTES + TAG_BYTES; // 72
+const LINK_ENVELOPE_BYTES: usize = crate::primitives::sizes::KEY_ENVELOPE;
 const SECRET_ENVELOPE_BYTES: usize =
     NONCE_BYTES + LINK_SECRET_BYTES + LINK_TOKEN_BYTES + KEY_BYTES + TAG_BYTES; // 136
 /// How a link's key is made, as the link's row records it: 2 is argon2id, then
@@ -40,7 +41,7 @@ pub fn link_kdf_version() -> u32 {
 
 fn check_link_password(password: &Option<String>) -> CoreResult<()> {
     match password {
-        Some(p) if p.chars().count() < LINK_PASSWORD_MIN_LENGTH => {
+        Some(p) if p.nfc().count() < LINK_PASSWORD_MIN_LENGTH => {
             Err(input(format!("A link password needs at least {LINK_PASSWORD_MIN_LENGTH} characters.")))
         }
         _ => Ok(()),
@@ -72,7 +73,8 @@ fn link_context(ctx: &LinkContext, purpose: &str) -> Vec<u8> {
 
 /// The password's contribution to a link key: argon2id (64 MiB, 3 passes, 4
 /// lanes, the account layer's profile) under the link's 16-byte salt, or 32
-/// zero bytes for a link without a password.
+/// zero bytes for a link without a password. The password goes in as Unicode
+/// NFC, as account passwords do, so an accent opens the link however it was typed.
 ///
 /// ```
 /// use hushos_core::link_password_key;
@@ -85,12 +87,17 @@ fn link_context(ctx: &LinkContext, purpose: &str) -> Vec<u8> {
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn link_password_key(password: Option<String>, salt: Vec<u8>) -> CoreResult<Vec<u8>> {
-    expect_len("link salt", &salt, LINK_SALT_BYTES).map_err(|_| input("Invalid link salt."))?;
-    let Some(password) = password.map(Zeroizing::new) else { return Ok(vec![0u8; KEY_BYTES]) };
+    let password = password.map(Zeroizing::new).map(|typed| Zeroizing::new(typed.nfc().collect::<String>()));
+    stretch(password.as_deref().map(String::as_str), &salt)
+}
+
+fn stretch(password: Option<&str>, salt: &[u8]) -> CoreResult<Vec<u8>> {
+    expect_len("link salt", salt, LINK_SALT_BYTES).map_err(|_| input("Invalid link salt."))?;
+    let Some(password) = password else { return Ok(vec![0u8; KEY_BYTES]) };
     let params = Params::new(65_536, 3, 4, Some(KEY_BYTES)).map_err(|_| input("argon2 parameters"))?;
     let mut out = vec![0u8; KEY_BYTES];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), &salt, &mut out)
+        .hash_password_into(password.as_bytes(), salt, &mut out)
         .map_err(|_| input("argon2 failed"))?;
     Ok(out)
 }
@@ -122,6 +129,20 @@ pub fn link_seal(
     seal(key.as_slice(), &node_key, &link_context(&ctx, "hushos/drive/link"))
 }
 
+/* The ways a typed password may have been stretched. NFC first: what every link is made with now.
+ * Links from before took the characters as the owner's keyboard made them, so then as typed here,
+ * and then taken apart (NFD). One try for a password without accents. */
+fn password_forms(password: Option<String>) -> Vec<Option<Zeroizing<String>>> {
+    let Some(typed) = password.map(Zeroizing::new) else { return vec![None] };
+    let mut forms: Vec<Zeroizing<String>> = vec![Zeroizing::new(typed.nfc().collect())];
+    for form in [Zeroizing::new(typed.nfd().collect()), typed] {
+        if !forms.contains(&form) {
+            forms.insert(1, form);
+        }
+    }
+    forms.into_iter().map(Some).collect()
+}
+
 /// What a visitor does with the URL: the secret from the fragment, the
 /// password they typed (or none), and the salt and envelope the server sent
 /// back for the token, opened to the node key.
@@ -148,12 +169,16 @@ pub fn link_open(
     if envelope.len() != LINK_ENVELOPE_BYTES {
         return Err(input("Invalid link envelope."));
     }
-    let key = link_key(&secret, &Zeroizing::new(link_password_key(password, salt)?))?;
-    let opened = open(key.as_slice(), &envelope, &link_context(&ctx, "hushos/drive/link"))
-        .map_err(|_| CoreError::Sealed("This link could not be opened. The password may be wrong.".into()))?;
-    expect_len("node key", &opened, KEY_BYTES)
-        .map_err(|_| CoreError::Sealed("Invalid link envelope.".into()))?;
-    Ok(opened)
+    for form in password_forms(password) {
+        let stretched = Zeroizing::new(stretch(form.as_deref().map(String::as_str), &salt)?);
+        let key = link_key(&secret, &stretched)?;
+        if let Ok(opened) = open(key.as_slice(), &envelope, &link_context(&ctx, "hushos/drive/link")) {
+            expect_len("node key", &opened, KEY_BYTES)
+                .map_err(|_| CoreError::Sealed("Invalid link envelope.".into()))?;
+            return Ok(opened);
+        }
+    }
+    Err(CoreError::Sealed("This link could not be opened. The password may be wrong.".into()))
 }
 
 /// The owner's copy of what makes a link, opened from its `secretEnvelope`.

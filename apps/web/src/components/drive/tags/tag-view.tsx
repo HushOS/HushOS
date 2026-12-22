@@ -278,7 +278,7 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                         title={building ? 'Nothing yet' : 'Nothing has this tag'}
                         body={
                             building
-                                ? 'Still loading your files, so tagged items may still appear.'
+                                ? 'Still loading. More items may appear.'
                                 : 'Select items in a folder and press T to tag them.'
                         }
                     />

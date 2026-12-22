@@ -396,7 +396,7 @@ describe('ending a family share whose answer is lost', () => {
 
 describe('what a key change reports carrying', () => {
     test('counts only the nodes the server took', async () => {
-        const reports: FamilyCarried[] = [];
+        const reports: Record<string, FamilyCarried>[] = [];
         let worked = false;
         const workNode = (id: string, shares: string[], links: string[] = []) => ({
             id,
@@ -443,7 +443,7 @@ describe('what a key change reports carrying', () => {
                         familyShares: {
                             carried: 3,
                             ended: [{ id: 'b2', reason: 'not-listed' }],
-                            fromRemoved: 1,
+                            fromRemoved: { a: 1, b: 1 },
                         },
                     };
                 }
@@ -477,15 +477,15 @@ describe('what a key change reports carrying', () => {
                 rosters: async () => [],
                 readMark: () => null,
                 writeMark: () => {},
-                onCarried: (report) => reports.push(report),
+                onCarried: ({ items }) => reports.push(Object.fromEntries(items)),
             },
         });
         await client.rotate({ ...node, id: 'a' });
-        expect(reports).toEqual([{ carried: 2, ended: 1, fromRemoved: 1 }]);
+        expect(reports).toEqual([{ a: { carried: 2, ended: 1, fromRemoved: 1 } }]);
     });
 
     test('a share listed while the walk runs is carried by the next batch, not ended', async () => {
-        const reports: FamilyCarried[] = [];
+        const reports: Record<string, FamilyCarried>[] = [];
         // The folder's list, as the server serves it (the worker here opens it as plain digests).
         let listed = ['a1'];
         let call = 0;
@@ -538,7 +538,7 @@ describe('what a key change reports carrying', () => {
                             shares: [],
                             links: [],
                         })),
-                        familyShares: { carried: 0, ended, fromRemoved: 0 },
+                        familyShares: { carried: 0, ended, fromRemoved: {} },
                     };
                 }
                 case 'driveRotateCommit':
@@ -578,10 +578,11 @@ describe('what a key change reports carrying', () => {
                 rosters: async () => [],
                 readMark: () => null,
                 writeMark: () => {},
-                onCarried: (report) => reports.push(report),
+                onCarried: ({ items }) => reports.push(Object.fromEntries(items)),
             },
         });
         await client.rotate({ ...node, id: 'a' });
-        expect(reports).toEqual([{ carried: 2, ended: 0, fromRemoved: 0 }]);
+        const carried = { carried: 1, ended: 0, fromRemoved: 0 };
+        expect(reports).toEqual([{ a: carried, b: carried }]);
     });
 });

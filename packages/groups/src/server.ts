@@ -25,6 +25,7 @@ import {
 } from '@hushos/crypto/groups';
 import { checkInvitationForServer, parseInvitation } from '@hushos/crypto/invitation';
 import { verifyHybrid } from '@hushos/crypto/signatures';
+import { SIZES } from '@hushos/crypto/sizes';
 import { UNPAID_GROUP_SEATS } from '@hushos/billing/protocol';
 import {
     billingEnabled,
@@ -193,10 +194,14 @@ function signedOf(wire: SignedStatementWire): SignedGroupStatement {
     return {
         statement: bytes(wire.statement, null, 'statement'),
         signature: {
-            ed25519: bytes(wire.signature.ed25519, 64, 'signature'),
-            mlDsa: bytes(wire.signature.mlDsa, 3309, 'signature'),
+            ed25519: bytes(wire.signature.ed25519, SIZES.ed25519.signature, 'signature'),
+            mlDsa: bytes(wire.signature.mlDsa, SIZES.mlDsa[65].signature, 'signature'),
         },
-        signerSignature: bytes(wire.signerSignature, 3373, 'signature'),
+        signerSignature: bytes(
+            wire.signerSignature,
+            SIZES.identity[2].hybridSignature,
+            'signature',
+        ),
     };
 }
 function statementRow(signed: SignedGroupStatement) {
@@ -655,7 +660,7 @@ async function signedUnderEntry(
         (identity) => sha(identity.mlDsaPublicKey) === entry!.mlDsaPublicKeyDigest,
     );
     if (!mlDsa) return false;
-    const signed = envelope.length - 3373;
+    const signed = envelope.length - SIZES.identity[2].hybridSignature;
     return verifyHybrid(await statement(envelope.subarray(0, signed)), envelope.subarray(signed), {
         signingPublicKey: Buffer.from(entry!.signingPublicKey, 'base64url'),
         mlDsaPublicKey: mlDsa.mlDsaPublicKey,
@@ -808,7 +813,7 @@ function rotationInputs(rotations: readonly RotationWire[]): groupsRepository.Ro
             // The old root key under the new area key: what opens the unrotated rest (option A).
             previousRootKeyEnvelope: bytes(
                 rotation.previousRootKeyEnvelope,
-                72,
+                SIZES.keyEnvelope,
                 'rotation-root-previous',
             ),
             selfGrant: selfGrantInput(rotation.selfGrant, rotation.workspaceId),
@@ -1369,7 +1374,9 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
     const name = groupName(body.name);
     const firstKeys = {
         ed25519PublicKey: b64(bytes(body.groupKey.ed25519PublicKey, 32, 'group-key')),
-        mlDsaPublicKey: b64(bytes(body.groupKey.mlDsaPublicKey, 1952, 'group-key')),
+        mlDsaPublicKey: b64(
+            bytes(body.groupKey.mlDsaPublicKey, SIZES.mlDsa[65].publicKey, 'group-key'),
+        ),
     };
     const signed = signedOf(body.roster);
     let roster: Roster;
@@ -1456,7 +1463,11 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
         name,
         creatorUserId: userId,
         firstEd25519PublicKey: bytes(firstKeys.ed25519PublicKey, 32, 'group-key'),
-        firstMlDsaPublicKey: bytes(firstKeys.mlDsaPublicKey, 1952, 'group-key'),
+        firstMlDsaPublicKey: bytes(
+            firstKeys.mlDsaPublicKey,
+            SIZES.mlDsa[65].publicKey,
+            'group-key',
+        ),
         roster: {
             ...statementRow(signed),
             version: 1,
@@ -2691,7 +2702,7 @@ export async function putPreviousRoot(
         workspaceId,
         userId,
         rotationId: input.rotationId,
-        envelope: bytes(input.previousRootKeyEnvelope, 72, 'rotation-root-previous'),
+        envelope: bytes(input.previousRootKeyEnvelope, SIZES.keyEnvelope, 'rotation-root-previous'),
     });
     switch (result.status) {
         case 'ok':

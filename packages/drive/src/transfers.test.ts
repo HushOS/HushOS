@@ -1302,7 +1302,7 @@ describe('a key change this device has not heard of (409 rotating)', () => {
         });
         const rotating = () =>
             new DriveApiError(
-                'HushOS is finishing a key change for this folder. Try again in a moment.',
+                'This folder is being updated. Try again in a moment.',
                 'rotating',
                 409,
             );

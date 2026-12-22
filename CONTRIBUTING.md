@@ -214,7 +214,7 @@ Non-exportability does not stop XSS: a compromised origin can still misuse a sav
 
 `/recover` needs both your email and your recovery phrase. It replaces your password and keeps the root key and permanent identity. It also revokes existing sessions and replaces the recovery phrase.
 
-`/app/account` offers these changes. Each needs fresh OPAQUE password confirmation.
+`/app/settings/security` offers these changes. Each needs fresh OPAQUE password confirmation.
 
 | Change                | What it does                                                                                                                |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -701,6 +701,17 @@ WebKit is not part of CI and gates neither pull requests nor deploys.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue. A run cancelled because no macOS runner was free does not.
 - Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
 - That runner has no Docker. `scripts/infra-native.sh` starts Postgres, Mailpit and Garage from Homebrew.
+
+### Advisories
+
+`.github/workflows/advisories.yml` compares the versions in `bun.lock` and both `Cargo.lock` files with the advisories on osv.dev. It runs on a pull request that changes one of them, and every Monday. A merge does not wait for it.
+
+When it fails:
+
+- Upgrade the package, if a fixed version is out and what needs it allows that version.
+- Otherwise find out whether the code can be reached here. If it can't, add it to `osv-scanner.toml` with the reason and an end date, three months at most. The scan fails again from that date.
+
+Android's libraries are not covered, since Gradle keeps no lockfile here, and nor are Swift packages.
 
 ## Fuzzing
 

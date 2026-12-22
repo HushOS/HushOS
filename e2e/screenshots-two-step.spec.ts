@@ -84,8 +84,13 @@ async function passkey(page: Page) {
     });
 }
 
+/* Sign-in and security, where two-step sign-in is; and Devices, where a request is answered. */
 async function openAccount(page: Page) {
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await expect(section(page)).toBeVisible({ timeout: 60_000 });
+}
+async function openDevices(page: Page) {
+    await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
     await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible({
         timeout: 60_000,
     });
@@ -216,7 +221,7 @@ test('two-step sign-in: the settings, the step, and a sign-in approved on anothe
     await expect(setup.getByRole('heading', { name: `Approve on ${approver}` })).toBeVisible({
         timeout: 60_000,
     });
-    await openAccount(second);
+    await openDevices(second);
     await expect(waiting(second)).toHaveCount(1, { timeout: 30_000 });
     await waiting(second).getByRole('button', { name: 'Answer' }).click();
     await answer(second).getByRole('button', { name: 'Approve' }).click();

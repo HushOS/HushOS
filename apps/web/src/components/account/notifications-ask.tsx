@@ -12,10 +12,10 @@ import {
 /*
  * The once-only offer to turn notifications on in this browser (docs/devices-design.md 5,
  * Settings): a line in the app shell with Turn on, which asks the browser's permission from the
- * click (lib/account/web-push.ts turnOnWebPush, as Account's switch does), and a close button. Shown only
+ * click (lib/account/web-push.ts turnOnWebPush, as the switch in Settings does), and a close button. Shown only
  * where it can work and nothing was decided (shouldOfferWebPush). Closing it, or a Turn on that
  * fails (a declined prompt, a browser with no push service), puts it away for good on this browser
- * for this account; Account → Notifications still turns them on.
+ * for this account; Settings → Notifications still turns them on.
  */
 export function NotificationsAsk({ userId }: { userId: string }) {
     const [shown, setShown] = useState(false);
@@ -28,7 +28,7 @@ export function NotificationsAsk({ userId }: { userId: string }) {
                 .then((offer) => current && setShown(offer))
                 .catch(() => {});
         check();
-        // Turned on from Account meanwhile, or the browser's permission changed there: asked again.
+        // Turned on from Settings meanwhile, or the browser's permission changed there: asked again.
         window.addEventListener(WEB_PUSH_CHANGED, check);
         return () => {
             current = false;
@@ -55,7 +55,7 @@ export function NotificationsAsk({ userId }: { userId: string }) {
             toast.add({
                 type: 'error',
                 title: 'Notifications didn’t turn on',
-                description: `${cause instanceof Error ? cause.message : 'Please try again.'} You can turn them on later in Account.`,
+                description: `${cause instanceof Error ? cause.message : 'Try again.'} Or turn them on later in Settings.`,
             });
         } finally {
             setBusy(false);

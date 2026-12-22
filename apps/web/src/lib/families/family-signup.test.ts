@@ -152,10 +152,10 @@ describe('familyLanding', () => {
     });
 
     test('goes to Plans where families aren’t served, or the tier is no longer offered', () => {
-        expect(land({ groupsEnabled: false })).toEqual({ to: '/app/billing' });
-        expect(land({ tier: 'family-old' })).toEqual({ to: '/app/billing' });
+        expect(land({ groupsEnabled: false })).toEqual({ to: '/app/settings/storage' });
+        expect(land({ tier: 'family-old' })).toEqual({ to: '/app/settings/storage' });
         expect(land({ catalogue: { ...catalogue, families: [] } })).toEqual({
-            to: '/app/billing',
+            to: '/app/settings/storage',
         });
     });
 
@@ -311,7 +311,10 @@ describe('firstLanding', () => {
                 intendedFamily: { plan: 'family-retired', currency: null },
             }),
         });
-        expect(await firstLanding(all)).toEqual({ kind: 'go', to: { to: '/app/billing' } });
+        expect(await firstLanding(all)).toEqual({
+            kind: 'go',
+            to: { to: '/app/settings/storage' },
+        });
         expect(forgotten).toHaveLength(1);
     });
 
@@ -329,7 +332,10 @@ describe('firstLanding', () => {
                 return [];
             },
         });
-        expect(await firstLanding(all)).toEqual({ kind: 'go', to: { to: '/app/billing' } });
+        expect(await firstLanding(all)).toEqual({
+            kind: 'go',
+            to: { to: '/app/settings/storage' },
+        });
         expect(asked).toBe(false);
         expect(forgotten).toHaveLength(1);
     });

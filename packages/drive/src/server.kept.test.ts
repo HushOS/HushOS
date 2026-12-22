@@ -226,5 +226,21 @@ describe('in a family’s folder', () => {
             ]),
         ).toEqual({ results: [{ id: doc.id, status: 'confirmed' }] });
         expect((await server.changes(owner.userId, area, 0)).kept).toBe(false);
+
+        // Nor may she set anything aside in a key change: each item she names is answered for itself.
+        await server.startRotation(owner.userId, area, doc.id);
+        const listed = await server.listChildren(owner.userId, area, familyTop.id);
+        const changeSeq = listed.children.find((node) => node.id === doc.id)!.changeSeq!;
+        expect(
+            await server.freezeNodes(carol.userId, area, doc.id, [
+                { id: doc.id, changeSeq },
+                { id: familyTop.id, changeSeq: 1 },
+            ]),
+        ).toEqual({
+            results: [
+                { id: doc.id, status: 'forbidden' },
+                { id: familyTop.id, status: 'forbidden' },
+            ],
+        });
     });
 });

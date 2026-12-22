@@ -5,23 +5,49 @@ import { useEffect, useState } from 'react';
 import { Cover } from '@/components/site/cover';
 import { container, H1, Lede, SitePage } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { formatDate, posts } from '@/lib/site/content';
+import { posts } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
 
 export const Route = createFileRoute('/blog/')({
     loader: () => ({ origin: publicOrigin() }),
-    head: ({ loaderData }) => ({
+    head: async ({ loaderData }) => ({
         meta: loaderData
             ? pageSocialMeta({
                   origin: loaderData.origin,
                   path: '/blog',
                   card: 'blog',
-                  title: 'Blog',
+                  title: 'HushOS blog: privacy in plain words',
                   description:
-                      'Notes on how HushOS protects your data, and what is being built next.',
+                      'How to get the most out of a private drive, from scanning a letter to two-step sign-in, and how HushOS works underneath, with the code to check.',
               })
             : [{ title: 'Blog · HushOS' }],
         links: loaderData ? [{ rel: 'canonical', href: `${loaderData.origin}/blog` }] : [],
+        scripts: loaderData
+            ? [
+                  jsonLd(
+                      organization(loaderData.origin),
+                      {
+                          '@type': 'Blog',
+                          '@id': `${loaderData.origin}/blog#blog`,
+                          name: 'The HushOS blog',
+                          url: `${loaderData.origin}/blog`,
+                          publisher: { '@id': `${loaderData.origin}/#organization` },
+                          // Imported here, or the list of posts would be in the bundle of every page.
+                          blogPost: (await import('@/lib/site/content')).posts.map(
+                              ({ slug, meta }) => ({
+                                  '@type': 'BlogPosting',
+                                  headline: meta.title,
+                                  url: `${loaderData.origin}/blog/${slug}`,
+                                  datePublished: day(meta.date),
+                              }),
+                          ),
+                      },
+                      breadcrumbs(loaderData.origin, [{ name: 'Blog', path: '/blog' }]),
+                  ),
+              ]
+            : [],
     }),
     component: BlogIndex,
 });

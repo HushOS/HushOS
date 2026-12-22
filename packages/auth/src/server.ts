@@ -6,11 +6,12 @@ import type {
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
-const HYBRID_SIGNATURE_BYTES = 3373;
+const HYBRID_SIGNATURE_BYTES = SIZES.identity[2].hybridSignature;
 /* A succession's consent: the old identity's hybrid signature, then the new one's. */
-const SUCCESSION_CONSENT_BYTES = 2 * HYBRID_SIGNATURE_BYTES;
+const SUCCESSION_CONSENT_BYTES = SIZES.identity[2].successionConsent;
 import { SETTINGS_MAX_BYTES, SETTINGS_PAD_STEP } from '@hushos/crypto/contacts';
 import {
     verifyRecoveryReset,
@@ -1009,8 +1010,16 @@ export async function getSettings(sessionToken: string | null) {
  * account root. A device that raced is told so, and uses the stored one.
  */
 export async function putSettingsKey(sessionToken: string | null, input: SettingsKeyEnvelope) {
-    const { user } = await requireSession(sessionToken, 'Sign in to save your settings.');
-    if (!(await authRepository.putSettingsKey({ ...decodeSettingsKey(input), userId: user.id })))
+    const signIn = 'Sign in to save your settings.';
+    const { user, token } = await requireSession(sessionToken, signIn);
+    const stored = await authRepository.putSettingsKey({
+        ...decodeSettingsKey(input),
+        userId: user.id,
+        credentialVersion: user.credentialVersion,
+        sessionTokenHash: hash(token),
+    });
+    if (stored === 'session') throw new AuthError(signIn, 401);
+    if (stored === 'exists')
         throw new AuthError(
             'Your settings key was already saved on another device. Reload and try again.',
             409,
@@ -1647,7 +1656,7 @@ export async function notifyDevices(
         when: noticeWhen(at),
         count,
         method: signedInWith,
-        accountUrl: new URL('/app/account#devices', authEnv.APP_ORIGIN).href,
+        accountUrl: new URL('/app/settings/devices', authEnv.APP_ORIGIN).href,
     });
 }
 
@@ -1934,10 +1943,16 @@ function decodeIdentity(
     if (input.version === 1)
         return {
             ...common,
-            kemPublicKey: input.kem ? decodeField(input.kem.publicKey, 1184) : null,
+            kemPublicKey: input.kem
+                ? decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey)
+                : null,
             kemSeedNonce: input.kem ? decodeField(input.kem.seedNonce, 24) : null,
-            encryptedKemSeed: input.kem ? decodeField(input.kem.encryptedSeed, 80) : null,
-            kemSignature: input.kem?.signature ? decodeField(input.kem.signature, 64) : null,
+            encryptedKemSeed: input.kem
+                ? decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed)
+                : null,
+            kemSignature: input.kem?.signature
+                ? decodeField(input.kem.signature, SIZES.ed25519.signature)
+                : null,
             mlDsaPublicKey: null,
             mlDsaSeedNonce: null,
             encryptedMlDsaSeed: null,
@@ -1948,13 +1963,13 @@ function decodeIdentity(
     const identity = {
         ...common,
         version: 2 as const,
-        kemPublicKey: decodeField(input.kem.publicKey, 1184),
+        kemPublicKey: decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey),
         kemSeedNonce: decodeField(input.kem.seedNonce, 24),
-        encryptedKemSeed: decodeField(input.kem.encryptedSeed, 80),
+        encryptedKemSeed: decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed),
         kemSignature: null,
-        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, 1952),
+        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, SIZES.mlDsa[65].publicKey),
         mlDsaSeedNonce: decodeField(input.mlDsa.seedNonce, 24),
-        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, 48),
+        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, SIZES.mlDsa[65].wrappedSeed),
         keysSignature: decodeField(input.keysSignature, HYBRID_SIGNATURE_BYTES),
     };
     if (!authRepository.identityKeysHold(userId, identity))
@@ -2024,16 +2039,33 @@ export async function finishAccountDeletion(
         purpose: 'delete',
         step: input.twoStep,
     });
-    // Anything billed to the account stops before the account goes; an outage there
-    // leaves the account in place rather than a subscription without an owner. The step's
-    // answer was right and is not spent yet: its budget goes back if billing stops the deletion.
-    await beforeSpending(step, async () => beforeDelete?.(user.id));
-    const deleted = await authRepository.deleteAccount({
+    const deletion = {
         userId: user.id,
         credentialVersion: user.credentialVersion,
         sessionTokenHash: hash(token),
         twoStep: step?.proof,
-    });
+    };
+    /*
+     * Anything billed to the account stops before the account goes; an outage there leaves the
+     * account in place rather than a subscription without an owner. A stopped plan can't be
+     * brought back, so the whole deletion is rehearsed first: whatever would refuse or fail it
+     * does so with the plan as it was. That can take a while (a large account, a lock), and the
+     * step, the session or their family may have changed since it was checked, so the checks are
+     * made once more right before the plan is stopped. The step's answer was right and is not
+     * spent yet: its budget goes back if any of these stops the deletion.
+     */
+    if (beforeDelete) {
+        for (const rehearse of ['all', 'checks'] as const) {
+            const rehearsed = await beforeSpending(step, () =>
+                authRepository.deleteAccount({ ...deletion, rehearse }),
+            );
+            if (rehearsed === true) continue;
+            await settleChangeStep(step, rehearsed, false);
+            throw notDeleted(rehearsed, 'Your') ?? failure();
+        }
+        await beforeSpending(step, () => beforeDelete(user.id));
+    }
+    const deleted = await authRepository.deleteAccount(deletion);
     // A step the repository refused after all (its code was used meanwhile, or the step was
     // turned on since the check above) is answered as the step's own refusal. Billing has
     // already stopped by then: the refusal says so rather than pretend nothing happened.
@@ -2048,31 +2080,44 @@ export async function finishAccountDeletion(
             );
         throw error;
     }
-    // Another holder left between the check above and here (docs/groups-server.md 3). Billing
+    // Another holder left between the rehearsal and here (docs/groups-server.md 3). Billing
     // has already stopped; say so rather than pretend nothing happened.
-    const stopped = beforeDelete ? 'Your plan was stopped, but your' : 'Your';
-    if (deleted === 'group-holder')
-        throw new AuthError(
-            `${stopped} account was not deleted: another member just left your family, and it needs someone else as its organizer or to manage it first. Hand that over, then delete your account.`,
-            409,
+    if (deleted !== true)
+        throw (
+            notDeleted(deleted, beforeDelete ? 'Your plan was stopped, but your' : 'Your') ??
+            failure()
         );
-    if (deleted === 'unavailable')
-        throw new AuthError(`${stopped} account could not be deleted just now. Try again.`, 503);
-    // A change to the family plan they pay for was under way: the departure waits for it.
-    // They became the payer of a renewing family plan after billing was checked (a resume landed).
-    if (deleted === 'pays')
-        throw new AuthError(
-            `${stopped} account was not deleted: you pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.`,
-            409,
-        );
-    if (deleted === 'busy')
-        throw new AuthError(
-            `${stopped} account was not deleted: another change to your family’s plan is in progress. Try again in a moment.`,
-            409,
-        );
-    if (typeof deleted === 'object') throw failure();
-    if (!deleted) throw failure();
     return { success: true };
+}
+
+/* Why the repository left the account in place, after `your`; null for what the password's failure says. */
+function notDeleted(
+    result: Awaited<ReturnType<typeof authRepository.deleteAccount>>,
+    your: 'Your' | 'Your plan was stopped, but your',
+) {
+    switch (result) {
+        case 'group-holder':
+            return new AuthError(
+                `${your} account was not deleted: another member just left your family, and it needs someone else as its organizer or to manage it first. Hand that over, then delete your account.`,
+                409,
+            );
+        case 'unavailable':
+            return new AuthError(`${your} account could not be deleted just now. Try again.`, 503);
+        // They became the payer of a renewing family plan after billing was checked (a resume landed).
+        case 'pays':
+            return new AuthError(
+                `${your} account was not deleted: you pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.`,
+                409,
+            );
+        // A change to the family plan they pay for was under way: the departure waits for it.
+        case 'busy':
+            return new AuthError(
+                `${your} account was not deleted: another change to your family’s plan is in progress. Try again in a moment.`,
+                409,
+            );
+        default:
+            return null;
+    }
 }
 
 export async function getAccountSetup(sessionToken: string | null) {

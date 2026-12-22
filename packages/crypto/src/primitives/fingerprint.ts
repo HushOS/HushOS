@@ -1,5 +1,6 @@
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { CryptoError } from './errors';
+import { SIZES } from './sizes';
 
 /*
  * What two people compare over another channel before trusting a key the
@@ -46,7 +47,10 @@ export async function fingerprintOfKeys(
     mlDsaPublicKey: Uint8Array,
     kemPublicKey: Uint8Array,
 ) {
-    if (mlDsaPublicKey.length !== 1952 || kemPublicKey.length !== 1184)
+    if (
+        mlDsaPublicKey.length !== SIZES.mlDsa[65].publicKey ||
+        kemPublicKey.length !== SIZES.mlKem[768].publicKey
+    )
         throw new CryptoError('Invalid identity key.');
     return fingerprint(
         encryptionPublicKey,

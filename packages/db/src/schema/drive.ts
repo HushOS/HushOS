@@ -1,3 +1,4 @@
+import { SIZES } from '@hushos/crypto/sizes';
 import { sql } from 'drizzle-orm';
 import {
     type AnyPgColumn,
@@ -17,6 +18,7 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
+import { bytes } from './bytes';
 import { bytea, users } from './auth';
 import { workspaces } from './workspaces';
 
@@ -80,6 +82,33 @@ export const driveNodes = pgTable(
          */
         metadataDroppedSignerId: uuid('metadata_dropped_signer'),
         metadataOriginDroppedBy: uuid('metadata_origin_dropped_by'),
+        /*
+         * A key change carried this envelope as it was, since no key of the item opened it
+         * (docs/drive-design.md, "Items that don't open in a key change"). Every reader takes it as not
+         * opening, whatever key the item has later. A new name clears it.
+         */
+        metadataUnopened: boolean('metadata_unopened').notNull().default(false),
+        /*
+         * During a key change only, after a batch by a family member who doesn't manage the family:
+         * the name record as it stood before, as the previous key envelope is kept. If the key that
+         * batch gave opens for nobody, a freeze puts both back (rotations.ts, freezeNodeIn); the
+         * finish clears them with the previous envelopes.
+         *
+         * `prevMetadataKeyEpoch` is the key it was sealed under, and it counts only beside a previous
+         * envelope of that epoch: a container that knows nothing of these columns ends a change
+         * without clearing them, and a later change must never take that name for its own.
+         */
+        prevMetadataKeyEpoch: integer('prev_metadata_key_epoch'),
+        prevMetadataVersion: integer('prev_metadata_version'),
+        prevMetadataEnvelope: bytea('prev_metadata_envelope'),
+        prevMetadataSignerId: uuid('prev_metadata_signer'),
+        prevMetadataSignature: bytea('prev_metadata_signature'),
+        prevMetadataOriginEnvelope: bytea('prev_metadata_origin_envelope'),
+        prevMetadataOriginKeyEnvelope: bytea('prev_metadata_origin_key_envelope'),
+        prevMetadataOriginSignerId: uuid('prev_metadata_origin_signer'),
+        prevMetadataOriginSignature: bytea('prev_metadata_origin_signature'),
+        prevMetadataRekeySignature: bytea('prev_metadata_rekey_signature'),
+        prevMetadataUnopened: boolean('prev_metadata_unopened'),
         currentVersionId: uuid('current_version_id').references(
             (): AnyPgColumn => fileVersions.id,
             { onDelete: 'set null' },
@@ -139,16 +168,16 @@ export const driveNodes = pgTable(
         ),
         check(
             'drive_nodes_envelopes_valid',
-            sql`(${table.purgedAt} is not null and ${table.keyEnvelope} is null and ${table.metadataEnvelope} is null and ${table.prevKeyEnvelope} is null) or (${table.purgedAt} is null and octet_length(${table.keyEnvelope}) = 72 and octet_length(${table.metadataEnvelope}) between 42 and 4136)`,
+            sql`(${table.purgedAt} is not null and ${table.keyEnvelope} is null and ${table.metadataEnvelope} is null and ${table.prevKeyEnvelope} is null) or (${table.purgedAt} is null and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.metadataEnvelope}) between 42 and 4136)`,
         ),
         check(
             'drive_nodes_prev_envelope_valid',
-            sql`(${table.prevKeyEnvelope} is null) = (${table.prevParentKeyEpoch} is null) and (${table.prevKeyEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = 72 and ${table.prevKeyEpoch} >= 1))`,
+            sql`(${table.prevKeyEnvelope} is null) = (${table.prevParentKeyEpoch} is null) and (${table.prevKeyEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.prevKeyEpoch} >= 1))`,
         ),
         // A re-keyed record may carry no legacy signature: its signer is then the re-keyer alone.
         check(
             'drive_nodes_signature_valid',
-            sql`(${table.metadataSignature} is null and (${table.metadataSignerId} is null or ${table.metadataRekeySignature} is not null)) or (${table.metadataSignature} is not null and octet_length(${table.metadataSignature}) = 64 and ${table.metadataEnvelope} is not null)`,
+            sql`(${table.metadataSignature} is null and (${table.metadataSignerId} is null or ${table.metadataRekeySignature} is not null)) or (${table.metadataSignature} is not null and octet_length(${table.metadataSignature}) = ${bytes(SIZES.writerSignature[1])} and ${table.metadataEnvelope} is not null)`,
         ),
         check(
             'drive_nodes_dropped_valid',
@@ -156,7 +185,7 @@ export const driveNodes = pgTable(
         ),
         check(
             'drive_nodes_origin_valid',
-            sql`(${table.metadataOriginEnvelope} is null and ${table.metadataOriginKeyEnvelope} is null and ${table.metadataOriginSignerId} is null and ${table.metadataOriginSignature} is null and ${table.metadataRekeySignature} is null) or (${table.metadataOriginEnvelope} is not null and ${table.metadataOriginSignerId} is not null and ${table.metadataOriginKeyEnvelope} is not null and ${table.metadataOriginSignature} is not null and ${table.metadataRekeySignature} is not null and ${table.metadataEnvelope} is not null and octet_length(${table.metadataOriginEnvelope}) between 42 and 4136 and octet_length(${table.metadataOriginKeyEnvelope}) = 72 and octet_length(${table.metadataOriginSignature}) = 64 and octet_length(${table.metadataRekeySignature}) = 64)`,
+            sql`(${table.metadataOriginEnvelope} is null and ${table.metadataOriginKeyEnvelope} is null and ${table.metadataOriginSignerId} is null and ${table.metadataOriginSignature} is null and ${table.metadataRekeySignature} is null) or (${table.metadataOriginEnvelope} is not null and ${table.metadataOriginSignerId} is not null and ${table.metadataOriginKeyEnvelope} is not null and ${table.metadataOriginSignature} is not null and ${table.metadataRekeySignature} is not null and ${table.metadataEnvelope} is not null and octet_length(${table.metadataOriginEnvelope}) between 42 and 4136 and octet_length(${table.metadataOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.metadataOriginSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.metadataRekeySignature}) = ${bytes(SIZES.writerSignature[1])})`,
         ),
         check(
             'drive_nodes_file_has_no_children_marker',
@@ -244,6 +273,8 @@ export const fileVersions = pgTable(
         // As on drive_nodes: who signed a dropped origin, and who dropped it.
         droppedSignerId: uuid('dropped_signer'),
         originDroppedBy: uuid('origin_dropped_by'),
+        // As metadata_unopened on drive_nodes.
+        unopened: boolean().notNull().default(false),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),
@@ -262,11 +293,11 @@ export const fileVersions = pgTable(
         check('file_versions_status_valid', sql`${table.status} in ('pending', 'ready', 'purged')`),
         check(
             'file_versions_envelope_valid',
-            sql`(${table.status} = 'purged' and ${table.contentKeyEnvelope} is null and ${table.purgedAt} is not null) or (${table.status} <> 'purged' and octet_length(${table.contentKeyEnvelope}) in (72, 84) and ${table.objectId} is not null)`,
+            sql`(${table.status} = 'purged' and ${table.contentKeyEnvelope} is null and ${table.purgedAt} is not null) or (${table.status} <> 'purged' and octet_length(${table.contentKeyEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and ${table.objectId} is not null)`,
         ),
         check(
             'file_versions_signature_valid',
-            sql`(${table.signature} is null and (${table.signerId} is null or ${table.rekeySignature} is not null)) or (${table.signature} is not null and octet_length(${table.signature}) = 64 and ${table.contentKeyEnvelope} is not null)`,
+            sql`(${table.signature} is null and (${table.signerId} is null or ${table.rekeySignature} is not null)) or (${table.signature} is not null and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.contentKeyEnvelope} is not null)`,
         ),
         check(
             'file_versions_dropped_valid',
@@ -274,7 +305,7 @@ export const fileVersions = pgTable(
         ),
         check(
             'file_versions_origin_valid',
-            sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originSignerId} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) in (72, 84) and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = 72 and octet_length(${table.originSignature}) = 64 and octet_length(${table.rekeySignature}) = 64)`,
+            sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originSignerId} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.originSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.rekeySignature}) = ${bytes(SIZES.writerSignature[1])})`,
         ),
     ],
 );
@@ -326,11 +357,11 @@ export const driveOriginDrops = pgTable(
         index('drive_origin_drops_node_idx').on(table.workspaceId, table.nodeId),
         check(
             'drive_origin_drops_valid',
-            sql`(${table.metadataVersion} is null) <> (${table.versionId} is null) and octet_length(${table.originEnvelope}) between 42 and 4136 and octet_length(${table.originSignature}) = 64 and octet_length(${table.originKeyEnvelope}) = 72 and octet_length(${table.previousRekeySignature}) = 64 and ${table.targetEpoch} >= 1`,
+            sql`(${table.metadataVersion} is null) <> (${table.versionId} is null) and octet_length(${table.originEnvelope}) between 42 and 4136 and octet_length(${table.originSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.previousRekeySignature}) = ${bytes(SIZES.writerSignature[1])} and ${table.targetEpoch} >= 1`,
         ),
         check(
             'drive_origin_drops_previous_valid',
-            sql`(${table.previousEnvelope} is null and ${table.previousKeyEpoch} is null and ${table.nodeKind} is null and ${table.objectId} is null and ${table.contentSuite} is null) or (${table.previousEnvelope} is not null and ${table.previousKeyEpoch} is not null and ${table.previousKeyEpoch} >= 1 and ${table.previousKeyEpoch} < ${table.targetEpoch} and ((${table.metadataVersion} is not null and ${table.nodeKind} is not null and ${table.nodeKind} in ('folder', 'file') and ${table.objectId} is null and ${table.contentSuite} is null and octet_length(${table.previousEnvelope}) between 42 and 4136) or (${table.versionId} is not null and ${table.nodeKind} is null and ${table.objectId} is not null and ${table.contentSuite} is not null and ((${table.contentSuite} = 1 and octet_length(${table.previousEnvelope}) = 72) or (${table.contentSuite} in (2, 3) and octet_length(${table.previousEnvelope}) = 84)) and octet_length(${table.previousEnvelope}) = octet_length(${table.originEnvelope}))))`,
+            sql`(${table.previousEnvelope} is null and ${table.previousKeyEpoch} is null and ${table.nodeKind} is null and ${table.objectId} is null and ${table.contentSuite} is null) or (${table.previousEnvelope} is not null and ${table.previousKeyEpoch} is not null and ${table.previousKeyEpoch} >= 1 and ${table.previousKeyEpoch} < ${table.targetEpoch} and ((${table.metadataVersion} is not null and ${table.nodeKind} is not null and ${table.nodeKind} in ('folder', 'file') and ${table.objectId} is null and ${table.contentSuite} is null and octet_length(${table.previousEnvelope}) between 42 and 4136) or (${table.versionId} is not null and ${table.nodeKind} is null and ${table.objectId} is not null and ${table.contentSuite} is not null and ((${table.contentSuite} = 1 and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelope[1])}) or (${table.contentSuite} in (2, 3) and octet_length(${table.previousEnvelope}) = ${bytes(SIZES.versionEnvelope[3])})) and octet_length(${table.previousEnvelope}) = octet_length(${table.originEnvelope}))))`,
         ),
     ],
 );
@@ -521,11 +552,11 @@ export const driveShares = pgTable(
         check('drive_shares_not_self', sql`${table.granterUserId} <> ${table.granteeUserId}`),
         check(
             'drive_shares_record_valid',
-            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = 3373 and octet_length(${table.recordMlDsaKey}) = 1952))`,
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
         ),
         check(
             'drive_shares_envelopes_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) in (72, 1160, 1256, 4565) and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) in (72, 1160, 1256, 4565))`,
+            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) in (${bytes(SIZES.share[1])}, ${bytes(SIZES.share[2])}, ${bytes(SIZES.share[3])}, ${bytes(SIZES.share[4])}) and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) in (${bytes(SIZES.share[1])}, ${bytes(SIZES.share[2])}, ${bytes(SIZES.share[3])}, ${bytes(SIZES.share[4])}))`,
         ),
     ],
 );
@@ -573,11 +604,11 @@ export const driveLinks = pgTable(
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
         check(
             'drive_links_record_valid',
-            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = 3373 and octet_length(${table.recordMlDsaKey}) = 1952))`,
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
         ),
         check(
             'drive_links_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = 72 and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0`,
+            sql`${table.keyEpoch} >= 1 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0`,
         ),
     ],
 );
@@ -635,6 +666,15 @@ export const driveKeptKeys = pgTable(
         // Replaced by the owner's device putting another kept key back. A device that still has
         // this one passes every check of the epoch, so only new keys settle the item.
         repaired: boolean().notNull(),
+        /*
+         * Not replaced at all: the item's envelope as a key change went by that nothing could open.
+         * While the item has this key epoch it is frozen (kept.ts, isFrozen): no change's work, and
+         * nothing in it is written. Only new keys or deletion end that, so it is never confirmed.
+         */
+        frozen: boolean().notNull().default(false),
+        // Kept past the item's key change, which carried something that may open with a key that was
+        // out of reach (kept.ts, HELD).
+        held: boolean().notNull().default(false),
     },
     (table) => [
         primaryKey({ columns: [table.nodeId, table.replacedSeq] }),
@@ -643,7 +683,7 @@ export const driveKeptKeys = pgTable(
         index('drive_kept_keys_parent_idx').on(table.parentId, table.parentKeyEpoch),
         check(
             'drive_kept_keys_valid',
-            sql`octet_length(${table.keyEnvelope}) = 72 and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
+            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
         ),
     ],
 );
@@ -686,7 +726,7 @@ export const driveKeptSteps = pgTable(
         index('drive_kept_steps_parent_idx').on(table.parentId, table.parentKeyEpoch),
         check(
             'drive_kept_steps_valid',
-            sql`octet_length(${table.keyEnvelope}) = 72 and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
+            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
         ),
     ],
 );
@@ -716,6 +756,9 @@ export const driveKeptNames = pgTable(
         metadataOriginSignature: bytea('metadata_origin_signature'),
         metadataRekeySignature: bytea('metadata_rekey_signature'),
         byOther: boolean('by_other').notNull(),
+        // As metadata_unopened on drive_nodes, and held on drive_kept_keys.
+        unopened: boolean().notNull().default(false),
+        held: boolean().notNull().default(false),
     },
     (table) => [
         primaryKey({ columns: [table.nodeId, table.metadataVersion] }),
@@ -831,7 +874,7 @@ export const driveReportKeys = pgTable(
         primaryKey({ columns: [table.reportId, table.operatorUserId] }),
         check(
             'drive_report_keys_envelope_valid',
-            sql`octet_length(${table.keyEnvelope}) in (112, 1224)`,
+            sql`octet_length(${table.keyEnvelope}) in (${bytes(SIZES.report[1])}, ${bytes(SIZES.report[2])})`,
         ),
     ],
 );
@@ -881,6 +924,9 @@ export const driveReportItems = pgTable(
         // evidence keeps who wrote it, not only who last locked it (decision D10, the minimum).
         metadataOriginSignerId: uuid('metadata_origin_signer'),
         versionOriginSignerId: uuid('version_origin_signer'),
+        // A key change carried the name, or the version, as it was: no key is tried on it.
+        metadataUnopened: boolean('metadata_unopened').notNull().default(false),
+        versionUnopened: boolean('version_unopened').notNull().default(false),
         evidenceCopiedAt: timestamp('evidence_copied_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },
@@ -890,7 +936,7 @@ export const driveReportItems = pgTable(
         index('drive_report_items_parent_idx').on(table.reportId, table.parentId),
         check(
             'drive_report_items_signatures_valid',
-            sql`(${table.metadataSignature} is null or octet_length(${table.metadataSignature}) = 64) and (${table.versionSignature} is null or octet_length(${table.versionSignature}) = 64)`,
+            sql`(${table.metadataSignature} is null or octet_length(${table.metadataSignature}) = ${bytes(SIZES.writerSignature[1])}) and (${table.versionSignature} is null or octet_length(${table.versionSignature}) = ${bytes(SIZES.writerSignature[1])})`,
         ),
         check(
             'drive_report_items_valid',
@@ -899,7 +945,7 @@ export const driveReportItems = pgTable(
         // As snapshotted, everything an operator needs to open it; once released, none of it.
         check(
             'drive_report_items_sealed_valid',
-            sql`(${table.keyEnvelope} is not null and octet_length(${table.keyEnvelope}) = 72 and ${table.metadataEnvelope} is not null and octet_length(${table.metadataEnvelope}) between 42 and 4136 and (${table.versionId} is null or (${table.contentKeyEnvelope} is not null and octet_length(${table.contentKeyEnvelope}) in (72, 84) and ${table.contentNonce} is not null and octet_length(${table.contentNonce}) = 16 and ${table.chunkSize} > 0 and ${table.chunkCount} >= 1 and (${table.plaintextSize} is null or ${table.plaintextSize} >= 0) and ${table.ciphertextSize} >= 0))) or (${table.keyEnvelope} is null and ${table.metadataEnvelope} is null and ${table.contentKeyEnvelope} is null and ${table.contentNonce} is null and ${table.metadataSignerId} is null and ${table.metadataSignature} is null and ${table.versionSignerId} is null and ${table.versionSignature} is null)`,
+            sql`(${table.keyEnvelope} is not null and octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.metadataEnvelope} is not null and octet_length(${table.metadataEnvelope}) between 42 and 4136 and (${table.versionId} is null or (${table.contentKeyEnvelope} is not null and octet_length(${table.contentKeyEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and ${table.contentNonce} is not null and octet_length(${table.contentNonce}) = 16 and ${table.chunkSize} > 0 and ${table.chunkCount} >= 1 and (${table.plaintextSize} is null or ${table.plaintextSize} >= 0) and ${table.ciphertextSize} >= 0))) or (${table.keyEnvelope} is null and ${table.metadataEnvelope} is null and ${table.contentKeyEnvelope} is null and ${table.contentNonce} is null and ${table.metadataSignerId} is null and ${table.metadataSignature} is null and ${table.versionSignerId} is null and ${table.versionSignature} is null)`,
         ),
     ],
 );
@@ -977,6 +1023,8 @@ export const driveRotations = pgTable(
             .references(() => driveNodes.id, { onDelete: 'cascade' }),
         targetEpoch: integer('target_epoch').notNull(),
         startedBy: uuid('started_by'),
+        // Started to give a frozen item new keys: its root is work, frozen as it is.
+        frozen: boolean().notNull().default(false),
         startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
         /*
          * Whether it is being walked now: when it started, a batch of it last landed, or a device last

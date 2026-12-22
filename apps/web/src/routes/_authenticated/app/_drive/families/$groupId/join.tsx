@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { DeclineInvitation } from '@/components/families/decline-invitation';
-import { RotateCcwIcon } from 'lucide-react';
+import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -155,63 +155,68 @@ function JoinFamily() {
         );
 
     // 6.8: one manager is named; with more, whoever manages the family lets them in.
-    const title =
-        step.kind === 'waiting'
-            ? only
-                ? `Waiting for ${only}`
-                : 'Waiting to be let in'
-            : `Join ${family}`;
-    const description =
-        step.kind === 'waiting'
-            ? only
-                ? `${only} lets you in from the family’s page. This page updates when you’re in.`
-                : `Someone who manages ${family} lets you in from the family’s page. This page updates when you’re in.`
-            : undefined;
+    const waiting = only ? `Waiting for ${only}` : 'Waiting to be let in';
+    // A way back out while they wait: quiet, beneath the step (DeclineInvitation).
+    const decline = summary.state === 'accepted' && (
+        <DeclineInvitation
+            userId={userId}
+            groupId={groupId}
+            family={family}
+            onDeclined={() => navigate({ to: '/app/family' })}
+        />
+    );
 
     return (
         <div className="flex flex-1 flex-col">
-            <PageHeader title={title} description={description} />
+            <PageHeader title={`Join ${family}`} />
             {/* Always on the page, so each change of step is announced. */}
             <p
                 aria-live="polite"
                 className="sr-only"
                 data-join-waiting={step.kind === 'waiting' || undefined}
             >
-                {step.kind === 'waiting' ? title : ''}
+                {step.kind === 'waiting' ? waiting : ''}
             </p>
-            <div className="flex max-w-[640px] flex-col gap-6 px-5 pb-10 sm:px-8">
-                {error && (
-                    <Alert variant="warning">
-                        <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                )}
-                {step.kind === 'loading' && !error && (
-                    <output className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <Spinner className="size-4" />
-                        Opening
-                    </output>
-                )}
-                {step.kind === 'loading' && error && (
-                    <div>
+            {(error || step.kind === 'fork') && (
+                <div className="flex flex-col gap-3 px-5 sm:px-8">
+                    {error && (
+                        <Alert variant="warning">
+                            <AlertDescription>{error}</AlertDescription>
+                        </Alert>
+                    )}
+                    {step.kind === 'fork' && <ForkAlert family={family} fork={step.fork} />}
+                </div>
+            )}
+            {step.kind === 'waiting' ? (
+                <EmptyState
+                    icon={UsersIcon}
+                    title={waiting}
+                    body={
+                        only
+                            ? `${only} needs to let you in. This page updates by itself.`
+                            : `Someone who manages ${family} needs to let you in. This page updates by itself.`
+                    }
+                    className="flex-1 justify-center"
+                >
+                    {decline}
+                </EmptyState>
+            ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-4 px-5 py-16">
+                    {step.kind === 'loading' && !error && (
+                        <output className="flex items-center gap-2 text-sm text-muted-foreground">
+                            <Spinner className="size-4" />
+                            Opening
+                        </output>
+                    )}
+                    {step.kind === 'loading' && error && (
                         <Button variant="outline" onClick={() => void resume()}>
                             <RotateCcwIcon />
                             Try again
                         </Button>
-                    </div>
-                )}
-                {step.kind === 'fork' && <ForkAlert family={family} fork={step.fork} />}
-                {/* A way back out while they wait: quiet, beneath the steps (DeclineInvitation). */}
-                {summary.state === 'accepted' && (
-                    <div className="border-t border-rule pt-4">
-                        <DeclineInvitation
-                            userId={userId}
-                            groupId={groupId}
-                            family={family}
-                            onDeclined={() => navigate({ to: '/app/family' })}
-                        />
-                    </div>
-                )}
-            </div>
+                    )}
+                    {decline}
+                </div>
+            )}
         </div>
     );
 }

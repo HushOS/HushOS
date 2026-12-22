@@ -7,6 +7,7 @@ import {
     keyDigest,
     publicKeyBytes,
 } from '../primitives/fingerprint';
+import { SIZES } from '../primitives/sizes';
 import type { Settings } from './contacts';
 
 /*
@@ -148,8 +149,8 @@ export async function pinKeysOfServed(
 ) {
     let keys;
     try {
-        const mlDsa = canonicalBytes(served.mlDsaPublicKey, 1952);
-        const kem = canonicalBytes(served.kemPublicKey, 1184);
+        const mlDsa = canonicalBytes(served.mlDsaPublicKey, SIZES.mlDsa[65].publicKey);
+        const kem = canonicalBytes(served.kemPublicKey, SIZES.mlKem[768].publicKey);
         keys = {
             encryptionPublicKey: served.encryptionPublicKey,
             signingPublicKey: served.signingPublicKey,

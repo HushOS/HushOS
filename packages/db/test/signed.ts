@@ -237,7 +237,7 @@ type UnsignedRotated = Omit<rotations.RotatedNodeInput, 'rotated'> & {
         | (Omit<
               NonNullable<rotations.RotatedNodeInput['rotated']>,
               'metadataSignature' | 'versions'
-          > & { versions: { id: string; contentKeyEnvelope: Buffer }[] })
+          > & { versions: { id: string; contentKeyEnvelope: Buffer | null }[] })
         | null;
 };
 
@@ -376,15 +376,22 @@ export async function rotateNodes(
             .from(driveNodes)
             .where(eq(driveNodes.id, item.id));
         const versions = [];
+        // A version, or the name, carried as it is: nothing is signed over it.
+        const epoch = item.rotated.againAt ?? input.targetEpoch;
         for (const version of item.rotated.versions) {
+            if (!version.contentKeyEnvelope) {
+                versions.push({ ...version, rekey: null, signature: null });
+                continue;
+            }
+            const { contentKeyEnvelope } = version;
             const rekey = group
                 ? await versionRekey(
                       input.userId,
                       input.workspaceId,
                       item.id,
                       version.id,
-                      input.targetEpoch,
-                      version.contentKeyEnvelope,
+                      epoch,
+                      contentKeyEnvelope,
                   )
                 : null;
             const object = await objectOfVersion(version.id);
@@ -401,42 +408,46 @@ export async function rotateNodes(
                                   versionId: version.id,
                                   objectId: object?.objectId ?? version.id,
                                   contentSuite: object?.contentSuite ?? 0,
-                                  contentKeyEnvelope: version.contentKeyEnvelope,
+                                  contentKeyEnvelope,
                               },
                               group ? 'resealed' : 'ordinary',
                           ),
                       ),
             });
         }
-        const rekeyed = group
-            ? await metadataRekey(
-                  input.userId,
-                  input.workspaceId,
-                  item.id,
-                  input.targetEpoch,
-                  item.rotated.metadataEnvelope,
-              )
-            : null;
+        const { metadataEnvelope, metadataFromKept } = item.rotated;
+        const rekeyed =
+            group && metadataEnvelope && !metadataFromKept
+                ? await metadataRekey(
+                      input.userId,
+                      input.workspaceId,
+                      item.id,
+                      epoch,
+                      metadataEnvelope,
+                  )
+                : null;
         nodes.push({
             ...item,
             rotated: {
                 ...item.rotated,
                 versions,
                 metadataRekey: rekeyed,
-                metadataSignature: rekeyed
-                    ? null
-                    : signerFor(input.userId).sign(
-                          metadataStatement(
-                              {
-                                  workspaceId: input.workspaceId,
-                                  nodeId: item.id,
-                                  kind: node?.kind ?? 'folder',
-                                  metadataVersion: node?.metadataVersion ?? 1,
-                                  metadataEnvelope: item.rotated.metadataEnvelope,
-                              },
-                              group ? 'resealed' : 'ordinary',
+                metadataSignature:
+                    rekeyed || !metadataEnvelope
+                        ? null
+                        : signerFor(input.userId).sign(
+                              metadataStatement(
+                                  {
+                                      workspaceId: input.workspaceId,
+                                      nodeId: item.id,
+                                      kind: node?.kind ?? 'folder',
+                                      metadataVersion:
+                                          (node?.metadataVersion ?? 1) + (metadataFromKept ? 1 : 0),
+                                      metadataEnvelope,
+                                  },
+                                  group ? 'resealed' : 'ordinary',
+                              ),
                           ),
-                      ),
             },
         });
     }

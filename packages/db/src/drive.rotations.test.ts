@@ -1152,10 +1152,12 @@ describe('rotation', () => {
             startedBy: null,
         });
         if (started.status !== 'ok') throw new Error(started.status);
+        // Begun before targets were drawn above every epoch a new node may name.
+        await db.update(driveRotations).set({ targetEpoch: 50 });
         const ws = {
             workspaceId: owner.workspaceId,
             rootId: project.id,
-            targetEpoch: started.rotation.targetEpoch,
+            targetEpoch: 50,
             userId: owner.userId,
         };
         await signed.rotateNodes({ ...ws, nodes: [rotated(project, rootEpoch)] });

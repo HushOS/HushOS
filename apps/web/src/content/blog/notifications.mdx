@@ -1,7 +1,8 @@
 ---
-title: Private notifications for new sign-ins, shares and family invitations
-description: HushOS tells you when a new device signs in, something is shared with you or a family invites you, in your browser and on iPhone and Android. The notification carries nothing about what happened on its way to you. The words are written on your own device.
+title: 'Notifications that don’t tell anyone else'
+description: Know when a new device signs in, something is shared with you or a family invites you. Your own device writes the words, so nobody in between can read them.
 date: 2026-11-09
+updated: 2026-12-22
 order: 0
 author: HushOS
 cover: NOTIFY
@@ -10,12 +11,10 @@ tone: blue
 
 import { Cta } from '../../components/site/mdx';
 
-HushOS tells you when something happens in your account, even while it's closed: a new sign-in, a device removed, something shared with you, an invitation to a family. It works in your browser and in the iPhone and Android apps.
+HushOS taps you on the shoulder when something happens: a new sign-in, something shared with you, an invitation. The message that travels to your phone or browser says only that there's news. Your device goes and finds out what, and writes the words itself.
 
-- **In a browser**: turn it on under **Account → Notifications → On this browser**.
-- **On iPhone and Android**: turn it on in the app under **Account → Notifications → On this phone**, from version 1.4.1.
-
-The notification carries nothing about what happened on its way to you. The words you read are written on your own device.
+- **In a browser**: turn it on under **Settings → Notifications → On this browser**.
+- **On iPhone and Android**: turn it on in the app under **Account → Notifications → On this phone**.
 
 ## What you'll be told
 
@@ -32,7 +31,7 @@ A notification has to pass through your browser's push service on the way: Googl
 2. Your browser wakes HushOS, which fetches that event from our server over your own signed-in connection.
 3. HushOS writes the notification on your computer, from what only your account can read.
 
-So the push service sees that your browser got a small encrypted message, and when, and even inside it there is nothing about what happened.
+So the push service sees that your browser got a small encrypted message, and when. That's all.
 
 While HushOS is closed or locked in that browser, the notification says **New activity in HushOS**, and opening HushOS shows what it was.
 
@@ -43,5 +42,7 @@ The iPhone and Android apps get notifications the same way, through a small serv
 ## Running your own server?
 
 Notifications are on by default on a self-hosted server too. Set `NOTIFICATIONS_ENABLED=false` to turn them off. Browsers need nothing else: your server sends to them directly, through the browser's own push service. Phones signed in to your server are reached through push.hushos.com, unless you set `PUSH_RELAY_URL` to an empty value. The [self-hosting guide](https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md) has the details.
+
+Read next: [two-step sign-in, without a phone number](/blog/two-step-sign-in) and [your private drive on iPhone and Android](/blog/phone-apps).
 
 <Cta title="Make your account">At hushos.com, in about a minute.</Cta>

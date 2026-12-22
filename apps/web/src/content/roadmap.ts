@@ -50,7 +50,7 @@ export type RoadmapSection = {
 };
 
 /* The day this file last changed what the page says (YYYY-MM-DD). */
-export const updated = '2026-12-03';
+export const updated = '2026-12-22';
 
 export const sections: RoadmapSection[] = [
     {
@@ -59,12 +59,41 @@ export const sections: RoadmapSection[] = [
         summary: 'Live at hushos.com, and in a self-hosted copy that runs the latest code.',
         items: [
             {
+                id: 'fast-opening',
+                status: 'shipped',
+                month: 'December 2026',
+                area: 'Drive',
+                title: 'Your drive opens almost at once',
+                body: 'Your files appear almost as soon as the app does, from a locked copy of the list kept on your device. New folders and uploads show the moment you make them. On the web, iPhone and Android.',
+                links: [{ kind: 'blog', slug: 'fast-open', label: 'How it works' }],
+            },
+            {
+                id: 'editing',
+                status: 'shipped',
+                month: 'December 2026',
+                area: 'Drive',
+                title: 'Editing',
+                body: 'Change text, code, Markdown and tables, and crop, mark up or redact images, all on your device. On the web, iPhone and Android.',
+                links: [{ kind: 'docs', path: 'docs/editing-design.md', label: 'Read the design' }],
+            },
+            {
+                id: 'file-tools',
+                status: 'shipped',
+                month: 'December 2026',
+                area: 'Drive',
+                title: 'File tools',
+                body: 'Open, extract and make zip files, turn photos into a PDF, move, turn, split and merge PDF pages, and convert images, all on your device. On the web, iPhone and Android.',
+                links: [
+                    { kind: 'docs', path: 'docs/file-tools-design.md', label: 'Read the design' },
+                ],
+            },
+            {
                 id: 'two-step-sign-in',
                 status: 'shipped',
                 month: 'November 2026',
                 area: 'Platform',
                 title: 'Two-step sign-in',
-                body: 'After your password, a passkey or security key, a code from an authenticator app, one of ten backup codes, or your recovery phrase. You choose which is asked for first. It’s asked for at sign-in and before you change your password or your keys, turn the step off, add or remove a way to pass it, or delete your account. Turn it on in Account → Two-step sign-in; phones need version 1.6 to sign in once it’s on, and version 1.7 to use a passkey, in the apps on hushos.com.',
+                body: 'After your password, a passkey or security key, a code from an authenticator app, one of ten backup codes, or your recovery phrase. You choose which is asked for first. It’s asked for at sign-in and before you change your password or your keys, turn the step off, add or remove a way to pass it, or delete your account. Turn it on in Settings → Sign-in and security; phones need version 1.6 to sign in once it’s on, and version 1.7 to use a passkey, in the apps on hushos.com.',
                 links: [
                     {
                         kind: 'blog',
@@ -79,7 +108,7 @@ export const sections: RoadmapSection[] = [
                 month: 'November 2026',
                 area: 'Platform',
                 title: 'Approving a sign-in on another device',
-                body: 'A device you’re already signed in on can confirm a new sign-in: the new screen shows two digits and a word, and you type them on the other device, or scan the screen with your phone. It sits beside a passkey and the authenticator app as a second step, and you choose which one HushOS asks for first. On the web now, and in the iPhone and Android apps from the next version. Turn it on in Account → Two-step sign-in.',
+                body: 'A device you’re already signed in on can confirm a new sign-in: the new screen shows two digits and a word, and you type them on the other device, or scan the screen with your phone. It sits beside a passkey and the authenticator app as a second step, and you choose which one HushOS asks for first. On the web and in the iPhone and Android apps. Turn it on in Settings → Sign-in and security, or Account → Two-step sign-in on a phone.',
                 links: [
                     {
                         kind: 'blog',
@@ -128,7 +157,7 @@ export const sections: RoadmapSection[] = [
                 body: 'The same folders, sharing, links, families, files kept on the phone and HushOS in the phone’s Files app as the Android app, with Scan document. For iPhone, on iOS 26 and later.',
                 links: [
                     { kind: 'store', platform: 'ios', label: 'Get it on the App Store' },
-                    { kind: 'blog', slug: 'phone-apps', label: 'Read the announcement' },
+                    { kind: 'blog', slug: 'phone-apps', label: 'What the apps do' },
                 ],
             },
             {
@@ -155,7 +184,7 @@ export const sections: RoadmapSection[] = [
                 area: 'Families',
                 title: 'Family plans',
                 body: 'One plan’s storage for up to 20 people, covering everyone’s own files and the family folders. Someone who manages the family lets each newcomer in, and anyone in it can check the others with twelve words. On the web and in the iPhone and Android apps.',
-                links: [{ kind: 'blog', slug: 'family-plans', label: 'Read the announcement' }],
+                links: [{ kind: 'blog', slug: 'family-plans', label: 'How a family plan works' }],
             },
             {
                 id: 'releases',
@@ -211,7 +240,13 @@ export const sections: RoadmapSection[] = [
                 area: 'Drive',
                 title: 'HushOS Drive 1.0',
                 body: 'Files and folders, locked on your device before they leave it, with previews, versions and Trash. Search and tags work on your device, so nothing you look for reaches us.',
-                links: [{ kind: 'blog', slug: 'hushos-1-0', label: 'Read the announcement' }],
+                links: [
+                    {
+                        kind: 'blog',
+                        slug: 'hushos-1-0',
+                        label: 'What HushOS is, and why we made it',
+                    },
+                ],
             },
             {
                 id: 'sharing',
@@ -227,7 +262,7 @@ export const sections: RoadmapSection[] = [
                 month: 'September 2026',
                 area: 'Platform',
                 title: 'Post-quantum sharing',
-                body: 'Shares between accounts are sealed with X25519 and ML-KEM-768 together, so a copy of our database taken today stays shut to a quantum computer later.',
+                body: 'Shares between accounts are sealed with X25519 and ML-KEM-768 together, so breaking X25519 with a quantum computer later isn’t enough to open one in a copy of our database taken today.',
                 links: [{ kind: 'blog', slug: 'post-quantum-sharing', label: 'How it works' }],
             },
             {
@@ -277,38 +312,12 @@ export const sections: RoadmapSection[] = [
         summary: 'Being built, or built and being finished.',
         items: [
             {
-                id: 'companies',
-                status: 'now',
-                area: 'Teams',
-                title: 'HushOS for companies',
-                body: 'Folders that belong to the company, admins who add and remove people, with policies and an audit log, your own domain and single sign-on, and a choice of where files are kept, including your own storage bucket. Admins of a company plan will be able to open the company’s folders, through a key the company holds.',
-                links: [{ kind: 'page', to: '/teams', label: 'HushOS for teams today' }],
-            },
-            {
                 id: 'desktop-apps',
                 status: 'now',
                 area: 'Apps',
                 title: 'Desktop apps',
                 body: 'HushOS in your computer’s file manager, the way it is in the Files app on a phone. The Mac app is being built first, then Windows and Linux. There is nothing to download yet.',
                 links: [{ kind: 'docs', path: 'docs/client-design.md', label: 'Read the design' }],
-            },
-            {
-                id: 'editing',
-                status: 'now',
-                area: 'Drive',
-                title: 'Editing in the browser',
-                body: 'Text, code and Markdown files can now be edited on the web, iPhone and Android: everything happens on your device, one editing session keeps one new encrypted version however often you save (the version before it stays in history), and a file keeps its own encoding and line endings. What you type and haven’t saved is kept sealed on that device a couple of seconds after you type it, and after a closed tab, a closed app or a lock, reopening the file restores the last draft that was kept. Markdown shows a preview beside the source that follows your typing and scrolls with it, on wide phone screens too, and draws Mermaid diagrams on the web. CSV and TSV files open as a table beside their text, on all three: change a cell, add, move or remove rows and columns, and the file keeps its separators and quotes, with every cell you didn’t touch saved exactly as it was, line breaks included, unless the file mixes Windows and Unix line breaks some other way than rows one way and cells another (then a save writes them all as most of the file has them, as the text editor does). Photos and other images (JPEG, PNG, WebP and HEIC) can be cropped, turned, flipped, resized, marked with arrows, boxes, a highlighter and text in any colour, each of which can be moved, changed, turned and put over or under the others until you close the editor, and redacted with solid boxes, on all three; a save keeps the colour profile and, unless you ask to remove them, the date, camera and location the photo was taken with, never the small pictures of the original that cameras tuck beside them, and a HEIC is saved as a new JPEG beside it, and a motion photo as a new picture beside it, so its video is never lost. A redacted picture is saved as a new file by default, so the unredacted one isn’t left in the history, or replaces the original and deletes its earlier versions once you confirm. On the web, a crop alone of an ordinary (baseline, upright) JPEG, its edges moved inward to the JPEG’s own 8 or 16-pixel blocks, keeps every pixel as it was; every other save is encoded again, at high quality. When you share a photo or make a link to it, Remove location and camera details shares a copy made on your device without them (or, if you choose, replaces the photo and deletes its earlier versions after asking); a moving image or a motion photo is left as it is. Info shows when, where and with what a photo was taken, and opens the place in a map only when you ask.',
-                links: [{ kind: 'docs', path: 'docs/editing-design.md', label: 'Read the design' }],
-            },
-            {
-                id: 'file-tools',
-                status: 'now',
-                area: 'Drive',
-                title: 'File tools',
-                body: 'Open zip and tar archives without downloading them, extract them, or compress files into one. Turn photos into a PDF, merge or split PDFs, and convert images, HEIC included, all on your device. Zip, tar and tar.gz archives already open as a list you can browse, preview and download from, a selection of photos already becomes one PDF, with location and camera details left out, PDFs can have their pages turned, reordered, removed, split or merged, or be saved as images, a zip, tar or tar.gz extracts into a new folder beside it, large files inside it included, a selection of files and folders compresses into one zip saved beside them, and images convert to JPEG, PNG or WebP, made smaller if you like, keeping their colours and, unless you ask to remove them, their location and camera details, on the web, iPhone and Android. HEIC photos convert on iPhone, Android and in Safari.',
-                links: [
-                    { kind: 'docs', path: 'docs/file-tools-design.md', label: 'Read the design' },
-                ],
             },
         ],
     },
@@ -359,6 +368,14 @@ export const sections: RoadmapSection[] = [
                 title: 'Messages',
                 body: 'Messages with the people already in your contacts, locked on your device the way your files are.',
                 links: [{ kind: 'blog', slug: 'hushos-1-0', label: 'Where it fits' }],
+            },
+            {
+                id: 'companies',
+                status: 'later',
+                area: 'Teams',
+                title: 'HushOS for companies',
+                body: 'Folders that belong to the company, admins who add and remove people, with policies and an audit log, your own domain and single sign-on, and a choice of where files are kept, including your own storage bucket. Admins of a company plan will be able to open the company’s folders, through a key the company holds.',
+                links: [{ kind: 'page', to: '/teams', label: 'HushOS for teams today' }],
             },
         ],
     },

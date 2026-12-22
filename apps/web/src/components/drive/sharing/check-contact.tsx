@@ -37,7 +37,7 @@ export type Checking = { email: string; name: string };
  */
 /* They don't match (6.6). Not yet approved by the owner: one string, so it is easy to change. */
 const mismatchWords = (name: string) =>
-    `These don’t match. Check ${name}’s email address with them. If it’s right and they still don’t match, remove ${name} for now and add them again once they do. To stop sharing something with ${name}, open Share on it.`;
+    `These don’t match. Check ${name}’s email with them. If it’s right, remove ${name} for now, and stop sharing from Share on each item.`;
 
 export function CheckContactStep({
     userId,
@@ -158,7 +158,7 @@ export function CheckContactStep({
                 <DialogDescription>
                     {mismatch
                         ? mismatchWords(name)
-                        : `Ask ${name} for Your twelve words, from Contacts in HushOS, in person or on a call: if they match these, it’s really them.`}
+                        : `Ask ${name} for Your twelve words, from Contacts, in person or on a call. If they match these, it’s really them.`}
                 </DialogDescription>
             </DialogHeader>
             {found.isPending && (
@@ -205,8 +205,8 @@ export function CheckContactStep({
                             />
                         </summary>
                         <p className="mt-2 text-[13px] text-muted-foreground">
-                            These words are worked out from {name}’s four public keys. Comparing
-                            them confirms the keys HushOS gave your device are theirs.
+                            The words come from {name}’s four public keys. A match confirms the keys
+                            HushOS gave you are theirs.
                         </p>
                         <p
                             data-fingerprint={lookup.fingerprint}

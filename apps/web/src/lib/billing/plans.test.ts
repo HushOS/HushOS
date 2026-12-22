@@ -8,8 +8,10 @@ import {
     twoMonthsFree,
     priceOf,
     pricingLede,
+    pricingTitle,
     startingPrice,
     tiersOf,
+    yearlyFamilies,
     yearlyPrice,
     yearsByMonth,
 } from './plans';
@@ -422,5 +424,37 @@ describe('startingPrice', () => {
     test('nothing when the server sells nothing', () => {
         expect(startingPrice(catalogue([plus('year', { usd: 4800 })], false), 'usd')).toBeNull();
         expect(startingPrice(catalogue([]), 'usd')).toBeNull();
+    });
+});
+
+describe('pricingTitle', () => {
+    const freeQuotaBytes = String(2 * 2 ** 30);
+
+    test('runs up to the largest space sold, personal or family', () => {
+        const personal = plan({ id: 'max', quotaBytes: String(2 ** 40) });
+        const shared = { ...family('max', 'year'), quotaBytes: String(4 * 2 ** 40) };
+        const title = (plans: Plan[], families: FamilyPlan[]) =>
+            pricingTitle({ plans, families, freeQuotaBytes });
+        expect(title([personal], [shared])).toBe(
+            'HushOS pricing: private storage from free to 4 TB',
+        );
+        expect(title([personal], [])).toBe('HushOS pricing: private storage from free to 1 TB');
+    });
+
+    test('names only what is free when nothing is for sale', () => {
+        expect(pricingTitle({ plans: [], families: [], freeQuotaBytes })).toBe(
+            'HushOS pricing: 2 GB of private storage, free',
+        );
+    });
+});
+
+describe('yearlyFamilies', () => {
+    test('has only plans billed by the year with a price in dollars', () => {
+        const yearly = family('plus', 'year');
+        const rupees = { ...family('pro', 'year'), prices: { inr: yearly.prices.inr! } };
+        expect(
+            yearlyFamilies([family('plus', 'month'), yearly, rupees]).map(({ plan }) => plan.id),
+        ).toEqual(['plus-year']);
+        expect(yearlyFamilies([family('max', 'month')])).toEqual([]);
     });
 });

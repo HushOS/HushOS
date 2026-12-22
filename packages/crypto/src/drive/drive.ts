@@ -3,6 +3,7 @@ import { CryptoError, UnopenedError } from '../primitives/errors';
 import { paddedLength } from '../primitives/padding';
 import { encryptKey, decryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
+import { SIZES } from '../primitives/sizes';
 
 /*
  * Drive's envelopes and content framing, as fixed by docs/drive-design.md.
@@ -39,10 +40,10 @@ export const CHUNK_TAG_BYTES = 16;
 export const ENVELOPE_NONCE_BYTES = 24;
 export const KEY_BYTES = 32;
 export const CONTENT_NONCE_BYTES = 16;
-export const KEY_ENVELOPE_BYTES = ENVELOPE_NONCE_BYTES + KEY_BYTES + CHUNK_TAG_BYTES; // 72
+export const KEY_ENVELOPE_BYTES = SIZES.keyEnvelope;
 /* contentKey || u64be(plaintextSize) || u32be(thumbnailBytes), sealed: 84 bytes with the nonce. */
 export const VERSION_RECORD_BYTES = KEY_BYTES + 8 + 4;
-export const VERSION_ENVELOPE_BYTES = ENVELOPE_NONCE_BYTES + VERSION_RECORD_BYTES + CHUNK_TAG_BYTES; // 84
+export const VERSION_ENVELOPE_BYTES = SIZES.versionEnvelope[CONTENT_SUITE];
 /* A thumbnail is a 256-pixel WebP the uploader renders; anything bigger is refused. */
 export const THUMBNAIL_MAX_BYTES = 64 * 1024;
 export const NAME_MAX_CODE_POINTS = 255;
@@ -344,13 +345,22 @@ function strictText(bytes: Uint8Array) {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+/* `ambiguousJson`'s limits, the same in the core. */
+const JSON_DEPTH = 64;
+const JSON_NUMBER_CHARS = 64;
+const NUMBER = /[-+.\deE]+/y;
 /*
  * Whether JSON text JSON.parse already accepted reads differently in the core:
  * an object names one key twice, escapes decoded ("colour" and "\u0063olour"
  * are the same key), where JSON.parse keeps the last and serde refuses; or a
  * string anywhere, key or value, unknown fields included, holds a lone
  * surrogate ("\ud800"), which JSON.parse keeps and Rust cannot hold. A pair
- * written as escapes is one character and reads alike in both.
+ * written as escapes is one character and reads alike in both. Or it holds what
+ * JSON.parse reads and serde has a limit for: arrays and objects more than
+ * JSON_DEPTH deep, or a number that may be past what a double holds (JSON.parse
+ * makes 1e999 Infinity). That one goes by its text, so that no rounding decides:
+ * more than JSON_NUMBER_CHARS characters, or an exponent of three digits. Nothing
+ * an app seals comes near either.
  */
 export function ambiguousJson(text: string) {
     // One entry per open object (its keys so far) or array (null).
@@ -358,7 +368,12 @@ export function ambiguousJson(text: string) {
     let keyNext = false;
     for (let i = 0; i < text.length; i++) {
         const c = text[i];
-        if (c === '"') {
+        if (c === '-' || (c! >= '0' && c! <= '9')) {
+            NUMBER.lastIndex = i;
+            const number = NUMBER.exec(text)![0];
+            if (number.length > JSON_NUMBER_CHARS || /[eE][-+]?\d{3}/.test(number)) return true;
+            i += number.length - 1;
+        } else if (c === '"') {
             let end = i + 1;
             while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
             // Every string, keys and values alike: the text has no raw lone surrogates
@@ -383,6 +398,7 @@ export function ambiguousJson(text: string) {
             open.pop();
             keyNext = false;
         } else if (c === ',') keyNext = open.at(-1) instanceof Set;
+        if (open.length > JSON_DEPTH) return true;
     }
     return false;
 }
@@ -484,7 +500,7 @@ export async function openMetadata(
     try {
         const text = strictText(plaintext);
         parsed = JSON.parse(text);
-        // What the core would read differently (a key named twice, a lone surrogate): refused alike.
+        // What the core would read differently (ambiguousJson): refused alike.
         if (ambiguousJson(text)) throw new CryptoError('Ambiguous JSON.');
     } catch {
         throw new UnopenedError('This item could not be opened. It may be damaged.');

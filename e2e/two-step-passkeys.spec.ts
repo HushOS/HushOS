@@ -70,8 +70,8 @@ async function plugIn(page: Page) {
 async function account(browser: Browser) {
     const page = await newPage(browser);
     const person = await registerAccount(page);
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
-    await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible();
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await expect(section(page)).toBeVisible();
     return { page, ...person };
 }
 
@@ -173,7 +173,7 @@ test('a security key turns the step on, signs in by itself, and is the step for 
     expect((await key.credentials())[0]!.signCount).toBeGreaterThan(before);
 
     // The log says how, by the kind of method and never the key's name.
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
     const activity = section(page).getByRole('list', { name: 'Recent security activity' });
     await expect(activity).toContainText(
         'Signed in with your password and a passkey or security key',
@@ -276,7 +276,7 @@ test('the step opens on the default, the rest wait behind Use another way, and M
     await inApp(page);
 
     // Make default: no password, and the next sign-in opens on the key.
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await section(page)
         .getByRole('button', { name: 'Make passkey or security key the default' })
         .click();
@@ -301,7 +301,7 @@ test('the step opens on the default, the rest wait behind Use another way, and M
     expect((await key.credentials())[0]!.signCount).toBeGreaterThan(again);
 
     // Removing the key (not the last method) is Remove, and the app is the default again.
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await keyRows(page).first().getByRole('button', { name: 'Remove Security key' }).click();
     const remove = dialog(page);
     await expect(
