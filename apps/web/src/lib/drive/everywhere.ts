@@ -161,13 +161,12 @@ export function addedAcross(
         )
         .sort((a, b) => b.at - a.at);
     const byId = new Map(made.map((entry) => [entry.node.id, entry]));
-    type Made = (typeof made)[number];
-    /* The topmost folder an item came with, or itself. */
-    const cameWith = (entry: Made): Made => {
+    /* The topmost folder an item came with, or itself; the day is the item's own, whatever is between. */
+    const cameWith = (entry: (typeof made)[number]) => {
         for (const { id } of entry.client.ancestorsOf(entry.node.id)) {
             const folder = byId.get(id);
             if (folder?.by === entry.by && Math.abs(entry.at - folder.at) <= CAME_WITH_MS)
-                return cameWith(folder);
+                return folder;
         }
         return entry;
     };
