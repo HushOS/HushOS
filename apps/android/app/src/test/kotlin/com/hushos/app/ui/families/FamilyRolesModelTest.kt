@@ -200,6 +200,7 @@ class FamilyRolesModelTest {
         model.askRole(RoleAsk(family.groupId, ref, RoleKind.MANAGE))
         model.confirmRole()
         until("the old session's change is out") { sends.get() == 1 }
+        val old = host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList()
         // Signed out and in again, as DriveViewModel does: a new vault, the families reset; the new session starts its own change.
         host.vault = RuntimeEnvironment.getApplication().let { Vault(it, DriveApi(Shared.session(it)!!)) }
         model.reset()
@@ -208,10 +209,11 @@ class FamilyRolesModelTest {
         model.confirmRole()
         val busy = model.roleBusy
         assertTrue(busy != null)
-        // The old change answers (the family's turn it held is let go of); the new one goes out after it.
-        first.countDown()
+        // Both are out before the old one answers: had it landed first, the new one would find nothing left to change and
+        // never be sent.
         until("the new session's change is out") { sends.get() == 2 }
-        Thread.sleep(500)
+        first.countDown()
+        until("the old session's change came back") { old.isNotEmpty() && old.all { it.isCompleted } }
         assertEquals("the old answer cleared the new session's change", busy, model.roleBusy)
         second.countDown()
         until("the new session's change finished") { model.roleBusy == null }
