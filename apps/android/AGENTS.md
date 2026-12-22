@@ -175,7 +175,9 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 
 ### Home and Files
 
-- Home has search and a tags row (Manage is its last chip), with a tag manager offering presets plus any hex colour.
+- Home has search and a tags row; Manage, its last chip, opens `TagsScreen` (screen "tags").
+    - One list over every place (`FamiliesModel.tagPlaces`), a tag's items behind a tap, and New tag, which asks where it is used: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
+    - From an item's own tag sheet it opens in a sheet with `browse = false`: a tap there would lead away from the item.
     - A row leads with where it is (`DriveViewModel.placeOf`, search's words) and says nothing of it until the folder's name is known, never "In Files" for a folder it can't name.
     - On this phone is there once something is kept.
     - Upload files stands in for all of it only for someone with nothing anywhere (`DriveState.nothingYet`): never with an empty drive and something kept, or a tag. Tests: `OnThisPhoneTest`.
@@ -478,13 +480,14 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### Forgot your password
 
 - `ui/account/RecoverScreen.kt`, `DriveViewModel.RecoveryFlow`, `Auth.recover`: email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
-- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's. The second step's phrase box counts and names words with it too, and what it sends is read the same way: the text goes to the core as typed.
     - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
     - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
     - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
 - A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
     - A kit file is known by its own marks (`RecoveryKitText.lineFromKit`), not by its words: one with a damaged word is still a kit. Another file is refused.
 - The word box offers paste and select all only (`staysHere`), and asks the keyboard not to learn (`NoKeyboardLearning`).
+- Once the link is used up, at the kit step, leaving asks first ("Leave the reset?"), and the answer counts only for the reset it was asked about. Before that Back steps back without asking. On the new words' page Back does nothing, as on sign-up's kit page.
 - Reset password always answers: the reason is beside its box, scrolled to and announced. It hides the keyboard but never clears the focus: a second Enter on a real keyboard would then press Back and lose the words.
 
 ### Sign-up in the app
@@ -629,6 +632,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - `Auth.rotateKeys` and `Auth.recoveryKey`.
 - The UI lives in `ui/sharing/LinksUi.kt`: share sheet with People and Links, link browser, report dialog, contacts sheet, phrase grid.
 - Shared folders open through `BrowseScreen(start = root)`.
+- By me is one row an item (`outgoingItems`, `whoCanOpen` in `data/trust/Outgoing.kt`, the web's sentence).
     - So they get search, select, the paste bar and the add button, in the granter's workspace.
     - While a key change runs in a shared folder, the share carries its key from before (`prevShareEnvelope`, same granter, same checks) and a re-keyed folder below its own (`NodeView.previousKey`): both are kept in `NodeCache.previousKey` by epoch, and what the change hasn't reached opens under them. One that doesn't open costs only what is still under it: those items are left out of the listing until the change reaches them. They go once the server stops serving them. Tests: `VaultAttributesTest`.
     - A share naming this account's own workspace is refused in any letters, before either key is kept: `NodeCache` keys everything by the lowercase workspace id, and `checkShare` compares the same way.

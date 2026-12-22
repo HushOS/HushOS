@@ -748,19 +748,22 @@ class FamilyRemovalTest {
     @Test
     fun aCrashWhileARebuildIsWrittenLeavesTheCallAndItsNotesTogether() {
         val first = phone()
+        var killed = 0
         family.documents["tags"] = 1 to com.hushos.core.base64urlEncode(ByteArray(80) { 7 })
         family.rotatingAnswers.add { _, _ ->
             family.documents["tags"] = 1 to family.sealedTags(1, """{"version":2,"tags":[{"id":"t1","name":"Recipes"}],"items":{}}""")
             val staged = kept(first).single().entry
             // The process dies as the rebuilt call is written: any write of a call other than the one on disk.
-            FamilyOutbox.beforeWrite = { _, entry -> if (entry != staged) throw IllegalStateException("killed") }
+            FamilyOutbox.beforeWrite = { _, entry -> if (entry != staged) { killed++; throw IllegalStateException("killed") } }
             409 to JSONObject().put("code", "epoch-stale").put("message", "Draw a new epoch.")
         }
+        // The call first staged is still there and goes on by itself: said as that.
         try {
-            assertTrue(runCatching { remove(first) }.isFailure)
+            assertTrue(remove(first) is RemovalEnd.Pending)
         } finally {
             FamilyOutbox.beforeWrite = { _, _ -> }
         }
+        assertTrue("never written again", killed > 0)
         assertEquals(listOf("tags"), first.sync.outbox.cleared(family.member.id, family.groupId, kept(first).single().outboxId))
         val next = phone(first.folder)
         assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
@@ -785,13 +788,16 @@ class FamilyRemovalTest {
             if (method == "GET" && path.endsWith("/documents/tags") && ++reads == 2) family.documents["tags"] = 1 to family.sealedTags(1, tags)
         }
         var staged: String? = null
-        FamilyOutbox.beforeWrite = { _, entry -> if (staged == null) staged = entry else if (entry != staged) throw IllegalStateException("killed") }
+        var killed = 0
+        FamilyOutbox.beforeWrite = { _, entry -> if (staged == null) staged = entry else if (entry != staged) { killed++; throw IllegalStateException("killed") } }
+        // The call first staged is still there and goes on by itself: said as that.
         try {
-            assertTrue(runCatching { remove(first) }.isFailure)
+            assertTrue(remove(first) is RemovalEnd.Pending)
         } finally {
             FamilyOutbox.beforeWrite = { _, _ -> }
             server.beforeAnswer = null
         }
+        assertTrue("never written again", killed > 0)
         assertTrue(bodies("remove").isEmpty())
         assertEquals("the staged call, still marked", listOf(com.hushos.core.ReplacedDocument(family.workspaceId, "tags")),
             first.sync.outbox.recheck(family.member.id, family.groupId, kept(first).single().outboxId)?.replaced)
@@ -895,5 +901,149 @@ class FamilyRemovalTest {
         assertEquals(listOf("settings", "tags"), (0 until landed.length()).map { landed.getJSONObject(it).getString("kind") }.sorted())
         assertEquals(listOf(clearedWords("tags")), first.sync.takeCleared(family.groupId))
         assertTrue(kept(first).isEmpty())
+    }
+
+    private fun intents(phone: FamilyFixture.Phone) = phone.sync.outbox.removals(family.member.id, family.groupId)
+    private fun stale(): Pair<Int, JSONObject> {
+        family.samChangesTheList()
+        return 409 to JSONObject().put("code", "stale").put("message", "Another change to the family landed first.")
+    }
+    /* The next process opens the family's page: what the removals kept there came to. */
+    private fun reopened(first: FamilyFixture.Phone): Pair<FamilyFixture.Phone, List<RemovalEnd>> {
+        val next = phone(first.folder)
+        val ended = ArrayList<RemovalEnd>()
+        next.sync.resumeOutbox(summary, continued = { _, end -> ended.add(end) })
+        return next to ended
+    }
+
+    /*
+     * The server refuses before anything is signed, or the family keeps changing under the removal, and no call is left
+     * unresolved: it is said as failed, and the next open removes nobody. Fails if someone is removed later with nobody
+     * pressing again.
+     */
+    @Test
+    fun aFailedRemovalNeverGoesOnByItself() {
+        val first = phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "remove-preview") 403 to JSONObject().put("code", "forbidden").put("message", "Only a manager can do that.")
+            else served?.invoke(method, segments, query, body)
+        }
+        val refused = remove(first)
+        assertTrue("$refused", refused is RemovalEnd.Failed)
+        assertTrue(intents(first).isEmpty())
+        server.extraRoutes = served
+        repeat(3) { family.rotatingAnswers.add { _, _ -> stale() } }
+        assertEquals(RemovalEnd.Failed("${summary.name} kept changing. Try again in a moment."), remove(first))
+        assertTrue(intents(first).isEmpty() && kept(first).isEmpty())
+        val sent = bodies("remove").size
+        val (next, ended) = reopened(first)
+        assertTrue("$ended", ended.isEmpty())
+        assertEquals(sent, bodies("remove").size)
+        assertTrue(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
+     * The server refuses, and what was kept of the removal can't be read then, so it can't be let go of either: it is said to go
+     * on, and does at the next open. Fails if it is said as failed and Grace is removed behind a "Try again".
+     */
+    @Test
+    fun aRecordThatCantBeReadIsNeverSaidToBeGone() {
+        val first = phone()
+        val served = server.extraRoutes
+        var held: Pair<java.io.File, String>? = null
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "remove-preview") {
+                val file = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).walk().single { it.name.endsWith(".removals") }
+                held = file to file.readText()
+                file.writeText("not a record")
+                403 to JSONObject().put("code", "forbidden").put("message", "Only a manager can do that.")
+            } else served?.invoke(method, segments, query, body)
+        }
+        val end = remove(first)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        server.extraRoutes = served
+        // Readable again, with what it held.
+        held!!.let { (file, text) -> file.writeText(text) }
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(first).second)
+    }
+
+    /*
+     * The family can't be checked for a moment just as the removal is about to be signed: nothing is in the outbox yet, and it
+     * still waits and goes on at the next open. Fails if no answer there reads as a failure and the removal is let go of.
+     */
+    @Test
+    fun noAnswerRightBeforeItIsSignedKeepsTheRemoval() {
+        val first = phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.lastOrNull() == FAMILY_SHARES_KIND && family.holdsAsked.size >= 2) family.rostersFail = true
+            served?.invoke(method, segments, query, body)
+        }
+        val end = remove(first)
+        assertTrue("$end", family.rostersFail && end is RemovalEnd.Pending)
+        assertTrue(kept(first).isEmpty() && bodies("remove").isEmpty())
+        assertEquals(listOf(graceId), intents(first).map { it.userId })
+        server.extraRoutes = served
+        family.rostersFail = false
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
+     * Another change landed first and the removal is made again: its intent is on the phone at every read until then. Fails if
+     * an app stopped in between forgets what was confirmed.
+     */
+    @Test
+    fun anOvertakenRemovalStaysOnThePhoneWhileItIsMadeAgain() {
+        val phone = phone()
+        var missing = 0
+        var overtaken = false
+        family.rotatingAnswers.add { _, _ -> overtaken = true; stale() }
+        family.rotatingAnswers.add { _, _ -> overtaken = false; null }
+        family.onRosters = { if (overtaken && intents(phone).isEmpty()) missing++ }
+        assertEquals(RemovalEnd.Removed, remove(phone))
+        family.onRosters = null
+        assertEquals("forgotten while it was made again", 0, missing)
+        assertTrue(intents(phone).isEmpty())
+    }
+
+    /*
+     * Stopping Grace managing the family is answered "someone left first": nobody refused it, so the removal waits and goes on
+     * at the next open. Fails if a step that may pass next time ends the removal.
+     */
+    @Test
+    fun aFirstStepWaitingOnALeavingKeepsTheRemoval() {
+        val first = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, first.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.memberAnswers.add { _ -> refuse("left-due") }
+        val end = first.sync.removeMember(summary, graceId, "Grace", graceEntry(first), demoteFirst = true)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertEquals(listOf(graceId), intents(first).map { it.userId })
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
+     * The removal landed unheard, Sam let Grace in again, and Maya presses once more. On the page from before, Grace is never
+     * said to be gone, nor removed again; pressed on her entry as it is now, she is. Fails if an old landing speaks for today,
+     * or a press on what the page shows does nothing.
+     */
+    @Test
+    fun anOldLandingNeverSpeaksForToday() {
+        val phone = phone()
+        val before = graceEntry(phone)
+        family.repliesLost = 4
+        assertTrue(phone.sync.removeMember(summary, graceId, "Grace", before) is RemovalEnd.Pending)
+        family.repliesLost = 0
+        family.samLetsInAgain(server.grace)
+        assertEquals(RemovalEnd.Moved, phone.sync.removeMember(summary, graceId, "Grace", before))
+        assertEquals("a second removal was signed", 1, family.rotatingCalls.filter { it.first == "remove" }.map { it.second }.toSet().size)
+        assertTrue(kept(phone).isEmpty() && intents(phone).isEmpty())
+        assertTrue(view(phone).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        assertEquals(RemovalEnd.Removed, remove(phone))
     }
 }

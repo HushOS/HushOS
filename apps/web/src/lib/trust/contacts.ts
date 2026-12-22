@@ -1197,7 +1197,8 @@ type SuccessionLink = Awaited<ReturnType<typeof authClient.contactSuccession>>['
  * `act` writes what the person's act needs (a first guard entry, a legacy pin
  * made first-seen, a followed succession); `follow` looks a succession up,
  * only ever on the person's act, so the server cannot learn whom this device
- * pins by watching it look people up. Under the account's lock.
+ * pins by watching it look people up. Under the account's lock. `settings`: read
+ * for this one person, unless the caller judges several in one turn (trustGranters).
  */
 type Standing =
     | { kind: 'ok'; pin: Pin; entry: GuardEntry | null; followed: boolean }
@@ -1210,8 +1211,9 @@ async function stand(
     contactId: string,
     served: Served,
     { act, follow, sealUnsaved = false }: { act: boolean; follow: boolean; sealUnsaved?: boolean },
+    settings: () => Promise<LoadedSettings> = () => loadSettingsNow(userId),
 ): Promise<Standing> {
-    const loaded = await loadSettingsNow(userId);
+    const loaded = await settings();
     const found = pinOf(loaded.settings.contacts, contactId);
     let pin = found?.pin ?? null;
     let { entry, kept } = await guardFor(userId, contactId, pin, loaded.version);
@@ -1988,102 +1990,138 @@ export class GranterWaitingError extends Error {
  */
 const removedWords = (first: string) => `You removed ${first}. Open this to add them again.`;
 
-export async function trustGranter(
-    granter: { id: string; name: string; email: string } & Served,
-    { explicit = false }: { explicit?: boolean } = {},
-): Promise<TrustedGranter> {
+type Granter = { id: string; name: string; email: string } & Served;
+
+/*
+ * The people of one listing, each decided on their own, over a settings read taken under the
+ * account's lock and so after the listing they came with. One read, and one turn of the lock, serve
+ * everybody who needs nothing saved. Whatever may have changed the settings (a pin saved for one of
+ * them, another tab, a lock) moves `settingsGeneration` and ends the turn: the next of them is
+ * decided in a new one on a read of its own, and whoever waits for the lock goes first, so a listing
+ * with many new people keeps no family's check and no other tab waiting for all of their saves.
+ * Nothing is opened in here for the same reason.
+ */
+export async function trustGranters(
+    asked: { granter: Granter; explicit: boolean }[],
+): Promise<({ keys: TrustedGranter } | { error: unknown })[]> {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId) throw new Error('Unlock your account first.');
+    const answers: ({ keys: TrustedGranter } | { error: unknown })[] = [];
+    const turn = async () => {
+        const generation = settingsGeneration;
+        let read: LoadedSettings | undefined;
+        const settings = async () => {
+            // Never a copy older than this browser has seen, as for the shared one (readSettings):
+            // another tab saved since, and its message isn't in yet, or a save here met what another
+            // device had saved and is decided again.
+            if (read && (await settingsSeen(userId)) > read.version) read = undefined;
+            return (read ??= await loadSettingsNow(userId));
+        };
+        while (answers.length < asked.length && settingsGeneration === generation) {
+            const { granter, explicit } = asked[answers.length]!;
+            answers.push(
+                await decidedAgain(() => granterKeys(userId, granter, explicit, settings)).then(
+                    (keys) => ({ keys }),
+                    (error: unknown) => ({ error }),
+                ),
+            );
+        }
+    };
+    while (answers.length < asked.length) await withGuardLock(userId, turn);
+    return answers;
+}
+
+async function granterKeys(
+    userId: string,
+    granter: Granter,
+    explicit: boolean,
+    settings: () => Promise<LoadedSettings>,
+): Promise<TrustedGranter> {
     const first = firstNameOf(granter.name);
-    return withGuardLock(userId, () =>
-        decidedAgain(async () => {
-            // Every open remembers the pin it uses in the guard; only the person's own open follows.
-            let standing = await stand(userId, granter.id, granter, {
-                act: true,
-                follow: explicit,
-            });
-            if (standing.kind === 'new' && !explicit && (standing.removed || standing.entry))
-                throw new GranterWaitingError(
-                    standing.removed
-                        ? removedWords(first)
-                        : `Open this to add ${first} to your contacts.`,
-                );
-            if (standing.kind === 'succession')
-                throw new GranterWaitingError(
-                    `${first} updated their account. Open this to carry on.`,
-                );
-            if (standing.kind === 'new') {
-                if (!(await keysHold(granter.id, granter)))
-                    throw new UnverifiedGranterError(
-                        `${first} needs to sign in to HushOS once more before this opens.`,
-                    );
-                const fresh: Pin = {
-                    userId: granter.id,
-                    email: granter.email,
-                    name: granter.name,
-                    ...(await pinOfServed(
-                        {
-                            ...granter,
-                            mlDsaPublicKey: granter.mlDsaPublicKey!,
-                            kemPublicKey: granter.kemPublicKey!,
-                        },
-                        'seen',
-                    )),
-                    pinnedAt: new Date().toISOString(),
-                    firstSeen: 'shared-with-me',
-                };
-                try {
-                    // Over nobody: a pin another device saved meanwhile is kept, or decided again.
-                    // Listing never undoes a removal: one recorded on any attempt of this save
-                    // (another device added and removed them meanwhile) stops the add, and the
-                    // share waits for the person's Open, the only act that clears it.
-                    const { pin, entry } = await commitTrust(
-                        boundQueryClient,
-                        userId,
-                        granter.id,
-                        standing.entry,
-                        fresh,
-                        (settings) => {
-                            if (!explicit && contactRemoved(settings, granter.id))
-                                throw new GranterWaitingError(removedWords(first));
-                            return withPinIf(settings, fresh, null);
-                        },
-                    );
-                    standing = { kind: 'ok', pin, entry, followed: false };
-                } catch (error) {
-                    if (error instanceof Error && error.message === CONTACTS_FULL)
-                        throw new UnverifiedGranterError(CONTACTS_FULL);
-                    throw error;
-                }
-            }
-            if (standing.kind === 'not-upgraded')
-                throw new UnverifiedGranterError(
-                    `${firstNameOf(standing.pin.name)} needs to sign in to HushOS once more before this opens.`,
-                );
-            if (standing.kind !== 'ok') {
-                const name = standing.pin?.name ?? granter.name;
-                noteChange(userId, {
-                    contactId: granter.id,
-                    name,
-                    email: standing.pin?.email ?? granter.email,
-                });
-                throw new AccountChangedError(granter.id, name);
-            }
-            // Both halves of the share's signature: the pinned Ed25519 key, and the served ML-DSA
-            // key whose digest the pin holds.
-            const pin = standing.pin;
-            const keys = await granterKeysOf(pin, granter);
-            if (!keys) {
-                noteChange(userId, { contactId: granter.id, name: pin.name, email: pin.email });
-                throw new AccountChangedError(granter.id, pin.name);
-            }
-            return {
-                ...keys,
-                // Keys the pin followed a succession from open nothing: a share sealed under one waits.
-                ...(pin.previousSigningKeys?.length ? { replaced: { name: pin.name } } : {}),
-            };
-        }),
+    // Every open remembers the pin it uses in the guard; only the person's own open follows.
+    let standing = await stand(
+        userId,
+        granter.id,
+        granter,
+        { act: true, follow: explicit },
+        settings,
     );
+    if (standing.kind === 'new' && !explicit && (standing.removed || standing.entry))
+        throw new GranterWaitingError(
+            standing.removed ? removedWords(first) : `Open this to add ${first} to your contacts.`,
+        );
+    if (standing.kind === 'succession')
+        throw new GranterWaitingError(`${first} updated their account. Open this to carry on.`);
+    if (standing.kind === 'new') {
+        if (!(await keysHold(granter.id, granter)))
+            throw new UnverifiedGranterError(
+                `${first} needs to sign in to HushOS once more before this opens.`,
+            );
+        const fresh: Pin = {
+            userId: granter.id,
+            email: granter.email,
+            name: granter.name,
+            ...(await pinOfServed(
+                {
+                    ...granter,
+                    mlDsaPublicKey: granter.mlDsaPublicKey!,
+                    kemPublicKey: granter.kemPublicKey!,
+                },
+                'seen',
+            )),
+            pinnedAt: new Date().toISOString(),
+            firstSeen: 'shared-with-me',
+        };
+        try {
+            // Over nobody: a pin another device saved meanwhile is kept, or decided again.
+            // Listing never undoes a removal: one recorded on any attempt of this save
+            // (another device added and removed them meanwhile) stops the add, and the
+            // share waits for the person's Open, the only act that clears it.
+            const { pin, entry } = await commitTrust(
+                boundQueryClient,
+                userId,
+                granter.id,
+                standing.entry,
+                fresh,
+                (settings) => {
+                    if (!explicit && contactRemoved(settings, granter.id))
+                        throw new GranterWaitingError(removedWords(first));
+                    return withPinIf(settings, fresh, null);
+                },
+            );
+            standing = { kind: 'ok', pin, entry, followed: false };
+        } catch (error) {
+            if (error instanceof Error && error.message === CONTACTS_FULL)
+                throw new UnverifiedGranterError(CONTACTS_FULL);
+            throw error;
+        }
+    }
+    if (standing.kind === 'not-upgraded')
+        throw new UnverifiedGranterError(
+            `${firstNameOf(standing.pin.name)} needs to sign in to HushOS once more before this opens.`,
+        );
+    if (standing.kind !== 'ok') {
+        const name = standing.pin?.name ?? granter.name;
+        noteChange(userId, {
+            contactId: granter.id,
+            name,
+            email: standing.pin?.email ?? granter.email,
+        });
+        throw new AccountChangedError(granter.id, name);
+    }
+    // Both halves of the share's signature: the pinned Ed25519 key, and the served ML-DSA
+    // key whose digest the pin holds.
+    const pin = standing.pin;
+    const keys = await granterKeysOf(pin, granter);
+    if (!keys) {
+        noteChange(userId, { contactId: granter.id, name: pin.name, email: pin.email });
+        throw new AccountChangedError(granter.id, pin.name);
+    }
+    return {
+        ...keys,
+        // Keys the pin followed a succession from open nothing: a share sealed under one waits.
+        ...(pin.previousSigningKeys?.length ? { replaced: { name: pin.name } } : {}),
+    };
 }
 
 /*

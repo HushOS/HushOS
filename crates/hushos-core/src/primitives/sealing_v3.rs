@@ -143,25 +143,63 @@ pub(crate) fn seal_v3(
 
 /*
  * The payload, of exactly `payload_len` bytes, and only once both halves of the
- * signature hold under `sealer`, keys the reader already trusts. Nothing is
+ * signature hold under one of `sealers`, keys the reader already trusts for the
+ * person who sealed it (a member's earlier keys among them). Nothing is
  * decapsulated before.
  */
 pub(crate) fn open_v3(
     envelope: &[u8],
     payload_len: usize,
-    sealer: &HybridPublicKey,
+    sealers: &[HybridPublicKey],
     recipient: &IdentityKeys,
     kind: &SealKindV3,
 ) -> CoreResult<Vec<u8>> {
-    let pair = PAIRS
-        .into_iter()
-        .find(|pair| pair.sealed_len(payload_len) == envelope.len())
-        .ok_or_else(|| input(kind.invalid))?;
+    let pair = pair_of(envelope, payload_len, kind)?;
     let (sealed, signature) = envelope.split_at(envelope.len() - pair.signature());
     let verify = if pair.sealer == 3 { verify_hybrid_v3 } else { verify_hybrid };
-    if !verify(sealer, &kind.message(pair, sealed), signature) {
+    let message = kind.message(pair, sealed);
+    if !sealers.iter().any(|sealer| verify(sealer, &message, signature)) {
         return Err(CoreError::Sealed(kind.unsigned.into()));
     }
+    open_sealed(envelope, pair, recipient, kind)
+}
+
+/*
+ * As `open_v3`, with nobody's signature asked: `open_hybrid_known` of `drive/shares.rs`, for these
+ * envelopes. Only for a payload the caller can tell is the right one by itself. Anything else that
+ * opens is wiped and refused.
+ */
+pub(crate) fn open_v3_known(
+    envelope: &[u8],
+    payload_len: usize,
+    recipient: &IdentityKeys,
+    kind: &SealKindV3,
+    is_right: impl Fn(&[u8]) -> CoreResult<bool>,
+    wrong: &str,
+) -> CoreResult<Zeroizing<Vec<u8>>> {
+    let pair = pair_of(envelope, payload_len, kind)?;
+    let payload = Zeroizing::new(open_sealed(envelope, pair, recipient, kind)?);
+    if !is_right(&payload)? {
+        return Err(input(wrong));
+    }
+    Ok(payload)
+}
+
+fn pair_of(envelope: &[u8], payload_len: usize, kind: &SealKindV3) -> CoreResult<Pair> {
+    PAIRS
+        .into_iter()
+        .find(|pair| pair.sealed_len(payload_len) == envelope.len())
+        .ok_or_else(|| input(kind.invalid))
+}
+
+/* The payload of an envelope of that pair's length: its signature is its callers' to answer for. */
+fn open_sealed(
+    envelope: &[u8],
+    pair: Pair,
+    recipient: &IdentityKeys,
+    kind: &SealKindV3,
+) -> CoreResult<Vec<u8>> {
+    let sealed = &envelope[..envelope.len() - pair.signature()];
     // The seeds of the two versions are as long, so the length can't tell a wrong one.
     if recipient.identity_version != pair.recipient {
         return Err(input(BAD_KEY));
@@ -193,7 +231,8 @@ pub(crate) fn open_v3(
  * from it only that the sealer knew the fields. The payload is the key and the
  * SHA-256 of the fields, so an envelope is bound to its context by its content
  * too, and not by the associated data alone. A report is one
- * (`drive/reports_v3.rs`).
+ * (`drive/reports_v3.rs`), and a file sent through a link is another
+ * (`drive/add_files.rs`).
  */
 pub(crate) struct AnonymousKind<'a> {
     /* The HKDF `info`: a kind's own. */
@@ -202,7 +241,6 @@ pub(crate) struct AnonymousKind<'a> {
     pub(crate) fields: Vec<u8>,
     /* What a reader is told for another length, and for a seal made in another context. */
     pub(crate) invalid: &'a str,
-    #[cfg_attr(not(test), expect(dead_code, reason = "nothing in the core opens such a seal yet"))]
     pub(crate) other: &'a str,
 }
 
@@ -238,7 +276,6 @@ pub(crate) fn seal_anonymous_v3(
 }
 
 /* The key, for the holder of the X25519 private key and the ML-KEM-1024 seed it was sealed to. */
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing in the core opens such a seal yet"))]
 pub(crate) fn open_anonymous_v3(
     envelope: &[u8],
     private_key: &[u8],

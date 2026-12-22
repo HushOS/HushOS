@@ -695,9 +695,10 @@ private fun <T> quietly(read: () -> T): T? = try { read() } catch (error: Except
  * when it stood as `view` has it before the read and after it (`standing`), and only those of lists checked at that very
  * member list (another sync may have accepted a newer one meanwhile). Otherwise nothing is kept: the next check sees them. A
  * folder that can't be read now (no answer, a list that doesn't open or follow what was seen, keys that moved) is left to the
- * next check too. It never stops what asked; CHANGED is for a removal, which syncs and looks again.
+ * next check too. It never stops what asked; CHANGED is for a removal, which syncs and looks again. `holds`: whether what keeps
+ * the lists still is still in force (a removal's hold); once it isn't, no mark is kept.
  */
-internal fun FamilySync.seeFamilyShares(groupId: String, view: FamilyView): Looked {
+internal fun FamilySync.seeFamilyShares(groupId: String, view: FamilyView, holds: () -> Boolean = { true }): Looked {
     val areas = view.areas.filter { it.openable && it.write == AreaWrite.WRITABLE }
     if (areas.isEmpty()) return Looked.STOOD
     fun look() = quietly { standing(groupId, view) } ?: Looked.UNKNOWN
@@ -723,6 +724,7 @@ internal fun FamilySync.seeFamilyShares(groupId: String, view: FamilyView): Look
     }
     if (lists.isEmpty()) return Looked.STOOD
     look().let { if (it != Looked.STOOD) return it }
+    if (!holds()) return Looked.UNKNOWN
     keepLists(lists) { ws, row -> vault.familyShares.keepSeen(userId, ws, row, numbers[ws]) }
     return Looked.STOOD
 }

@@ -31,4 +31,27 @@ import Testing
         changes.end(next)
         #expect(changes.busy == nil)
     }
+
+    /*
+     * Whatever a removal came to, a lost session or plans to confirm among them, its sheet can be closed and what it offers
+     * begins at once, while the family is still read again behind it; that read's end leaves the new press running. Fails if
+     * the sheet stays running for good after a 401, or its buttons do nothing until a slow refresh is over.
+     */
+    @Test(arguments: [RemovalEnd.failed("You were signed out. Sign in again, then retry."), .held(by: nil, targetManages: true),
+                      .endsLapsed([], KeptRemoval(FamilyMember(userId: "a", roles: [], since: 3), first: "Grace", endsLapsed: [], demote: false))])
+    func whatARemovalOffersCanBeginAtOnce(end: RemovalEnd) throws {
+        var (changes, run) = (RoleChanges(), RemovalRun())
+        let began = changes.begin("A")
+        let token = try #require(began)
+        run.begin(demote: false)
+        #expect(run.running)
+        run.ended(end, who: "Grace", family: "Lindqvist family", token, in: &changes)
+        #expect(!run.running)
+        run.reached(.remove)
+        #expect(!run.running, "a late step covered what it came to")
+        let again = changes.begin("A")
+        #expect(again != nil, "what the sheet offers did nothing")
+        changes.end(token)
+        #expect(changes.busy == "a", "the first press's late end ended the second")
+    }
 }

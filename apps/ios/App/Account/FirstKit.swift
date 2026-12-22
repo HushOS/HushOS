@@ -67,8 +67,8 @@ struct FirstKitView: View {
             .navigationDestination(item: $checking) { words in
                 CheckWordsView(words: words, done: kept, sessionEnded: { model.sessionLost(ended: $0) })
             }
-            // Under a reset's screen, which shows the same words, it asks for nothing until that has gone.
-            .phraseGate(check, inFront: checking == nil && saved == nil && !model.recovering)
+            // Under a reset's screen, which shows the same words, it asks for nothing until that has gone; nor on its own way out, once they are saved there.
+            .phraseGate(check, inFront: checking == nil && saved == nil && !model.recovering && model.wordsWaiting)
             // Again when the session is replaced (a sign-in from the Files app): the words are that session's.
             .task(id: model.vault.map { ObjectIdentifier($0).hashValue } ?? 0) { await prepare() }
         }
@@ -94,7 +94,7 @@ struct FirstKitView: View {
                     .buttonStyle(SecondaryCapsuleStyle()).disabled(entering).bareRow(bottom: 0)
             }
         } footer: {
-            if words != nil { Text("Print it, save it or write it down, and keep it somewhere safe.") }
+            if words != nil { Text("Save it or write it down, and keep it somewhere safe.") }
         }
     }
 

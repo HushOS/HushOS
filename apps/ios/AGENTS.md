@@ -221,9 +221,14 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 
 ### Home
 
-- Tags row whose last chip is Manage, recent files, and On this phone once something is kept.
+- Tags row whose last chip, Manage, pushes `TagsView`; recent files, and On this phone once something is kept.
 - A row leads with where it is (`DriveStore.location`, search's words), asked for in the row itself, so Home doesn't redraw as folder names arrive.
 - No type chips. Search's kind words (`ItemKind` in HushOSKit, the web's split) find "photos", "videos", "documents" and "folders".
+
+### Tags
+
+- One list over every place (`DriveStore.tagPlaces`), a tag's items behind a tap, and New tag, which asks where it is used: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
+- From an item's own tag sheet it opens in a sheet with `browse: false`: a tap there would lead away from the item.
 
 ### Files
 
@@ -455,6 +460,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Why restores always load: the server leaves trashed items out, and a change can't say it was a restore.
 - `sharing` is replaced only when the marks changed.
 - `sharingVersion` moves when what the server lists changed (`SharingRefresh.listing`: share ids with roles, link ids). The marks miss a link replaced by another.
+- By me is one row an item (`Outgoing` in HushOSKit, the web's sentence).
 - Shared reloads By me on `sharingVersion` through one `.task(id:)`, only while its tab is on screen.
 - Tests: `SharingRefreshTests`.
     - A restore loads even when the sync brought nothing.
@@ -619,20 +625,24 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 ### Forgot your password
 
 - `RecoveryView` (App/Account): email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
-- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (HushOSKit), which has the sentences too, the same as Android's.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (HushOSKit), which has the sentences too, the same as Android's. The second step's phrase box counts and names words with it too, and what it sends is read the same way: the text goes to the core as typed.
+    - A sentence that names a typed word is hidden wherever its box is: blurred while the screen is captured (`StepNote`), by place only beside the Mac's hidden box (`SignInStep.hiddenFieldError`).
     - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
     - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
     - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
 - A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
     - A kit file is known by its own marks (`Recovery.line(fromKit:)`), not by its words: one with a damaged word is still a kit. Another file is refused.
 - Reset password always answers: the reason is beside its box, scrolled to and announced.
+- Once the link is used up, at the kit step, leaving asks first ("Leave the reset?"). Before that it doesn't. From the press of Reset password nothing leaves (`AppModel.resetHolds`): the new words come back to that screen.
 
 ### Words waiting
 
 - `WordsWaiting` (HushOSKit, `local/words-waiting.json`) marks a new account's words, and a recovery's, as waiting.
     - It is not in `state/`, which signing in to the new account wipes.
 - `RootView` shows `FirstKitView` instead of the drive while the signed-in account is the one marked.
+- It asks for the phone's check only while the words wait (`model.wordsWaiting`) and no reset is over it: a reset's Finish uncovers it for a moment on its way out.
 - That lasts until the phrase is recorded as saved, or the server says it was elsewhere. Two things record it: Continue after the share sheet's activity took the kit (`KitShare.present`'s `taken`; Copy and HushOS's own extension are not in that sheet), and the check of three words (`CheckWordsView`).
+    - No page to print goes beside the file. iOS's print panel passes that on as a PDF, onto the clipboard and into HushOS too, and that counts as taken with nothing printed. So neither phone's page says to print.
     - iOS ignores `excludedActivityTypes` for app extensions. The kit bears the type `RecoveryKit.mark`, and the share extension's activation rule (a predicate, `project.yml`) refuses it. `RecoveryKit.kept(by:app:)` doesn't count our own extension either: Cancel in it reports the same as Save.
 
 ## Keys, trust and integrity

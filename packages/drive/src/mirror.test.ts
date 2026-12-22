@@ -41,6 +41,16 @@ describe.each([
     ['in memory', () => createMemoryMirror()],
     ['in IndexedDB', () => createIndexedDbMirror(`mirror-${Math.random()}`)],
 ])('the tree mirror %s', (_, make) => {
+    test('says which rows it holds, of the workspace asked about and no other', async () => {
+        const mirror = make();
+        expect(await mirror.holds!(WS, 'a')).toBe(false);
+        await mirror.apply(WS, 0, [put('root', null, 1, 'folder'), put('a', 'root', 2)], 2);
+        expect(await mirror.holds!(WS, 'a')).toBe(true);
+        expect(await mirror.holds!('another', 'a')).toBe(false);
+        await mirror.apply(WS, 2, [gone('a', 'root', 3)], 3);
+        expect(await mirror.holds!(WS, 'a')).toBe(false);
+    });
+
     test('a page older than the cursor never puts back a node moved or deleted since', async () => {
         const mirror = make();
         await mirror.apply(

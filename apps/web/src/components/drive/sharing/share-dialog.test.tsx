@@ -1,9 +1,9 @@
 import { DriveApiError } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Pin } from '@/lib/trust/contacts';
 
 /*
@@ -43,7 +43,8 @@ const item = {
 } as unknown as DriveNode;
 const fresh = { ...item, keyEpoch: 3 } as DriveNode;
 
-const share = vi.fn(async (..._args: unknown[]) => ({ listed: true }));
+const MADE = { listed: true, share: { id: 'share-1' } };
+const share = vi.fn(async (..._args: unknown[]) => MADE);
 const granteeKeys = vi.fn();
 const continueWith = vi.fn(async () => sam);
 const addContact = vi.fn();
@@ -127,6 +128,16 @@ const LINK = {
 /* This browser is still signed in to the account the sheet was opened by. */
 const session = vi.hoisted(() => ({ signedIn: true }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => session.signedIn }));
+/* The folders a phone backs photos up to that the item opens, null for none, and the yeses noted. */
+const said = vi.fn(async (_node: DriveNode): Promise<unknown> => null);
+const agreed = vi.fn(async (..._args: unknown[]) => true);
+vi.mock('@/lib/drive/backup-here', () => ({
+    backupRecord: () => ({ said, agreed }),
+    backsUp: () => 'Maya’s iPhone backs up here.',
+    soon: (read: Promise<unknown>) => read,
+    calledBy: ({ contact, email }: { contact: string | null; email: string }) =>
+        contact?.split(' ')[0] ?? email,
+}));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
 vi.mock('@/lib/trust/contacts', () => {
     class AccountChangedError extends Error {
@@ -364,6 +375,160 @@ describe('the share sheet', () => {
             versionId: undefined,
             signal: expect.any(AbortSignal),
         });
+    });
+});
+
+/*
+ * A folder a phone backs photos up to (docs/photos-design.md 3.3): who will see new photos is said before
+ * anybody is let in, and the yes is noted once they are, never for a share or link that wasn't made.
+ */
+describe('a folder a phone backs photos up to', () => {
+    const summer = {
+        ...item,
+        id: 'summer',
+        name: 'Summer',
+        kind: 'folder',
+        workspaceId: 'w1',
+        currentVersion: null,
+    } as unknown as DriveNode;
+    const backup = { folders: [{}], asked: {} };
+    beforeEach(() => {
+        share.mockClear();
+        createLink.mockClear();
+        agreed.mockClear();
+        said.mockReset().mockResolvedValue(backup);
+        granteeKeys
+            .mockReset()
+            .mockResolvedValue({ userId: SAM, encryptionPublicKey: 'x', kemPublicKey: 'k' });
+        links.mockReset().mockResolvedValue([]);
+    });
+    afterEach(() => void said.mockReset().mockResolvedValue(null));
+    async function pickSam() {
+        fireEvent.pointerDown(await screen.findByRole('combobox', { name: 'Add people' }));
+        fireEvent.click(await screen.findByRole('option', { name: /Sam Okafor/ }));
+    }
+
+    /* The record came back, and the sheet drew what it says. */
+    async function answered() {
+        await vi.waitFor(() => expect(said).toHaveBeenCalled());
+        await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    }
+
+    test('sharing with somebody says that they will see new photos, and notes their share', async () => {
+        let answer!: () => void;
+        share.mockImplementationOnce(
+            () => new Promise((resolve) => (answer = () => resolve(MADE))),
+        );
+        open(summer);
+        await pickSam();
+        expect(
+            await screen.findByText('Maya’s iPhone backs up here. Sam will see new photos too.'),
+        ).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        expect(agreed).not.toHaveBeenCalled();
+        answer();
+        await vi.waitFor(() =>
+            expect(agreed.mock.calls).toEqual([[backup, 'person', SAM, 'share-1']]),
+        );
+    });
+
+    test('a share that couldn’t be noted in the settings was made, and is a yes all the same', async () => {
+        const { GrantUnrecordedError } = await import('@hushos/drive/client');
+        share.mockRejectedValueOnce(
+            new GrantUnrecordedError({ share: { id: 'share-2' } }, new Error('Locked.')),
+        );
+        open(summer);
+        await pickSam();
+        await screen.findByText(/will see new photos too/);
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() =>
+            expect(agreed.mock.calls).toEqual([[backup, 'person', SAM, 'share-2']]),
+        );
+    });
+
+    test('a share or link the server refused notes nothing', async () => {
+        share.mockRejectedValueOnce(new DriveApiError('In the Trash.', 'trashed', 409));
+        createLink.mockRejectedValueOnce(new DriveApiError('In the Trash.', 'trashed', 409));
+        open(summer);
+        await answered();
+        fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Make link' }));
+        await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
+        await pickSam();
+        fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('In the Trash.');
+        expect(agreed).not.toHaveBeenCalled();
+    });
+
+    test('a link is made only once the person said yes to anyone with it', async () => {
+        open(summer);
+        await answered();
+        fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
+        expect(
+            await screen.findByText(
+                'Maya’s iPhone backs up here. Anyone with the link will see new photos.',
+            ),
+        ).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(await screen.findByRole('button', { name: /New link/ }));
+        expect(createLink).not.toHaveBeenCalled();
+        fireEvent.click(await screen.findByRole('button', { name: 'Make link' }));
+        await vi.waitFor(() =>
+            expect(agreed.mock.calls).toEqual([[backup, 'link', 'link-of-summer', undefined]]),
+        );
+    });
+
+    test('an address shares only once the person said yes to it', async () => {
+        const email = 'new@example.com';
+        addContact.mockResolvedValue({ outcome: 'added', pin: { ...sam, userId: 'new', email } });
+        open(summer);
+        await answered();
+        fireEvent.change(await screen.findByRole('combobox', { name: 'Add people' }), {
+            target: { value: email },
+        });
+        fireEvent.click(await screen.findByRole('option', { name: `Share with ${email}` }));
+        expect(
+            await screen.findByText(new RegExp(`${email} will see new photos too`)),
+        ).toBeVisible();
+        expect(addContact).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+        await vi.waitFor(() =>
+            expect(agreed.mock.calls).toEqual([[backup, 'person', 'new', 'share-1']]),
+        );
+    });
+
+    test('nobody is let in until the record was read, and what it says stands beside Share by then', async () => {
+        let answer!: (value: unknown) => void;
+        said.mockReset().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        open(summer);
+        const field = await screen.findByRole('combobox', { name: 'Add people' });
+        fireEvent.change(field, { target: { value: 'new@example.com' } });
+        const address = await screen.findByRole('option', { name: 'Share with new@example.com' });
+        expect(address).toHaveAttribute('aria-disabled', 'true');
+        fireEvent.change(field, { target: { value: '' } });
+        await pickSam();
+        const button = await screen.findByRole('button', { name: 'Share' });
+        expect(button).toBeDisabled();
+        await vi.waitFor(() => expect(links).toHaveBeenCalled());
+        await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+        expect(screen.getByRole('button', { name: /New link/ })).toBeDisabled();
+        answer(backup);
+        await vi.waitFor(() => expect(button).toBeEnabled());
+        expect(screen.getByText(/will see new photos too/)).toBeVisible();
+        expect(screen.getByRole('button', { name: /New link/ })).toBeEnabled();
+    });
+
+    test('a record that can’t be read holds nobody up, and is no yes', async () => {
+        said.mockReset().mockRejectedValue(new Error('Offline.'));
+        open(summer);
+        await pickSam();
+        const button = await screen.findByRole('button', { name: 'Share' });
+        await vi.waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
+        await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(button).not.toBeInTheDocument());
+        expect(agreed).not.toHaveBeenCalled();
     });
 });
 
@@ -666,7 +831,7 @@ describe('Remove location and camera details', () => {
                 sending = resolve;
             });
             bound.signal!.throwIfAborted();
-            return { listed: true };
+            return MADE;
         });
         const view = open(photo);
         fireEvent.click(
@@ -694,7 +859,7 @@ describe('Remove location and camera details', () => {
                 sending = resolve;
             });
             bound.signal?.throwIfAborted();
-            return { listed: true };
+            return MADE;
         });
         const view = open(photo);
         await pickSam();
@@ -703,7 +868,7 @@ describe('Remove location and camera details', () => {
         view.unmount();
         expect(bound!.signal?.aborted ?? false).toBe(false);
         sending();
-        await expect(share.mock.results[0]!.value).resolves.toEqual({ listed: true });
+        await expect(share.mock.results[0]!.value).resolves.toEqual(MADE);
         expect(cleanForSharing).not.toHaveBeenCalled();
     });
 
@@ -712,7 +877,7 @@ describe('Remove location and camera details', () => {
         const { toast } = await import('@/components/ui/toast');
         const said = vi.spyOn(toast, 'add');
         share.mockRejectedValueOnce(
-            new GrantUnrecordedError({}, new Error('Settings are locked.')),
+            new GrantUnrecordedError({ share: MADE.share }, new Error('Settings are locked.')),
         );
         open(photo);
         fireEvent.click(
@@ -779,7 +944,7 @@ describe('Remove location and camera details in a family folder', () => {
     const checkbox = () =>
         screen.findByRole('checkbox', { name: 'Remove location and camera details' });
     beforeEach(() => {
-        share.mockReset().mockResolvedValue({ listed: true });
+        share.mockReset().mockResolvedValue(MADE);
         createLink.mockClear();
         granteeKeys
             .mockReset()
@@ -887,7 +1052,7 @@ describe('Remove location and camera details in a family folder', () => {
     });
 
     test('a copy that was shared but not listed is kept: it opens now, and sharing it again fixes it', async () => {
-        share.mockResolvedValue({ listed: false });
+        share.mockResolvedValue({ ...MADE, listed: false });
         open(familyPhoto);
         fireEvent.click(await checkbox());
         await pressShare();
@@ -933,7 +1098,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
     const familyPhoto = { ...photo, workspaceId: FAMILY_WS } as DriveNode;
     const option = { name: 'Remove location and camera details' };
     beforeEach(() => {
-        share.mockReset().mockResolvedValue({ listed: true });
+        share.mockReset().mockResolvedValue(MADE);
         createLink.mockClear();
         granteeKeys
             .mockReset()
@@ -959,7 +1124,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         return view;
     }
     /* The request goes out, then answers as told. */
-    const answer = (outcome: () => Promise<{ listed: boolean }>) =>
+    const answer = (outcome: () => Promise<typeof MADE>) =>
         share.mockImplementationOnce(async (...args: unknown[]) => {
             (args[3] as Bound).onSend?.();
             return outcome();
@@ -967,7 +1132,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
 
     test('closing the sheet once the share went out keeps the copy: its answer decides', async () => {
         let made!: () => void;
-        answer(() => new Promise((resolve) => (made = () => resolve({ listed: true }))));
+        answer(() => new Promise((resolve) => (made = () => resolve(MADE))));
         const view = await shareCleaned(familyPhoto);
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
         view.unmount();
@@ -1054,7 +1219,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                 share.mockImplementationOnce(async (...args: unknown[]) => {
                     await new Promise<void>((resolve) => (sending = resolve));
                     (args[3] as Bound).signal!.throwIfAborted();
-                    return { listed: true };
+                    return MADE;
                 });
                 cleaned.remove.mockResolvedValueOnce(left ? 'left' : 'gone');
                 const view = await shareCleaned();

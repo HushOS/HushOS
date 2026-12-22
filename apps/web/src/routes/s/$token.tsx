@@ -29,6 +29,7 @@ import { linkApi, setActiveLink } from '@/lib/drive/drive-api';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { guardUnloadWhileUploading } from '@/lib/drive/transfers/transfers';
 import { fetchSessionUser } from '@/lib/auth/session';
+import type { OpenedLink } from '@hushos/drive/api';
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouteContext, useRouter } from '@tanstack/react-router';
@@ -143,6 +144,8 @@ function LinkPage() {
                             token={token}
                             secret={secret}
                             hasPassword={meta.data!.link.hasPassword}
+                            // Never one kept from an earlier visit: the link may be off since.
+                            served={meta.isFetchedAfterMount ? meta.data : undefined}
                             onOpened={(result) => {
                                 setActiveLink({ token, workspaceId: result.link.workspaceId });
                                 setOpened(result);
@@ -334,11 +337,14 @@ function Unlock({
     token,
     secret,
     hasPassword,
+    served,
     onOpened,
 }: {
     token: string;
     secret: string;
     hasPassword: boolean;
+    /* What the server just said of the link: opened with, once, instead of asking the same again. */
+    served?: OpenedLink;
     onOpened: (opened: Opened) => void;
 }) {
     const id = useId();
@@ -351,10 +357,10 @@ function Unlock({
         setError('');
         return attempt(value);
     }
-    async function attempt(value: string | null) {
+    async function attempt(value: string | null, answer?: OpenedLink) {
         try {
             onOpened({
-                ...(await driveClient.openLink(token, secret, value)),
+                ...(await driveClient.openLink(token, secret, value, answer)),
                 token,
                 secret,
                 password: value,
@@ -370,7 +376,8 @@ function Unlock({
         }
     }
     useEffect(() => {
-        if (!hasPassword) void attempt(null);
+        // The first time only: a password and a second try come later, and ask anew.
+        if (!hasPassword) void attempt(null, served);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [hasPassword]);
     if (!hasPassword)

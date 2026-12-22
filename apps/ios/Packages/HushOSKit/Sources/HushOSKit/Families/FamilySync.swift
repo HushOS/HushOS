@@ -89,6 +89,8 @@ public struct FamilyMember: Sendable, Equatable, Identifiable {
     public let roles: [String]
     /* The key commitment of their entry's four keys (the web's entryCommitment); nil when it makes none. */
     public var commitment: String? = nil
+    /* The member list version this entry last changed at (let in, a role, their keys): what a removal is held to. */
+    public var since: UInt64 = 0
     public var id: String { userId }
 }
 
@@ -260,6 +262,9 @@ public actor FamilySync: FamilyJudge {
     private var chains: [String: AcceptedRosters] = [:]
     /* Families whose departures this device is marking left now (finishDepartures), in their turn. */
     var finishing: Set<String> = []
+    /* Why the call or the staging that just came to `refused` did (set and read in the family's turn). */
+    enum Refusal { case answered(CallAnswer), notYet }
+    var refusals: [String: Refusal] = [:]
     /* When a family's due work last landed something here or was refused (dueNow). */
     var dueSettled: [String: Date] = [:]
     /*
@@ -1608,7 +1613,7 @@ public actor FamilySync: FamilyJudge {
         return FamilyView(
             groupId: groupId, rosterVersion: roster.rosterVersion, rosterDigest: chain.rosterDigest(), groupKeyVersion: chain.groupKeyVersion(),
             members: roster.members.filter { $0.status == .active }.map {
-                FamilyMember(userId: $0.userId, roles: $0.roles.map(Self.role), commitment: Self.commitment(of: $0))
+                FamilyMember(userId: $0.userId, roles: $0.roles.map(Self.role), commitment: Self.commitment(of: $0), since: $0.sinceVersion)
             },
             areas: areas, recordReset: reset, ownEntryWrong: !chain.ownEntryWrongAt().isEmpty, ownEntryBehind: !chain.ownEntryBehindAt().isEmpty,
             foreign: owners.map { ForeignNotice(owner: $0.key, count: $0.value) }.sorted { ($0.owner ?? "") < ($1.owner ?? "") },

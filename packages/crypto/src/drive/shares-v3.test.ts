@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import sodium from 'libsodium-wrappers';
 import { kemKeypair, mlDsaKeypair } from '../primitives/pq';
 import { kem1024Decapsulate, kem1024Keypair, mlDsa87Keypair } from '../primitives/pq-v3';
@@ -66,6 +66,25 @@ describe.each([
         const envelope = await seal();
         expect(envelope.length).toBe(length);
         expect(await openShareKeyV5(envelope, jamie[from], maya[opens], ctx)).toEqual(nodeKey);
+    });
+
+    it('opens as it was checked, though the caller’s buffer holds another share by then', async () => {
+        const envelope = await seal();
+        // Anybody can seal a key to Maya. Only its signature isn't Jamie's.
+        const next = await sealShareKeyV5(random(32), maya[to], person()[by], ctx);
+        const signed = length - signature;
+        const real = crypto.subtle.digest.bind(crypto.subtle);
+        const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (name, data) => {
+            const hash = await real(name, data);
+            envelope.set(next.subarray(0, signed));
+            return hash;
+        });
+        try {
+            expect(await openShareKeyV5(envelope, jamie[from], maya[opens], ctx)).toEqual(nodeKey);
+            expect(envelope.subarray(0, 32)).toEqual(next.subarray(0, 32));
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it('is refused with one byte changed anywhere, before anything is decapsulated', async () => {

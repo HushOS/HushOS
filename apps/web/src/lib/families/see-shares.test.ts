@@ -30,9 +30,10 @@ const read: string[] = [];
 /* The member list version each folder's list was checked under, where it isn't the view's. */
 const checkedAt = new Map<string, number>();
 let onRead = (_workspaceId: string) => {};
-const see = () =>
+const see = (holds?: () => boolean) =>
     seeSharesWith(view, {
         group,
+        ...(holds ? { holds } : {}),
         folders: () => [...folders.keys()],
         folder: (workspaceId) =>
             folders.get(workspaceId) === 'gone' || !folders.has(workspaceId)
@@ -114,6 +115,16 @@ describe('seeing a family’s lists of shares', () => {
             .mockResolvedValueOnce(here('alice', 'bob'))
             .mockRejectedValueOnce(new Error('No network.'));
         await expect(see()).rejects.toThrow('No network.');
+        expect(kept).toEqual([]);
+    });
+
+    test('lists whose read outlasted a removal’s hold count for nothing: they may hold what was shared after it', async () => {
+        let held = true;
+        onRead = (id) => {
+            if (id === 'w2') held = false;
+        };
+        expect(await see(() => held)).toBe('seen');
+        expect(read).toEqual(['w1', 'w2']);
         expect(kept).toEqual([]);
     });
 

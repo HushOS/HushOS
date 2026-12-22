@@ -16,6 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
+import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -41,6 +42,7 @@ import {
     keepKey,
     keepName,
     maySaveFrom,
+    NO_JIT,
     withReplaced,
 } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
@@ -55,6 +57,7 @@ import {
 } from './signatures';
 import {
     accountIdentities,
+    driveAddLinks,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -109,7 +112,7 @@ class Refusal extends Error {
  * plain return would commit what came before: a storage reservation, a node
  * with no version, the first folders of a batch that "lands whole or not at all".
  */
-async function transactionKeeping<T extends { status: string }>(
+export async function transactionKeeping<T extends { status: string }>(
     keep: readonly T['status'][],
     work: (tx: Tx) => Promise<T>,
 ): Promise<T> {
@@ -156,6 +159,8 @@ export type Walk = {
     /* The ancestors with a trashed_at of their own, root first; the node is not among them. */
     trashedAncestors: string[];
     purged: boolean;
+    /* An operator removed it, or a folder above it (removeNodeIn). */
+    removed: boolean;
     rootId: string;
 };
 
@@ -230,6 +235,7 @@ function chainWalk(rows: ChainRow[]): Walk | null {
             .map((row) => row.id)
             .reverse(),
         purged: rows.some((row) => row.purged_at !== null),
+        removed: rows.some((row) => row.removed_at !== null),
         rootId: top.id,
     };
 }
@@ -740,7 +746,7 @@ async function epochWasAllocated(tx: Tx, workspaceId: string, keyEpoch: number) 
 }
 
 /* Raises the height bound on every ancestor lower than its distance to a new leaf. */
-async function raiseHeightBounds(tx: Tx, ancestors: Ancestor[], leafHeight: number) {
+export async function raiseHeightBounds(tx: Tx, ancestors: Ancestor[], leafHeight: number) {
     // ancestors is root first; the parent is last and one level above the leaf.
     for (let i = 0; i < ancestors.length; i++) {
         const distance = ancestors.length - i + leafHeight;
@@ -1736,14 +1742,10 @@ export async function trashNodes(input: {
 }
 
 /*
- * Restores a node. If its parent is itself effectively trashed the caller must
- * supply a new home: a rewrapped envelope for the root, applied as a move and a
- * restore in one transaction.
- */
-/*
- * An operator's removal on a report: trashed like the owner would, marked so the
- * owner cannot restore it, and every live share and link on the node revoked.
- * Anything shared or linked beneath it is cut by the trashed ancestor.
+ * An operator's removal on a report: trashed like the owner would, and marked. The mark covers the
+ * node and everything in it, by the walk: none of it can be restored, and nobody reaches it through
+ * a share or a link (accessFor, authorizeLink). Every live share and link on any of it ends here,
+ * for good: a link that lets people add files is emptied as it does (add-links-end.ts).
  */
 export async function removeNode(input: { workspaceId: string; nodeId: string }) {
     return db.transaction((tx) => removeNodeIn(tx, input));
@@ -1765,27 +1767,64 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
             updatedAt: now,
         })
         .where(eq(driveNodes.id, input.nodeId));
+    const held = await openedWithin(tx, input.workspaceId, input.nodeId);
+    if (!held.length) return { status: 'ok' as const, shares: 0, links: 0 };
     const shares = await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
-        .where(and(eq(driveShares.nodeId, input.nodeId), isNull(driveShares.revokedAt)))
+        .where(and(inArray(driveShares.nodeId, held), isNull(driveShares.revokedAt)))
         .returning({ id: driveShares.id });
     const links = await tx
         .update(driveLinks)
         .set({ revokedAt: now })
-        .where(and(eq(driveLinks.nodeId, input.nodeId), isNull(driveLinks.revokedAt)))
+        .where(and(inArray(driveLinks.nodeId, held), isNull(driveLinks.revokedAt)))
         .returning({ id: driveLinks.id });
-    return { status: 'ok' as const, shares: shares.length, links: links.length };
+    const added = await endAddLinks(tx, inArray(driveAddLinks.nodeId, held));
+    return { status: 'ok' as const, shares: shares.length, links: links.length + added };
+}
+
+/*
+ * The node and those in it, at any depth and in the Trash too, that have a live share or a link of
+ * either kind. It walks up from the drive's live ones, not down through the folder, which can hold
+ * any number of items. Under the drive's lock, so none is made and nothing moves meanwhile.
+ */
+async function openedWithin(tx: Tx, workspaceId: string, nodeId: string) {
+    const { rows } = await tx.execute<{ held: string }>(sql`
+        with recursive held as (
+            select node_id from drive_shares
+            where workspace_id = ${workspaceId} and revoked_at is null
+            union
+            select node_id from drive_links
+            where workspace_id = ${workspaceId} and revoked_at is null
+            union
+            select node_id from drive_add_links
+            where workspace_id = ${workspaceId} and revoked_at is null
+        ),
+        up as (
+            select node_id as held, node_id as id from held
+            union
+            select u.held, n.parent_id from up u join drive_nodes n on n.id = u.id
+            where u.id <> ${nodeId} and n.parent_id is not null
+        )
+        select held from up where id = ${nodeId}
+    `);
+    return rows.map(({ held }) => held);
 }
 
 /* Why a node may not come back from the trash, by its walk; null when it may. */
 function restoreRefusal(chain: Walk | null, workspaceId: string) {
     if (!changeable(chain, workspaceId)) return 'not-found' as const;
+    // Before anything else: what a removed folder holds stays with it, wherever it would go.
+    if (chain.removed) return 'removed' as const;
     if (chain.node.trashed_at === null) return 'not-trashed' as const;
-    if (chain.node.removed_at) return 'removed' as const;
     return null;
 }
 
+/*
+ * Restores a node. If its parent is itself effectively trashed the caller must
+ * supply a new home: a rewrapped envelope for the root, applied as a move and a
+ * restore in one transaction.
+ */
 export async function restoreNode(input: {
     workspaceId: string;
     /* The account writing: in a group area, checked again under the lock. */
@@ -4511,6 +4550,7 @@ async function purgeOne(
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, nodeId), isNull(driveLinks.revokedAt)));
+    await endAddLinks(tx, eq(driveAddLinks.nodeId, nodeId));
     await dropKept(tx, workspaceId, [nodeId]);
     await dropReplaced(tx, workspaceId, [nodeId]);
     return true;
@@ -4585,12 +4625,15 @@ export const MAX_MADE_ITEMS = 25_000;
  * parent leaves out what is in the Trash on its own, so that is looked for once, in the workspace's
  * Trash. `offset 0`, with table scans off for this one query, holds each node's children and versions
  * to a look-up in their index: left to the planner, whose counts are from before the files were made,
- * ten thousand of them read every node there is once each.
+ * ten thousand of them read every node there is once each. Nor is the query compiled first (`jit`): with
+ * counts from just after they were made the planner expects fifty times the rows there are, and
+ * compiling took longer than the look.
  */
 async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string, Made>) {
     if (!made.size) return new Set<string>();
     const asked = [...made].map(([id, { count }]) => `${id}:${count}`).join(',');
     await tx.execute(sql`set local enable_seqscan = off`);
+    await tx.execute(NO_JIT);
     const { rows } = await tx.execute<{
         root: string;
         id: string;
@@ -4623,6 +4666,8 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
                                where s.workspace_id = ${workspaceId} and s.revoked_at is null)
                    or b.id in (select l.node_id from drive_links l
                                where l.workspace_id = ${workspaceId} and l.revoked_at is null)
+                   or b.id in (select a.node_id from drive_add_links a
+                               where a.workspace_id = ${workspaceId} and a.revoked_at is null)
                        as touched
             from below b
             left join lateral (
@@ -4633,6 +4678,7 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
             limit r.said + 1
         ) m
     `);
+    await tx.execute(sql`set local jit to default`);
     await tx.execute(sql`set local enable_seqscan to default`);
     const found = new Map([...made].map(([id, { key }]) => [id, nothingMade(key)]));
     const touched = new Set<string>();
@@ -5448,11 +5494,13 @@ export function atLeast(role: Role, needed: Role) {
 /*
  * Authorization is the walk: a member of the workspace (membership.ts) owns everything in it;
  * anyone else needs a live share on the node or an ancestor, and the nearest
- * one sets the role. No access and no node are the same answer.
+ * one sets the role. No access and no node are the same answer. What an operator removed, with
+ * all it holds, no share opens.
  */
 async function accessFor(tx: Tx, userId: string, chain: Walk): Promise<Access | null> {
     if (await holdsWorkspace(tx, userId, chain.node.workspace_id))
         return { role: 'owner', shareId: null, shareRootId: null };
+    if (chain.removed) return null;
     // Nearest first: the node, its parent, and so on up to the root.
     const ids = [chain.node.id, ...chain.ancestors.map((a) => a.id).reverse()];
     const shares = await tx
@@ -6075,7 +6123,7 @@ export async function resealShare(input: {
  * area clears the mark. The area's row is locked before the share's, as a
  * departure locks them, so the two cannot wait on each other.
  */
-async function lockForRevocation(tx: Tx, workspaceId: string) {
+export async function lockForRevocation(tx: Tx, workspaceId: string) {
     const [row] = await tx
         .select({ ownerKind: workspaces.ownerKind })
         .from(workspaces)
@@ -6614,12 +6662,15 @@ export const SHARE_FEED_SCAN = 2000;
  * included, merged with the share's membership events. Only what was inside
  * the share is shown: a live node by its chain, a tombstone by the ancestors
  * recorded when it was purged (older tombstones, which have none, are never
- * shown). The cursor is sealed (see share-cursor.ts), so neither the changes
- * nor the cursor tell a grantee what the owner did elsewhere or how often; a
- * missing cursor starts from the beginning and a tampered one is refused.
- * Each poll looks at a bounded number of the owner's changes and may stop
- * after any of them, sound for the reason listChanges gives. Revoked means
- * there is nothing more to say.
+ * shown). What an operator removed, or anything in a removed folder, reads as
+ * deleted: nothing of it is handed over, and a device that holds it drops it.
+ * The cursor is sealed (see share-cursor.ts), so neither the changes nor the
+ * cursor tell a grantee what the owner did elsewhere or how often; a missing
+ * cursor starts from the beginning and a tampered one is refused. Each poll
+ * looks at a bounded number of the owner's changes and may stop after any of
+ * them, sound for the reason listChanges gives. Revoked means there is nothing
+ * more to say. The share is read in the page's own snapshot: one that ended
+ * since the poll arrived takes the page with it.
  */
 export async function listShareChanges(input: {
     shareId: string;
@@ -6627,31 +6678,32 @@ export async function listShareChanges(input: {
     cursor?: string | null;
     limit?: number;
 }) {
-    const [share] = await db
-        .select({
-            id: driveShares.id,
-            workspaceId: driveShares.workspaceId,
-            nodeId: driveShares.nodeId,
-            revokedAt: driveShares.revokedAt,
-        })
-        .from(driveShares)
-        .where(
-            and(
-                eq(driveShares.id, input.shareId),
-                eq(driveShares.granteeUserId, input.granteeUserId),
-                servedShare,
-            ),
-        );
-    if (!share) return { status: 'not-found' as const };
-    if (share.revokedAt) return { status: 'revoked' as const };
-    let since = 0;
-    if (input.cursor !== undefined && input.cursor !== null) {
-        const opened = openShareCursor(share.id, input.cursor);
-        if (opened === null) return { status: 'bad-cursor' as const };
-        since = opened;
-    }
-    const limit = Math.min(input.limit ?? 200, 500);
-    const scanned = await db.transaction(async (tx) => {
+    return db.transaction(async (tx) => {
+        const [share] = await tx
+            .select({
+                id: driveShares.id,
+                workspaceId: driveShares.workspaceId,
+                nodeId: driveShares.nodeId,
+                revokedAt: driveShares.revokedAt,
+                served: sql<boolean>`${servedShare}`,
+            })
+            .from(driveShares)
+            .where(
+                and(
+                    eq(driveShares.id, input.shareId),
+                    eq(driveShares.granteeUserId, input.granteeUserId),
+                ),
+            );
+        // Whether it ended comes first: an ended one needs no envelope to judge its suite by.
+        if (share?.revokedAt) return { status: 'revoked' as const };
+        if (!share?.served) return { status: 'not-found' as const };
+        let since = 0;
+        if (input.cursor !== undefined && input.cursor !== null) {
+            const opened = openShareCursor(share.id, input.cursor);
+            if (opened === null) return { status: 'bad-cursor' as const };
+            since = opened;
+        }
+        const limit = Math.min(input.limit ?? 200, 500);
         // Every change at or below its sequence is in this snapshot (see nextChangeSeq).
         const [workspace] = await tx
             .select({
@@ -6699,7 +6751,14 @@ export async function listShareChanges(input: {
                         (chain.node.id === share.nodeId ||
                             chain.ancestors.some((a) => a.id === share.nodeId))
                     )
-                        kept.push({ seq: position, change: { kind: 'node', nodeId: row.id } });
+                        kept.push({
+                            seq: position,
+                            // No share opens what an operator removed, nor anything in it: gone, for
+                            // this device, as a deletion is.
+                            change: chain.removed
+                                ? { kind: 'tombstone', nodeId: row.id, parentId: row.parentId }
+                                : { kind: 'node', nodeId: row.id },
+                        });
                 }
                 if (kept.length === limit) break;
             }
@@ -6750,19 +6809,13 @@ export async function listShareChanges(input: {
             });
         ordered.sort((a, b) => a.seq - b.seq);
         return {
+            status: 'ok' as const,
             changes: ordered.map((entry) => entry.change),
-            position,
+            cursor: sealShareCursor(share.id, position),
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
     }, FEED_SNAPSHOT);
-    return {
-        status: 'ok' as const,
-        changes: scanned.changes,
-        cursor: sealShareCursor(share.id, scanned.position),
-        hasMore: scanned.hasMore,
-        resync: scanned.resync,
-    };
 }
 
 /*

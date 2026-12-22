@@ -841,7 +841,10 @@ describe('the thumbnail trailer', () => {
             expect((init?.headers as Record<string, string> | undefined)?.Range).toBe(
                 `bytes=${range.start}-${range.end}`,
             );
-            return new Response(new Blob([prepared.thumbnail as BlobPart]), { status: 206 });
+            // The object's tail: the end of its last chunk, then the trailer.
+            const tail = new Uint8Array(range.end - range.start + 1);
+            tail.set(prepared.thumbnail!, tail.length - prepared.thumbnail!.length);
+            return new Response(new Blob([tail as BlobPart]), { status: 206 });
         });
         vi.stubGlobal('fetch', fetched);
         try {

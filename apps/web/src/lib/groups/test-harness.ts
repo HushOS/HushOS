@@ -352,6 +352,7 @@ export function harness(
     };
 
     const mirrorsDeleted: string[][] = [];
+    const copiesDeleted: string[][] = [];
     const guard = createMemoryFamilyGuard();
     const ctx: GroupContext = {
         userId: USER,
@@ -373,6 +374,7 @@ export function harness(
         now: () => new Date('2026-10-16T12:00:00.000Z'),
         identities: async () => ({ identity: {} as never, history: [] }),
         forgetFolders: async (ids) => void mirrorsDeleted.push([...ids]),
+        forgetCopies: async (ids) => void copiesDeleted.push([...ids]),
         rotations: options.rotations === false ? null : rotations,
     };
 
@@ -395,6 +397,7 @@ export function harness(
         sleeps,
         rotationLog,
         mirrorsDeleted,
+        copiesDeleted,
         results,
         guard,
     };

@@ -43,6 +43,7 @@ vi.mock('@/lib/drive/drive', () => ({
     }),
     mySharingQueryOptions: queryOptions({ queryKey: ['drive', 'mine'], queryFn: async () => null }),
 }));
+vi.mock('@/lib/drive/backup-here', () => ({}));
 vi.mock('@/lib/drive/save-copy', () => ({ saveCopy: vi.fn() }));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'sam' }) }));
 vi.mock('@/lib/families/families-shell', () => ({

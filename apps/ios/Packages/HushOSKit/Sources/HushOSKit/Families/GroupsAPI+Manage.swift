@@ -218,6 +218,27 @@ extension GroupsAPI {
         _ = try await call("POST", try groupPath(groupId) + "/members/\(userId.lowercased())/decline", body: [:], as: Reply.self)
     }
 
+    /* 27: someone's changes in the family folders paused while they are removed: 15 minutes, again from now when paused already. */
+    func hold(_ groupId: String, userId: String) async throws {
+        struct Reply: Decodable { let heldUntil: String }
+        _ = try await call("POST", try memberPath(groupId, userId) + "/hold", body: [:], as: Reply.self)
+    }
+
+    /* The plans someone pays for that give nothing and would end if they were removed now; `payer` when they can't be. */
+    func removalPreview(_ groupId: String, userId: String) async throws -> [FamilyLapsedPlan] {
+        struct Reply: Decodable {
+            struct Plan: Decodable { let id: String; let name: String; let standing: String }
+            let plans: [Plan]
+        }
+        return try await call("POST", try memberPath(groupId, userId) + "/remove-preview", body: [:], as: Reply.self).plans
+            .map { FamilyLapsedPlan(id: $0.id, name: $0.name, paused: $0.standing == "paused") }
+    }
+
+    private func memberPath(_ groupId: String, _ userId: String) throws -> String {
+        guard FamilyRecords.valid(userId.lowercased()) else { throw GroupsAPIError(status: 400, code: "invalid", message: "Please try again.") }
+        return try groupPath(groupId) + "/members/\(userId.lowercased())"
+    }
+
     /* 8: the group key sealed to this account. */
     func keySeal(_ groupId: String) async throws -> KeySealView {
         try await call("GET", try groupPath(groupId) + "/key-seal", body: nil, as: KeySealView.self)
@@ -225,7 +246,7 @@ extension GroupsAPI {
 
     /*
      * A roster call as the core signed it: its body sent as it is, never serialized again, so a
-     * resend is the same bytes. Only the admit (17), member (18), rosters (7: settings), new family folder (21) and folder deletion routes; anything else is refused here.
+     * resend is the same bytes. Only the routes named here; anything else is refused.
      */
     func sendCall(_ groupId: String, route: ChainRoute, body: String) async throws -> CallAnswer {
         let path: String
@@ -237,6 +258,10 @@ extension GroupsAPI {
         case .member(let userId):
             guard FamilyRecords.valid(userId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
             (path, method) = (try groupPath(groupId) + "/members/\(userId.lowercased())", "PATCH")
+        case .remove(let userId, _):
+            // Route 19: they're removed, every folder with new keys; the plans confirmed are in the body.
+            guard FamilyRecords.valid(userId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
+            (path, method) = (try groupPath(groupId) + "/members/\(userId.lowercased())/remove", "POST")
         case .areas:
             (path, method) = (try groupPath(groupId) + "/areas", "POST")
         case .rotation(let workspaceId):
@@ -462,15 +487,71 @@ extension FamilyRecords {
     }
 
     /*
+     * The removals under way (FamilyRemoval.swift), oldest first: kept before the first is asked of the server until it ended
+     * for good. A file that can't be read throws, never read as none: the person was told it goes on.
+     */
+    private func removalsFile(_ userId: String, _ groupId: String) -> URL? {
+        guard Self.valid(userId.lowercased()), Self.valid(groupId) else { return nil }
+        return outboxFolder.appendingPathComponent("\(userId.lowercased())_\(groupId).removals")
+    }
+
+    private func removals(_ url: URL) throws -> [KeptRemoval] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard let data = try? Data(contentsOf: url), let kept = try? JSONDecoder().decode([KeptRemoval].self, from: data) else { throw GuardError.unreadable }
+        return kept
+    }
+
+    func removals(userId: String, groupId: String) throws -> [KeptRemoval] {
+        guard let url = removalsFile(userId, groupId) else { return [] }
+        return try removals(url)
+    }
+
+    /* In place of the one kept for the same person. */
+    func keepRemoval(userId: String, groupId: String, _ removal: KeptRemoval) throws {
+        guard let url = removalsFile(userId, groupId), Self.valid(removal.userId) else { throw GuardError.unsaved }
+        Unbacked.folder(folder)
+        try underLock {
+            try FileManager.default.createDirectory(at: outboxFolder, withIntermediateDirectories: true)
+            try write(try removals(url).filter { $0.userId != removal.userId } + [removal], to: url)
+        }
+    }
+
+    func dropRemoval(userId: String, groupId: String, of person: String) throws {
+        guard let url = removalsFile(userId, groupId), try removals(url).contains(where: { $0.userId == person.lowercased() }) else { return }
+        try underLock { try write(try removals(url).filter { $0.userId != person.lowercased() }, to: url) }
+    }
+
+    /* The removal a call belongs to: the one it was noted with before it was kept, or that of the person it removes. */
+    func removal(userId: String, groupId: String, outboxId: String, route: ChainRoute?) throws -> KeptRemoval? {
+        try removals(userId: userId, groupId: groupId).first {
+            if case .remove(let person, _)? = route, person.lowercased() == $0.userId { return true }
+            return $0.outboxId == outboxId.lowercased()
+        }
+    }
+
+    /* `rows` as the whole file, or no file for none. */
+    private func write<Row: Encodable>(_ rows: [Row], to url: URL) throws {
+        if rows.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            if FileManager.default.fileExists(atPath: url.path) { throw GuardError.unsaved }
+            return
+        }
+        do { try JSONEncoder().encode(rows).write(to: url, options: .atomic) } catch { throw GuardError.unsaved }
+    }
+
+    /*
      * What a kept call that was let go of came to, while it is still to be said (Codex #285): kept from before its entry
      * is deleted until a screen of the same account has said it, so a relaunch, a reset or a page that stopped waiting
      * loses none. Only the ends that have words (`ManageWords.resumed`): a refusal, or an admission or role change that
-     * another change overtook, and the documents a key change that landed carried on empty. One per outbox id, so an entry
-     * that comes back after a crash is said once.
+     * another change overtook, the documents a key change that landed carried on empty, and how a removal that went on by
+     * itself ended. One per outbox id, so an entry that comes back after a crash is said once.
      */
     struct UnsaidEnd: Codable, Sendable, Equatable {
         let outboxId: String
-        /* "refused", "admit" (an overtaken admission), "member" (an overtaken role change), "areas" (an overtaken new folder) or "cleared" (landed, a document started again empty). */
+        /*
+         * "refused", "admit" (an overtaken admission), "member" (an overtaken role change), "remove" (an overtaken removal),
+         * "areas" (an overtaken new folder), "cleared" (landed, a document started again empty) or "said" (its words, whatever it came to).
+         */
         let kind: String
         let words: String?
         let userId: String?
@@ -481,6 +562,7 @@ extension FamilyRecords {
             case (.refused(let words), _): (kind, self.words, userId) = ("refused", words, nil)
             case (.stale, .admit(let userId)?): (kind, words, self.userId) = ("admit", nil, userId.lowercased())
             case (.stale, .member(let userId)?): (kind, words, self.userId) = ("member", nil, userId.lowercased())
+            case (.stale, .remove(let userId, _)?): (kind, words, self.userId) = ("remove", nil, userId.lowercased())
             case (.stale, .areas?): (kind, words, userId) = ("areas", nil, nil)
             default: return nil
             }
@@ -491,14 +573,21 @@ extension FamilyRecords {
             (self.outboxId, kind, self.words, userId) = (outboxId.lowercased(), "cleared", words, nil)
         }
 
+        /* A removal's end, in the words to say. */
+        init(outboxId: String, said words: String) {
+            (self.outboxId, kind, self.words, userId) = (outboxId.lowercased(), "said", words, nil)
+        }
+
+
         /* The end and route it was kept from, or nil for one this build can't read. */
         var said: (end: CallEnd, route: ChainRoute?)? {
             switch kind {
             case "refused": return words.map { (.refused($0), nil) }
             case "admit": return userId.map { (.stale, .admit(userId: $0)) }
             case "member": return userId.map { (.stale, .member(userId: $0)) }
+            case "remove": return userId.map { (.stale, .remove(userId: $0, endsLapsed: [])) }
             case "areas": return (.stale, .areas)
-            case "cleared": return (.landed, nil)
+            case "cleared", "said": return (.landed, nil)
             default: return nil
             }
         }
@@ -515,24 +604,15 @@ extension FamilyRecords {
         return ends
     }
 
-    private func writeUnsaid(_ ends: [UnsaidEnd], to url: URL) throws {
-        if ends.isEmpty {
-            try? FileManager.default.removeItem(at: url)
-            if FileManager.default.fileExists(atPath: url.path) { throw GuardError.unsaved }
-            return
-        }
-        do { try JSONEncoder().encode(ends).write(to: url, options: .atomic) } catch { throw GuardError.unsaved }
-    }
-
-    /* Kept to be said, before the entry it is about is deleted; once per outbox id. */
+    /* Kept to be said, before the entry it is about is deleted; once per outbox id, beside what the same call started again empty. */
     func keepUnsaid(userId: String, groupId: String, _ end: UnsaidEnd) throws {
         guard let url = unsaidFile(userId, groupId), Self.valid(end.outboxId) else { throw GuardError.unsaved }
         Unbacked.folder(folder)
         try underLock {
             try FileManager.default.createDirectory(at: outboxFolder, withIntermediateDirectories: true)
             let ends = try unsaid(url)
-            guard !ends.contains(where: { $0.outboxId == end.outboxId }) else { return }
-            try writeUnsaid(ends + [end], to: url)
+            guard !ends.contains(where: { $0.outboxId == end.outboxId && ($0.kind == "cleared") == (end.kind == "cleared") }) else { return }
+            try write(ends + [end], to: url)
         }
     }
 
@@ -553,7 +633,7 @@ extension FamilyRecords {
     /* Lets go of the ends a screen said, and only those: one kept since the list stays. */
     func dropUnsaid(userId: String, groupId: String, outboxIds: Set<String>) throws {
         guard let url = unsaidFile(userId, groupId) else { return }
-        try underLock { try writeUnsaid(try unsaid(url).filter { !outboxIds.contains($0.outboxId) }, to: url) }
+        try underLock { try write(try unsaid(url).filter { !outboxIds.contains($0.outboxId) }, to: url) }
     }
 
     /* A wipe of the family: every call kept for it goes, before the record that ties them to it. */
@@ -568,8 +648,8 @@ extension FamilyRecords {
             if names.contains(where: { $0.lastPathComponent.hasPrefix(prefix) && FileManager.default.fileExists(atPath: $0.path) }) {
                 throw GuardError.unsaved
             }
-            // The handover under way, and what is still to be said about its calls, go with the family too.
-            for url in [handoverFile(userId, groupId), unsaidFile(userId, groupId)].compactMap({ $0 }) {
+            // The handover and the removals under way, and what is still to be said about its calls, go with the family too.
+            for url in [handoverFile(userId, groupId), removalsFile(userId, groupId), unsaidFile(userId, groupId)].compactMap({ $0 }) {
                 try? FileManager.default.removeItem(at: url)
                 if FileManager.default.fileExists(atPath: url.path) { throw GuardError.unsaved }
             }

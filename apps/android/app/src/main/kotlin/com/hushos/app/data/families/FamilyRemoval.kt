@@ -9,6 +9,7 @@ import com.hushos.app.data.vault.ownIdentities
 import com.hushos.app.data.vault.writing
 import com.hushos.core.AreaRotation
 import com.hushos.core.ChainRoute
+import com.hushos.core.CoreException
 import com.hushos.core.MembersRole
 import com.hushos.core.PreviousRoot
 import com.hushos.core.PreviousRootRepair
@@ -220,10 +221,10 @@ sealed interface Rotated {
  * and whatever still doesn't open is said once the call lands.
  */
 private fun FamilySync.rotatingCall(summary: GroupSummary, names: (String) -> String?, beforeKept: (String) -> Unit = {},
-    build: (FamilyView, ULong, Map<String, String>) -> RosterCall): Rotated =
+    goesOn: Boolean = false, build: (FamilyView, ULong, Map<String, String>) -> RosterCall): Rotated =
     when (val staged = stageCall(summary, beforeKept, build = build)) {
         // sendKept settles the entry's recheck (its documents read again) before it is first sent.
-        is Staged.Call -> Rotated.Sent(sendKept(summary, staged.kept, names = names))
+        is Staged.Call -> Rotated.Sent(sendKept(summary, staged.kept, names = names, goesOn = goesOn))
         is Staged.Refused -> Rotated.Refused(staged.words, staged.retry)
         Staged.Wiped -> Rotated.Wiped
         Staged.Unchanged -> Rotated.Refused(UNCHANGED)
@@ -279,7 +280,13 @@ fun FamilySync.removeMember(summary: GroupSummary, userId: String, first: String
         // Plans confirmed after `ends-lapsed`: the same removal goes on with its bindings, only the confirmed plans new.
         val removal = carried?.takeIf { it.userId.equals(userId, ignoreCase = true) }?.copy(endsLapsed = endsLapsed, outboxId = null)
             ?: FamilyOutbox.Removal(userId.lowercase(), first, endsLapsed, demoteFirst, FamilyOutbox.Membership.of(confirmed))
-        removeKept(summary, removal, names, onStep)
+        try {
+            removeKept(summary, removal, names, pressed = true, onStep)
+        } catch (error: Exception) {
+            // Said as failed only where nothing of it is kept, or it would be made at a later open behind a "Try again".
+            if (error is kotlinx.coroutines.CancellationException || error is NotAuthenticated || (error is GroupsApiError && error.isNotMember) || !stillKept(summary.id, userId)) throw error
+            RemovalEnd.Pending(keptForLater(summary.name))
+        }
     }
 }
 
@@ -289,26 +296,31 @@ private class NotConfirmed(val present: Boolean) : Exception("not the membership
 /*
  * One removal's turn. Its intent is kept on this device first, before any read or call (a write that may not be on disk
  * throws, and nothing is asked of the server), so every pending end is a promise the next open keeps (continueRemovals).
- * A definite end drops it: removed, changed, refused, plans to confirm, wiped. A pending end keeps it: a departure still to
- * mark left, a demotion or the removal unanswered or retryable, a change kept before it, a sync that got no answer. A failure
- * of the network's or the server's for now is pending too (said as kept for later). Any other failure is said as it is and
- * keeps it as well: the removal may already be kept in the outbox, and the next open tries again from where it is.
+ * A pending end keeps it, and the sheet says so: a departure still to mark left, a demotion or the removal unanswered or
+ * retryable, a change kept before it, a sync that got no answer, a failure of the network's or the server's for now, or any
+ * failure while a call of it is still in the outbox (it may have landed). Every other end drops it: removed, changed,
+ * refused, plans to confirm, wiped, and a failure said as it is, after which only a new press removes anyone (`pressed`).
+ * One that went on by itself was said to be kept, so a family that can't be checked, or a lost session, leaves it.
  */
-private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.Removal, names: (String) -> String?, onStep: (RemovalStep) -> Unit): RemovalEnd {
+private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.Removal, names: (String) -> String?, pressed: Boolean, onStep: (RemovalStep) -> Unit): RemovalEnd {
     outbox.keepRemoval(userId, summary.id, removal)
     // The intent as the turn last wrote it (its demotion's version, its last entry): what a pending end keeps.
     val turn = RemovalTurn(removal)
-    val end = try {
+    var end = try {
         removeInTurn(summary, turn, names, onStep)
     } catch (moved: NotConfirmed) {
         if (moved.present) RemovalEnd.Moved else RemovalEnd.Changed
     } catch (error: Exception) {
         if (error is kotlinx.coroutines.CancellationException) throw error
-        // Kept again in case an entry's end retired it on the way (finish): this turn hadn't ended.
-        outbox.keepRemoval(userId, summary.id, turn.removal)
-        if (error is NotAuthenticated || !FamilySync.transient(error)) throw error
-        return RemovalEnd.Pending(keptForLater(summary.name))
+        if (error is GroupsApiError && error.isNotMember) throw error
+        val unresolved = unresolved(summary.id, turn.removal)
+        if (error is NotAuthenticated) {
+            if (pressed && !unresolved) outbox.dropRemoval(userId, summary.id, removal.userId)
+            throw error
+        }
+        if (unresolved || FamilySync.transient(error)) RemovalEnd.Pending(keptForLater(summary.name)) else RemovalEnd.Failed(FamilyWords.error(error))
     }
+    if (turn.undecided && !pressed) end = RemovalEnd.Pending(keptForLater(summary.name))
     // A pending end keeps the turn's intent (written again: an entry this turn went on from may have retired it).
     if (end is RemovalEnd.Pending) outbox.keepRemoval(userId, summary.id, turn.removal)
     else outbox.dropRemoval(userId, summary.id, removal.userId)
@@ -317,29 +329,42 @@ private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.R
     return end
 }
 
+/* Whether their removal is kept for the next open. A record that can't be read now is not none: the next open may read it. */
+private fun FamilySync.stillKept(groupId: String, person: String): Boolean = try {
+    outbox.removals(userId, groupId).any { it.userId.equals(person, ignoreCase = true) }
+} catch (_: OutboxUnreadable) {
+    true
+}
+
+/* Whether a call of this removal is still kept on this phone: it may have landed, and is sent again. */
+private fun FamilySync.unresolved(groupId: String, removal: FamilyOutbox.Removal): Boolean = outbox.list(userId, groupId).any { kept ->
+    if (kept.outboxId.equals(removal.outboxId, ignoreCase = true)) return@any true
+    val read = try { ledger.outboxOpen(groupId, kept.outboxId, userId, kept.entry) } catch (_: CoreException) { return@any false }
+    (read.route() as? ChainRoute.Remove)?.userId.equals(removal.userId, ignoreCase = true)
+}
+
 /*
  * Removals a person confirmed that stopped part way, continued at an open once nothing is kept unresolved (resumeOutbox):
  * each as it was asked for (the plans confirmed then, a demotion first). `continued` hears each end; one still pending stays.
  */
 internal fun FamilySync.continueRemovals(summary: GroupSummary, names: (String) -> String?, continued: (FamilyOutbox.Removal, RemovalEnd) -> Unit) {
     for (removal in outbox.removals(userId, summary.id)) {
-        val end = removeKept(summary, removal, names) {}
+        val end = removeKept(summary, removal, names, pressed = false) {}
         continued(removal, end)
         if (end == RemovalEnd.Wiped || end is RemovalEnd.Pending) return
     }
 }
 
-/* The family synced, as a removal reads it: the view, or what to say instead. */
 /*
- * The family synced, as a removal reads it: the view, or what to say instead. Only the account's removal is definite; a sync
- * that got no answer, or a family that couldn't be checked or looks different here, keeps the removal's intent (Pending).
+ * The family synced, as a removal reads it: the view, or what to say instead. A sync that got no answer keeps the removal's
+ * intent (Pending); a family that couldn't be checked or looks different here fails, nothing decided (`undecided`).
  */
-private fun FamilySync.syncedView(summary: GroupSummary): Pair<FamilyView?, RemovalEnd?> = when (val state = syncRevised(summary).state) {
+private fun FamilySync.syncedView(summary: GroupSummary, turn: RemovalTurn): Pair<FamilyView?, RemovalEnd?> = when (val state = syncRevised(summary).state) {
     is FamilyState.Accepted -> state.view to null
     FamilyState.Wiped -> null to RemovalEnd.Wiped
-    is FamilyState.Fork -> null to RemovalEnd.Pending("${summary.name} looks different on this device.")
-    is FamilyState.Failed -> null to RemovalEnd.Pending(if (state.transient) keptForLater(summary.name) else "Couldn’t check ${summary.name}. Try again.")
-    else -> null to RemovalEnd.Pending("Couldn’t check ${summary.name}. Try again.")
+    is FamilyState.Fork -> null to turn.unsure("${summary.name} looks different on this device.")
+    is FamilyState.Failed -> null to (if (state.transient) RemovalEnd.Pending(keptForLater(summary.name)) else turn.unsure("Couldn’t check ${summary.name}. Try again."))
+    else -> null to turn.unsure("Couldn’t check ${summary.name}. Try again.")
 }
 
 private fun manages(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) && "members" in it.roles }
@@ -347,14 +372,22 @@ private fun inFamily(view: FamilyView, userId: String) = view.members.any { it.u
 
 /* The web's words for a removal kept for the next open. */
 private fun keptForLater(family: String) =
-    "HushOS couldn’t finish this yet. This device keeps the change and sends it the next time you open $family."
+    "This isn’t finished. HushOS carries on the next time you open $family."
 
 /*
  * Every read the removal acts on is checked against the membership confirmed (`bound`): a person let in again elsewhere, or
  * whose entry another manager or their own account changed, is Changed (nothing staged over them), never removed unasked.
  * The builds check the very list the call is signed over.
  */
-private class RemovalTurn(var removal: FamilyOutbox.Removal)
+private class RemovalTurn(var removal: FamilyOutbox.Removal) {
+    /* It failed with nothing said for good: the family couldn't be checked, or kept changing. */
+    var undecided = false
+
+    fun unsure(words: String): RemovalEnd {
+        undecided = true
+        return RemovalEnd.Failed(words)
+    }
+}
 
 private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?, onStep: (RemovalStep) -> Unit): RemovalEnd {
     val confirmed = turn.removal
@@ -376,13 +409,16 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     val named = { id: String -> if (id.equals(userId, ignoreCase = true)) first else names(id) }
     // A removal of them kept unanswered (a lock, a kill, no answer) goes first: never a second one signed beside it.
     for (kept in outbox.list(this.userId, groupId)) {
-        when (val end = sendKept(summary, kept, only = ChainRoute.Remove(userId, emptyList()), names = named)) {
+        when (val end = sendKept(summary, kept, only = ChainRoute.Remove(userId, emptyList()), names = named, goesOn = true)) {
             CallEnd.Other, CallEnd.Withheld, CallEnd.Stale -> {}
-            // Their kept removal landed (its intent retired as it did): done, whatever the family became since.
+            // It landed, now or long ago: they may have been let in again since, and then only a press on the member list as
+            // it is removes them (requireBound). Its landing retired the intent, and this press is a new one: kept again.
             CallEnd.Landed -> {
-                val (view, stop) = syncedView(summary)
-                if (view == null && stop == RemovalEnd.Wiped) return stop
-                return RemovalEnd.Removed
+                val (now, stopped) = syncedView(summary, turn)
+                if (now == null) return stopped!!
+                if (!inFamily(now, userId)) return RemovalEnd.Removed
+                requireBound(now)
+                outbox.keepRemoval(this.userId, groupId, removal)
             }
             is CallEnd.Pending -> return RemovalEnd.Pending(keptForLater(family))
             // Refused as kept: a departure still to mark left is done below (staged anew); the rest is definite.
@@ -397,7 +433,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             CallEnd.Wiped -> return RemovalEnd.Wiped
         }
     }
-    var (view, stop) = syncedView(summary)
+    var (view, stop) = syncedView(summary, turn)
     if (view == null) return stop!!
     if (!inFamily(view, userId)) return RemovalEnd.Changed
     requireBound(view!!)
@@ -431,7 +467,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             RoleEnd.Wiped -> return RemovalEnd.Wiped
         }
         // Read again: the view from before would still say they manage the family.
-        syncedView(summary).let { (now, stopped) -> view = now ?: return stopped!! }
+        syncedView(summary, turn).let { (now, stopped) -> view = now ?: return stopped!! }
         if (!inFamily(view!!, userId)) return RemovalEnd.Changed
         requireBound(view!!)
     }
@@ -444,7 +480,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     // taken over. Said as a step only when one was running.
     var finishing = false
     fun finishWalks(): RemovalEnd? {
-        syncedView(summary).let { (now, stopped) -> view = now ?: return stopped!! }
+        syncedView(summary, turn).let { (now, stopped) -> view = now ?: return stopped!! }
         if (!inFamily(view!!, userId)) return RemovalEnd.Changed
         requireBound(view!!)
         for (area in view!!.areas) {
@@ -474,7 +510,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
                 // Overtaken, or held: nothing definite about the removal; it goes on at the next open.
                 else -> RemovalEnd.Pending(keptForLater(family))
             }
-            is Rotated.Refused -> return if (marked.retry) RemovalEnd.Pending(marked.words) else RemovalEnd.Failed(marked.words)
+            is Rotated.Refused -> return if (marked.retry) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(marked.words)
             Rotated.Wiped -> return RemovalEnd.Wiped
             Rotated.Waiting -> return RemovalEnd.Pending(keptForLater(family))
         }
@@ -497,9 +533,11 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
         // that the hold may have lapsed during it is done again under a new one.
         var looked = Looked.UNKNOWN
         for (look in 1..MAX_LOOKS) {
-            placeHold(summary, userId, view!!)?.let { return it }
+            // Counted from before it is asked: the server's own count starts before its answer gets here.
             val held = now()
-            looked = seeFamilyShares(groupId, view!!)
+            placeHold(summary, userId, view!!)?.let { return it }
+            // Kept as seen only while that hold is counted on: a look that outlasted every one counts for nothing and stops nothing.
+            looked = seeFamilyShares(groupId, view!!) { java.time.Duration.between(held, now()) < HOLD_LASTS }
             if (looked == Looked.CHANGED || java.time.Duration.between(held, now()) < HOLD_LASTS) break
         }
         // Someone left, or the member list moved, while they were read: nothing was kept, so it goes round again from the
@@ -508,14 +546,14 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             finishWalks()?.let { return it }
             return@repeat
         }
-        val sent = rotatingCall(summary, named, ::link) { signedOver, revision, kems ->
+        val sent = rotatingCall(summary, named, ::link, goesOn = true) { signedOver, revision, kems ->
             if (!inFamily(signedOver, userId)) throw NotConfirmed(present = false)
             requireBound(signedOver)
             ledger.removalBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, revision, userId, gatherLive(groupId), endsLapsed,
                 vault.accountKeyVersion(), kems)
         }
         val end = when (sent) {
-            is Rotated.Refused -> return if (sent.retry) RemovalEnd.Pending(sent.words) else RemovalEnd.Failed(sent.words)
+            is Rotated.Refused -> return if (sent.retry) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(sent.words)
             Rotated.Wiped -> return RemovalEnd.Wiped
             Rotated.Waiting -> return RemovalEnd.Pending(keptForLater(family))
             is Rotated.Sent -> sent
@@ -536,11 +574,11 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
                 else -> return RemovalEnd.Failed(call.words)
             }
         }
-        syncedView(summary).let { (now, stopped) -> view = now ?: return stopped!! }
+        syncedView(summary, turn).let { (now, stopped) -> view = now ?: return stopped!! }
         if (!inFamily(view!!, userId)) return RemovalEnd.Removed
         requireBound(view!!)
     }
-    return RemovalEnd.Pending("$family kept changing. Try again in a moment.")
+    return turn.unsure("$family kept changing. Try again in a moment.")
 }
 
 /* How often a removal reads the folders' lists under a new hold, and how long one is counted on (the server's 15 minutes, less a margin). */

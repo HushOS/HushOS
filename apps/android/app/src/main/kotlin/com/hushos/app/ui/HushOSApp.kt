@@ -161,7 +161,12 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     // Account recovery, signed in or out: its own screens until the new phrase, which is saved signed in.
     model.recovery?.let { flow ->
         if (flow.step != DriveViewModel.RecoveryStep.NEW_PHRASE) { Noticed(model, state) { FormColumn { RecoverScreen(model, state) } }; return }
-        if (state.gate == Gate.SIGNED_IN) { Noticed(model, state) { FormColumn { PhraseScreen(model, fresh = true) { model.leaveRecovery() } } }; return }
+        if (state.gate == Gate.SIGNED_IN) {
+            // Back leads nowhere from words still to be saved, as after a rotation; it must not close the app over them.
+            BackHandler {}
+            Noticed(model, state) { FormColumn { PhraseScreen(model, fresh = true) { model.leaveRecovery() } } }
+            return
+        }
     }
     // Sign-up, signed out until the account exists; then its recovery kit, with no way into Drive but keeping it.
     model.signup?.let { flow ->
@@ -214,6 +219,16 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             model.closeReading()
             openElsewhere(context, reading.uri, reading.mime, model, reading.name)
         })
+    }
+    state.olderAsk?.let { copy ->
+        val context = LocalContext.current
+        AlertDialog(
+            onDismissRequest = model::closeOlderAsk,
+            title = { Text("Open “${copy.name}”?") },
+            text = { Text(OLDER_COPY) },
+            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.mime, model, copy.name) }) { Text("Open") } },
+            dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
+        )
     }
     // The editors after the viewers: a rebuilt activity shows its dialogs in this order, and an editor is opened over a viewer.
     state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }

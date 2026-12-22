@@ -139,9 +139,12 @@ export const driveNodes = pgTable(
             columns: [table.parentId, table.workspaceId],
             foreignColumns: [table.id, table.workspaceId],
         }), // no cascade: tombstones are removed leaves first
-        index('drive_nodes_parent_idx')
-            .on(table.parentId)
-            .where(sql`trashed_at is null`),
+        // Every row, and not only what is outside Trash: deleting a node looks for what is still in it.
+        index('drive_nodes_in_parent_idx').on(table.parentId),
+        // Deleting a version looks for the node it is the current one of.
+        index('drive_nodes_current_version_idx')
+            .on(table.currentVersionId)
+            .where(sql`current_version_id is not null`),
         // Unique: a change feed pages on change_seq alone, so two rows sharing one would let a
         // page end between them and the next page, asking for what follows, skip the other.
         uniqueIndex('drive_nodes_change_idx')
@@ -667,6 +670,67 @@ export const driveLinks = pgTable(
         check(
             'drive_links_valid',
             sql`${table.keyEpoch} >= 1 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.linkEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.linkSalt}) = 16 and (${table.secretEnvelope} is null or octet_length(${table.secretEnvelope}) in (104, 136)) and ${table.useCount} >= 0`,
+        ),
+    ],
+);
+
+/*
+ * A link that lets whoever has it add files to one folder and see nothing of it
+ * (docs/editable-links-design.md 3 and 17). It holds no key of the folder, so it has a table of
+ * its own: a key change, a released app and a share's record know nothing of it and end none.
+ *
+ * Everything sealed is the maker's device's work. `maker_record` goes to the maker alone. The
+ * server keeps a hash of the token and one of the pass, never either. `generation` counts the
+ * passwords the link has had: a visit opened under an earlier one is over.
+ *
+ * One that ends keeps its ids, its maker and when it ended. The table's trigger clears the rest in
+ * the statement that sets `revoked_at`, so no path that ends one can forget to; and the checks take
+ * neither a live row that lacks something nor an ended one that kept it. `created_at` then says when
+ * it ended too.
+ */
+export const driveAddLinks = pgTable(
+    'drive_add_links',
+    {
+        id: uuid().primaryKey(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        makerUserId: uuid('maker_user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        generation: integer().notNull().default(1),
+        tokenHash: bytea('token_hash').unique(),
+        passHash: bytea('pass_hash'),
+        salt: bytea(),
+        box: bytea(),
+        title: bytea(),
+        makerRecord: bytea('maker_record'),
+        hasPassword: boolean('has_password').notNull().default(false),
+        // The most that what it brought may take up, in bytes; null for no limit of its own.
+        spaceLimit: bigint('space_limit', { mode: 'bigint' }),
+        expiresAt: timestamp('expires_at', { withTimezone: true }),
+        useCount: integer('use_count').notNull().default(0),
+        lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+        createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+        revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    },
+    (table) => [
+        // By item first: deleting a node looks for its links by the node alone.
+        index('drive_add_links_node_idx').on(table.nodeId),
+        index('drive_add_links_workspace_idx').on(table.workspaceId),
+        index('drive_add_links_expiry_idx')
+            .on(table.expiresAt)
+            .where(sql`revoked_at is null`),
+        check(
+            'drive_add_links_live',
+            sql`${table.revokedAt} is not null or (num_nulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.makerRecord}, ${table.expiresAt}) = 0 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.passHash}) = 32 and octet_length(${table.salt}) = 16 and octet_length(${table.box}) = ${bytes(SIZES.addFiles.box)} and octet_length(${table.title}) = ${bytes(SIZES.addFiles.title)} and octet_length(${table.makerRecord}) = ${bytes(SIZES.addFiles.makerRecord)} and ${table.generation} >= 1 and ${table.useCount} >= 0 and (${table.spaceLimit} is null or ${table.spaceLimit} > 0))`,
+        ),
+        check(
+            'drive_add_links_ended_empty',
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.makerRecord}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ${table.generation} = 1)`,
         ),
     ],
 );

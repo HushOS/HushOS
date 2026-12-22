@@ -41,6 +41,7 @@ import {
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
+import { foldersOver, openersOf, type Noted, type Opener } from './openers';
 import {
     TAGS_DOCUMENT,
     assign,
@@ -58,6 +59,7 @@ import {
     type DriveApi,
     type LinkApi,
     type LinkView,
+    type OpenedLink,
     type ShareView,
     type NodeView,
     type ReportApi,
@@ -459,15 +461,18 @@ export type DriveClientOptions = {
     /* The operator's surface for reports; without it, reports cannot be opened here. */
     reportApi?: ReportApi;
     /*
-     * Decides which keys a share's granter is trusted with: the pinned ones
+     * Decides which keys the granters of a listing's shares are trusted with, each on
+     * their own and answered in the order asked: the pinned ones
      * (followed through a signed succession when the served keys moved on), and
-     * only when the served keys match. Throws to refuse (no pin, an unchecked
-     * one, or keys that changed). Without it, shares received cannot be opened.
+     * only when the served keys match, or why not (no pin, an unchecked one, or
+     * keys that changed). Without it, shares received cannot be opened.
      * `explicit` is the person opening that one share (openShare): only then
      * may it follow a succession or add back someone the person removed;
      * listing what was shared (mountShares) opens only what needs neither.
      */
-    trustGranter?: (granter: Granter, how: { explicit: boolean }) => Promise<TrustedGranter>;
+    trustGranters?: (
+        asked: { granter: Granter; explicit: boolean }[],
+    ) => Promise<({ keys: TrustedGranter } | { error: unknown })[]>;
     /*
      * Decides which keys a share is sealed to when the server, not the person,
      * names the grantee: on rotation and when re-sealing older shares. Returns
@@ -907,17 +912,14 @@ const NOT_OPEN_YET = 'This item’s keys changed. It opens once Drive catches up
 const shown = (node: DriveNode) => node.openError !== NOT_OPEN_YET;
 
 /*
- * What a refusal of the feed says: this account can't reach the workspace (any more), or is signed out. A 403, 404 or
- * 410 counts only as the server's own error, with its code: a proxy's page or a hotel's sign-in page says nothing of the
- * drive, and never takes the device's copy away.
+ * The server's own refusal of the drive, on the workspace or its feed: this account can't reach it (any more), said with a
+ * 404 `not-found`, or is signed out (401). A 403 there is about the session, a second step that is due, and an answer
+ * without the server's code is a proxy's page or a hotel's sign-in page: neither says anything of the drive, and neither
+ * takes the device's copy away.
  */
 function accessRefused(error: unknown) {
     if (!(error instanceof DriveApiError)) return false;
-    if (error.status === 401) return true;
-    return (
-        [403, 404, 410].includes(error.status) &&
-        (error.code === 'not-found' || error.code === 'forbidden')
-    );
+    return error.status === 401 || (error.status === 404 && error.code === 'not-found');
 }
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
@@ -5118,9 +5120,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return { listed: options.familyShares ? await unlist(node.workspaceId, pair) : true };
     }
-    async function openLink(token: string, secret: string, password: string | null) {
+    /* `served`: the server's answer to this very opening, if the caller has just asked for it. */
+    async function openLink(
+        token: string,
+        secret: string,
+        password: string | null,
+        served?: OpenedLink,
+    ) {
         if (!options.linkApi) throw new Error('Links cannot be opened on this client.');
-        const opened = await options.linkApi.open(token);
+        const opened = served ?? (await options.linkApi.open(token));
         if (opened.link.kdfVersion !== LINK_KDF_VERSION)
             throw new Error('This link is too old. Ask for a new one.');
         remember([opened.node]);
@@ -6486,27 +6494,89 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return { above: page ? [...page.ancestors, page.folder].reverse() : [], mine };
     }
 
+    /* Who can open what arrives in a folder of one's own drive or a family's (openers.ts), asked for now. */
+    async function whoCanOpen(folder: Pick<DriveNode, 'id' | 'workspaceId'>): Promise<Opener[]> {
+        const ws = folder.workspaceId;
+        const page = await api.children(ws, folder.id);
+        const chain = await decorate([...page.ancestors, page.folder]);
+        const folders = foldersOver(folder.id, chain, ancestorsOf(folder.id));
+        // A folder that is above it on this device alone, and there no more, has none.
+        const unlessGone = <T>(asked: Promise<T[]>) =>
+            asked.catch((error: unknown) => {
+                if (error instanceof DriveApiError && error.status === 404) return [];
+                throw error;
+            });
+        return openersOf(folders, {
+            shares: (id) => unlessGone(api.nodeShares(ws, id).then(({ shares }) => shares)),
+            links: (id) => unlessGone(api.nodeLinks(ws, id).then(({ links }) => links)),
+            noted: () => notedShares(ws),
+        });
+    }
+    /* Whom the device's own sealed list has a drive's items shared with: the settings' ledger, or the family's. */
+    async function notedShares(ws: string): Promise<Noted[]> {
+        if (options.familyShares) {
+            const { checked, refused } = await readList(ws);
+            if (!checked) throw refused;
+            return checked.list?.entries ?? [];
+        }
+        if (!options.ledger || ws !== ownWorkspaceId())
+            throw new Error('Who can open this folder can’t be told.');
+        const { shares, links } = await options.ledger.read({ fresh: true });
+        return [
+            ...Object.entries(shares).flatMap(([nodeId, people]) =>
+                people.map((grantee) => ({ nodeId, grantee })),
+            ),
+            ...Object.entries(links).map(([id, nodeId]) => ({ nodeId, grantee: `link:${id}` })),
+        ];
+    }
+
     /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
     async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
         return (await api.versions(node.workspaceId, node.id)).versions;
     }
 
-    /* An item this person shares out, opened through its folder chain: its name and what it is. */
+    /*
+     * An item this person shares out: its name and what it is. The catalogue's row where that is the
+     * very row the server served, settled this session and its key at hand; else opened through its
+     * folder chain, which may ask the server for it.
+     */
     async function openShared(node: NodeView) {
+        const held = catalogue.get(node.id);
+        if (
+            held &&
+            !held.openError &&
+            held.changeSeq !== null &&
+            held.changeSeq === node.changeSeq &&
+            rowSettled(node.id) &&
+            holdsKey(node.id, node.keyEpoch)
+        )
+            return held;
         if (node.parentId && !holdsKey(node.parentId, node.parentKeyEpoch))
             await listFolder(node.parentId);
         const [opened] = await decorate([node]);
         return opened!;
     }
+    /* How many folders `mySharing` asks for at once, of those whose keys aren't open yet. */
+    const FOLDERS_AT_ONCE = 4;
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
+        const own = ownWorkspaceId();
         const nodes = new Map<string, NodeView>();
         for (const entry of [...mine.shares, ...mine.links]) nodes.set(entry.node.id, entry.node);
-        // Names need the folder chain: open each node's parents by listing them once.
-        const named = new Map<string, DriveNode>();
+        // By the folder each is in: the first of a folder opens it, and the rest go by its keys.
+        const folders = new Map<string, NodeView[]>();
         for (const node of nodes.values()) {
+            const folder = folders.get(node.parentId ?? node.id);
+            if (folder) folder.push(node);
+            else folders.set(node.parentId ?? node.id, [node]);
+        }
+        const named = new Map<string, DriveNode>();
+        const nameOf = async (node: NodeView) => {
             try {
+                // A family folder's keys are its own client's (`openOutgoing` in the app): asking the
+                // server for its folders here opens nothing.
+                if (node.workspaceId !== own) throw new Error('This item could not be opened.');
                 named.set(node.id, await openShared(node));
             } catch (cause) {
                 // One item that cannot be named must not take the whole page with it.
@@ -6520,11 +6590,32 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     integrity: null,
                 });
             }
-        }
+        };
+        const left = [...folders.values()];
+        await Promise.all(
+            Array.from({ length: FOLDERS_AT_ONCE }, async () => {
+                for (let folder = left.shift(); folder; folder = left.shift())
+                    for (const node of folder) await nameOf(node);
+            }),
+        );
         return {
             shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
             links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),
         };
+    }
+
+    /* `trustGranters` for the shares of one listing: each answer gives its keys, or throws why not. */
+    async function granterKeys(asked: { granter: Granter; explicit: boolean }[]) {
+        const trust = options.trustGranters;
+        const answers = await (async () => {
+            if (!trust) throw new Error('Shares cannot be opened on this client.');
+            return asked.length ? await trust(asked) : [];
+        })().catch((error: unknown) => asked.map(() => ({ error })));
+        return asked.map((_, at) => () => {
+            const answer = answers[at];
+            if (answer && 'keys' in answer) return answer.keys;
+            throw answer?.error ?? new Error('This share could not be opened.');
+        });
     }
 
     /*
@@ -6538,26 +6629,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!currentUserId) return Promise.reject(new Error('Open Drive first.'));
         if (refresh || explicit !== undefined) mounts = undefined;
         mounts ??= (async () => {
-            // Opening a share may pin its granter (trustGranter): never for a drive the server
+            // Opening a share may pin its granter (trustGranters): never for a drive the server
             // hasn't confirmed.
             await ready();
             const { shares } = await api.sharedWithMe();
             const granteeUserId = currentUserId;
+            // Everybody's granter first, together: the settings are read once for the whole list.
+            const trusted = await granterKeys(
+                shares.map(({ id, granter }) => ({ granter, explicit: id === explicit })),
+            );
             const out: ShareMount[] = [];
-            for (const received of shares) {
+            for (const [at, received] of shares.entries()) {
                 remember([received.node]);
                 let error: string | null = null;
                 let unverified = false;
                 let waiting = false;
                 try {
-                    if (!options.trustGranter || !granteeUserId)
-                        throw new Error('Shares cannot be opened on this client.');
+                    if (!granteeUserId) throw new Error('Shares cannot be opened on this client.');
                     // The granter's current key only: a share signed before they replaced
                     // their keys waits for them to seal it again.
-                    const { signingPublicKey, mlDsaPublicKey, replaced } =
-                        await options.trustGranter(received.granter, {
-                            explicit: received.id === explicit,
-                        });
+                    const { signingPublicKey, mlDsaPublicKey, replaced } = trusted[at]!();
                     try {
                         await rpc('driveOpenShare', {
                             workspaceId: received.workspaceId,
@@ -6600,11 +6691,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ? {
                           family: received.family.name,
                           sharer: received.family.sharedBy?.name ?? 'Someone',
-                          verified: !error && (await familyRecordHolds(received, granteeUserId)),
+                          verified: false,
                       }
                     : null;
                 out.push({ ...received, node, error, unverified, waiting, fromFamily });
             }
+            // Who made a family's share, only of those that opened: looking may pin them too.
+            const made = out.filter((mount) => !mount.error && mount.family?.sharedBy);
+            const makers = await granterKeys(
+                made.map(({ family }) => ({ granter: family!.sharedBy!, explicit: false })),
+            );
+            for (const [at, mount] of made.entries())
+                mount.fromFamily!.verified = await familyRecordHolds(
+                    mount,
+                    granteeUserId,
+                    makers[at]!,
+                );
             return out;
         })().catch((error: unknown) => {
             mounts = undefined;
@@ -6619,11 +6721,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * does), naming this item and this account's keys. False whenever it can't be
      * checked: the Shared page then says Unverified.
      */
-    async function familyRecordHolds(received: SharedWithMeView, granteeUserId: string | null) {
+    async function familyRecordHolds(
+        received: SharedWithMeView,
+        granteeUserId: string | null,
+        makerKeys: () => TrustedGranter,
+    ) {
         const maker = received.family?.sharedBy;
-        if (!received.family || !maker || !granteeUserId || !options.trustGranter) return false;
+        if (!received.family || !maker || !granteeUserId) return false;
         try {
-            const keys = await options.trustGranter(maker, { explicit: false });
+            const keys = makerKeys();
             const { verified } = await rpc('familyShareRecordCheck', {
                 record: received.family.record,
                 sharer: {
@@ -6924,6 +7030,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             keyEpoch === undefined ? openedNodes.has(nodeId) : holdsKey(nodeId, keyEpoch),
         /* Whether this client has seen the node listed (which workspace holds it is known). */
         knows: (nodeId: string) => workspaceOf.has(nodeId),
+        /* The same of this device's copy of the workspace, which may not have been read yet. */
+        keeps: async (workspaceId: string, nodeId: string) =>
+            (await options.mirror?.holds?.(workspaceId, nodeId).catch(() => false)) ?? false,
         /* The node as this client's catalogue holds it, opened; null when it has not seen it. */
         catalogued: (nodeId: string) => catalogue.get(nodeId) ?? null,
         endFamilyGrant,
@@ -6983,6 +7092,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         openShare,
         mySharing,
         sharingNow,
+        whoCanOpen,
         versionsNow,
         versionNow,
         openShared,

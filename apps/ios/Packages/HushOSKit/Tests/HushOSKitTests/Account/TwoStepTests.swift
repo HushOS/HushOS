@@ -172,6 +172,44 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         #expect(try base64urlDecode(value: proof["signature"] as? String ?? "").count == 64)
     }
 
+    /* The two ways a kit is pasted: with its own numbers, as its file has them, and with commas. Refused, someone holding the right words is locked out. */
+    @Test func aPastedKitIsReadAsItsCountSaysAndSigned() throws {
+        let user = UUID().uuidString.lowercased()
+        let made = try recoveryCreate(userId: user, accountKey: try randomBytes(length: 32), recoveryVersion: 1, keyVersion: 1)
+        let signing = StepPhrase(userId: user, recoveryVersion: 1, wrappingSalt: made.envelope.wrappingSalt)
+        let words = made.phrase.split(separator: " ").map(String.init)
+        let numbered = words.enumerated().map { "\($0 + 1). \($1)" + (($0 + 1) % 4 == 0 ? "\n" : "   ") }.joined()
+        for pasted in [numbered, words.joined(separator: ", "), words.joined(separator: ",")] {
+            var draft = StepDraft(methods: [.phrase])
+            draft.phrase = pasted
+            #expect(TypedPhrase(pasted).valid)
+            #expect(draft.problem(for: .phrase) == nil, "\(pasted.prefix(12))")
+            guard case .phrase(let signature) = try draft.answer(to: challenge(phrase: signing), method: .phrase).proof else { Issue.record("not a phrase proof"); return }
+            #expect(twoStepPhraseVerify(publicKey: try base64urlDecode(value: made.envelope.publicKey), userId: user, tokenDigest: stepTokenDigest(stepToken: token), signature: try base64urlDecode(value: signature)))
+        }
+    }
+
+    @Test func aPhraseThatCannotBeOneIsRefusedByNameBeforeItIsSigned() {
+        var draft = StepDraft(methods: [.phrase])
+        draft.phrase = "1. abandon, 2. abilty, 3. winn"
+        #expect(draft.problem(for: .phrase) == "Words 2 and 3 aren’t recovery words.")
+        // 24 good words in an order no phrase has.
+        draft.phrase = Array(repeating: "abandon", count: 24).joined(separator: " ")
+        #expect(draft.problem(for: .phrase) == "One word is wrong or out of order. Check them against your kit.")
+    }
+
+    /* The Mac's box hides the phrase as a password is hidden: what is said beside it must not show a word of it. */
+    @Test func besideAHiddenBoxAWrongWordIsSaidByItsPlace() {
+        var step = SignInStep(challenge: challenge([.phrase]), passkeys: false)
+        step.draft.phrase = "abandon winn"
+        #expect(step.press() == nil)
+        #expect(step.fieldError == "Word 2, “winn”, isn’t a recovery word.")
+        #expect(step.hiddenFieldError == "Word 2 isn’t a recovery word.")
+        step.draft.phrase = "abandon"
+        #expect(step.press() == nil)
+        #expect(step.hiddenFieldError == "Enter all 24 words of your recovery phrase. 1 so far.")
+    }
+
     @Test func aMistypedPhraseIsRefusedHereAndAPhraseWithNothingToSignWithIsNotSent() throws {
         let user = UUID().uuidString.lowercased()
         let made = try recoveryCreate(userId: user, accountKey: try randomBytes(length: 32), recoveryVersion: 1, keyVersion: 1)
@@ -216,6 +254,20 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         #expect(step.problem == "Enter the 6-digit code from your authenticator app.")
         step.draft.totp = "123456"
         #expect((try? step.prove()) == .ready(StepAnswer(token: token, proof: .totp(code: "123456"))))
+    }
+
+    @Test func aRefusedPhrasesComplaintGoesAsItIsTypedOn() {
+        var step = StepUp(purpose: .password)
+        step.take(challenge([.phrase]))
+        step.draft.phrase = "abandon win"
+        #expect(throws: StepUp.Unready.self) { try step.prove() }
+        #expect(step.problem == "Enter all 24 words of your recovery phrase. 2 so far.")
+        // The word being typed is half a word: no verdict on it here until the next press.
+        step.draft.phrase = "abandon winn"
+        step.typed()
+        #expect(step.problem == "")
+        #expect(throws: StepUp.Unready.self) { try step.prove() }
+        #expect(step.problem == "Word 2, “winn”, isn’t a recovery word.")
     }
 
     @Test func whenTheWaysRanOutAfterRefusalsTheFormDoesNotSayToUpdate() {

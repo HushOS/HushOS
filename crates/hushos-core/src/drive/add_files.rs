@@ -1,0 +1,936 @@
+//! The keys of a link that lets people add files (docs/editable-links-design.md
+//! 17), as `packages/crypto/src/drive/add-files.ts` makes them. Whoever has the
+//! link seals files to keys of the link's own, and only the person who made it
+//! opens them.
+//!
+//! - The seed makes the link's X25519 and ML-KEM-1024 keys. It stays in the
+//!   maker's record, sealed under a key from their settings key.
+//! - The box holds the public halves, under the link key every link has
+//!   (`links.rs`). The secret in the address is a digest over them, so a server
+//!   that swaps them is refused before anything is sent.
+//! - The pass is what a visitor shows the server: it follows from the link key,
+//!   so a wrong password gives another one.
+//! - A drop is one sent file: a key sealed to the link's public keys, and under
+//!   it the version record and what the sender's device says of the file.
+//!
+//! Every key is HKDF-SHA-256 with one salt and an info that names its use and
+//! the link. Every seal is a 24-byte nonce and XChaCha20-Poly1305 bound to what
+//! it belongs to. One version, one length. No app calls any of this yet.
+
+use crate::drive::drive::{
+    ambiguous_json, check_name, read_version_record, version_record, ContentKey, METADATA_MAX_BYTES,
+    METADATA_PAD_STEP,
+};
+use crate::drive::short_text::{
+    pack_short_text, showable_short_text, shows_something, tidy_short_text, unpack_short_text,
+    ShortTextRefusal, LINK_TEXT_MAX_CHARACTERS, SENDER_NAME_MAX_CHARACTERS,
+};
+use crate::primitives::bytes::{
+    encode, random, same_bytes, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
+};
+use crate::primitives::canonical::{encode_statement, integer, uuid};
+use crate::primitives::envelope::{open, seal};
+use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::pq_v3::kem_1024_public_key;
+use crate::primitives::sealing_v3::{open_anonymous_v3, seal_anonymous_v3, AnonymousKind};
+use crate::primitives::sizes::{
+    ADD_FILES_BOX, ADD_FILES_MAKER_RECORD, ADD_FILES_PUBLIC_KEYS, ADD_FILES_TITLE, ML_KEM_1024,
+    VERSION_RECORD,
+};
+use hkdf::Hkdf;
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+use std::fmt;
+use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
+
+const SALT: &[u8] = b"hushos/drive/request/v1";
+const DOMAIN: &str = "hushos/drive/request";
+const DROP: &str = "hushos/drive/request-drop";
+const DROP_INFO: &[u8] = b"hushos/drive/request-drop/v1";
+/* What is sealed beside a drop's key: the version record, and the details at their shortest and longest. */
+const DROP_BODY_MIN: usize = NONCE_BYTES + VERSION_RECORD + METADATA_PAD_STEP + TAG_BYTES;
+const DROP_BODY_MAX: usize = NONCE_BYTES + VERSION_RECORD + METADATA_MAX_BYTES + TAG_BYTES;
+
+const LINK_CHANGED: &str = "This link could not be opened. It may be incomplete or damaged.";
+const RECORD_UNREADABLE: &str = "This link’s keys could not be opened.";
+const DROP_UNREADABLE: &str = "This file could not be opened. It may be damaged.";
+
+/// The link a box, a title or a secret belongs to.
+#[derive(Debug, Clone)]
+pub struct AddFilesContext {
+    pub workspace_id: String,
+    pub link_id: String,
+}
+
+/// What binds a maker's record to their account, the folder and the link.
+#[derive(Debug, Clone)]
+pub struct MakerContext {
+    pub user_id: String,
+    pub workspace_id: String,
+    pub node_id: String,
+    pub link_id: String,
+    /// Goes up with every new password, so that a record from before one is told apart.
+    pub generation: u64,
+}
+
+/// What binds a sent file to the link it came through and to its object.
+#[derive(Debug, Clone)]
+pub struct DropContext {
+    pub workspace_id: String,
+    pub link_id: String,
+    pub drop_id: String,
+    pub object_id: String,
+}
+
+fn id(value: &str, what: &str) -> CoreResult<Value> {
+    let lower = value.to_lowercase();
+    uuid(&lower, what)?;
+    Ok(json!(lower))
+}
+
+fn link_statement(name: &str, ctx: &AddFilesContext) -> CoreResult<Vec<u8>> {
+    encode_statement(&[
+        json!(format!("{DOMAIN}/{name}")),
+        json!(1),
+        id(&ctx.workspace_id, "workspace id")?,
+        id(&ctx.link_id, "link id")?,
+    ])
+}
+
+fn exactly(value: &[u8], length: usize, what: &str) -> CoreResult<()> {
+    if value.len() != length {
+        return Err(input(format!("Invalid {what}.")));
+    }
+    Ok(())
+}
+
+fn derive(from: &[u8], name: &str, length: usize, link_id: &str) -> CoreResult<Zeroizing<Vec<u8>>> {
+    exactly(from, KEY_BYTES, "link key")?;
+    let info = encode_statement(&[json!(DOMAIN), json!(1), json!(name), id(link_id, "link id")?])?;
+    let mut key = Zeroizing::new(vec![0u8; length]);
+    Hkdf::<Sha256>::new(Some(SALT), from).expand(&info, &mut key).map_err(|_| input("HKDF failed"))?;
+    Ok(key)
+}
+
+fn unsealed(key: &[u8], envelope: &[u8], aad: &[u8], refused: &str) -> CoreResult<Zeroizing<Vec<u8>>> {
+    open(key, envelope, aad).map(Zeroizing::new).map_err(|_| CoreError::Sealed(refused.into()))
+}
+
+// ---------------------------------------------------------------------------
+// The link's keys, its box and the secret in its address
+// ---------------------------------------------------------------------------
+
+/// The keys a link's seed makes.
+#[derive(Clone)]
+pub struct AddFilesKeys {
+    /// 1600 bytes: X25519, then ML-KEM-1024, as the box holds them.
+    pub public_keys: Vec<u8>,
+    pub private_key: SecretBytes,
+    pub kem_seed: SecretBytes,
+}
+
+impl fmt::Debug for AddFilesKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddFilesKeys").field("private_key", &Redacted).finish_non_exhaustive()
+    }
+}
+
+/// The keys of the link whose seed this is: 32 random bytes that never change while it lives.
+///
+/// ```
+/// use hushos_core::{add_files_keys, random_bytes};
+/// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+/// let seed = random_bytes(32)?;
+/// let keys = add_files_keys(seed.clone(), link.into())?;
+/// assert_eq!(keys.public_keys.len(), 1600);
+/// assert_eq!(add_files_keys(seed, link.into())?.public_keys, keys.public_keys);
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+pub fn add_files_keys(seed: Vec<u8>, link_id: String) -> CoreResult<AddFilesKeys> {
+    let seed = Zeroizing::new(seed);
+    exactly(&seed, KEY_BYTES, "link seed")?;
+    let private_key = derive(&seed, "x25519", KEY_BYTES, &link_id)?;
+    let kem_seed = derive(&seed, "ml-kem-1024", ML_KEM_1024.seed, &link_id)?;
+    let own = Zeroizing::new(<[u8; KEY_BYTES]>::try_from(private_key.as_slice()).expect("32 bytes"));
+    let x25519 = PublicKey::from(&StaticSecret::from(*own)).to_bytes();
+    Ok(AddFilesKeys {
+        public_keys: [x25519.as_slice(), &kem_1024_public_key(&kem_seed)?].concat(),
+        private_key: private_key.to_vec().into(),
+        kem_seed: kem_seed.to_vec().into(),
+    })
+}
+
+/// What stands after the # in the link's address: it names the public keys,
+/// blinded, so it says nothing of them.
+pub fn add_files_secret(ctx: AddFilesContext, blind: Vec<u8>, public_keys: Vec<u8>) -> CoreResult<Vec<u8>> {
+    secret_of(&ctx, &blind, &public_keys)
+}
+
+fn secret_of(ctx: &AddFilesContext, blind: &[u8], public_keys: &[u8]) -> CoreResult<Vec<u8>> {
+    exactly(blind, KEY_BYTES, "link blind")?;
+    exactly(public_keys, ADD_FILES_PUBLIC_KEYS, "link keys")?;
+    let statement = encode_statement(&[
+        json!(format!("{DOMAIN}/secret")),
+        json!(1),
+        id(&ctx.link_id, "link id")?,
+        id(&ctx.workspace_id, "workspace id")?,
+        json!(encode(blind)),
+        json!(encode(&Sha256::digest(public_keys))),
+    ])?;
+    Ok(Sha256::digest(statement).to_vec())
+}
+
+/// The link's public keys for whoever has its address, and its password if it has one.
+pub fn add_files_box_seal(
+    ctx: AddFilesContext,
+    link_key: Vec<u8>,
+    blind: Vec<u8>,
+    public_keys: Vec<u8>,
+) -> CoreResult<Vec<u8>> {
+    let link_key = Zeroizing::new(link_key);
+    let blind = Zeroizing::new(blind);
+    exactly(&blind, KEY_BYTES, "link blind")?;
+    exactly(&public_keys, ADD_FILES_PUBLIC_KEYS, "link keys")?;
+    let body = Zeroizing::new([blind.as_slice(), &public_keys].concat());
+    seal(&derive(&link_key, "box", KEY_BYTES, &ctx.link_id)?, &body, &link_statement("box", &ctx)?)
+}
+
+/// The link's public keys, only if they are the ones its address names.
+/// Refused otherwise, before a visitor's device has sent more than the token:
+/// another box than the maker's could hold anybody's.
+pub fn add_files_box_open(
+    ctx: AddFilesContext,
+    link_key: Vec<u8>,
+    secret: Vec<u8>,
+    envelope: Vec<u8>,
+) -> CoreResult<Vec<u8>> {
+    let link_key = Zeroizing::new(link_key);
+    let changed = || CoreError::Sealed(LINK_CHANGED.into());
+    if envelope.len() != ADD_FILES_BOX {
+        return Err(changed());
+    }
+    let key = derive(&link_key, "box", KEY_BYTES, &ctx.link_id)?;
+    let body = unsealed(&key, &envelope, &link_statement("box", &ctx)?, LINK_CHANGED)?;
+    let (blind, public_keys) = body.split_at(KEY_BYTES);
+    if !same_bytes(&secret_of(&ctx, blind, public_keys)?, &secret) {
+        return Err(changed());
+    }
+    Ok(public_keys.to_vec())
+}
+
+/// What a visitor shows the server for a ticket. The server keeps its SHA-256.
+pub fn add_files_pass(link_key: Vec<u8>, link_id: String) -> CoreResult<Vec<u8>> {
+    let link_key = Zeroizing::new(link_key);
+    Ok(derive(&link_key, "pass", KEY_BYTES, &link_id)?.to_vec())
+}
+
+// ---------------------------------------------------------------------------
+// The title
+// ---------------------------------------------------------------------------
+
+/// The title as it is kept; "" is none. Refused if it can't be one.
+///
+/// ```
+/// use hushos_core::link_title_clean;
+/// assert_eq!(link_title_clean(" Tax papers ".into())?, "Tax papers");
+/// assert!(link_title_clean("two\nlines".into()).is_err());
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+pub fn link_title_clean(typed: String) -> CoreResult<String> {
+    match tidy_short_text(&typed, LINK_TEXT_MAX_CHARACTERS) {
+        Ok(text) => Ok(text.as_str().into()),
+        Err(ShortTextRefusal::Characters) => Err(input("This title has characters that can’t be saved.")),
+        Err(ShortTextRefusal::Length) => {
+            Err(input(format!("A title can have at most {LINK_TEXT_MAX_CHARACTERS} characters.")))
+        }
+    }
+}
+
+/// Sealed also when there is none, so the server can't tell.
+pub fn link_title_seal(ctx: AddFilesContext, link_key: Vec<u8>, typed: String) -> CoreResult<Vec<u8>> {
+    let link_key = Zeroizing::new(link_key);
+    let body = pack_short_text(&link_title_clean(typed)?);
+    seal(&derive(&link_key, "title", KEY_BYTES, &ctx.link_id)?, &body, &link_statement("title", &ctx)?)
+}
+
+/// The title, "" for none and for one that breaks the rules: its page must open all the same.
+pub fn link_title_open(ctx: AddFilesContext, link_key: Vec<u8>, envelope: Vec<u8>) -> CoreResult<String> {
+    let link_key = Zeroizing::new(link_key);
+    if envelope.len() != ADD_FILES_TITLE {
+        return Err(CoreError::Sealed(LINK_CHANGED.into()));
+    }
+    let key = derive(&link_key, "title", KEY_BYTES, &ctx.link_id)?;
+    let body = unsealed(&key, &envelope, &link_statement("title", &ctx)?, LINK_CHANGED)?;
+    let title = unpack_short_text(&body).filter(|title| showable_short_text(title, LINK_TEXT_MAX_CHARACTERS));
+    Ok(title.unwrap_or_default().into())
+}
+
+// ---------------------------------------------------------------------------
+// The maker's record
+// ---------------------------------------------------------------------------
+
+/// Everything the maker needs to open what was sent, show the address again and change the link.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MakerRecord {
+    pub seed: SecretBytes,
+    pub blind: SecretBytes,
+    pub token: SecretBytes,
+    /// The password stretched ([`link_password_key`](crate::link_password_key)), or 32 zeros without one.
+    pub from_password: SecretBytes,
+}
+
+impl fmt::Debug for MakerRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MakerRecord").field("seed", &Redacted).finish_non_exhaustive()
+    }
+}
+
+fn maker_statement(ctx: &MakerContext) -> CoreResult<Vec<u8>> {
+    encode_statement(&[
+        json!(format!("{DOMAIN}/maker")),
+        json!(1),
+        id(&ctx.user_id, "user id")?,
+        id(&ctx.workspace_id, "workspace id")?,
+        id(&ctx.node_id, "node id")?,
+        id(&ctx.link_id, "link id")?,
+        json!(integer(ctx.generation, "link generation")?),
+    ])
+}
+
+pub fn maker_record_seal(
+    ctx: MakerContext,
+    settings_key: Vec<u8>,
+    record: MakerRecord,
+) -> CoreResult<Vec<u8>> {
+    let settings_key = Zeroizing::new(settings_key);
+    exactly(&settings_key, KEY_BYTES, "settings key")?;
+    let mut body = Zeroizing::new(Vec::with_capacity(4 * KEY_BYTES));
+    for field in [&record.seed, &record.blind, &record.token, &record.from_password] {
+        exactly(field, KEY_BYTES, "link record")?;
+        body.extend_from_slice(field);
+    }
+    seal(&derive(&settings_key, "maker", KEY_BYTES, &ctx.link_id)?, &body, &maker_statement(&ctx)?)
+}
+
+pub fn maker_record_open(
+    ctx: MakerContext,
+    settings_key: Vec<u8>,
+    envelope: Vec<u8>,
+) -> CoreResult<MakerRecord> {
+    let settings_key = Zeroizing::new(settings_key);
+    exactly(&settings_key, KEY_BYTES, "settings key")?;
+    if envelope.len() != ADD_FILES_MAKER_RECORD {
+        return Err(CoreError::Sealed(RECORD_UNREADABLE.into()));
+    }
+    let key = derive(&settings_key, "maker", KEY_BYTES, &ctx.link_id)?;
+    let body = unsealed(&key, &envelope, &maker_statement(&ctx)?, RECORD_UNREADABLE)?;
+    let field = |at: usize| SecretBytes::from(body[at * KEY_BYTES..(at + 1) * KEY_BYTES].to_vec());
+    Ok(MakerRecord { seed: field(0), blind: field(1), token: field(2), from_password: field(3) })
+}
+
+// ---------------------------------------------------------------------------
+// Drops
+// ---------------------------------------------------------------------------
+
+/// What the sender's device says of the file. Nobody has checked any of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DropDetails {
+    /// Opened, `None` when it can't be a file's name, so that the file can still be added.
+    pub name: Option<String>,
+    pub mime: Option<String>,
+    pub modified: Option<String>,
+    /// The name the sender typed.
+    pub from: Option<String>,
+}
+
+/* Names are what the server must not learn, so they are kept out of prints and logs as well. */
+impl fmt::Debug for DropDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DropDetails")
+            .field("name", &Redacted)
+            .field("mime", &self.mime)
+            .field("modified", &self.modified)
+            .field("from", &Redacted)
+            .finish()
+    }
+}
+
+/// One sent file as the server keeps it.
+#[derive(Debug, Clone)]
+pub struct SealedDrop {
+    /// 1704 bytes.
+    pub key_envelope: Vec<u8>,
+    /// 340 to 4180 bytes, in steps of 256.
+    pub body_envelope: Vec<u8>,
+}
+
+/// One sent file opened: what opens its object, and what was said of it.
+#[derive(Debug, Clone)]
+pub struct OpenedDrop {
+    pub content: ContentKey,
+    pub details: DropDetails,
+}
+
+/// The name a sender typed as it is sent; `None` for none. Refused if it can't be one.
+pub fn sender_name_clean(typed: String) -> CoreResult<Option<String>> {
+    match tidy_short_text(&typed, SENDER_NAME_MAX_CHARACTERS) {
+        Ok(text) if text.is_empty() => Ok(None),
+        Ok(text) if shows_something(&text) => Ok(Some(text.as_str().into())),
+        Ok(_) | Err(ShortTextRefusal::Characters) => {
+            Err(input("This name has characters that can’t be sent."))
+        }
+        Err(ShortTextRefusal::Length) => {
+            Err(input(format!("A name can have at most {SENDER_NAME_MAX_CHARACTERS} characters.")))
+        }
+    }
+}
+
+fn drop_statement(head: &[Value], ctx: &DropContext) -> CoreResult<Vec<u8>> {
+    let mut parts = head.to_vec();
+    parts.push(id(&ctx.workspace_id, "workspace id")?);
+    parts.push(id(&ctx.link_id, "link id")?);
+    parts.push(id(&ctx.drop_id, "drop id")?);
+    parts.push(id(&ctx.object_id, "object id")?);
+    encode_statement(&parts)
+}
+
+fn drop_kind(ctx: &DropContext) -> CoreResult<AnonymousKind<'static>> {
+    Ok(AnonymousKind {
+        info: DROP_INFO,
+        fields: drop_statement(&[json!(DROP), json!(1), json!("ml-kem-1024")], ctx)?,
+        invalid: DROP_UNREADABLE,
+        other: DROP_UNREADABLE,
+    })
+}
+
+fn body_statement(ctx: &DropContext) -> CoreResult<Vec<u8>> {
+    drop_statement(&[json!(format!("{DROP}/body")), json!(1)], ctx)
+}
+
+/* A type and its subtype as they are registered (RFC 6838), without parameters. */
+fn is_type(text: &str) -> bool {
+    let named = |part: &str| {
+        part.len() <= 127
+            && part.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))
+    };
+    text.split_once('/').is_some_and(|(kind, subtype)| named(kind) && named(subtype))
+}
+
+/* A time in UTC as ISO 8601 writes it, `2026-12-01T09:00:00.000Z`, with up to nine digits of a second or none. */
+fn is_time(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || bytes.last() != Some(&b'Z') {
+        return false;
+    }
+    let (whole, rest) = (&bytes[..19], &bytes[19..bytes.len() - 1]);
+    let shaped = whole.iter().zip(b"0000-00-00T00:00:00").all(|(byte, shape)| match shape {
+        b'0' => byte.is_ascii_digit(),
+        _ => byte == shape,
+    });
+    let fraction = rest.is_empty()
+        || (rest[0] == b'.' && (2..=10).contains(&rest.len()) && rest[1..].iter().all(u8::is_ascii_digit));
+    if !shaped || !fraction {
+        return false;
+    }
+    let number =
+        |from: usize, to: usize| whole[from..to].iter().fold(0u32, |n, byte| n * 10 + u32::from(byte - b'0'));
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&day) && number(11, 13) < 24 && number(14, 16) < 60 && number(17, 19) < 60
+}
+
+/// A file's key and details for the link's maker alone; `public_keys` are
+/// those [`add_files_box_open`] gave.
+///
+/// ```
+/// use hushos_core::*;
+/// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
+/// let keys = add_files_keys(random_bytes(32)?, link.clone())?;
+/// let ctx = DropContext { workspace_id: "22222222-2222-4222-8222-222222222222".into(), link_id: link, drop_id: "44444444-4444-4444-8444-444444444444".into(), object_id: "66666666-6666-4666-8666-666666666666".into() };
+/// let content = ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0 };
+/// let details = DropDetails { name: Some("tax.pdf".into()), mime: None, modified: None, from: Some("Erik".into()) };
+/// let sealed = drop_seal(ctx.clone(), keys.public_keys.clone(), content, details.clone())?;
+/// assert_eq!((sealed.key_envelope.len(), sealed.body_envelope.len()), (1704, 340));
+/// assert_eq!(drop_open(ctx, keys, sealed)?.details, details);
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+pub fn drop_seal(
+    ctx: DropContext,
+    public_keys: Vec<u8>,
+    content: ContentKey,
+    details: DropDetails,
+) -> CoreResult<SealedDrop> {
+    exactly(&public_keys, ADD_FILES_PUBLIC_KEYS, "link keys")?;
+    let from = details.from.map(sender_name_clean).transpose()?.flatten();
+    // In the order the web writes them.
+    let mut said = Zeroizing::new(b"{\"name\":".to_vec());
+    let name = check_name(details.name.unwrap_or_default())?;
+    for (label, value) in [
+        ("", Some(name)),
+        (",\"mime\":", details.mime.filter(|mime| is_type(mime))),
+        (",\"modified\":", details.modified.filter(|modified| is_time(modified))),
+        (",\"from\":", from),
+    ] {
+        said.extend_from_slice(label.as_bytes());
+        said.extend_from_slice(json!(value).to_string().as_bytes());
+    }
+    said.push(b'}');
+    // Never past METADATA_MAX_BYTES: each part has its own limit, and all of them together are shorter.
+    let mut body = version_record(&content.key, content.plaintext_size, content.thumbnail_bytes);
+    // What the maker couldn't open is never sent.
+    read_version_record(&body).map_err(|_| input("Invalid file key or size."))?;
+    let padded = said.len().div_ceil(METADATA_PAD_STEP) * METADATA_PAD_STEP;
+    body.reserve_exact(padded);
+    body.extend_from_slice(&said);
+    body.resize(VERSION_RECORD + padded, b' ');
+    let key = Zeroizing::new(random(KEY_BYTES));
+    let (x25519, kem) = public_keys.split_at(KEY_BYTES);
+    Ok(SealedDrop {
+        key_envelope: seal_anonymous_v3(&key, x25519, kem, &drop_kind(&ctx)?)?,
+        body_envelope: seal(&key, &body, &body_statement(&ctx)?)?,
+    })
+}
+
+/// One sent file, or `Sealed`: anybody with the link can send bytes that are no
+/// drop. What a changed page wrote against the rules is left out and the file
+/// still opens.
+pub fn drop_open(ctx: DropContext, keys: AddFilesKeys, sealed: SealedDrop) -> CoreResult<OpenedDrop> {
+    let refused = || CoreError::Sealed(DROP_UNREADABLE.into());
+    let length = sealed.body_envelope.len();
+    if !(DROP_BODY_MIN..=DROP_BODY_MAX).contains(&length)
+        || !(length - DROP_BODY_MIN).is_multiple_of(METADATA_PAD_STEP)
+    {
+        return Err(refused());
+    }
+    // Told apart from a bad drop: the ids and keys are ours.
+    let (kind, statement) = (drop_kind(&ctx)?, body_statement(&ctx)?);
+    exactly(&keys.private_key, KEY_BYTES, "link keys")?;
+    exactly(&keys.kem_seed, ML_KEM_1024.seed, "link keys")?;
+    let key = open_anonymous_v3(&sealed.key_envelope, &keys.private_key, &keys.kem_seed, &kind)
+        .map_err(|_| refused())?;
+    let body = unsealed(&key, &sealed.body_envelope, &statement, DROP_UNREADABLE)?;
+    let (record, said) = body.split_at(VERSION_RECORD);
+    Ok(OpenedDrop {
+        content: read_version_record(record).map_err(|_| refused())?,
+        details: read_details(said).ok_or_else(refused)?,
+    })
+}
+
+fn read_details(bytes: &[u8]) -> Option<DropDetails> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    // What the web would read differently is refused alike.
+    if ambiguous_json(text) {
+        return None;
+    }
+    let Ok(Value::Object(mut said)) = serde_json::from_str::<Value>(text) else { return None };
+    let mut text = |field: &str| match said.remove(field) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    };
+    Some(DropDetails {
+        name: text("name").and_then(|name| check_name(name).ok()),
+        mime: text("mime").filter(|mime| is_type(mime)),
+        modified: text("modified").filter(|modified| is_time(modified)),
+        from: text("from")
+            .filter(|from| shows_something(from) && showable_short_text(from, SENDER_NAME_MAX_CHARACTERS)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::links::{link_key, link_password_key};
+
+    const OTHER: &str = "0190a8c0-9999-4999-8999-999999999999";
+
+    fn cases() -> Value {
+        serde_json::from_str(include_str!("../../fixtures/add-files-cases.json")).unwrap()
+    }
+    fn ctx() -> AddFilesContext {
+        AddFilesContext {
+            workspace_id: "0190a8c0-1111-4111-8111-111111111111".into(),
+            link_id: "0190a8c0-2222-4222-8222-222222222222".into(),
+        }
+    }
+    /* The link's context with another link, then with another space. */
+    fn elsewhere() -> [AddFilesContext; 2] {
+        [
+            AddFilesContext { link_id: OTHER.into(), ..ctx() },
+            AddFilesContext { workspace_id: OTHER.into(), ..ctx() },
+        ]
+    }
+    fn flipped(bytes: &[u8], at: usize) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        out[at] ^= 1;
+        out
+    }
+    fn kept_aside<T>(result: CoreResult<T>) -> bool {
+        matches!(result, Err(CoreError::Sealed(_)))
+    }
+
+    struct Link {
+        seed: Vec<u8>,
+        blind: Vec<u8>,
+        keys: AddFilesKeys,
+        secret: Vec<u8>,
+    }
+    fn link() -> Link {
+        let (seed, blind) = (random(32), random(32));
+        let keys = add_files_keys(seed.clone(), ctx().link_id).unwrap();
+        let secret = add_files_secret(ctx(), blind.clone(), keys.public_keys.clone()).unwrap();
+        Link { seed, blind, keys, secret }
+    }
+
+    #[test]
+    fn the_box_gives_the_keys_its_address_names_and_no_others() {
+        let (link_key, Link { blind, keys, secret, .. }) = (random(32), link());
+        let public_keys = keys.public_keys;
+        let sealed = add_files_box_seal(ctx(), link_key.clone(), blind.clone(), public_keys.clone()).unwrap();
+        let open =
+            |ctx, key: &[u8], envelope| add_files_box_open(ctx, key.to_vec(), secret.clone(), envelope);
+        assert_eq!(open(ctx(), &link_key, sealed.clone()).unwrap(), public_keys);
+
+        // Whoever knows the address can seal a box: one with other keys is another address's.
+        for (what, blind, held) in [
+            ("every public key", blind.clone(), link().keys.public_keys),
+            ("one bit of the X25519 key", blind.clone(), flipped(&public_keys, 0)),
+            ("one bit of the ML-KEM key", blind.clone(), flipped(&public_keys, 1599)),
+            ("the blind", random(32), public_keys.clone()),
+        ] {
+            let forged = add_files_box_seal(ctx(), link_key.clone(), blind, held).unwrap();
+            assert!(kept_aside(open(ctx(), &link_key, forged)), "{what}");
+        }
+        // The same keys sealed for another link or space answer to this address neither here nor there.
+        for elsewhere in elsewhere() {
+            let moved =
+                add_files_box_seal(elsewhere.clone(), link_key.clone(), blind.clone(), public_keys.clone())
+                    .unwrap();
+            assert!(kept_aside(open(ctx(), &link_key, moved.clone())));
+            assert!(kept_aside(open(elsewhere, &link_key, moved)));
+        }
+        for bad in [flipped(&sealed, 0), flipped(&sealed, 700), sealed[1..].to_vec(), Vec::new()] {
+            assert!(kept_aside(open(ctx(), &link_key, bad)));
+        }
+        assert!(kept_aside(open(ctx(), &random(32), sealed)), "another password");
+    }
+
+    #[test]
+    fn a_seed_makes_other_keys_for_another_link() {
+        let Link { seed, keys, .. } = link();
+        let elsewhere = add_files_keys(seed, OTHER.into()).unwrap();
+        assert_ne!(elsewhere.public_keys[..32], keys.public_keys[..32]);
+        assert_ne!(elsewhere.public_keys[32..], keys.public_keys[32..]);
+    }
+
+    #[test]
+    fn a_wrong_password_no_password_and_another_link_give_another_pass() {
+        let (secret, salt) = (random(32), random(16));
+        let pass = |password: Option<&str>, link: &str| {
+            let stretched = link_password_key(password.map(str::to_string), salt.clone()).unwrap();
+            add_files_pass(link_key(&secret, &stretched).unwrap().to_vec(), link.into()).unwrap()
+        };
+        let id = ctx().link_id;
+        let right = pass(Some("correct horse"), &id);
+        assert_eq!(pass(Some("correct horse"), &id), right);
+        for wrong in [pass(Some("correct horsf"), &id), pass(None, &id), pass(Some("correct horse"), OTHER)] {
+            assert_ne!(wrong, right);
+        }
+    }
+
+    fn repeated(row: &Value, text: &str, times: &str) -> Option<String> {
+        Some(row[text].as_str()?.repeat(row[times].as_u64().unwrap_or(1) as usize))
+    }
+
+    #[test]
+    fn titles_and_names_are_kept_or_refused_as_the_web_does() {
+        for row in cases()["typed"].as_array().unwrap() {
+            let typed = repeated(row, "typed", "times").unwrap();
+            let kept = row["kept"].as_str().or(row["typed"].as_str()).unwrap();
+            let kept = kept.repeat(row["keptTimes"].as_u64().unwrap_or(1) as usize);
+            let why = |refused: CoreResult<()>| match refused.unwrap_err().to_string() {
+                said if said.contains("at most") => "length",
+                said if said.contains("characters that can’t") => "characters",
+                said => panic!("{said}"),
+            };
+            let name = sender_name_clean(typed.clone());
+            if let Some(refused) = row["refused"].as_str() {
+                assert_eq!(why(link_title_clean(typed.clone()).map(drop)), refused, "{typed:?}");
+                assert_eq!(why(name.map(drop)), refused, "{typed:?}");
+                continue;
+            }
+            assert_eq!(link_title_clean(typed.clone()).unwrap(), kept, "{typed:?}");
+            match row["refusedAsName"].as_str() {
+                Some(refused) => assert_eq!(why(name.map(drop)), refused, "{typed:?}"),
+                None => assert_eq!(name.unwrap().unwrap_or_default(), kept, "{typed:?}"),
+            }
+        }
+    }
+
+    /* What the design writes as encode(…), written here without the code under test. */
+    fn statement(parts: Value) -> Vec<u8> {
+        serde_json::to_vec(&parts).unwrap()
+    }
+
+    #[test]
+    fn a_title_against_the_rules_reads_as_none() {
+        let (link_key, AddFilesContext { workspace_id, link_id }) = (random(32), ctx());
+        let mut key = [0u8; 32];
+        let info = statement(json!(["hushos/drive/request", 1, "title", link_id]));
+        Hkdf::<Sha256>::new(Some(b"hushos/drive/request/v1"), &link_key).expand(&info, &mut key).unwrap();
+        let bound = statement(json!(["hushos/drive/request/title", 1, workspace_id, link_id]));
+        for row in cases()["titles"].as_array().unwrap() {
+            let said = match row["hex"].as_str() {
+                Some(hex) => (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                    .collect(),
+                None => repeated(row, "text", "times").unwrap().into_bytes(),
+            };
+            let mut body = vec![0u8; 402];
+            body[..2].copy_from_slice(&(row["length"].as_u64().unwrap() as u16).to_be_bytes());
+            body[2..2 + said.len()].copy_from_slice(&said);
+            let shown = link_title_open(ctx(), link_key.clone(), seal(&key, &body, &bound).unwrap()).unwrap();
+            assert_eq!(shown, repeated(row, "shown", "shownTimes").unwrap(), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_title_opens_for_its_own_link_and_key_and_hides_whether_there_is_one() {
+        let link_key = random(32);
+        let seal = |typed: &str| link_title_seal(ctx(), link_key.clone(), typed.into()).unwrap();
+        let open = |ctx, key: &[u8], envelope| link_title_open(ctx, key.to_vec(), envelope);
+        for typed in ["", "Tax papers", &"📁".repeat(100)] {
+            let sealed = seal(typed);
+            assert_eq!(sealed.len(), 442);
+            assert_eq!(open(ctx(), &link_key, sealed).unwrap(), typed);
+        }
+        let sealed = seal("Tax papers");
+        for elsewhere in elsewhere() {
+            assert!(kept_aside(open(elsewhere, &link_key, sealed.clone())));
+        }
+        assert!(kept_aside(open(ctx(), &random(32), sealed.clone())));
+        assert!(kept_aside(open(ctx(), &link_key, flipped(&sealed, 441))));
+        assert!(kept_aside(open(ctx(), &link_key, sealed[..441].to_vec())));
+    }
+
+    #[test]
+    fn the_maker_s_record_opens_for_its_maker_link_and_generation_alone() {
+        let settings_key = random(32);
+        let maker = || MakerContext {
+            user_id: "0190a8c0-3333-4333-8333-333333333333".into(),
+            workspace_id: ctx().workspace_id,
+            node_id: "0190a8c0-4444-4444-8444-444444444444".into(),
+            link_id: ctx().link_id,
+            generation: 2,
+        };
+        let record = MakerRecord {
+            seed: random(32).into(),
+            blind: random(32).into(),
+            token: random(32).into(),
+            from_password: random(32).into(),
+        };
+        let sealed = maker_record_seal(maker(), settings_key.clone(), record.clone()).unwrap();
+        let open = |ctx, envelope: &[u8]| maker_record_open(ctx, settings_key.clone(), envelope.to_vec());
+        assert!(open(maker(), &sealed).unwrap() == record);
+        for (what, other) in [
+            ("an earlier generation", MakerContext { generation: 1, ..maker() }),
+            ("a later one", MakerContext { generation: 3, ..maker() }),
+            ("the link", MakerContext { link_id: OTHER.into(), ..maker() }),
+            ("the folder", MakerContext { node_id: OTHER.into(), ..maker() }),
+            ("the space", MakerContext { workspace_id: OTHER.into(), ..maker() }),
+            ("the person", MakerContext { user_id: OTHER.into(), ..maker() }),
+        ] {
+            assert!(kept_aside(open(other, &sealed)), "{what}");
+        }
+        assert!(kept_aside(open(maker(), &flipped(&sealed, 30))));
+        assert!(kept_aside(open(maker(), &sealed[1..])));
+        assert!(kept_aside(maker_record_open(maker(), random(32), sealed)));
+        let short = MakerRecord { token: random(31).into(), ..record };
+        assert!(maker_record_seal(maker(), settings_key.clone(), short).is_err());
+    }
+
+    fn at() -> DropContext {
+        DropContext {
+            workspace_id: ctx().workspace_id,
+            link_id: ctx().link_id,
+            drop_id: "0190a8c0-5555-4555-8555-555555555555".into(),
+            object_id: "0190a8c0-6666-4666-8666-666666666666".into(),
+        }
+    }
+    fn content() -> ContentKey {
+        ContentKey { key: random(32).into(), plaintext_size: 5_000_000_000, thumbnail_bytes: 1234 }
+    }
+    fn details() -> DropDetails {
+        DropDetails {
+            name: Some("Steuer 2026 (final).pdf".into()),
+            mime: Some("application/pdf".into()),
+            modified: Some("2026-12-01T09:00:00.000Z".into()),
+            from: Some("Erik".into()),
+        }
+    }
+
+    #[test]
+    fn a_sent_file_opens_for_the_link_s_maker_in_its_own_place_alone() {
+        let keys = link().keys;
+        let content = content();
+        let sealed = drop_seal(at(), keys.public_keys.clone(), content.clone(), details()).unwrap();
+        let opened = drop_open(at(), keys.clone(), sealed.clone()).unwrap();
+        assert_eq!(opened.content.key, content.key);
+        assert_eq!((opened.content.plaintext_size, opened.content.thumbnail_bytes), (5_000_000_000, 1234));
+        assert!(opened.details == details());
+        for (what, elsewhere) in [
+            ("the link", DropContext { link_id: OTHER.into(), ..at() }),
+            ("the space", DropContext { workspace_id: OTHER.into(), ..at() }),
+            ("the object", DropContext { object_id: OTHER.into(), ..at() }),
+            ("the drop", DropContext { drop_id: OTHER.into(), ..at() }),
+        ] {
+            assert!(kept_aside(drop_open(elsewhere, keys.clone(), sealed.clone())), "{what}");
+        }
+        assert!(kept_aside(drop_open(at(), link().keys, sealed)), "another link's keys");
+    }
+
+    #[test]
+    fn a_sent_file_changed_cut_or_with_another_s_half_is_kept_aside() {
+        let keys = link().keys;
+        let seal = || drop_seal(at(), keys.public_keys.clone(), content(), details()).unwrap();
+        let (sealed, second) = (seal(), seal());
+        let with_key = |key_envelope: Vec<u8>| SealedDrop { key_envelope, ..sealed.clone() };
+        let with_body = |body_envelope: Vec<u8>| SealedDrop { body_envelope, ..sealed.clone() };
+        for (at_case, bad) in [
+            with_key(flipped(&sealed.key_envelope, 0)),
+            with_key(flipped(&sealed.key_envelope, 100)),
+            with_key(flipped(&sealed.key_envelope, 1703)),
+            with_key(sealed.key_envelope[1..].to_vec()),
+            // An X25519 key of zeros, with which anybody could agree.
+            with_key(vec![0; 1704]),
+            with_body(flipped(&sealed.body_envelope, 24)),
+            with_body(sealed.body_envelope[1..].to_vec()),
+            with_body(Vec::new()),
+            with_body(second.body_envelope),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(kept_aside(drop_open(at(), keys.clone(), bad)), "case {at_case}");
+        }
+    }
+
+    #[test]
+    fn details_are_as_long_as_the_web_s_and_say_their_length_in_steps_only() {
+        let keys = link().keys;
+        let length = |name: &str, from: Option<&str>, mime: &str, modified: &str| {
+            let details = DropDetails {
+                name: Some(name.into()),
+                from: from.map(str::to_string),
+                mime: Some(mime.into()),
+                modified: Some(modified.into()),
+            };
+            drop_seal(at(), keys.public_keys.clone(), content(), details).unwrap().body_envelope.len()
+        };
+        assert_eq!(length("a", None, "", ""), 340);
+        assert_eq!(length(&"a".repeat(60), Some("Erik"), "application/pdf", ""), 340);
+        assert_eq!(length(&"a".repeat(255), None, "", ""), 340 + 256);
+        // The longest there is: four bytes a character in the names, and the longest type and time.
+        let (name, from) = ("📁".repeat(255), "📁".repeat(60));
+        let mime = format!("{}/{}", "a".repeat(127), "b".repeat(127));
+        assert!(length(&name, Some(&from), &mime, "2026-12-01T09:00:00.123456789Z") <= 4180);
+        // What isn't a type is left out before it is sealed, and takes no room.
+        assert_eq!(length(&"a".repeat(100), None, &"x".repeat(200), "yesterday"), 340);
+    }
+
+    /* A drop as a changed page seals it, past every check of ours: `body` is what stands under its key. */
+    fn forged(body: &[u8], public_keys: &[u8]) -> SealedDrop {
+        let DropContext { workspace_id, link_id, drop_id, object_id } = at();
+        let key = random(32);
+        let kind = AnonymousKind {
+            info: b"hushos/drive/request-drop/v1",
+            fields: statement(json!([
+                "hushos/drive/request-drop",
+                1,
+                "ml-kem-1024",
+                workspace_id,
+                link_id,
+                drop_id,
+                object_id
+            ])),
+            invalid: "",
+            other: "",
+        };
+        let bound = statement(json!([
+            "hushos/drive/request-drop/body",
+            1,
+            workspace_id,
+            link_id,
+            drop_id,
+            object_id
+        ]));
+        SealedDrop {
+            key_envelope: seal_anonymous_v3(&key, &public_keys[..32], &public_keys[32..], &kind).unwrap(),
+            body_envelope: seal(&key, body, &bound).unwrap(),
+        }
+    }
+    fn body_of(said: &str, size: u64, thumbnail: u32) -> Vec<u8> {
+        let mut body =
+            [random(32).as_slice(), &size.to_be_bytes(), &thumbnail.to_be_bytes(), said.as_bytes()].concat();
+        body.resize(44 + said.len().div_ceil(256).max(1) * 256, b' ');
+        body
+    }
+
+    #[test]
+    fn what_a_changed_page_wrote_against_the_rules_is_left_out_as_on_the_web() {
+        let keys = link().keys;
+        for row in cases()["details"].as_array().unwrap() {
+            let said = row["json"].as_str().unwrap();
+            let opened = drop_open(at(), keys.clone(), forged(&body_of(said, 5, 0), &keys.public_keys));
+            if row["opened"].is_null() {
+                assert!(kept_aside(opened), "{said}");
+                continue;
+            }
+            let DropDetails { name, mime, modified, from } = opened.unwrap().details;
+            let opened = json!({ "name": name, "mime": mime, "modified": modified, "from": from });
+            assert_eq!(opened, row["opened"], "{said}");
+        }
+    }
+
+    #[test]
+    fn a_size_no_file_has_and_details_of_another_length_are_kept_aside() {
+        let keys = link().keys;
+        let open = |body: &[u8]| drop_open(at(), keys.clone(), forged(body, &keys.public_keys));
+        let said = "{\"name\":\"tax.pdf\"}";
+        let right = body_of(said, 5, 0);
+        assert!(open(&right).is_ok());
+        for bad in [
+            body_of(said, 1 << 53, 0),
+            body_of(said, 5, 65_537),
+            right[..299].to_vec(),
+            right[..44].to_vec(),
+            body_of(&format!("{said}{}", " ".repeat(4096)), 5, 0),
+        ] {
+            assert!(kept_aside(open(&bad)), "{} bytes", bad.len());
+        }
+    }
+
+    #[test]
+    fn what_nobody_could_open_is_not_sealed() {
+        let keys = link().keys.public_keys;
+        let seal = |keys: &[u8], content, details| drop_seal(at(), keys.to_vec(), content, details);
+        let bad_name = DropDetails { name: Some("../tax.pdf".into()), ..details() };
+        assert!(seal(&keys, content(), bad_name).is_err());
+        let bad_sender = DropDetails { from: Some("Erik\nJamie".into()), ..details() };
+        assert!(seal(&keys, content(), bad_sender).is_err());
+        let unseen = DropDetails { from: Some("\u{200B}".into()), ..details() };
+        assert!(seal(&keys, content(), unseen).is_err());
+        assert!(seal(&keys[1..], content(), details()).is_err());
+        assert!(seal(&keys, ContentKey { plaintext_size: 1 << 53, ..content() }, details()).is_err());
+        assert!(seal(&keys, ContentKey { key: random(31).into(), ..content() }, details()).is_err());
+    }
+}

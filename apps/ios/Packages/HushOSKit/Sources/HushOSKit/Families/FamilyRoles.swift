@@ -40,10 +40,10 @@ public enum RoleEnd: Sendable, Equatable {
 }
 
 extension FamilySync {
-    /* Who a kept call is about: the person let in, or whose roles change. */
+    /* Who a kept call is about: the person let in, whose roles change, or who is removed. */
     static func person(of route: ChainRoute) -> String? {
         switch route {
-        case .admit(let userId), .member(let userId): return userId.lowercased()
+        case .admit(let userId), .member(let userId), .remove(let userId, _): return userId.lowercased()
         default: return nil
         }
     }
@@ -244,11 +244,11 @@ extension FamilySync {
      * as this one's: it is kept to be said and this one goes on, or, still unresolved, this one waits,
      * except the handover's billing step, `waitsKept`, which stays pending, its record kept), then the core's call is staged through the gate and
      * sent, and signed again over another manager's win (`stale`). `before` judges each freshly
-     * synced member list (throw StageRefused to stop). A change that no longer changes anything after
+     * synced member list (throw StageRefused to stop), `check` hears the call before it is kept. A change that no longer changes anything after
      * a landing or a win is done; `unchangedIsDone` says so from the start.
      */
     func callFor(_ summary: GroupSummary, person: String, first: String, operation: RoleOperation, unchangedIsDone: Bool, waitsKept: Bool = false,
-                 before: ((FamilyView) throws -> Void)? = nil, kept: (() throws -> Void)? = nil,
+                 before: ((FamilyView) throws -> Void)? = nil, check: ((StagedCall) throws -> Void)? = nil, kept: (() throws -> Void)? = nil,
                  build: (UInt64, [String: String]) async throws -> RosterCall) async throws -> RoleEnd {
         let groupId = summary.id
         let route = ChainRoute.member(userId: person.lowercased())
@@ -280,7 +280,7 @@ extension FamilySync {
             }
         }
         for _ in 0 ..< 3 {
-            let staged = try await stageCall(summary, operation: operation, kept: kept) { view, revision, kems in
+            let staged = try await stageCall(summary, operation: operation, check: check, kept: kept) { view, revision, kems in
                 try before?(view)
                 return try await build(revision, kems)
             }
@@ -301,6 +301,7 @@ extension FamilySync {
                 }
             }
         }
+        refusals[groupId] = .notYet
         return .refused(ManageWords.keepsChanging(summary.name))
     }
 

@@ -19,7 +19,6 @@ use zeroize::Zeroize as _;
 
 pub(crate) const ML_DSA_SEED_BYTES: usize = ML_DSA_65.seed;
 pub(crate) const ML_DSA_PUBLIC_KEY_BYTES: usize = ML_DSA_65.public_key;
-pub(crate) const ML_DSA_SIGNATURE_BYTES: usize = ML_DSA_65.signature;
 
 /*
  * One body for both parameter sets: ML-DSA-65 below, and ML-DSA-87 for a
@@ -208,7 +207,7 @@ mod tests {
         assert_eq!(public.len(), ML_DSA_PUBLIC_KEY_BYTES);
         let one = ml_dsa_sign(&seed, b"statement", CONTEXT).unwrap();
         let two = ml_dsa_sign(&seed, b"statement", CONTEXT).unwrap();
-        assert_eq!(one.len(), ML_DSA_SIGNATURE_BYTES);
+        assert_eq!(one.len(), ML_DSA_65.signature);
         assert_ne!(one, two, "fresh randomness each time");
         assert!(ml_dsa_verify(&public, b"statement", &one, CONTEXT));
         assert!(ml_dsa_verify(&public, b"statement", &two, CONTEXT));

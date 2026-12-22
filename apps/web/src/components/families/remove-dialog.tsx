@@ -283,7 +283,7 @@ function Outcome({
         case 'removed':
             return (
                 <p className="text-sm" data-outcome="removed">
-                    {who} is no longer in {family}. You can close this.
+                    {who} is no longer in {family}.
                 </p>
             );
         case 'held': {

@@ -13,11 +13,13 @@ import { authClient } from '@/lib/auth/auth-client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { readPhoto } from '@/lib/images/photo-value';
+import { guardsKept } from '@/lib/trust/guard-turn';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
 import {
     clientFor,
     driveClient,
     driveKeys,
+    groupOfSpace,
     inShare,
     invalidateFolders,
     nextName,
@@ -257,6 +259,8 @@ export const transfers = createTransferManager({
         const client = clientFor(workspaceId);
         await client.ready(workspaceId);
         await client.admitWrite(workspaceId);
+        // Waited for here rather than on being refused: an upload cancelled meanwhile seals nothing.
+        await guardsKept(groupOfSpace(workspaceId));
     },
     keysSettled: async (workspaceId) => clientFor(workspaceId).keysSettled(workspaceId),
     api: driveApi,

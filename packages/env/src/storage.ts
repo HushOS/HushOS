@@ -65,6 +65,12 @@ export const storageEnv = createEnv({
                 'Use name/version pairs separated by commas, for example web/1.2.0.',
             )
             .optional(),
+        /*
+         * Links that let people add files to a folder (docs/editable-links-design.md). Being
+         * built: files sent through one can't be taken in yet, so leave it off. While it is off
+         * their routes aren't there; a link made while it was on still ends on its date.
+         */
+        DRIVE_ADD_LINKS_ENABLED: flag,
         DRIVE_MAX_FILE_BYTES: z
             .string()
             .regex(/^[0-9]{1,16}$/)

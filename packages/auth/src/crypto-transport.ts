@@ -9,8 +9,9 @@ export type RequestOptions = {
     /*
      * Lock the device if the worker is silent for this long once it has begun the request. Progress
      * resets it. The worker runs requests one at a time, so the time one waits behind another (a
-     * chunk being encrypted) is that other's to answer for, never this one's. A part's PUT leaves
-     * the line once it is sent, and the worker speaks for it while it is out (PART_HEARTBEAT_MS).
+     * chunk being encrypted) is that other's to answer for, never this one's. What goes to the store
+     * or comes from it (a part's PUT, a chunk, a thumbnail) leaves the line once it is asked for,
+     * and the worker speaks for it while it is out (PART_HEARTBEAT_MS, READ_HEARTBEAT_MS).
      */
     idleTimeoutMs?: number;
     /* Buffers moved to the worker rather than copied: they are detached here once sent. */
@@ -69,6 +70,8 @@ type WorkerMessage = {
     invalid?: boolean;
     /* The password itself is wrong, found in the worker (`wrongPassword`). */
     wrongPassword?: boolean;
+    /* A family's member list as the server served it is refused (`refusedChain`). */
+    refusedChain?: boolean;
     progress?: unknown;
     /* The worker began the request: its turn came. */
     started?: boolean;
@@ -161,6 +164,7 @@ function workerChannel(createWorker: () => Worker): CryptoTransport {
                     event.data.kept ? { kept: true } : {},
                     event.data.invalid ? { invalid: true } : {},
                     event.data.wrongPassword ? { wrongPassword: true } : {},
+                    event.data.refusedChain ? { refusedChain: true } : {},
                 ),
             );
         else task.resolve(event.data.result);

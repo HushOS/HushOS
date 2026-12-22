@@ -25,6 +25,7 @@ import {
     drivePurge,
     driveReplicate,
     driveTier,
+    driveEndAddLinks,
     reportsEvidence,
     reportsRequests,
 } from './jobs/drive';
@@ -223,6 +224,8 @@ const driveJobs: [string, string, (job: Job<unknown>) => Promise<unknown>][] = [
     [queues.driveAuditUsage, '45 3 * * *', driveAuditUsage],
     [queues.driveAuditObjects, '20 4 * * *', driveAuditObjects],
     [queues.driveTier, '10 5 * * *', driveTier],
+    // Every minute, whether or not they are offered: one made while they were still ends on its date.
+    [queues.driveEndAddLinks, '* * * * *', driveEndAddLinks],
     [queues.driveOrphanSweep, '30 5 * * *', driveOrphanSweep],
     // Reports: the evidence copy every five minutes, whether or not a store is configured.
     [queues.reportsEvidence, '*/5 * * * *', reportsEvidence],

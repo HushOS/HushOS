@@ -124,21 +124,19 @@ extension FamilySync {
      * Everyone who left marked left on the next member list (route 7), every live folder's keys replaced in the same call,
      * with the succession when one of them managed the family. Nil once nobody is due any more, whoever did it: another
      * manager's change landing first is read again and, if someone is still due, built over. Otherwise what it stopped at.
-     * Runs in the family's turn.
+     * Runs in the family's turn. `check` hears each call before it is kept.
      */
-    func finishDepartures(_ groupId: String) async throws -> CallEnd? {
+    func finishDepartures(_ groupId: String, check: ((StagedCall) throws -> Void)? = nil) async throws -> CallEnd? {
         guard let summary = summaries[groupId] else { return .refused(ManageWords.couldntCheck(families[groupId] ?? "this family")) }
         finishing.insert(groupId)
         defer { finishing.remove(groupId) }
         for _ in 0 ..< 3 {
             let gone = Self.gone(try await api.group(groupId).due)
             if gone.isEmpty { return nil }
-            let staged = try await stageCall(summary) { view, revision, kems in
+            let staged = try await stageCall(summary, check: check) { view, revision, kems in
                 guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
-                var rotations: [AreaRotation] = []
-                for workspaceId in self.liveAreas(groupId) { rotations.append(try await self.areaRotation(groupId, workspaceId: workspaceId)) }
                 return try self.ledger.markLeftBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
-                                                    groupId: groupId, expectedRevision: revision, userIds: gone, rotations: rotations,
+                                                    groupId: groupId, expectedRevision: revision, userIds: gone, rotations: try await self.liveRotations(groupId),
                                                     accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
             }
             switch staged {
@@ -159,7 +157,16 @@ extension FamilySync {
                 }
             }
         }
-        return Self.gone(try await api.group(groupId).due).isEmpty ? nil : .refused(ManageWords.keepsChanging(summary.name))
+        if Self.gone(try await api.group(groupId).due).isEmpty { return nil }
+        refusals[groupId] = .notYet
+        return .refused(ManageWords.keepsChanging(summary.name))
+    }
+
+    /* Every live folder gathered for new keys: what marking someone left and removing someone replace. */
+    func liveRotations(_ groupId: String) async throws -> [AreaRotation] {
+        var rotations: [AreaRotation] = []
+        for workspaceId in liveAreas(groupId) { rotations.append(try await areaRotation(groupId, workspaceId: workspaceId)) }
+        return rotations
     }
 
     /* Who left without the member list saying so yet, lowercase and in order. */
@@ -167,7 +174,7 @@ extension FamilySync {
         (due?.markLeft ?? []).map { $0.lowercased() }.filter(FamilyRecords.valid).sorted()
     }
 
-    private func manages(_ view: FamilyView) -> Bool {
+    func manages(_ view: FamilyView) -> Bool {
         view.members.contains { $0.userId.lowercased() == userId.lowercased() && $0.roles.contains("members") }
     }
 

@@ -157,7 +157,7 @@ export type ThumbnailContext = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function id(value: string, what: string) {
+export function id(value: string, what: string) {
     if (!UUID.test(value)) throw new CryptoError(`Invalid ${what}.`);
     return value;
 }
@@ -228,7 +228,7 @@ function join(nonce: Uint8Array, body: Uint8Array) {
     out.set(body, nonce.length);
     return out;
 }
-async function seal(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
+export async function seal(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
     const nonce = crypto.getRandomValues(new Uint8Array(ENVELOPE_NONCE_BYTES));
     return join(nonce, await encryptKey(plaintext, key, nonce, aad));
 }
@@ -616,6 +616,33 @@ export async function openContentKey(
     return key;
 }
 
+/* What a version's envelope and a sent file's (add-files.ts) hold of its bytes: the content key, the size, the thumbnail's length. */
+export function versionRecordBytes(record: VersionRecord) {
+    if (record.contentKey.length !== KEY_BYTES) throw new CryptoError('Invalid content key.');
+    byteCount(record.plaintextSize, 'file size');
+    if (
+        !Number.isSafeInteger(record.thumbnailBytes) ||
+        record.thumbnailBytes < 0 ||
+        record.thumbnailBytes > THUMBNAIL_MAX_BYTES
+    )
+        throw new CryptoError('Invalid thumbnail size.');
+    const body = new Uint8Array(VERSION_RECORD_BYTES);
+    body.set(record.contentKey, 0);
+    const view = new DataView(body.buffer);
+    view.setBigUint64(KEY_BYTES, BigInt(record.plaintextSize), false);
+    view.setUint32(KEY_BYTES + 8, record.thumbnailBytes, false);
+    return body;
+}
+export function readVersionRecord(record: Uint8Array): VersionRecord {
+    if (record.length !== VERSION_RECORD_BYTES) throw new CryptoError('Invalid version envelope.');
+    const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+    const size = view.getBigUint64(KEY_BYTES, false);
+    const thumbnailBytes = view.getUint32(KEY_BYTES + 8, false);
+    if (size > BigInt(Number.MAX_SAFE_INTEGER) || thumbnailBytes > THUMBNAIL_MAX_BYTES)
+        throw new CryptoError('Invalid version envelope.');
+    return { contentKey: record.slice(0, KEY_BYTES), plaintextSize: Number(size), thumbnailBytes };
+}
+
 /*
  * The version envelope, bound to the version and its object. Under suite 2 it
  * seals the content key with the plaintext size and the thumbnail's length, so
@@ -633,18 +660,7 @@ export async function sealVersion(
             throw new CryptoError('This file was stored without room for a thumbnail.');
         return wrapContentKey(record.contentKey, nodeKey, ctx);
     }
-    byteCount(record.plaintextSize, 'file size');
-    if (
-        !Number.isSafeInteger(record.thumbnailBytes) ||
-        record.thumbnailBytes < 0 ||
-        record.thumbnailBytes > THUMBNAIL_MAX_BYTES
-    )
-        throw new CryptoError('Invalid thumbnail size.');
-    const body = new Uint8Array(VERSION_RECORD_BYTES);
-    body.set(record.contentKey, 0);
-    const view = new DataView(body.buffer);
-    view.setBigUint64(KEY_BYTES, BigInt(record.plaintextSize), false);
-    view.setUint32(KEY_BYTES + 8, record.thumbnailBytes, false);
+    const body = versionRecordBytes(record);
     try {
         return await seal(body, nodeKey, contentKeyContext(ctx));
     } finally {
@@ -671,18 +687,7 @@ export async function openVersion(
     const { nonce, body } = split(envelope, VERSION_RECORD_BYTES + CHUNK_TAG_BYTES);
     const record = await decryptKey(body, nodeKey, nonce, contentKeyContext(ctx));
     try {
-        if (record.length !== VERSION_RECORD_BYTES)
-            throw new CryptoError('Invalid version envelope.');
-        const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
-        const size = view.getBigUint64(KEY_BYTES, false);
-        const thumbnailBytes = view.getUint32(KEY_BYTES + 8, false);
-        if (size > BigInt(Number.MAX_SAFE_INTEGER) || thumbnailBytes > THUMBNAIL_MAX_BYTES)
-            throw new CryptoError('Invalid version envelope.');
-        return {
-            contentKey: record.slice(0, KEY_BYTES),
-            plaintextSize: Number(size),
-            thumbnailBytes,
-        };
+        return readVersionRecord(record);
     } finally {
         record.fill(0);
     }

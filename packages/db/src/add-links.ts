@@ -1,0 +1,255 @@
+import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { db } from './client';
+import {
+    changeable,
+    lockForRevocation,
+    lockWorkspace,
+    MAX_DEPTH,
+    raiseHeightBounds,
+    transactionKeeping,
+    walk,
+} from './drive';
+import { endAddLinks } from './add-links-end';
+import { familySharing, mayEnd } from './family-shares';
+import { inFrozen } from './kept';
+import { driveAddLinks, users } from './schema';
+
+/*
+ * Links that let whoever has them add files to a folder (docs/editable-links-design.md 3, 6, 11 and
+ * 17): making, listing, changing, stopping and opening one. Where a link ends because something else
+ * did is in add-links-end.ts.
+ *
+ * Whoever may make a view link may make one of these. In a family folder every member sees that it
+ * is there; its maker alone changes it, and its maker or a manager stops it.
+ */
+
+/* The most a folder takes, live ones only. */
+export const MAX_ADD_LINKS_PER_NODE = 100;
+
+/* Neither stopped nor past its end date. */
+const live = () => and(isNull(driveAddLinks.revokedAt), gt(driveAddLinks.expiresAt, new Date()));
+
+/* What a password goes into, made again together whenever it changes. */
+export type AddLinkSeal = {
+    salt: Buffer;
+    box: Buffer;
+    title: Buffer;
+    makerRecord: Buffer;
+    /* SHA-256 of the pass. */
+    passHash: Buffer;
+    hasPassword: boolean;
+};
+
+export type CreateAddLink = AddLinkSeal & {
+    /* Made on the maker's device: the address's secret and every seal are bound to it. */
+    id: string;
+    workspaceId: string;
+    nodeId: string;
+    makerUserId: string;
+    tokenHash: Buffer;
+    spaceLimit: bigint | null;
+    expiresAt: Date;
+};
+
+/* What a member of the drive sees of one. */
+const listed = {
+    id: driveAddLinks.id,
+    workspaceId: driveAddLinks.workspaceId,
+    nodeId: driveAddLinks.nodeId,
+    makerUserId: driveAddLinks.makerUserId,
+    hasPassword: driveAddLinks.hasPassword,
+    spaceLimit: driveAddLinks.spaceLimit,
+    expiresAt: sql<Date>`${driveAddLinks.expiresAt}`.mapWith(driveAddLinks.expiresAt),
+    useCount: driveAddLinks.useCount,
+    lastUsedAt: driveAddLinks.lastUsedAt,
+    createdAt: driveAddLinks.createdAt,
+};
+/* What only its maker is given besides: how to show the address again, and what a change starts from. */
+const makers = {
+    generation: driveAddLinks.generation,
+    salt: sql<Buffer>`${driveAddLinks.salt}`,
+    title: sql<Buffer>`${driveAddLinks.title}`,
+    makerRecord: sql<Buffer>`${driveAddLinks.makerRecord}`,
+};
+
+/*
+ * A new link on a live folder. The folder must have room for one more level, and keeps it: making
+ * the link raises the height bounds as a file in the folder would, so no move takes it, or a folder
+ * above it, to where a sent file could no longer go in.
+ */
+export async function createAddLink(input: CreateAddLink) {
+    return transactionKeeping(['ok'], async (tx) => {
+        // The family's setting before the workspace's lock, in the order a roster takes them (createLink).
+        const family = await familySharing(tx, input.workspaceId, input.makerUserId);
+        if (family.kind === 'refused') return { status: 'family-sharing' as const };
+        await lockWorkspace(tx, input.workspaceId, input.makerUserId);
+        const chain = await walk(tx, input.nodeId);
+        if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
+        if (chain.node.kind !== 'folder') return { status: 'not-folder' as const };
+        if (chain.trashed) return { status: 'trashed' as const };
+        if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
+        if (chain.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
+        const there = await tx.$count(
+            driveAddLinks,
+            and(eq(driveAddLinks.nodeId, input.nodeId), live()),
+        );
+        if (there >= MAX_ADD_LINKS_PER_NODE) return { status: 'too-many-links' as const };
+        const [link] = await tx
+            .insert(driveAddLinks)
+            .values(input)
+            .onConflictDoNothing()
+            .returning({ ...listed, ...makers });
+        if (!link) return { status: 'conflict' as const };
+        await raiseHeightBounds(
+            tx,
+            [
+                ...chain.ancestors,
+                {
+                    id: chain.node.id,
+                    parentId: chain.node.parent_id,
+                    keyEpoch: chain.node.key_epoch,
+                },
+            ],
+            0,
+        );
+        return { status: 'ok' as const, link };
+    });
+}
+
+/* A folder's live links as `userId`, a member of the drive, may see them. */
+export async function listAddLinks(workspaceId: string, nodeId: string, userId: string) {
+    const rows = await db
+        .select({ ...listed, ...makers })
+        .from(driveAddLinks)
+        .where(
+            and(
+                eq(driveAddLinks.workspaceId, workspaceId),
+                eq(driveAddLinks.nodeId, nodeId),
+                live(),
+            ),
+        )
+        .orderBy(asc(driveAddLinks.createdAt));
+    return rows.map(({ generation, salt, title, makerRecord, ...link }) => ({
+        ...link,
+        maker: link.makerUserId === userId ? { generation, salt, title, makerRecord } : null,
+    }));
+}
+
+/*
+ * Changes a link: a new password (everything it goes into, sealed again), or a new title, end date
+ * or space, or several of these. The address stays. A new password is a new generation, so visits
+ * opened with the old one are over.
+ *
+ * Its maker alone, who alone can seal any of it. `generation` is the one they saw: sealed under
+ * another, a title would open for no visitor, so a link whose password changed meanwhile is `stale`.
+ */
+export async function updateAddLink(input: {
+    userId: string;
+    workspaceId: string;
+    linkId: string;
+    generation: number;
+    seal?: AddLinkSeal;
+    title?: Buffer;
+    expiresAt?: Date;
+    spaceLimit?: bigint | null;
+}) {
+    return db.transaction(async (tx) => {
+        // As updateLink: the family's setting, then the writer's standing under the workspace's lock.
+        if ((await familySharing(tx, input.workspaceId, input.userId)).kind === 'refused')
+            return { status: 'family-sharing' as const };
+        await lockWorkspace(tx, input.workspaceId, input.userId);
+        const [link] = await tx
+            .select({
+                makerUserId: driveAddLinks.makerUserId,
+                generation: driveAddLinks.generation,
+            })
+            .from(driveAddLinks)
+            .where(
+                and(
+                    eq(driveAddLinks.id, input.linkId),
+                    eq(driveAddLinks.workspaceId, input.workspaceId),
+                    live(),
+                ),
+            )
+            .for('update');
+        if (!link) return { status: 'not-found' as const };
+        if (link.makerUserId !== input.userId) return { status: 'forbidden' as const };
+        if (link.generation !== input.generation) return { status: 'stale' as const };
+        const [row] = await tx
+            .update(driveAddLinks)
+            .set({
+                ...(input.title ? { title: input.title } : {}),
+                ...(input.seal ? { ...input.seal, generation: link.generation + 1 } : {}),
+                ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+                ...(input.spaceLimit !== undefined ? { spaceLimit: input.spaceLimit } : {}),
+            })
+            .where(eq(driveAddLinks.id, input.linkId))
+            .returning({ ...listed, ...makers });
+        return { status: 'ok' as const, link: row! };
+    });
+}
+
+/*
+ * Stops a link, for good: there is no way back, and its address opens nothing from here on. Its
+ * maker's to do, or a family manager's, whatever the family's setting says by now.
+ */
+export async function stopAddLink(workspaceId: string, linkId: string, userId: string) {
+    return db.transaction(async (tx) => {
+        if (!(await lockForRevocation(tx, workspaceId))) return 'not-found' as const;
+        const [link] = await tx
+            .select({ makerUserId: driveAddLinks.makerUserId, revokedAt: driveAddLinks.revokedAt })
+            .from(driveAddLinks)
+            .where(and(eq(driveAddLinks.id, linkId), eq(driveAddLinks.workspaceId, workspaceId)))
+            .for('update');
+        if (!link) return 'not-found' as const;
+        if (!(await mayEnd(tx, workspaceId, userId, null, link.makerUserId)))
+            return 'forbidden' as const;
+        if (link.revokedAt) return 'ended' as const;
+        await endAddLinks(tx, eq(driveAddLinks.id, linkId));
+        return 'ok' as const;
+    });
+}
+
+/*
+ * What a token opens: the link, while it is live, its maker's account isn't suspended, and its
+ * folder is there and outside the Trash. Null for anything else, and nothing says which: a token
+ * that never was, one of a link that ended (whose row no longer holds it), one past its date and one
+ * of a suspended maker are one query that finds no row. A suspension ends no link, so its links open
+ * again when it is lifted.
+ */
+export async function resolveAddLink(tokenHash: Buffer) {
+    return db.transaction(async (tx) => {
+        const [link] = await tx
+            .select({
+                id: driveAddLinks.id,
+                workspaceId: driveAddLinks.workspaceId,
+                nodeId: driveAddLinks.nodeId,
+                generation: driveAddLinks.generation,
+                hasPassword: driveAddLinks.hasPassword,
+                salt: sql<Buffer>`${driveAddLinks.salt}`,
+                box: sql<Buffer>`${driveAddLinks.box}`,
+                title: sql<Buffer>`${driveAddLinks.title}`,
+                passHash: sql<Buffer>`${driveAddLinks.passHash}`,
+            })
+            .from(driveAddLinks)
+            .innerJoin(users, eq(users.id, driveAddLinks.makerUserId))
+            .where(and(eq(driveAddLinks.tokenHash, tokenHash), live(), isNull(users.suspendedAt)));
+        if (!link) return null;
+        const chain = await walk(tx, link.nodeId);
+        return chain && !chain.purged && !chain.trashed ? link : null;
+    });
+}
+
+/* A visit, counted at most once a minute a link, as a view link's (touchLink). No visitor is noted. */
+export async function touchAddLink(linkId: string) {
+    await db
+        .update(driveAddLinks)
+        .set({ useCount: sql`${driveAddLinks.useCount} + 1`, lastUsedAt: new Date() })
+        .where(
+            and(
+                eq(driveAddLinks.id, linkId),
+                live(),
+                sql`(${driveAddLinks.lastUsedAt} is null or ${driveAddLinks.lastUsedAt} < now() - interval '1 minute')`,
+            ),
+        );
+}

@@ -480,6 +480,12 @@ covered(
     ALONE,
 );
 covered(
+    'a person whose yes is for a year’s share: it covers a photo that goes into that year, and none that goes into another, where a share of somebody else’s opens the folder to them',
+    samSaw,
+    sam(go([SAM], [filled(SHARE_2, SHARE)]), SHARE_2, SHARE),
+    sam(ask(0, seen(SAM, SHARE_2)), SHARE_2),
+);
+covered(
     'a person another device was making a share for: whose this one is, nobody can say',
     { folders: [yeses(SUMMER, { who: SAM, seen: [], sharing: TABLET })] },
     sam(ask(0, seen(SAM, SHARE))),
@@ -822,6 +828,59 @@ changed(
     oneDevice,
     [{ do: 'device', name: 'iPhone', to: [CAMERA] }],
     { undone: 2, devices: [device(PHONE, 'iPhone', CAMERA)] },
+);
+/* Summer, sent again into a family's folder: another space, another id. */
+const FAMILY_SUMMER: BackupPlace = { space: id(7, 2), folder: id(8, 3) };
+const toFamily: BackupChange = { do: 'moved', from: SUMMER, to: FAMILY_SUMMER };
+const yesToFamily = (place: BackupPlace): BackupChange => ({
+    do: 'yes',
+    ...place,
+    who: FAMILY,
+    shares: [],
+    asked: { record: RECORD, undone: 2 },
+});
+changed(
+    'a folder sent again elsewhere: every device that backs up to it follows, a yes to the old place goes, and one to the new stands',
+    twoDevices,
+    [toFamily, yesToFamily(FAMILY_SUMMER)],
+    {
+        ...twoDevices,
+        devices: [
+            device(PHONE, 'Maya’s iPhone', FAMILY_SUMMER),
+            device(OLD_PHONE, 'Maya’s old iPhone', FAMILY_SUMMER, CAMERA),
+        ],
+        folders: [
+            yeses(CAMERA, { who: LINK }, { who: FAMILY }),
+            yeses(FAMILY_SUMMER, { who: FAMILY }),
+        ],
+    },
+);
+changed(
+    'a yes to the place it was moved from doesn’t stand any more',
+    oneDevice,
+    [toFamily, yesToFamily(SUMMER)],
+    { undone: 2, devices: [device(PHONE, 'Maya’s iPhone', FAMILY_SUMMER)] },
+    [true, false],
+);
+changed(
+    'a folder nothing backs up to was moved, or this one within another drive of the same ids: nothing to follow',
+    oneDevice,
+    [
+        { do: 'moved', from: CAMERA, to: FAMILY_SUMMER },
+        { do: 'moved', from: { ...SUMMER, space: id(7, 2) }, to: FAMILY_SUMMER },
+    ],
+    null,
+    [false, false],
+);
+changed(
+    'moved to where the device backs up already: one entry is left, with what this app doesn’t know of it',
+    {
+        devices: [
+            { ...device(PHONE, 'iPhone', CAMERA), to: [{ ...SUMMER, albums: true }, CAMERA] },
+        ],
+    },
+    [{ do: 'moved', from: SUMMER, to: CAMERA }],
+    { devices: [{ ...device(PHONE, 'iPhone', CAMERA), to: [{ ...CAMERA, albums: true }] }] },
 );
 changed('the device list isn’t known: no device goes', twoDevices, [tidy()], null);
 const later = {

@@ -94,11 +94,25 @@ pub(crate) const REPORT_1: usize = X25519_BYTES + TAG_BYTES + KEY_BYTES + DIGEST
 pub(crate) const REPORT_2: usize = hybrid_seal(&ML_KEM_768, KEY_BYTES + DIGEST_BYTES, 0);
 pub(crate) const REPORT_3: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_BYTES, 0);
 
+/// A link that lets people add files (drive/add_files.rs): its public keys, and what is sealed of it and
+/// for it. A sent file's details have no one length.
+pub(crate) const ADD_FILES_PUBLIC_KEYS: usize = X25519_BYTES + ML_KEM_1024.public_key;
+pub(crate) const ADD_FILES_BOX: usize = sealed(KEY_BYTES + ADD_FILES_PUBLIC_KEYS);
+/// A title before it is sealed: its length, and four bytes for each of its hundred characters.
+pub(crate) const SHORT_TEXT_BODY: usize = 2 + 4 * 100;
+pub(crate) const ADD_FILES_TITLE: usize = sealed(SHORT_TEXT_BODY);
+pub(crate) const ADD_FILES_MAKER_RECORD: usize = sealed(4 * KEY_BYTES);
+#[cfg(test)]
+pub(crate) const ADD_FILES_DROP_KEY: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_BYTES, 0);
+
 /// A node's or a link's key under another key, and an origin's opening key.
 pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
 /// What a version's envelope seals from content suite 2 on: the content key, the file's size and its thumbnail's.
 pub(crate) const VERSION_RECORD: usize = KEY_BYTES + 8 + 4;
 pub(crate) const VERSION_ENVELOPE: usize = sealed(VERSION_RECORD);
+/// What suite 4's seals: that, the sealed thumbnail's hash and the chunk's size.
+pub(crate) const VERSION_RECORD_4: usize = VERSION_RECORD + 32 + 4;
+pub(crate) const VERSION_ENVELOPE_4: usize = sealed(VERSION_RECORD_4);
 
 /// What a file's record says of its bytes (drive/photo.rs), before it is sealed: one length whatever it says.
 pub(crate) const PHOTO_BODY: usize = 131;
@@ -130,6 +144,13 @@ mod tests {
                 "publicKey": dsa.public_key,
                 "secretKey": secret_key,
                 "signature": dsa.signature,
+            })
+        };
+        let pairs = |payload: usize| {
+            json!({
+                "87-1024": hybrid_seal(&ML_KEM_1024, payload, IDENTITY_3_SIGNATURE),
+                "87-768": hybrid_seal(&ML_KEM_768, payload, IDENTITY_3_SIGNATURE),
+                "65-1024": hybrid_seal(&ML_KEM_1024, payload, IDENTITY_2_SIGNATURE),
             })
         };
         let signed_seal = hybrid_seal(&ML_KEM_768, KEY_BYTES, ED25519.signature);
@@ -166,9 +187,21 @@ mod tests {
                     "87-768": SHARE_5_87_768,
                     "65-1024": SHARE_5_65_1024,
                 },
+                "groupV2": {
+                    "keySeal": pairs(GROUP_1_SEED),
+                    "areaGrant": pairs(KEY_BYTES),
+                },
                 "reportV3": REPORT_3,
+                "addFiles": {
+                    "publicKeys": ADD_FILES_PUBLIC_KEYS,
+                    "box": ADD_FILES_BOX,
+                    "title": ADD_FILES_TITLE,
+                    "makerRecord": ADD_FILES_MAKER_RECORD,
+                    "dropKey": ADD_FILES_DROP_KEY,
+                },
                 "keyEnvelope": KEY_ENVELOPE,
                 "versionEnvelope": { "1": KEY_ENVELOPE, "2": VERSION_ENVELOPE, "3": VERSION_ENVELOPE },
+                "versionEnvelopeV4": VERSION_ENVELOPE_4,
                 "photo": { "1": PHOTO_1 },
                 "writerSignature": { "1": ED25519.signature },
             }),

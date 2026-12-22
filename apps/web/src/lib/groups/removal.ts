@@ -3,7 +3,14 @@ import { entryCommitment, keyCommitment, pinKeysOfServed } from '@hushos/crypto/
 import { GroupApiError, isNotMember, lapsedPlansIn, type LapsedPlanNamed } from './api';
 import type { GroupContext } from './context';
 import { namesInWords, refusalCopy } from './copy';
-import { fillGrants, markDepartedLeft, renewHold, stageChange, type StageOutcome } from './outbox';
+import {
+    fillGrants,
+    loadOutbox,
+    markDepartedLeft,
+    renewHold,
+    stageChange,
+    type StageOutcome,
+} from './outbox';
 import { fetchIdentities, syncGroup, type AreaState, type SyncResult } from './sync';
 
 /*
@@ -83,6 +90,9 @@ async function membersChanged(
     return active ? { status: 'moved' } : { status: 'changed' };
 }
 
+const carriesOn = (family: string) =>
+    `This isn’t finished. HushOS carries on the next time you open ${family}.`;
+
 /* A stageChange outcome other than landed, as a removal says it (`changed`: a members-changed answer's). */
 async function failure(
     staged: StageOutcome,
@@ -108,7 +118,7 @@ async function failure(
             return {
                 status: 'pending',
                 // The outbox's reason is a sentence of its own (often the transport's), never spliced in.
-                message: `This isn’t finished. HushOS carries on the next time you open ${family}.`,
+                message: carriesOn(family),
             };
         case 'wiped':
             return { status: 'wiped' };
@@ -290,6 +300,10 @@ export async function removeMember(
         return departed.includes(userId) ? { status: 'removed' } : resynced();
     };
 
+    const keptRemoval = async () =>
+        (await loadOutbox(ctx, groupId)).entries.some(
+            ({ route }) => route.kind === 'remove' && route.userId === userId,
+        );
     options.onStep?.('remove');
     for (let attempt = 0; attempt < MAX_REBUILDS; attempt++) {
         const areas = Object.keys(synced.view.areas).map((workspaceId) => ({
@@ -309,11 +323,14 @@ export async function removeMember(
         // read under it, while the member list still has them; again if it could have run out.
         let seen: 'seen' | 'left' | undefined;
         for (let reads = 0; reads < MAX_REBUILDS; reads++) {
+            // Counted from before it is asked: the server's own count starts before its answer gets here.
+            const placed = Date.now();
             const lapsed = await holdAgain();
             if (lapsed) return lapsed;
-            const placed = Date.now();
-            seen = await rotations.seeShares?.(groupId, synced.view).catch(() => undefined);
-            if (Date.now() - placed <= HOLD_TRUSTED_MS) break;
+            // Read past the hold, they count for nothing and stop nothing, as with no answer.
+            const holds = () => Date.now() - placed <= HOLD_TRUSTED_MS;
+            seen = await rotations.seeShares?.(groupId, synced.view, holds).catch(() => undefined);
+            if (holds()) break;
         }
         if (seen === 'left') {
             // Someone left while they were read, so nothing was kept: marked left on the next try.
@@ -321,7 +338,7 @@ export async function removeMember(
             if (ended) return ended;
             continue;
         }
-        const staged = await stageChange(
+        const sent = stageChange(
             ctx,
             groupId,
             {
@@ -336,6 +353,13 @@ export async function removeMember(
                 walking: (running) => options.onStep?.(running ? 'finish' : 'remove'),
             },
         );
+        // A failure on the way to a rebuild leaves the call kept, and it is sent again by itself: said
+        // as that, never as a failure to try again.
+        const staged = await sent.catch(async (error: unknown) => {
+            if (isNotMember(error) || !(await keptRemoval())) throw error;
+            return null;
+        });
+        if (!staged) return { status: 'pending', message: carriesOn(family) };
         if (staged.status === 'sent' && staged.outcome.status === 'membership-moved') {
             if (staged.outcome.code === 'left-due') {
                 const ended = await markedLeft(leftDue(staged.outcome.data));

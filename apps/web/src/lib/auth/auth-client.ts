@@ -8,6 +8,7 @@ import { authApi } from '@/lib/auth/auth-api';
 import { watchSignOutElsewhere } from '@/lib/account/device-data';
 import { afterSignOut } from '@/lib/auth/sign-in-gate';
 import { describeBrowser } from '@/lib/account/device-name';
+import { pastGuard } from '@/lib/trust/guard-turn';
 import { passkeys } from '@/lib/auth/passkeys';
 
 /*
@@ -19,7 +20,7 @@ function signatureHelpers() {
     return Math.min(4, Math.max(1, cores - 1)) - 1;
 }
 
-export const authClient = afterSignOut(
+const client = afterSignOut(
     createAuthClient(
         () =>
             createBrowserCryptoTransport(
@@ -39,6 +40,15 @@ export const authClient = afterSignOut(
         },
     ),
 );
+
+/* The worker, a write into a family waiting out a check that is storing its guard (lib/trust/guard-turn.ts). */
+const rpc: typeof client.rpc = (operation, input, options) =>
+    pastGuard(
+        () => client.rpc(operation, input, options),
+        () => client.store.getState().locks,
+        { once: Boolean(options?.transfer?.length) },
+    );
+export const authClient = { ...client, rpc };
 
 // A sign-out in another tab: this tab's own sessionStorage of the account goes too. Never on the
 // server, which loads this module to render: an open channel would keep its process from ending.

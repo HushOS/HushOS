@@ -110,6 +110,40 @@ class DeviceFirstTest {
     }
 
     /*
+     * Recent before the catalogue is built: five items changed, in two folders. Fails if a folder is listed again for each
+     * item in it (a folder of 10,000 is many pages, once for every one of its files that changed), or if the index of where
+     * rows sit, written whole, is written for each. The index on disk names them all: a job or the Files app starts from it.
+     */
+    @Test
+    fun recentOnAFirstLoadListsEachFolderOnce() {
+        val folder = server.folder(server.root, "Folder")
+        val files = listOf("a.txt", "b.txt", "c.txt", "d.txt").map { server.file(folder, it, it.toByteArray()) }
+        val vault = vault()
+        var writes = 0
+        vault.indexWritten = { writes++ }
+        val recents = vault.recents()
+        assertEquals((files + folder).toSet(), recents.latest.map { it.id }.toSet())
+        val listings = server.requests.count { it.startsWith("GET ") && it.endsWith("/children") }
+        assertTrue("$listings listings of two folders", listings <= 2)
+        assertTrue("$writes writes for two folders", writes <= 3)
+        val next = vault()
+        assertEquals(files.associateWith { folder }, files.associateWith { next.parents[it] })
+    }
+
+    /*
+     * A file held from an earlier listing is renamed on another device. Fails if Recent answers with the row held because
+     * there is one: its old name.
+     */
+    @Test
+    fun recentReadsARowAgainThatChangedSinceItWasHeld() {
+        val file = server.file(server.root, "old.txt", "1".toByteArray())
+        val vault = vault()
+        assertEquals(listOf("old.txt"), vault.list(server.root).rows.map { it.name })
+        server.renameAs(file, "new.txt")
+        assertEquals(listOf("new.txt"), vault.recents().latest.map { it.name })
+    }
+
+    /*
      * Recent picked from the device's copy by the server's plain updated time, before anything else opens, is the very list
      * the whole catalogue gives: a folder standing in for what changed inside it, and a tie at the cut decided by name, as
      * collapseRecents decides it. Fails if the cut leaves out a row tied with the last one taken, or the walk stops short.

@@ -646,11 +646,14 @@ describe('signatures', () => {
     test('a share sealed under keys the granter replaced asks for it to be shared again', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, {
-            trustGranter: async () => ({
-                signingPublicKey: 'ed25519-granter-newer',
-                mlDsaPublicKey: 'ml-dsa-granter-newer',
-                replaced: { name: 'Maya' },
-            }),
+            trustGranters: async (asked) =>
+                asked.map(() => ({
+                    keys: {
+                        signingPublicKey: 'ed25519-granter-newer',
+                        mlDsaPublicKey: 'ml-dsa-granter-newer',
+                        replaced: { name: 'Maya' },
+                    },
+                })),
             signers: async () => ({}),
         });
         await client.open('owner');
@@ -661,10 +664,13 @@ describe('signatures', () => {
     test('a share is opened against the granter’s current key only', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, {
-            trustGranter: async () => ({
-                signingPublicKey: 'ed25519-granter-now',
-                mlDsaPublicKey: 'ml-dsa-granter-now',
-            }),
+            trustGranters: async (asked) =>
+                asked.map(() => ({
+                    keys: {
+                        signingPublicKey: 'ed25519-granter-now',
+                        mlDsaPublicKey: 'ml-dsa-granter-now',
+                    },
+                })),
             signers: async () => ({}),
         });
         await client.open('owner');

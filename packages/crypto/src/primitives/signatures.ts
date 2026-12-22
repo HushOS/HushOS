@@ -694,16 +694,8 @@ async function openOrigin(
     nodeKey: Uint8Array,
     record: RekeyedRecord,
     keyEpoch = record.keyEpoch,
-): Promise<{ key: Uint8Array } | { unbound: Unbound }> {
-    const { statement: s, origin } = record;
-    const refused = async <T>(run: () => T | Promise<T>): Promise<T | undefined> => {
-        try {
-            return await run();
-        } catch (error) {
-            if (error instanceof CryptoError) return undefined;
-            throw error;
-        }
-    };
+): Promise<OpenedOrigin> {
+    const { statement: s } = record;
     let aad: Uint8Array | undefined;
     let fits: (envelope: Uint8Array) => boolean;
     let position: OriginKeyContext['record'];
@@ -733,18 +725,48 @@ async function openOrigin(
         fits = (envelope) => envelope.length === length;
         position = { kind: 'version', versionId: v.versionId };
     }
-    if (!aad || nodeKey.length !== 32 || !fits(record.envelope)) return { unbound: 'current' };
-    const current = await refused(() => openEnvelopeBytes(record.envelope, nodeKey, aad));
+    if (!aad) return { unbound: 'current' };
+    return openOriginAs(nodeKey, record.envelope, record.origin, {
+        workspaceId: s.workspaceId,
+        nodeId: s.nodeId,
+        keyEpoch,
+        record: position,
+        aad,
+        fits,
+    });
+}
+
+/* Undefined for a refusal; anything else a check throws is passed on. */
+async function refused<T>(run: () => T | Promise<T>): Promise<T | undefined> {
+    try {
+        return await run();
+    } catch (error) {
+        if (error instanceof CryptoError) return undefined;
+        throw error;
+    }
+}
+
+export type OpenedOrigin = { key: Uint8Array } | { unbound: Unbound };
+/* openOrigin, for a record whose associated data and lengths the caller knows. */
+export async function openOriginAs(
+    nodeKey: Uint8Array,
+    envelope: Uint8Array,
+    origin: Pick<ServedOrigin, 'envelope' | 'keyEnvelope'>,
+    at: Omit<OriginKeyContext, 'originEnvelope'> & {
+        aad: Uint8Array;
+        fits: (envelope: Uint8Array) => boolean;
+    },
+): Promise<OpenedOrigin> {
+    const { aad, fits, ...position } = at;
+    if (nodeKey.length !== 32 || !fits(envelope)) return { unbound: 'current' };
+    const current = await refused(() => openEnvelopeBytes(envelope, nodeKey, aad));
     if (!current) return { unbound: 'current' };
     try {
         if (!fits(origin.envelope) || origin.keyEnvelope.length !== KEY_ENVELOPE_BYTES)
             return { unbound: 'origin' };
         const key = await refused(() =>
             openOriginKey(origin.keyEnvelope, nodeKey, {
-                workspaceId: s.workspaceId,
-                nodeId: s.nodeId,
-                keyEpoch,
-                record: position,
+                ...position,
                 originEnvelope: origin.envelope,
             }),
         );

@@ -9,6 +9,7 @@ import {
     GUARD_UNSAVED,
     type GuardSealer,
 } from '@/lib/trust/contact-guard';
+import { GUARD_WAIT_MS, guardsKept, pastGuard } from '@/lib/trust/guard-turn';
 import { GroupApiError, type GroupsApi } from './api';
 import { familyGuardOf, type FamilyGuard, type GroupContext } from './context';
 import { joinStatus } from './join';
@@ -203,6 +204,7 @@ async function invitedFamily() {
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: bob.identity, history: [] }),
             forgetFolders: async () => {},
+            forgetCopies: async () => {},
             rotations: null,
         };
         return {
@@ -651,6 +653,91 @@ describe('joining a family on first use', () => {
         expect((await syncGroup(bob.ctx, f.groupId)).status).toBe('accepted');
         expect(await bob.held()).toMatchObject({ rosterVersion: 3 });
         await expect(seal()).resolves.toBeDefined();
+    });
+
+    test('something added while a check stores its guard waits for it and is sealed then, and is refused only when it could not be stored', async () => {
+        const f = await invitedFamily();
+        await f.admit();
+        await f.land();
+        /* A guard store that answers only when the test says so. */
+        const blocked = () => {
+            const reached = Promise.withResolvers<void>();
+            const answered = Promise.withResolvers<void>();
+            return {
+                reached: reached.promise,
+                release: () => answered.resolve(),
+                fail: () => answered.reject(new DOMException('Full.', 'QuotaExceededError')),
+                answer: () => (reached.resolve(), answered.promise),
+            };
+        };
+        let store: ReturnType<typeof blocked> | null = null;
+        const bob = await f.bobDevice(createMemoryGroupStore(), (inner) => ({
+            read: (groupId) => inner.read(groupId),
+            keep: async (groupId, pin) => {
+                await store?.answer();
+                return inner.keep(groupId, pin);
+            },
+        }));
+        await joinStatus(bob.ctx, f.groupId);
+        const sealed: number[] = [];
+        // What an upload, a rename or a new folder asks the worker, as the app asks it (auth-client.ts).
+        const seal = () =>
+            pastGuard(
+                async () => {
+                    await bob.device.call('driveSealDocument', {
+                        workspaceId: f.area.workspaceId,
+                        kind: 'tags',
+                        version: 1,
+                        document: { version: 2, tags: [], items: {} },
+                    });
+                    sealed.push((await bob.held())!.rosterVersion);
+                },
+                () => 1,
+            );
+
+        // Someone makes a folder; this device accepts the new list and is still storing its guard.
+        await f.later();
+        store = blocked();
+        const sync = syncGroup(bob.ctx, f.groupId);
+        await store.reached;
+        const added = seal();
+        const upload = guardsKept(f.groupId).then(seal);
+        // The calls that move their buffers can't be asked twice (pastGuard's `once`): the worker
+        // refuses none of them for a guard.
+        const sourceId = crypto.randomUUID();
+        const bytes = new Uint8Array([1, 2, 3]);
+        await bob.device.call('driveSourceAttach', { sourceId, parts: [], size: 3 });
+        await bob.device.call('driveSourceAppend', { sourceId, bytes: bytes.slice() });
+        await bob.device.call('driveUploadHash', {
+            objectId: crypto.randomUUID(),
+            file: { source: sourceId },
+            size: 3,
+            index: 0,
+            bytes,
+        });
+        expect(sealed).toEqual([]);
+        store.release();
+        expect((await sync).status).toBe('accepted');
+        await Promise.all([added, upload]);
+        // Only once roster 3 was in the guard on disk.
+        expect(sealed).toEqual([3, 3]);
+
+        // A guard that can't be stored: a write already waiting hears so as the check ends, in the
+        // worker's words, and one asked for after it at once.
+        await f.later();
+        store = blocked();
+        const failing = expect(syncGroup(bob.ctx, f.groupId)).rejects.toThrow(GUARD_UNSAVED);
+        await store.reached;
+        const waited = expect(seal()).rejects.toThrow(GUARD_NOT_KEPT);
+        store.fail();
+        await failing;
+        // As the check ends, not when the wait runs out (GUARD_WAIT_MS).
+        const late = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Still waiting.')), GUARD_WAIT_MS / 2),
+        );
+        await Promise.race([waited, late]);
+        await expect(seal()).rejects.toThrow(GUARD_NOT_KEPT);
+        expect(sealed).toEqual([3, 3]);
     });
 
     test('a not-member answer after a failed guard write waits to wipe until the guard is stored, and a replay below the head after the wipe is refused', async () => {

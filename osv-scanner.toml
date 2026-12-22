@@ -142,6 +142,40 @@ id = "GHSA-v775-f652-7rv6"
 effectiveUntil = 2027-03-22
 reason = "2026-12-22: engine.io, as above."
 
+# domutils 3.2.2, slow or out of stack on deeply nested HTML from a stranger. It comes with react-email,
+# whose html-to-text writes the plain text of our own e-mail templates, when they are built
+# (packages/emails/scripts/render.tsx). html-to-text doesn't take the fixed domutils 4.1 yet.
+
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
+
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
+
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
+
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates. It reads no feeds."
+
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
+
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
+
 # The Rust core. Both come with opaque-ke 4.0.1, which pins the versions below the fixed ones.
 
 [[IgnoredVulns]]

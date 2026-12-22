@@ -21,7 +21,7 @@ import {
 import { readName } from '../drive/kept';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
-import { KEM_PUBLIC_KEY_BYTES } from '../primitives/pq';
+import { decodeKemPublicKey } from '../primitives/identity-signatures';
 import { SHARED_IN_FAMILY } from '../protocol';
 import { rekeyedFor } from './rekeyed-scope';
 import type { RecordJudge } from './session-groups';
@@ -150,7 +150,7 @@ export async function carryNode(input: {
             if (share.granteeKemPublicKey)
                 granteeKeys = {
                     encryptionPublicKey: decode(share.granteePublicKey, 32),
-                    kemPublicKey: decode(share.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES),
+                    kemPublicKey: decodeKemPublicKey(share.granteeKemPublicKey),
                 };
         } catch {
             granteeKeys = null;
@@ -924,7 +924,7 @@ export async function rekeyNode(input: {
         const grantee = {
             encryptionPublicKey: decode(share.granteePublicKey, 32),
             kemPublicKey: share.granteeKemPublicKey
-                ? decode(share.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES)
+                ? decodeKemPublicKey(share.granteeKemPublicKey)
                 : null,
         };
         const sealAt = async (key: Uint8Array, keyEpoch: number) =>

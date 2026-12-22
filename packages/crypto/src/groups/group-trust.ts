@@ -9,7 +9,7 @@ import {
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
 import { checkPolicyChange, nextPolicies } from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, refusedChain } from '../primitives/errors';
 import {
     digestBase64url,
     digestHex,
@@ -37,26 +37,26 @@ import {
     type GroupKind,
     type GroupPublicKey,
     type GroupRole,
+    groupMlDsaKey,
     type Roster,
     type RosterMember,
     type SignedGroupStatement,
 } from './groups';
-import {
-    verifyIdentityKeys,
-    type PinnedKeys,
-    type ServedKeys,
-    type SuccessionLink,
-} from '../account/identity';
+import { type PinnedKeys, type ServedKeys } from '../account/identity';
+import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { decode, encode } from '../primitives/keys';
 import { checkGroupPin, checkTime, pinTrust, type GroupPin } from '../trust/pins';
 import { successionPath } from './succession-path';
-import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
+import {
+    decodeKemPublicKey,
+    decodeMlDsaPublicKey,
+    verifyIdentitySignature,
+} from '../primitives/identity-signatures';
 import type { ContactPin } from '../trust/contacts';
 import {
     digest,
     integrityOf,
     rekeyedChecks,
-    verifyHybrid,
     type Integrity,
     type RekeyedRecord,
     type StatementForms,
@@ -497,13 +497,10 @@ async function signedByMember(
     const entry = rosterEntry(authority, signerUserId);
     if (!entry) return false;
     try {
-        const mlDsaPublicKey = decode(
-            mlDsaKeys[entry.mlDsaPublicKeyDigest] ?? '',
-            ML_DSA_PUBLIC_KEY_BYTES,
-        );
+        const mlDsaPublicKey = decodeMlDsaPublicKey(mlDsaKeys[entry.mlDsaPublicKeyDigest] ?? '');
         return (
             (await digest(mlDsaPublicKey)) === entry.mlDsaPublicKeyDigest &&
-            (await verifyHybrid(signed.statement, signed.signerSignature, {
+            (await verifyIdentitySignature(signed.statement, signed.signerSignature, {
                 signingPublicKey: decode(entry.signingPublicKey, 32),
                 mlDsaPublicKey,
             }))
@@ -515,7 +512,7 @@ async function signedByMember(
 
 async function mlDsaDigest(publicKey: string) {
     try {
-        return await digest(decode(publicKey, ML_DSA_PUBLIC_KEY_BYTES));
+        return await digest(decodeMlDsaPublicKey(publicKey));
     } catch {
         return null;
     }
@@ -536,10 +533,9 @@ async function servedKeysAreEntry(served: ServedKeys, entry: RosterMember) {
         return (
             served.encryptionPublicKey === entry.encryptionPublicKey &&
             served.signingPublicKey === entry.signingPublicKey &&
-            (await digest(decode(served.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES))) ===
+            (await digest(decodeMlDsaPublicKey(served.mlDsaPublicKey))) ===
                 entry.mlDsaPublicKeyDigest &&
-            (await digest(decode(served.kemPublicKey, KEM_PUBLIC_KEY_BYTES))) ===
-                entry.kemPublicKeyDigest
+            (await digest(decodeKemPublicKey(served.kemPublicKey))) === entry.kemPublicKeyDigest
         );
     } catch {
         return false;
@@ -802,10 +798,12 @@ async function checkCache(groupId: string, value: unknown, server: boolean) {
         if (!Array.isArray(cache.groupKeys)) throw bad();
         const groupKeys = cache.groupKeys.map((key) => {
             if (!plain(key)) throw bad();
-            return {
+            const kept = {
                 ed25519PublicKey: bytesOf(key.ed25519PublicKey, 32, 'group key'),
-                mlDsaPublicKey: bytesOf(key.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES, 'group key'),
+                mlDsaPublicKey: key.mlDsaPublicKey as string,
             };
+            groupMlDsaKey(kept.mlDsaPublicKey);
+            return kept;
         });
         // Also refuses an empty list: the last roster's key version is at least 1.
         if (roster.groupKeyVersion > groupKeys.length) throw bad();
@@ -1294,6 +1292,15 @@ async function firstKeysMark(ed25519PublicKey: string, mlDsaPublicKeyDigest: str
  * (in step 3, or by this device before, for the cache).
  */
 async function accept(input: Accepting) {
+    // Whether what the server served is being judged: only then is a refusal one of it.
+    const judging = { served: false };
+    try {
+        return await acceptWith(input, judging);
+    } catch (error) {
+        throw judging.served && error instanceof CryptoError ? refusedChain(error) : error;
+    }
+}
+async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const groupId = uuid(input.groupId, 'group id');
     const { firstKeys } = input;
     const pins = input.pins.map((pin) => checkGroupPin(groupId, pin));
@@ -1383,6 +1390,7 @@ async function accept(input: Accepting) {
         conflict('group-key', version, keyMarkSides.get(version)!);
     // Only now is anything served looked at: junk the server adds can refuse, never hide the
     // warning the person's own marks raise.
+    judging.served = true;
     const rosters = await byDigest(input.rosters, parseRoster);
     for (const { value } of rosters.values())
         if (value.groupId !== groupId) throw new CryptoError('This roster is for another group.');
@@ -1397,10 +1405,13 @@ async function accept(input: Accepting) {
             await mlDsaDigest(firstKeys.mlDsaPublicKey),
         );
         if (served !== firstMarks[0]!.digest) throw new CryptoError(NOT_CHECKED);
-    } else if (vouching === null || (vouching === 'first-use' && !firstUse))
+    } else if (vouching === null || (vouching === 'first-use' && !firstUse)) {
+        // Nothing here to judge it by.
+        judging.served = false;
         throw new CryptoError(
             'These group keys have not been checked: compare the join code first.',
         );
+    }
 
     // (2) The chain: from the latest roster served, linked by digest down to the cache or to 1.
     const cachedVersion = cached?.rosterDigests.length ?? 0;
@@ -1778,7 +1789,7 @@ export async function checkNextRoster(
         for (const identity of identities[entry.userId] ?? [])
             if (
                 (await servedIsEntry(identity, entry)) &&
-                (await verifyIdentityKeys(entry.userId, identity))
+                (await verifyServedIdentity(entry.userId, identity))
             )
                 known = true;
         if (!known) throw new CryptoError('This entry names keys its member never had.');
@@ -1938,13 +1949,11 @@ export async function newRosterEntry(
     const trust = await pinTrust(pin);
     if (
         (trust !== 'verified' && trust !== 'seen') ||
-        !(await verifyIdentityKeys(pin.userId, served)) ||
+        !(await verifyServedIdentity(pin.userId, served)) ||
         served.encryptionPublicKey !== pin.encryptionPublicKey ||
         served.signingPublicKey !== pin.signingPublicKey ||
-        (await keyDigest(decode(served.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES))) !==
-            pin.mlDsaPublicKeyHash ||
-        (await keyDigest(decode(served.kemPublicKey, KEM_PUBLIC_KEY_BYTES))) !==
-            pin.kemPublicKeyHash
+        (await keyDigest(decodeMlDsaPublicKey(served.mlDsaPublicKey))) !== pin.mlDsaPublicKeyHash ||
+        (await keyDigest(decodeKemPublicKey(served.kemPublicKey))) !== pin.kemPublicKeyHash
     )
         throw new CryptoError('These are not the keys whose words were checked.');
     return {
@@ -1966,7 +1975,7 @@ export async function newRosterEntry(
  * every later change to one's own entry is a fold-in (foldInEntry).
  * `identity` is the account's own current identity as its device opened it
  * (publicIdentity of the envelope verifyOwnIdentity checked). Its keys
- * statement must hold under `userId`, so the entry names a version 2 identity
+ * statement must hold under `userId`, so the entry names an identity
  * whose four keys belong together, the lattice keys by digest; anything else
  * and no entry is made. It does not prove the identity is the caller's
  * current one (an earlier identity's statement holds too). Roster version 1's
@@ -1981,17 +1990,15 @@ export async function ownRosterEntry(
     identity: ServedIdentity,
     options: { roles: GroupRole[] },
 ): Promise<RosterMember> {
-    if (!(await verifyIdentityKeys(userId, identity)))
+    if (!(await verifyServedIdentity(userId, identity)))
         throw new CryptoError('These are not this account’s keys.');
     return {
         userId,
         keyVersion: identity.keyVersion,
         encryptionPublicKey: identity.encryptionPublicKey,
         signingPublicKey: identity.signingPublicKey,
-        mlDsaPublicKeyDigest: await digest(
-            decode(identity.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
-        ),
-        kemPublicKeyDigest: await digest(decode(identity.kemPublicKey, KEM_PUBLIC_KEY_BYTES)),
+        mlDsaPublicKeyDigest: await digest(decodeMlDsaPublicKey(identity.mlDsaPublicKey)),
+        kemPublicKeyDigest: await digest(decodeKemPublicKey(identity.kemPublicKey)),
         status: 'active',
         roles: [...options.roles].sort(),
         sinceVersion: 1,
@@ -2010,13 +2017,13 @@ export async function ownRosterEntry(
 export async function foldInEntry(
     entry: RosterMember,
     served: ServedIdentity,
-    links: SuccessionLink[],
+    links: MemberLink[],
     rosterVersion: number,
 ): Promise<{ entry: RosterMember; changed: boolean; needsCheck: boolean }> {
     const unchanged = (needsCheck: boolean) => ({ entry, changed: false, needsCheck });
     if (await servedIsEntry(served, entry)) return unchanged(false);
     if (
-        !(await verifyIdentityKeys(entry.userId, served)) ||
+        !(await verifyServedIdentity(entry.userId, served)) ||
         // The group walk from the entry's keys, on each link's version 2 signature: the entry is
         // a holder's claim already, and a planter could consent to his own successor anyway.
         (await successionPath(entry.userId, pinnedOf(entry), served, links)).status !== 'path'
@@ -2029,7 +2036,7 @@ export async function foldInEntry(
             encryptionPublicKey: served.encryptionPublicKey,
             signingPublicKey: served.signingPublicKey,
             mlDsaPublicKeyDigest: (await mlDsaDigest(served.mlDsaPublicKey))!,
-            kemPublicKeyDigest: await digest(decode(served.kemPublicKey, KEM_PUBLIC_KEY_BYTES)),
+            kemPublicKeyDigest: await digest(decodeKemPublicKey(served.kemPublicKey)),
             sinceVersion: rosterVersion,
         },
         changed: true,
@@ -2203,7 +2210,7 @@ export async function trustAsGroupDoes(
         !entry ||
         !activeWith(entry) ||
         !(await servedIsEntry(served, entry)) ||
-        !(await verifyIdentityKeys(entry.userId, served))
+        !(await verifyServedIdentity(entry.userId, served))
     )
         throw new CryptoError('These are not the keys on the group’s member list.');
     return {
@@ -2274,24 +2281,21 @@ export type GroupWriterTrust =
  * Only the links the verifier returned count, never whatever else was served
  * beside them.
  */
-function retiredAlong(from: PinnedKeys, chain: SuccessionLink[]) {
+function retiredAlong(from: PinnedKeys, chain: MemberLink[]) {
     return [
         decode(from.signingPublicKey, 32),
-        ...chain.slice(0, -1).map((link) => decode(link.newSigningPublicKey, 32)),
+        ...chain.slice(0, -1).map((link) => decode(linkEnds(link).next.signingPublicKey, 32)),
     ];
 }
 
 /* The links of `chain` up to and including the one leading to `keys`; null when none does. */
-async function upTo(chain: SuccessionLink[], keys: PinnedKeys) {
+async function upTo(chain: MemberLink[], keys: PinnedKeys) {
     for (let index = 0; index < chain.length; index++) {
-        const link = chain[index]!;
+        const { next } = linkEnds(chain[index]!);
         if (
-            link.newEncryptionPublicKey === keys.encryptionPublicKey &&
-            link.newSigningPublicKey === keys.signingPublicKey &&
-            sameKeyDigest(
-                keys.mlDsaPublicKeyHash,
-                (await mlDsaDigest(link.newMlDsaPublicKey)) ?? '',
-            )
+            next.encryptionPublicKey === keys.encryptionPublicKey &&
+            next.signingPublicKey === keys.signingPublicKey &&
+            sameKeyDigest(keys.mlDsaPublicKeyHash, (await mlDsaDigest(next.mlDsaPublicKey)) ?? '')
         )
             return chain.slice(0, index + 1);
     }
@@ -2304,16 +2308,13 @@ async function upTo(chain: SuccessionLink[], keys: PinnedKeys) {
  * member had before it are their earlier keys too. Nothing when the chain
  * does not pass through the pinned keys.
  */
-async function retiredBefore(from: PinnedKeys, chain: SuccessionLink[], pinned: PinnedKeys) {
+async function retiredBefore(from: PinnedKeys, chain: MemberLink[], pinned: PinnedKeys) {
     for (let index = 0; index < chain.length; index++) {
-        const link = chain[index]!;
+        const { next } = linkEnds(chain[index]!);
         if (
-            link.newEncryptionPublicKey === pinned.encryptionPublicKey &&
-            link.newSigningPublicKey === pinned.signingPublicKey &&
-            sameKeyDigest(
-                pinned.mlDsaPublicKeyHash,
-                (await mlDsaDigest(link.newMlDsaPublicKey)) ?? '',
-            )
+            next.encryptionPublicKey === pinned.encryptionPublicKey &&
+            next.signingPublicKey === pinned.signingPublicKey &&
+            sameKeyDigest(pinned.mlDsaPublicKeyHash, (await mlDsaDigest(next.mlDsaPublicKey)) ?? '')
         )
             return retiredAlong(from, chain.slice(0, index + 1));
     }
@@ -2342,7 +2343,7 @@ export async function groupWriterTrust(input: {
     pinned: WriterPin | null;
     /* The writer's identity as served and all their succession links; null when they did not load. */
     served: ServedKeys | null;
-    links: SuccessionLink[] | null;
+    links: MemberLink[] | null;
     /*
      * A verification cache to share across calls (a session's), keyed by the SHA-256 of member,
      * proof and link and bounded (successionPath), so each record read does not verify the same
@@ -2432,9 +2433,11 @@ export async function groupWriterTrust(input: {
         // wrote in later, and never past the entry.
         if (toEntry) retire(retiredAlong(pinnedOf(first!), toEntry));
     }
+    const current = decode(lagging ? served!.signingPublicKey : entry.signingPublicKey, 32);
+    // An upgrade keeps the Ed25519 key (docs/identity-v3-design.md 1): the key in use is never a replaced one.
     const signer: TrustedSigner = {
-        current: decode(lagging ? served!.signingPublicKey : entry.signingPublicKey, 32),
-        retired,
+        current,
+        retired: retired.filter((key) => encode(key) !== encode(current)),
     };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.

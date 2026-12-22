@@ -112,6 +112,16 @@ pub(crate) fn shows(printed: &str, secret: &[u8]) -> bool {
     printed.contains(&format!("{secret:?}")) || printed.contains(&hex) || printed.contains(&encode(secret))
 }
 
+/* Whether two values are the same, in a time that doesn't say where they part. */
+pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let difference =
+        a.iter().zip(b).fold(0u8, |difference, (a, b)| std::hint::black_box(difference | (a ^ b)));
+    difference == 0
+}
+
 pub(crate) fn random(length: usize) -> Vec<u8> {
     let mut out = vec![0u8; length];
     rand::rngs::OsRng.fill_bytes(&mut out);

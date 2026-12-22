@@ -907,6 +907,7 @@ enum KitShare {
         // Not into HushOS: a kit kept in the drive it opens is no way back into it. iOS excludes only its own activities by name.
         let item = NSItemProvider(contentsOf: file)
         item?.registerDataRepresentation(forTypeIdentifier: RecoveryKit.mark, visibility: .all) { done in done(Data(), nil); return nil }
+        // No page to print beside it: iOS's print panel hands that on as a PDF, onto the clipboard and into HushOS too, and that counts as taken with nothing printed.
         let sheet = UIActivityViewController(activityItems: [item ?? file], applicationActivities: nil)
         // Not onto the clipboard: every app can read it, and Universal Clipboard takes it to the person's other devices.
         // A reading list is offered for a file sent this way, and is no place for it.

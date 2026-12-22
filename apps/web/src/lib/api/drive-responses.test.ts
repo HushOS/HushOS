@@ -9,6 +9,10 @@ import {
     beginUploadResponse,
     begunUploadsResponse,
     landedUploadsResponse,
+    addLinkResponse,
+    addLinksResponse,
+    addVisitResponse,
+    openAddLinkResponse,
     capabilitiesResponse,
     changesResponse,
     completedUploadResponse,
@@ -82,6 +86,7 @@ vi.stubEnv('STORAGE_ACCESS_KEY_ID', 'test');
 vi.stubEnv('STORAGE_BUCKET', 'test');
 vi.stubEnv('STORAGE_ENDPOINT', 'http://127.0.0.1:1');
 vi.stubEnv('STORAGE_SECRET_ACCESS_KEY', 'test');
+vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', 'true');
 const { granteeView, nodeView, rotationWorkView } = await import('@hushos/drive/server');
 
 type Reply<F extends (...args: never[]) => unknown> = Awaited<ReturnType<F>>;
@@ -1723,6 +1728,12 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/nodes/:id/rotation/work': rotationWorkResponse,
     'GET /api/drive/links/open': openLinkResponse,
     'GET /api/drive/links/nodes/:nodeId/children': linkListingResponse,
+    'GET /api/drive/add-links/open': openAddLinkResponse,
+    'POST /api/drive/add-links/visits': addVisitResponse,
+    'POST /api/drive/nodes/:id/add-links': addLinkResponse,
+    'GET /api/drive/nodes/:id/add-links': addLinksResponse,
+    'PATCH /api/drive/add-links/:id': addLinkResponse,
+    'DELETE /api/drive/add-links/:id': revokedResponse,
     'GET /api/drive/capabilities': capabilitiesResponse,
     'GET /api/drive/links/versions/:versionId/url': linkDownloadUrlResponse,
     'POST /api/drive/links/versions/urls': objectUrlsResponse,

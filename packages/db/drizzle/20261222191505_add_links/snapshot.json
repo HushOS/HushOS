@@ -1,0 +1,589 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "70d25d59-310e-4562-85a2-8da6482a6fdf",
+    "prevIds": ["4beb1917-7b22-4db2-a93c-0c977f25c36c"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_add_links"],
+            "writes": [
+                "s|tbl|public.drive_add_links",
+                "n|tbl|public.drive_add_links",
+                "e|tbl|public.drive_add_links",
+                "n|rel|public.drive_add_links",
+                "n|type|public.drive_add_links",
+                "n|rel|public.drive_add_links_pkey",
+                "n|rel|public.drive_add_links_token_hash_key"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_add_links", "drive_add_links_node_idx"],
+            "writes": [
+                "s|idx|public.drive_add_links_node_idx",
+                "n|idx|public.drive_add_links_node_idx",
+                "e|idx|public.drive_add_links_node_idx",
+                "n|rel|public.drive_add_links_node_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|col|public.drive_add_links.node_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_add_links",
+                "drive_add_links_workspace_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_add_links_workspace_idx",
+                "n|idx|public.drive_add_links_workspace_idx",
+                "e|idx|public.drive_add_links_workspace_idx",
+                "n|rel|public.drive_add_links_workspace_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|col|public.drive_add_links.workspace_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_add_links", "drive_add_links_expiry_idx"],
+            "writes": [
+                "s|idx|public.drive_add_links_expiry_idx",
+                "n|idx|public.drive_add_links_expiry_idx",
+                "e|idx|public.drive_add_links_expiry_idx",
+                "n|rel|public.drive_add_links_expiry_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|col|public.drive_add_links.expires_at"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_add_links"],
+            "writes": [
+                "s|fk|public.drive_add_links.drive_add_links_workspace_id_workspaces_id_fkey",
+                "n|fk|public.drive_add_links.drive_add_links_workspace_id_workspaces_id_fkey",
+                "e|fk|public.drive_add_links.drive_add_links_workspace_id_workspaces_id_fkey",
+                "n|con|public.drive_add_links.drive_add_links_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.drive_add_links.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_add_links"],
+            "writes": [
+                "s|fk|public.drive_add_links.drive_add_links_node_id_drive_nodes_id_fkey",
+                "n|fk|public.drive_add_links.drive_add_links_node_id_drive_nodes_id_fkey",
+                "e|fk|public.drive_add_links.drive_add_links_node_id_drive_nodes_id_fkey",
+                "n|con|public.drive_add_links.drive_add_links_node_id_drive_nodes_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_add_links.node_id",
+                "n|col|public.drive_nodes.id",
+                "e|uniqueness|public.drive_nodes.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_add_links"],
+            "writes": [
+                "s|fk|public.drive_add_links.drive_add_links_maker_user_id_users_id_fkey",
+                "n|fk|public.drive_add_links.drive_add_links_maker_user_id_users_id_fkey",
+                "e|fk|public.drive_add_links.drive_add_links_maker_user_id_users_id_fkey",
+                "n|con|public.drive_add_links.drive_add_links_maker_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.drive_add_links.maker_user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_add_links",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "node_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "maker_user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "generation",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "1",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "token_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "pass_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "salt",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "box",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "title",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "maker_record",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "has_password",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "space_limit",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "expires_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "use_count",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "last_used_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "revoked_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_node_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "node_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_workspace_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "workspace_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_expiry_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "expires_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "revoked_at is null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_node_id_drive_nodes_id_fkey",
+                "nameExplicit": false,
+                "columns": ["node_id"],
+                "schemaTo": "public",
+                "tableTo": "drive_nodes",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_maker_user_id_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["maker_user_id"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_pkey",
+                "columns": ["id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_token_hash_key",
+                "nameExplicit": false,
+                "columns": ["token_hash"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_live",
+                "value": "\"revoked_at\" is not null or (num_nulls(\"token_hash\", \"pass_hash\", \"salt\", \"box\", \"title\", \"maker_record\", \"expires_at\") = 0 and octet_length(\"token_hash\") = 32 and octet_length(\"pass_hash\") = 32 and octet_length(\"salt\") = 16 and octet_length(\"box\") = 1672 and octet_length(\"title\") = 442 and octet_length(\"maker_record\") = 168 and \"generation\" >= 1 and \"use_count\" >= 0 and (\"space_limit\" is null or \"space_limit\" > 0))",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_ended_empty",
+                "value": "\"revoked_at\" is null or (num_nonnulls(\"token_hash\", \"pass_hash\", \"salt\", \"box\", \"title\", \"maker_record\", \"expires_at\", \"space_limit\", \"last_used_at\") = 0 and not \"has_password\" and \"use_count\" = 0 and \"generation\" = 1)",
+                "entityType": "checks"
+            }
+        }
+    ]
+}
