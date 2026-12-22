@@ -148,11 +148,7 @@ function Shared() {
 
 function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
     return (
-        <EmptyState
-            icon={Share2Icon}
-            title="Couldn’t load what’s shared"
-            body={`${driveError(error)} Check your connection and try again.`}
-        >
+        <EmptyState icon={Share2Icon} title="Couldn’t load what’s shared" body={driveError(error)}>
             <Button variant="outline" onClick={onRetry}>
                 <RotateCcwIcon />
                 Try again
