@@ -681,27 +681,38 @@ bun run e2e -- --project=webkit
 - `bun run test` in five jobs side by side (web, the web app's database tests, crypto, db and drive, the rest), each with its own Postgres.
 - The Chromium suite (projects `chromium` and `mobile`) and the families-on suite, both against that one production build (`bun run start`, web and jobs worker).
 - The Chromium suite is split into four shards and the families one into three, by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
-- A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck, and the phone app's own job (`Android`, `HushOSKit on macOS`): no web unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent. `Android` runs again there whenever the change reaches the app, since its caches are saved from `main`.
-- The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes, or the pull request has the `full-ci` label. Every push to `main` builds and publishes it.
-- `full-ci` runs every suite and builds the images, whatever a pull request touches, with two exceptions: `Android` and `HushOSKit on macOS` run only where the change can reach them, as on `main`, and WebKit has a label of its own (below).
+- A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck, and for a change that reaches the Android app its own job (`Android`): no web unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent. `Android` runs again there whenever the change reaches the app, since its caches are saved from `main`.
+- The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes, or the pull request has the `full-ci` label. A push to `main` builds and publishes it.
+- `full-ci` runs every suite and builds the images, whatever a pull request touches, except that `Android` runs only where the change can reach it, as on `main`. The Mac suites have labels of their own (below).
+- The label can come with the pull request or later. CI's first job reads the labels, and `again.yml` starts the run again if it read them before this one was there. That run tests the merge it tested before: update the branch to test against today's `main`.
+- A push to `main` stops the older runs on `main` that are still testing, since it contains their commits: they publish nothing more and don't deploy. The oldest of them goes on, as does a run that has begun to move `latest`, and a release's own. If the newest run fails, its commit doesn't deploy until it is run again or fixed.
 - Jobs install packages with `bun scripts/ci-install.ts`, which tries `bun install --frozen-lockfile` again when a download stalls. Use it in a new job too.
-- `CI ok` passes when every job that ran passed. It is the one check to require.
+- `CI ok` passes when every job that ran passed. It is the one check to require. No job in CI needs a Mac.
 
 ### Images and deploys
 
-- After the check passes on `main`, CI builds and publishes the web, migration and worker images to GHCR.
+- After the check passes on `main`, a run that isn't stopped builds and publishes the web, migration and worker images to GHCR.
 - The deploy waits for those images and the Linux browser suites.
 - See [self-hosting](docs/self-hosting.md#container-publishing) for image names and tags.
 
-### WebKit
+### Suites that need a Mac
 
-WebKit is not part of CI and gates neither pull requests nor deploys.
+GitHub is short of Macs. It cancels a job none took after about a quarter of an hour, and marks the run failed. So the two suites that need one are workflows of their own, HushOSKit and WebKit, and neither pull requests nor deploys wait for them.
+
+- `again.yml` starts a run again when no Mac came for it, and only then: a job that began is never started again. After 48 tries (twelve hours) the commit gets a grey `HushOSKit not run` or `WebKit not run`, and the run ends without its Mac jobs.
+- Before a merge, run them on your own Mac when the change reaches them: HushOSKit as in `apps/ios/AGENTS.md` (Testing), WebKit as [above](#webkit).
+- Before a release, both must be green on the commit being released ([docs/release](docs/release/README.md#each-release)).
+
+`.github/workflows/kit.yml` builds the Rust crates for a Mac, compiles and tests HushOSKit there, and compiles the Mac app.
+
+- It runs on `main` when a push can change the outcome, for the newest such commit: an older run still waiting for a Mac gives way.
+- It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac`.
+- A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 
 - `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way.
 - It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit`. `full-ci` doesn't start it.
 - Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
-- Before a release, run it by hand on `main` and wait for it.
-- A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue. A run cancelled because no macOS runner was free does not.
+- A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue.
 - Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
 - That runner has no Docker. `scripts/infra-native.sh` starts Postgres, Mailpit and Garage from Homebrew.
 
@@ -799,7 +810,7 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - An input either side of a web differential has not answered in 30 seconds is a finding: it is saved, the side is named, and the run fails (`apps/web/src/lib/archives/fuzz-deadline.ts`).
 - Crash and diverging inputs are uploaded as artifacts. A failing night, or one cut off by its time limit, opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
-- The `HushOSKit on macOS` job builds the Rust crates for a Mac, then compiles and tests HushOSKit there and compiles the Mac app, when the kit, the crates or the fixtures its tests read change. Nothing in CI runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
+- The HushOSKit workflow tests the kit and compiles the Mac app on a Mac ([Suites that need a Mac](#suites-that-need-a-mac)). Nothing on GitHub runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
 - The `Android` job builds the debug app and runs its unit tests, when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
 
 ## Component playground
@@ -892,7 +903,7 @@ It also prepends the notes to `CHANGELOG.md`.
 
 ### Cut a release
 
-1. Check that docs/release/whats-new.txt is this version's (docs/release/README.md, "Each release"), then squash-merge the release pull request.
+1. Check that docs/release/whats-new.txt is this version's, and that HushOSKit and WebKit are green on `main`'s newest commit ([docs/release](docs/release/README.md#each-release)). Then squash-merge the release pull request.
 2. release-please tags the merge commit `vX.Y.Z` and publishes a GitHub release with the same notes.
 3. The merge commit deploys like any push to `main`.
 

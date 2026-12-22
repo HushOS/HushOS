@@ -1,0 +1,67 @@
+name: Start again
+
+# Starts a run again, from main's copy of scripts/ci-runs.ts and never a pull request's:
+#   - HushOSKit's or WebKit's, when no Mac came. GitHub is short of arm64 Macs
+#     (actions/runner-images#15291): it cancels a job no Mac took after about a quarter of an hour,
+#     and marks the run failed, which says nothing about the code. Only when every job that didn't
+#     pass never began: a failed test, or a run stopped by a person or a newer push, is left as it
+#     is. No pause between tries, since a try is itself a quarter of an hour in the queue. It stops
+#     once a newer run asks for the same Mac, or the pull request closes. After 48 tries, twelve
+#     hours, the commit gets a grey "not run" check and the run ends without its Mac jobs.
+#   - CI's, when `full-ci` was added after it read the labels (full-ci.yml). It tests the merge it
+#     tested before: push, or update the branch, to test against today's main.
+on:
+    workflow_run:
+        workflows: [HushOSKit, WebKit, Full CI]
+        types: [completed]
+
+permissions: {}
+
+jobs:
+    macs:
+        name: Ask for a Mac again
+        # A run stopped by a person or a newer push ends as cancelled, not failed.
+        if: github.event.workflow_run.name != 'Full CI' && github.event.workflow_run.conclusion == 'failure'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            pull-requests: read
+            # Starts the run again.
+            actions: write
+            # Reads why a job was cancelled, and writes the "not run" check.
+            checks: write
+        steps:
+            # Always main's script: a workflow_run event checks out the default branch.
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-runs.ts macs
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RUN_ID: ${{ github.event.workflow_run.id }}
+
+    full-ci:
+        name: Run every suite
+        # Another label's run was skipped.
+        if: github.event.workflow_run.name == 'Full CI' && github.event.workflow_run.conclusion == 'success'
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            issues: read
+            pull-requests: read
+            # Stops the run that didn't see the label, and starts it again.
+            actions: write
+            # Takes back an earlier `CI ok` when it can't be started again.
+            checks: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-runs.ts full-ci
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RUN_ID: ${{ github.event.workflow_run.id }}

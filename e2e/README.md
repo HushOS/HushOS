@@ -14,6 +14,13 @@ CI runs each spec on a two-worker shard of a slow runner, against the production
 
 ### WebKit
 
+GitHub runs WebKit every night, before a release and on a pull request labelled `webkit`, when it has a Mac. Before a merge, run the specs a change reaches on your own:
+
+- **Install it once per Playwright version:** `bunx playwright install webkit`. That is Playwright's own build. Safari itself isn't used, and nothing else is needed.
+- **Run a spec:** `bun --bun playwright test e2e/<spec>.ts --project=webkit --workers=2`, with `E2E_BASE_URL`, `E2E_DATABASE_URL` and `E2E_STORAGE_BUCKET` set to a server of your own. `extract.spec.ts` needs a production build there: it waits for a built worker file the dev server doesn't serve.
+
+What WebKit does differently:
+
 - **Backspace goes back.** Playwright's WebKit goes back a page on a Backspace the page doesn't handle. Safari doesn't. Press it only where an editable element has the focus, or leave the step out on WebKit (`images-pdf.spec.ts`).
 - **Reloads bypass `page.route` for cached modules.** After a reload, WebKit serves an immutable module it already holds from its memory cache, with no request for `page.route` to see. `Cache-Control: no-store` doesn't stop it. A route meant to hold or fail a module must be in place, in a fresh context, before the page first requests it (`editing-preview.spec.ts`, the grammar test).
 - **Workers can start with no request.** WebKit can start a worker from its cache without a request event, and labels worker scripts `xhr`, not `script`. To record what a page loads, use `scriptsDuring()` from `helpers.ts`, which listens to `page.on('worker')` as well as requests.

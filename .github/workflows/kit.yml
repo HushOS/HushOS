@@ -1,0 +1,195 @@
+name: HushOSKit
+
+# HushOSKit, the Swift the iPhone app and the Mac app share, compiled and tested on a Mac, and the
+# Mac app compiled (docs/client-design.md, step 2). The iPhone's own run of the suite, in a
+# simulator, stays by hand. Its own workflow, not a job in ci.yml: GitHub is short of Macs, cancels
+# a job none took after a quarter of an hour, and marks the whole run failed. No pull request waits
+# for one. Its kit tests run on a developer's Mac before it merges (apps/ios/AGENTS.md). It runs:
+#   - on main, when a push can change the outcome, for the newest such commit: an older run that
+#     still waits for a Mac gives way (a failure opens or updates an issue, kit-report);
+#   - by hand (workflow_dispatch), as before a release, against main or the ref given;
+#   - on a pull request that carries the `mac` label, from the moment it gets it and on every push
+#     after. `full-ci` doesn't start it.
+# A run no Mac came for is started again until one does (again.yml).
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+        inputs:
+            ref:
+                description: Branch, tag or commit to test (main when empty)
+                required: false
+                default: ''
+    # Not `opened`: a label a pull request is opened with is announced as `labeled` too.
+    pull_request:
+        types: [synchronize, reopened, labeled]
+
+permissions:
+    contents: read
+
+# As in webkit.yml: a new push cancels a labelled pull request's older run, and every other run has
+# a group of its own.
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'mac') && (github.event.action != 'labeled' || github.event.label.name == 'mac') && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('run-{0}', github.run_id) }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    changes:
+        name: Changed paths (HushOSKit)
+        if: github.event_name == 'push'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            # Reads main's older runs, and stops those that still wait.
+            actions: write
+        outputs:
+            kit: ${{ steps.paths.outputs.kit }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  fetch-depth: 60
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - name: What main's earlier runs tested
+              id: earlier
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bun scripts/ci-runs.ts tested kit.yml 'HushOSKit on macOS'
+            - name: Classify the changed files
+              id: paths
+              env:
+                  TESTED: ${{ steps.earlier.outputs.tested }}
+                  WAITING: ${{ steps.earlier.outputs.waiting }}
+              run: |
+                  # Whether any file named on the input, changed since $BASE, can change how HushOSKit does on
+                  # a Mac: the kit, the
+                  # crates it is built on, and the fixtures its tests read from elsewhere (Checkout.file).
+                  touches_kit() {
+                      local file
+                      while IFS= read -r file; do
+                          if scripts/version-only.sh "$BASE" HEAD "$file"; then
+                              continue
+                          fi
+                          case "$file" in
+                              # First: some of the fixtures are Markdown.
+                              apps/ios/Packages/*/Tests/*) return 0 ;;
+                              crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
+                              apps/ios/Packages/* | apps/ios/scripts/build-core.sh | .github/actions/ios-toolchain/*) return 0 ;;
+                              # The Mac app, and what it is made of outside its folder.
+                              apps/macos/* | apps/ios/Files/* | apps/ios/Privacy/* | packages/tokens/generated/Alpine.swift) return 0 ;;
+                              # The Xcode the job runs with; a release changes the version beside it.
+                              apps/ios/project.yml)
+                                  if ! cmp -s <(git show "$BASE:$file" | grep xcodeVersion) <(git show "HEAD:$file" | grep xcodeVersion); then
+                                      return 0
+                                  fi
+                                  ;;
+                              crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | .github/workflows/kit.yml) return 0 ;;
+                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
+                          esac
+                      done
+                      return 1
+                  }
+                  # Whether what landed since a commit can. Both sides of a rename count. No commit, or no
+                  # diff to read: it can.
+                  since() {
+                      local BASE=$1 files
+                      [ -n "$BASE" ] && git merge-base --is-ancestor "$BASE" HEAD || return 0
+                      files=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD) || return 0
+                      [ -z "$files" ] || touches_kit <<< "$files"
+                  }
+                  # Compared with the last commit it passed on, and not with one whose run failed, was
+                  # stopped or gave up on a Mac. A newer one that is being tested, or waits for its Mac,
+                  # will do as well.
+                  kit=true
+                  if ! since "$TESTED" || { [ -n "$WAITING" ] && ! since "$WAITING"; }; then
+                      kit=false
+                  fi
+                  echo "kit=$kit" >> "$GITHUB_OUTPUT"
+                  echo "HushOSKit on a Mac: $kit"
+            - name: Take the place of older runs that wait for a Mac
+              if: steps.paths.outputs.kit == 'true'
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bun scripts/ci-runs.ts kit-newest
+
+    # The attempt left out is the one again.yml starts once no Mac came for 48 (MAC_TRIES in
+    # scripts/ci-runs.ts). A person's re-run always asks for one.
+    kit:
+        name: HushOSKit on macOS
+        needs: changes
+        if: >-
+            !cancelled() && !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') &&
+            (github.event_name == 'workflow_dispatch' ||
+            (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.kit == 'true') ||
+            (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
+            contains(github.event.pull_request.labels.*.name, 'mac') &&
+            (github.event.action != 'labeled' || github.event.label.name == 'mac')))
+        runs-on: xcode-27
+        outputs:
+            sha: ${{ steps.commit.outputs.sha }}
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ inputs.ref }}
+            # A branch may have moved while this waited for a Mac.
+            - name: Commit under test
+              id: commit
+              run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            - uses: ./.github/actions/ios-toolchain
+              id: toolchain
+              with:
+                  xcode-only: true
+            - name: Fail without the project's Xcode
+              if: steps.toolchain.outputs.ready != 'true'
+              run: |
+                  echo "::error title=HushOSKit not tested::This runner lacks the Xcode apps/ios/project.yml names."
+                  exit 1
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: macos-release
+            - name: Build the Rust crates for macOS
+              run: apps/ios/scripts/build-core.sh macos
+            - name: Test HushOSKit
+              working-directory: apps/ios/Packages/HushOSKit
+              # Three at once (apps/ios/AGENTS.md, Testing): the system's photo decoder holds the thread of
+              # every test that waits on it, and a runner has few.
+              env:
+                  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 3
+              run: swift test
+            # The Mac app itself, unsigned: nobody's certificate is here, and Finder isn't asked to load it.
+            - name: Compile the Mac app
+              run: |
+                  command -v xcodegen > /dev/null || brew install --quiet xcodegen
+                  cd apps/macos
+                  xcodegen generate --quiet
+                  xcodebuild -project HushOSMac.xcodeproj -scheme HushOS -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath DerivedData -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
+
+    # Nothing waits for this suite, so a failure on main must not go unseen: one open issue collects
+    # them. Only a failure: a job no Mac took says nothing about the code.
+    kit-report:
+        name: Report a HushOSKit failure on main
+        needs: kit
+        if: >-
+            always() && needs.kit.result == 'failure' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
+        runs-on: ubuntu-latest
+        concurrency:
+            group: ${{ github.workflow }}-kit-report
+            queue: max
+        permissions:
+            contents: read
+            issues: write
+        steps:
+            - uses: actions/checkout@v7
+            - name: Open or update the issue
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  # The run's own when the checkout failed.
+                  SHA: ${{ needs.kit.outputs.sha || github.sha }}
+              run: scripts/report-on-main.sh HushOSKit "$SHA" "the failed test is in the job's log"

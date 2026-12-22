@@ -1,0 +1,21 @@
+name: Full CI
+
+# The `full-ci` label, announced. ci.yml doesn't listen for labels: a pull request opened with one
+# had two runs, the second cancelling the first, and every other label restarted CI too. Its first
+# job reads the labels as they are by then. Once this has ended, again.yml looks whether that job saw
+# this one, and starts CI again if not, so a label added an hour later still runs everything. Two
+# steps because this run may be a fork's, whose token can start nothing.
+on:
+    pull_request:
+        types: [labeled]
+
+permissions: {}
+
+jobs:
+    announce:
+        name: Announce full-ci
+        if: github.event.label.name == 'full-ci' && github.event.pull_request.state == 'open'
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - run: echo "again.yml starts CI again if its run didn't see the label."
