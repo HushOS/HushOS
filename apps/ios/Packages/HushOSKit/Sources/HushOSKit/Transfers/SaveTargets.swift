@@ -118,7 +118,7 @@ public struct SaveTargets: Sendable {
      */
     public func sealFamily(_ upload: inout FamilyUpload, in directory: URL, thumbnail: Data?) async throws {
         try requireStands()
-        switch await FamilyUploads(vault: vault, families: families).seal(&upload, in: directory, thumbnail: thumbnail) {
+        switch await FamilyUploads(vault: vault, families: families).seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { _ in }) {
         case .send: try requireStands()
         case let .retry(error), let .failed(error): throw error
         case .landed, .landedUnopened, .reseal: throw DriveAPIError.server(409, StagedSave.failed)

@@ -974,8 +974,9 @@ extension Vault {
             try await lookAgain(given?.node.parentId ?? parentId, in: workspace.workspaceId)
             if let given {
                 guard let fresh = opened[given.ref] else { throw DriveAPIError.notFound("This item no longer exists.") }
-                // A file someone replaced while this upload waited is never overwritten: their version stays current.
-                if waited, fresh.node.currentVersion?.id != given.node.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
+                // Looked up again, it is still the version the caller meant to replace, on the first try too: a newer one someone
+                // saved since is never overwritten. Where the caller names the version itself, the server compares that one.
+                if expected == nil, fresh.node.currentVersion?.id != given.node.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
                 replacing = fresh
             }
         }
@@ -1464,8 +1465,7 @@ extension Vault {
     /* What one look at a queued upload came to: sealed, or waiting for a key change since then. */
     public enum QueuedSeal: Sendable {
         case sealed(SealedUpload)
-        /* `replacing`: the version of the file it goes over, kept with the wait. */
-        case waits(since: Date, replacing: String?)
+        case waits(since: Date)
     }
 
     /*
@@ -1474,22 +1474,32 @@ extension Vault {
      * plaintext copy where it was. The queue keeps `since` and looks again at a later pass, which seals afresh under the keys
      * the folder has then; one still held half an hour after `since` is thrown as given up.
      *
-     * A replacement goes over one version alone, whatever comes while it waits: `replacingVersionId`, the one the person chose
-     * (a record that names none: the one its first look found, handed back with `waits`). A newer one refuses it.
+     * A replacement goes over one version alone, whatever comes meanwhile: `replacingVersionId`, the one the person chose, or for
+     * a record that names none, the one its first look finds, which `goesOver` keeps on the record before anything is sent (it
+     * throws when it can't). A newer one refuses it.
      */
-    public func sealQueued(fileURL: URL, name: String, mime: String?, in parentId: String, replacingId: String?, replacingVersionId: String? = nil,
-                           thumbnail: Data?, into directory: URL, since: Date?, now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
+    public func sealQueued(fileURL: URL, name: String, mime: String?, in parentId: String, replacingId: String?, replacingVersionId version: String?,
+                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, into directory: URL, since: Date?,
+                           now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
         struct NextPass: Error {}
         var replacing: Opened?
-        var version = replacingVersionId
         if let replacingId {
             var found = try await resolve(replacingId)
-            // As the server has it now: after a wait, or when the row held here is at another version (this phone may be the one behind).
-            if since != nil || (version != nil && found.node.currentVersion?.id != version) { found = try await servedNow(found) }
-            if let version, found.node.currentVersion?.id != version {
-                throw DriveAPIError.server(409, KeyChangeWait.versionMoved)
+            // As the server has it now: after a wait, when it goes over no version yet (this look's is kept for good), or when the
+            // row held here is at another version than that one (this phone may be the one behind).
+            if since != nil || version == nil || found.node.currentVersion?.id != version {
+                do { found = try await servedNow(found) } catch let shut as RowShut {
+                    // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
+                    guard let since else { throw shut.reason }
+                    guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
+                    return .waits(since: since)
+                }
             }
-            version = found.node.currentVersion?.id
+            if let version {
+                if found.node.currentVersion?.id != version { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
+            } else if let first = found.node.currentVersion?.id {
+                try await goesOver(first)
+            }
             replacing = found
         }
         let began = KeyChangeWait.Began(since)
@@ -1497,24 +1507,32 @@ extension Vault {
             return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, into: directory,
                                                 waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
         } catch is NextPass {
-            return .waits(since: began.value ?? now(), replacing: version)
+            return .waits(since: began.value ?? now())
         }
     }
 
+    /* A row the server lists that doesn't open here, and why. */
+    private struct RowShut: Error { let reason: any Error }
+
     /*
      * `item`, of this person's own drive, as the server serves it now, never the row held here: in its folder, else where the
-     * change feed has it since (another device moved it). Outside a write's turn, which the feed waits for.
+     * change feed has it since (another device moved it). Outside a write's turn, which the feed waits for. `RowShut` when it is
+     * listed and doesn't open, whatever older row of it is held.
      */
     private func servedNow(_ item: Opened) async throws -> Opened {
         func listed(in folder: String?) async throws -> Opened? {
             guard let folder else { return nil }
             let found: OpenedListing
             do { found = try await openListing(of: folder, in: item.node.workspaceId) } catch DriveAPIError.notFound { return nil } catch DriveAPIError.trashed { return nil }
-            if let closed = found.closed[item.ref] { throw closed.error }
-            return found.listing.children.contains { $0.ref == item.ref } ? opened[item.ref] : nil
+            guard let row = found.listing.children.first(where: { $0.ref == item.ref }) else { return nil }
+            // The row just served, or a newer one the feed brought since.
+            if let held = opened[row.ref], held.node == row || row.isOlder(than: held.node) { return held }
+            do { _ = try open(row, replacing: true) } catch { throw RowShut(reason: error) }
+            throw RowShut(reason: DriveAPIError.stale(Self.changedSinceOpened))
         }
         if let here = try await listed(in: item.node.parentId) { return here }
-        try await sync()
+        // What the feed changed is still a screen's to be told: owed to the next sync, whose answer is shown.
+        if let changed = try await sync() { catalogueOwed.formUnion(changed) }
         if let moved = opened[item.ref]?.node.parentId, moved != item.node.parentId, let there = try await listed(in: moved) { return there }
         throw DriveAPIError.notFound("This item no longer exists.")
     }

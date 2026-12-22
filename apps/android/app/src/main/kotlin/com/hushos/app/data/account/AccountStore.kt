@@ -130,6 +130,8 @@ class AccountStore(private val files: File, private val cache: File, private val
             // The push registration was this account's: forgotten here, deleted at the relay with its secret, and the
             // notices it posted (which may name a contact) taken down.
             PushNotifications.forget(context)
+            // What earlier versions kept of uploads waiting out a key change (now beside each upload, SaveRecord).
+            context.deleteSharedPreferences("key-change-waits")
             // Recent searches, one store per account.
             File(context.applicationInfo.dataDir, "shared_prefs").listFiles()
                 ?.filter { it.name.startsWith("search-") && it.name.endsWith(".xml") }

@@ -29,7 +29,7 @@ extension OnFakeDrive {
             let directory = try queued(bytes)
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "Recipes.txt", mime: "text/plain", replacingId: recipes.id, replacingVersionId: nil)
-            guard case .send = await queue(first).seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await queue(first).seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: first.vault)
             let stored = try JSONEncoder().encode(upload)
             first.done()
@@ -70,7 +70,7 @@ extension OnFakeDrive {
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.docs.id,
                                       name: "ledger.csv", mime: "text/csv", replacingId: nil, replacingVersionId: nil)
             let uploads = queue(phone)
-            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             let old = try #require(upload.sealed).uploadId
             try await send(&upload, from: directory, with: phone.vault)
 
@@ -85,7 +85,7 @@ extension OnFakeDrive {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["content"])
             let sentBefore = server.putLog.filter { $0.uploadId == old }.count
 
-            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed again"); return }
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed again"); return }
             let fresh = try #require(upload.sealed)
             #expect(fresh.uploadId != old)
             let node = try #require(server.allBegins.last?.body["node"] as? [String: Any])
@@ -114,7 +114,7 @@ extension OnFakeDrive {
             let directory = try queued(Data("receipt".utf8))
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "receipt.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
-            guard case .send = await queue(first).seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await queue(first).seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: first.vault)
             first.done()
 
@@ -151,7 +151,7 @@ extension OnFakeDrive {
             #expect(try directory.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "scan.pdf", mime: "application/pdf", replacingId: nil, replacingVersionId: nil)
-            guard case .send = await queue(phone).seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await queue(phone).seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             let names = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
             #expect(names == Set(["content"] + (1 ... (upload.sealed?.partCount ?? 0)).map { "part-\($0)" }))
 
@@ -180,7 +180,7 @@ extension OnFakeDrive {
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "Recipes.txt", mime: "text/plain", replacingId: recipes.id, replacingVersionId: recipes.node.currentVersion?.id)
             let uploads = queue(phone)
-            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: phone.vault)
             let sealed = try #require(upload.sealed)
 
@@ -214,8 +214,41 @@ extension OnFakeDrive {
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "Recipes.txt", mime: "text/plain", replacingId: family.fileId, replacingVersionId: UUID().uuidString.lowercased())
             if waited { upload.keyChangeSince = Date() }
-            guard case .failed(let error) = await queue(phone).seal(&upload, in: directory, thumbnail: nil) else { Issue.record("it went"); return }
+            guard case .failed(let error) = await queue(phone).seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("it went"); return }
             #expect(error.localizedDescription == KeyChangeWait.versionMoved)
+            #expect(server.allBegins.isEmpty)
+        }
+
+        /*
+         * Another member saves a newer version of the file as this phone looks its folder up: the version the first look found
+         * is on the record before that, and the look the upload is sealed after refuses the newer one, on the first try. Fails
+         * if a file looked up again is taken for the one to replace, whatever version it is at.
+         */
+        @Test func aNewerVersionSavedBetweenTheLooksOfTheFirstTryIsNeverReplaced() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let listed = try #require(server.node(family.fileId))
+            let row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(listed)) as? [String: Any])
+            func at(_ version: String) throws -> NodeView {
+                let made: [String: Any] = ["id": version, "objectId": UUID().uuidString.lowercased(), "contentKeyEnvelope": "AAAA", "status": "ready",
+                                           "contentSuite": 3, "chunkCount": 1, "contentNonce": "AAAA"]
+                return try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: row.merging(["currentVersion": made]) { $1 }))
+            }
+            let was = UUID().uuidString.lowercased()
+            server.put(try at(was))
+            let newer = try at(UUID().uuidString.lowercased())
+            // The upload's own first look, answered: the version is saved before its next.
+            await phone.vault.listingPage { server.put(newer) }
+            let directory = try queued(Data("Rye bread.".utf8))
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "Recipes.txt", mime: "text/plain", replacingId: family.fileId, replacingVersionId: nil)
+            let kept = HookLog<String>()
+            guard case .failed(let error) = await queue(phone).seal(&upload, in: directory, thumbnail: nil, goesOver: { kept.add($0) }) else { Issue.record("it went"); return }
+            #expect(error.localizedDescription == KeyChangeWait.versionMoved)
+            #expect(kept.all == [was] && upload.replacingVersionId == was)
             #expect(server.allBegins.isEmpty)
         }
 
@@ -239,12 +272,12 @@ extension OnFakeDrive {
             let held: (Int, [String: Any]) = (403, ["code": "held", "message": "A group manager has paused changes to this folder."])
 
             server.beginAnswers = [held]
-            guard case .failed(let refused) = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("a held begin wasn't a failure"); return }
+            guard case .failed(let refused) = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("a held begin wasn't a failure"); return }
             #expect(!Resumable.retryable(refused))
             #expect((refused as? LocalizedError)?.errorDescription == "A group manager has paused changes to this folder.")
             #expect(FileManager.default.fileExists(atPath: FamilyUpload.content(in: directory).path))
 
-            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: phone.vault)
             server.completeAnswers = [held]
             guard case .failed(let finished) = await uploads.finish(&upload, in: directory) else { Issue.record("a held completion wasn't a failure"); return }
@@ -271,7 +304,7 @@ extension OnFakeDrive {
                 let directory = try queued(Data("receipt \(answer.0)".utf8))
                 var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                           name: "receipt-\(answer.0).txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
-                guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+                guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
                 try await send(&upload, from: directory, with: phone.vault)
                 let begun = server.allBegins.count
                 server.completeAnswers = [answer]
@@ -298,7 +331,7 @@ extension OnFakeDrive {
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "boarding.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
             let uploads = queue(phone)
-            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: phone.vault)
             var unsaved = upload
             guard case .landed = await uploads.finish(&upload, in: directory) else { Issue.record("not landed"); return }
@@ -329,7 +362,7 @@ extension OnFakeDrive {
             var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                       name: "letter.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
             server.notMember = true
-            guard case .failed(let error) = await queue(later).seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not failed"); return }
+            guard case .failed(let error) = await queue(later).seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not failed"); return }
             #expect((error as? LocalizedError)?.errorDescription == "You’re not in this family any more.")
             #expect(!FileManager.default.fileExists(atPath: directory.path))
             #expect(server.allBegins.isEmpty)
@@ -355,7 +388,7 @@ extension OnFakeDrive {
                 var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
                                           name: "Recipes.txt", mime: "text/plain", replacingId: recipes.id, replacingVersionId: recipes.node.currentVersion?.id)
                 let uploads = queue(phone)
-                guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil) else { Issue.record("not sealed"); return }
+                guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
                 try await send(&upload, from: directory, with: phone.vault)
                 let sealed = try #require(upload.sealed)
 

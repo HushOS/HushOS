@@ -45,8 +45,11 @@ public struct FamilyUpload: Codable, Sendable, Equatable {
     public let name: String
     public let mime: String?
     public let replacingId: String?
-    /* The version a replacement set out to replace, as queued: someone else's newer one is never overwritten. */
-    public let replacingVersionId: String?
+    /*
+     * The version a replacement goes over: as queued, or the one the first look found (`seal`), kept for good from then on.
+     * Someone else's newer one is never overwritten.
+     */
+    public var replacingVersionId: String?
     /* Once sealed: the server's upload and its part addresses; the parts sent so far. */
     public var sealed: Vault.SealedUpload?
     public var etags: [Int: String] = [:]
@@ -124,9 +127,10 @@ public struct FamilyUploads: Sendable {
      * Seals the upload from `directory`'s plaintext, waiting out a key change the folder hasn't
      * reached (KeyChangeWait); `waiting` hears when the wait begins, for the row. An upload sealed
      * again after a refused completion checks its family first: the key change that refused it
-     * came with a member list this process hasn't accepted yet.
+     * came with a member list this process hasn't accepted yet. `goesOver` keeps the version a replacement that names none goes
+     * over on its record, before anything is sent (it throws when it can't).
      */
-    public func seal(_ upload: inout FamilyUpload, in directory: URL, thumbnail: Data?,
+    public func seal(_ upload: inout FamilyUpload, in directory: URL, thumbnail: Data?, goesOver: @Sendable (String) async throws -> Void,
                      waiting: @escaping @Sendable (Date) -> Void = { _ in }) async -> FamilyUploadStep {
         let began = KeyChangeWait.Began(upload.keyChangeSince)
         do {
@@ -150,8 +154,12 @@ public struct FamilyUploads: Sendable {
             var replacing: Opened?
             if let replacingId = upload.replacingId {
                 replacing = try await vault.resolve(replacingId)
-                if let expected = upload.replacingVersionId, replacing?.node.currentVersion?.id != expected {
-                    throw DriveAPIError.server(409, KeyChangeWait.versionMoved)
+                let found = replacing?.node.currentVersion?.id
+                if let expected = upload.replacingVersionId {
+                    if found != expected { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
+                } else if let found {
+                    upload.replacingVersionId = found
+                    try await goesOver(found)
                 }
             }
             let policy = KeyChangeWait.Policy(since: upload.keyChangeSince, pause: pause, waiting: { date in

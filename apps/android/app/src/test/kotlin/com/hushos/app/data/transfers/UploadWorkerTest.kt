@@ -10,7 +10,6 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
-import com.hushos.app.data.KeyChangeWaits
 import com.hushos.app.data.TransferNotices
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.UploadWorker
@@ -18,6 +17,7 @@ import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
+import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.Vault
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -466,74 +466,87 @@ class UploadWorkerTest {
     }
 
     /*
-     * #251 final round, item 4: a retried upload (the first job's ledger key) meets a key change. Its wait is its own,
-     * under the worker's id as the panel reads it, not the first job's long-expired one: it waits, then lands. Fails if
-     * the wait is kept under the ledger key.
+     * #251 final round, item 4: an upload waited out a key change for its half hour and failed; its Retry meets the change
+     * still running, waits a half hour of its own, then lands. Fails if the failure leaves its wait on the upload's record,
+     * and the Retry gives up at its first look.
      */
     @Test
     fun aRetriedUploadsKeyChangeWaitIsItsOwn() {
-        val worker = UUID.randomUUID().toString()
-        val waits = KeyChangeWaits.of(app)
-        waits.mark("first", 1L)
-        var refused = false
+        val id = UUID.randomUUID()
+        val file = staged(id)
+        SaveRecord.beside(file).waitsSince(1L)
+        var refusing = true
+        var refused = 0
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (!refused && method == "POST" && segments == listOf("drive", "uploads")) {
-                refused = true
+            if (refusing && method == "POST" && segments == listOf("drive", "uploads")) {
+                refused++
                 409 to org.json.JSONObject().put("code", "rotating").put("message", "This folder’s keys are changing. Try again in a moment.")
             } else inner(method, segments, query, body)
         }
-        val landed = TransferQueue.runUpload(app, Vault.fromShared(app)!!, "first", staged(UUID.randomUUID()), "Notes.txt", "text/plain", family.rootId, null,
-            familyOf, waits, pause = {}, waiting = {}, progress = {}, waitKey = worker)
+        assertTrue(run(worker(id, file)) is ListenableWorker.Result.Failure)
+        assertEquals(1, refused)
+        assertEquals(FamilyUploads.GAVE_UP, FailedTransfers.of(app).all().single { it.id == id.toString() }.reason)
+        val landed = TransferQueue.runUpload(app, Vault.fromShared(app)!!, id.toString(), file, "Notes.txt", "text/plain", family.rootId, null,
+            familyOf, SaveRecord.beside(file), pause = { refusing = false }, waiting = {}, progress = {})
         assertNotNull(landed)
-        assertTrue(refused)
-        assertNotNull("the wait wasn't the job's own", waits.since(worker))
+        assertEquals(2, refused)
     }
 
-    /* A job of the account's own drive as WorkManager would start it, replacing `replacing` over `version` when given. */
-    private fun ownWorker(id: UUID, replacing: String?, version: String?): UploadWorker {
-        val request = TransferQueue.uploadRequest(id, staged(id), "text/plain", server.root, replacing, null,
-            session = TransferQueue.accountTag(Shared.session(app)!!), replacingVersion = version)
-        JobNames.of(app).put(id.toString(), "Plan.txt")
-        return TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+    /* The job TransferQueue queued under `id`, as WorkManager would start it: with the input it stored, which its WorkInfo doesn't show. */
+    private fun queuedWorker(id: UUID): UploadWorker {
+        // Its database's supertype is on no class path here.
+        val works = WorkManager.getInstance(app).let { it.javaClass.getMethod("getWorkDatabase").invoke(it)!! }
+        val specs = works.javaClass.getMethod("workSpecDao").apply { isAccessible = true }.invoke(works)!!
+        val spec = specs.javaClass.getMethod("getWorkSpec", String::class.java).apply { isAccessible = true }.invoke(specs, id.toString()) as androidx.work.impl.model.WorkSpec
+        val tags = WorkManager.getInstance(app).getWorkInfoById(id).get()!!.tags
+        return TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(spec.input).setTags(tags.toList()).build()
     }
 
     /*
-     * A queued replacement whose file has a newer version by the time it runs fails without writing over it, and so does its
-     * Retry: the version the person chose is in the job, in its failed row and in the job the Retry queues. Fails if any of
-     * them drops it and the next run replaces whatever the server holds.
+     * A queued replacement fails, another device saves a newer version of the file, and its Retry never writes over that one:
+     * neither the version the person chose, nor, for a job that says none, the one its first look found, is lost with the
+     * failure. Fails if the Retry replaces whatever the server holds.
      */
-    @Test
-    fun aReplacementsChosenVersionOutlivesItsFailureAndItsRetry() {
+    @Test fun aReplacementsChosenVersionOutlivesItsFailureAndItsRetry() = aRetryNeverReplacesANewerVersion(said = true)
+    @Test fun theVersionAFirstLookFoundOutlivesItsFailureAndItsRetry() = aRetryNeverReplacesANewerVersion(said = false)
+
+    private fun aRetryNeverReplacesANewerVersion(said: Boolean) {
+        freshMirror()
         val file = server.file(server.root, "Plan.txt", ByteArray(64) { 1 })
         val chosen = server.node(file).version!!.id
+        val id = TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, file, replacingVersion = chosen.takeIf { said })
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Refused.") else inner(method, segments, query, body)
+        }
+        assertTrue(run(queuedWorker(id)) is ListenableWorker.Result.Failure)
+        server.extraRoutes = inner
+        val sent = begins()
+        assertEquals(1, sent)
         server.newVersion(file, "theirs".toByteArray())
         val theirs = server.node(file).version!!.id
-        val id = UUID.randomUUID()
-        assertTrue(run(ownWorker(id, file, chosen)) is ListenableWorker.Result.Failure)
         val row = FailedTransfers.of(app).all().single { it.id == id.toString() }
-        assertEquals(FamilyUploads.VERSION_MOVED, row.reason)
         val before = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().map { it.id }.toSet()
         assertTrue(TransferQueue.retry(app, row))
         val again = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().single { it.id !in before }
-        // The input WorkManager stored for it, which its WorkInfo doesn't show (its database's supertype is on no class path here).
-        val works = WorkManager.getInstance(app).let { it.javaClass.getMethod("getWorkDatabase").invoke(it)!! }
-        val specs = works.javaClass.getMethod("workSpecDao").apply { isAccessible = true }.invoke(works)!!
-        val spec = specs.javaClass.getMethod("getWorkSpec", String::class.java).apply { isAccessible = true }.invoke(specs, again.id.toString()) as androidx.work.impl.model.WorkSpec
-        val retried = TestListenableWorkerBuilder<UploadWorker>(app).setId(again.id).setInputData(spec.input).setTags(again.tags.toList()).build()
-        assertTrue(run(retried) is ListenableWorker.Result.Failure)
+        assertTrue(run(queuedWorker(again.id)) is ListenableWorker.Result.Failure)
         assertEquals("the other person's version was replaced", theirs, server.node(file).version!!.id)
-        assertEquals(0, begins())
+        assertEquals(FamilyUploads.VERSION_MOVED, FailedTransfers.of(app).all().single().reason)
+        assertEquals(sent, begins())
     }
 
     /*
      * The account signs out, and another signs in, while an upload's begin is being refused for a key change: the wait is not
-     * written into the next account's files, and nothing more is sent. Fails if the wait is marked whichever account is there.
+     * written into the next account's files, and nothing more is sent. Fails if the wait is kept outside the queue the sign-out
+     * empties, or makes its folder there again.
      */
     @Test
     fun aWaitThatBeginsAsTheAccountLeavesWritesNothingForTheNextOne() {
         val id = UUID.randomUUID()
-        val job = ownWorker(id, null, null)
+        val request = TransferQueue.uploadRequest(id, staged(id), "text/plain", server.root, null, null, session = TransferQueue.accountTag(Shared.session(app)!!))
+        JobNames.of(app).put(id.toString(), "Plan.txt")
+        val job = TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
         val inner = server.extraRoutes!!
         // A second begin, which must never come, is refused for good, so a job that went on ends and is seen.
         var refused = 0
@@ -554,7 +567,7 @@ class UploadWorkerTest {
         }
         run(job)
         assertTrue(left)
-        assertEquals("the old account's wait was written for the new one", null, KeyChangeWaits.of(app).since(id.toString()))
+        assertFalse("the old account's upload was written for the new one", File(app.filesDir, "queue").exists())
         assertEquals(1, begins())
         assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
     }

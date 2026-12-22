@@ -1,11 +1,13 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeyChangeConflict
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -37,7 +39,8 @@ object FamilyUploads {
     /*
      * Whether `error` is a key change not finished yet rather than a failure (iOS's KeyChangeWait.meets): the ledger's
      * key-change refusals (said or raw), the server's 409 `rotating`, a completion refused because a key change reached the
-     * file while it went up (KeyChangeConflict), and its 409 `stale` once the upload has waited. Never a landed upload.
+     * file while it went up (KeyChangeConflict), and once the upload has waited, its 409 `stale` or a file that doesn't open
+     * yet. Never a landed upload.
      */
     fun waits(error: Throwable, waited: Boolean): Boolean {
         val message = error.message.orEmpty()
@@ -46,6 +49,8 @@ object FamilyUploads {
                 message == OLDER_WORKSPACE_KEY || message == OLDER_FOLDER_KEY
         }
         if (error is KeyChangeConflict) return true
+        // Its row doesn't open as the server lists it while a key change is on its way through.
+        if (error is ItemUnreadable) return waited
         if (error is ApiError && error.status == 409) return error.code == "rotating" || (error.code == "stale" && waited)
         return false
     }
@@ -131,13 +136,16 @@ object FamilyUploads {
     private fun listedIn(vault: Vault, workspaceId: String, folderId: String?, nodeId: String): Opened? {
         folderId ?: return null
         val listed = try {
-            vault.list(folderId, workspaceId, fresh = true)
+            // The row just served, never an older one this phone holds in its place: its version is what an upload goes over.
+            vault.list(folderId, workspaceId, fresh = true, served = true)
         } catch (error: Exception) {
             if (folderGone(error)) return null
             throw error
         }
-        // There, and not opening here: never said as gone.
-        if (listed.unread.any { it.id.equals(nodeId, ignoreCase = true) }) throw ItemUnreadable()
+        // There, and not opening here: never said as gone. Unless this phone already holds a newer row of it than the one listed.
+        listed.unread.firstOrNull { it.id.equals(nodeId, ignoreCase = true) }?.let { row ->
+            return vault.item(workspaceId, nodeId)?.takeIf { row.olderThan(it.node) } ?: throw ItemUnreadable()
+        }
         return listed.rows.firstOrNull { it.id.equals(nodeId, ignoreCase = true) && it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
     }
 
@@ -169,7 +177,7 @@ object FamilyUploads {
      * across runs and process deaths by the caller, `mark` to keep it), then `gaveUp`. Anything else is thrown as it is.
      */
     fun <T> waitingOutKeyChanges(since: () -> Long?, mark: (Long) -> Unit, now: () -> Long, pause: (Long) -> Unit, waiting: () -> Unit,
-                                 gaveUp: () -> Exception = { FamilyFailure(GAVE_UP) }, attempt: () -> T): T {
+                                 gaveUp: () -> Exception = { Refused(TransferQueue.KEY_CHANGE_TITLE, GAVE_UP) }, attempt: () -> T): T {
         while (true) {
             try {
                 return attempt()

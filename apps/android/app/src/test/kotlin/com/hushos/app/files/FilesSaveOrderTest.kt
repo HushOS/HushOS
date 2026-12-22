@@ -25,6 +25,7 @@ import com.hushos.app.data.UploadWorker
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.drive.sync
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
@@ -150,13 +151,30 @@ class FilesSaveOrderTest {
     }
 
     /* A run of the slot's job under `id` (a job WorkManager holds), as WorkManager starts it. */
-    private fun runSlotAs(slot: String, id: java.util.UUID): ListenableWorker.Result {
+    private fun runSlotAs(slot: String, id: java.util.UUID): ListenableWorker.Result = runBlocking { workerAs(slot, id).doWork() }
+
+    private fun workerAs(slot: String, id: java.util.UUID): UploadWorker {
         val session = TransferQueue.accountTag(Shared.session(app)!!)
         val file = File(jobs(slot).first().tags.first { it.startsWith("file:") }.removePrefix("file:"))
         val request = TransferQueue.slotRequest(id, slot, file, session = session)
-        val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
-        return runBlocking { worker.doWork() }
+        return TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
     }
+
+    /* A run of the job whose save is refused for a key change, and which WorkManager stops while it waits that out. */
+    private fun runUntilItWaits(slot: String, id: java.util.UUID) {
+        val worker = workerAs(slot, id)
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) {
+                worker.stop(WorkInfo.STOP_REASON_TIMEOUT)
+                409 to JSONObject().put("code", "rotating").put("message", "Keys are changing.")
+            } else null
+        }
+        assertEquals(ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
+        server.extraRoutes = null
+    }
+
+    /* What the slot's pending save keeps of its upload (SaveRecord), as it is on disk. */
+    private fun record(slot: String) = WriteBacks.recordOf(app, WriteBacks.pending(app, slot)!!)
 
     private fun posted() = shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications
 
@@ -781,6 +799,107 @@ class FilesSaveOrderTest {
         server.beforeAnswer = { _, path -> if (path.endsWith("/abort")) { server.beforeAnswer = null; server.missedByFeed.remove(notes) } }
         assertEquals(ListenableWorker.Result.success(), runSlot(slot))
         assertEquals("second save", serverText(notes))
+    }
+
+    /*
+     * A save waited out a key change, then landed with its answer lost: the wait is over, and the save after it goes over the
+     * version that landed. Fails if the version that wait held is still the one to replace, and the newer save is refused
+     * as someone else's change.
+     */
+    @Test
+    fun aSaveAfterTheOneThatWaitedLandedReplacesTheVersionThatLanded() {
+        val provider = provider()
+        val notes = notes(provider)
+        val slot = slotOf(provider, notes)
+        save(provider, notes, "first save")
+        val job = jobs(slot).single().id
+        runUntilItWaits(slot, job)
+        assertEquals(server.node(notes).version!!.id, record(slot).replaces)
+        dropFromTheCompletion()
+        assertEquals(ListenableWorker.Result.retry(), runSlotAs(slot, job))
+        server.dropReply = null
+        save(provider, notes, "second save")
+        assertEquals(ListenableWorker.Result.success(), runSlotAs(slot, job))
+        assertEquals("second save", serverText(notes))
+        assertTrue(FailedTransfers.of(app).all().isEmpty())
+    }
+
+    /*
+     * A save landed with its answer lost, and the one after it waits out a key change: the wait, and the version it holds,
+     * outlast the job's runs though the earlier save's landed row is still there. Another device's version saved meanwhile
+     * is not written over, and the wait doesn't begin again. Fails if that row ends the later save's wait at every run.
+     */
+    @Test
+    fun anEarlierLandingNeverEndsALaterSavesWait() {
+        val provider = provider()
+        val notes = notes(provider)
+        val slot = slotOf(provider, notes)
+        save(provider, notes, "first save")
+        val job = jobs(slot).single().id
+        dropFromTheCompletion()
+        assertEquals(ListenableWorker.Result.retry(), runSlotAs(slot, job))
+        server.dropReply = null
+        save(provider, notes, "second save")
+        runUntilItWaits(slot, job)
+        val began = record(slot).keyChangeSince
+        assertNotNull(began)
+        Thread.sleep(5)
+        runUntilItWaits(slot, job)
+        assertEquals("the half hour began again", began, record(slot).keyChangeSince)
+        server.newVersion(notes, "another device's".toByteArray())
+        assertEquals(ListenableWorker.Result.failure()::class, runSlotAs(slot, job)::class)
+        assertEquals("another device's", serverText(notes))
+        assertEquals(FamilyUploads.VERSION_MOVED, FailedTransfers.of(app).all().single().reason)
+    }
+
+    /*
+     * A save's first try gets no answer, with no key change anywhere, and another device saves the file before the next: it is
+     * never written over, by the next run or by a Retry. Fails if the version a save goes over is kept only once it waits.
+     */
+    @Test
+    fun aSaveThatFoundTheServerBusyNeverReplacesAVersionSavedSince() {
+        val provider = provider()
+        val notes = notes(provider)
+        val slot = slotOf(provider, notes)
+        save(provider, notes, "mine")
+        server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) 503 to JSONObject().put("message", "Busy.") else null }
+        assertEquals(ListenableWorker.Result.retry(), runSlot(slot))
+        server.extraRoutes = null
+        server.newVersion(notes, "another device's".toByteArray())
+        assertEquals(ListenableWorker.Result.failure()::class, runSlot(slot)::class)
+        val row = FailedTransfers.of(app).all().single()
+        assertEquals(FamilyUploads.VERSION_MOVED, row.reason)
+        assertTrue(TransferQueue.retry(app, row))
+        assertEquals(ListenableWorker.Result.failure()::class, runSlot(slot)::class)
+        assertEquals("another device's", serverText(notes))
+        // A save made since is one of its own: it goes over what is there now, and nothing of the one before is left.
+        save(provider, notes, "mine, saved again")
+        assertEquals(ListenableWorker.Result.success(), runSlot(slot))
+        assertEquals("mine, saved again", serverText(notes))
+        assertFalse(WriteBacks.dir(app, slot).exists())
+    }
+
+    /*
+     * The same for a save a rebuild of unreadable numbers kept aside after its first try: its Retry, a new save of the slot by
+     * then, goes over the version the first try found. Fails if the version stays behind with the save it was kept for.
+     */
+    @Test
+    fun aSaveKeptAsideAfterItsFirstTryNeverReplacesAVersionSavedSince() {
+        val provider = provider()
+        val notes = notes(provider)
+        val slot = slotOf(provider, notes)
+        save(provider, notes, "mine")
+        server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) 503 to JSONObject().put("message", "Busy.") else null }
+        assertEquals(ListenableWorker.Result.retry(), runSlot(slot))
+        server.extraRoutes = null
+        File(app.filesDir, "${WriteBacks.NUMBERS}/$slot").writeText("not the numbers")
+        WriteBacks.forgetHere()
+        TransferQueue.reconcileEdits(app, startup = true)
+        val aside = FailedTransfers.of(app).all().single { it.slot == slot }
+        server.newVersion(notes, "another device's".toByteArray())
+        assertEquals(TransferQueue.Retry.SENT, TransferQueue.retryOutcome(app, aside))
+        assertEquals(ListenableWorker.Result.failure()::class, runSlot(slot)::class)
+        assertEquals("another device's", serverText(notes))
     }
 
     /*

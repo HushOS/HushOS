@@ -3,7 +3,6 @@ package com.hushos.app.data.vault
 import android.content.Context
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.freshMirror
-import com.hushos.app.data.KeyChangeWaits
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
@@ -14,6 +13,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.transfers.JobStopped
+import com.hushos.app.data.transfers.SaveRecord
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.deviceRemember
@@ -87,15 +87,15 @@ class KeyChangeElsewhereTest {
                 rotating
             } else null
         }
-        val waits = KeyChangeWaits.of(context)
+        val record = record("job")
         var clock = 1_000_000L
         var waited = 0
         val file = File(context.cacheDir, "late.txt").apply { writeText("marker-late") }
-        val landed = TransferQueue.runUpload(context, vault, "job", file, "late.txt", "text/plain", plansId, null, null, waits,
+        val landed = TransferQueue.runUpload(context, vault, "job", file, "late.txt", "text/plain", plansId, null, null, record,
             pause = { clock += 60_000L }, waiting = { waited++ }, progress = {}, now = { clock })
         assertEquals(1, refused)
         assertTrue("the row never said it waits", waited > 0)
-        assertNotNull("the wait wasn't noted for the row", waits.since("job"))
+        assertNotNull("the wait wasn't noted for the row", record("job").keyChangeSince)
         assertEquals(server.node(plansId).keyEpoch, server.node(landed.id).parentKeyEpoch)
         assertEquals("late.txt", server.record(landed.id).name)
     }
@@ -122,7 +122,10 @@ class KeyChangeElsewhereTest {
     /* plan.md replaced as its queued job does, `chosen` the version the person chose to replace. */
     private fun replacePlan(chosen: String?, vault: Vault = this.vault, job: String = "job", pause: (Long) -> Unit = { clock += 60_000L }) =
         TransferQueue.runUpload(context, vault, job, File(context.cacheDir, "plan.md").apply { writeText("marker-plan-two") }, "plan.md", "text/plain", plansId, planId, null,
-            KeyChangeWaits.of(context), pause = pause, waiting = {}, progress = {}, now = { clock }, replacingVersion = chosen)
+            record(job, chosen), pause = pause, waiting = {}, progress = {}, now = { clock })
+
+    /* What the job keeps of itself on disk (SaveRecord), read again at each run. */
+    private fun record(job: String, chosen: String? = null) = SaveRecord(File(context.cacheDir, "$job.save"), chosen)
 
     private fun current(id: String) = server.node(id).version!!.id
 
@@ -154,6 +157,18 @@ class KeyChangeElsewhereTest {
         assertEquals(2, begun())
         assertEquals(otherId, server.node(planId).parentId)
         assertEquals(landed.node.currentVersion!!.id, current(planId))
+    }
+
+    /*
+     * After the first refusal the server lists the file with a record that doesn't open here: the replacement waits on, and
+     * nothing more is sent. Fails if the older row this phone holds stands in for the one served, or if it fails for good.
+     */
+    @Test
+    fun aFileThatDoesNotOpenAsServedIsWaitedForNeverReplacedFromAnOlderRow() {
+        val begun = keyChangeAtTheFirstBegin { server.damage(planId) }
+        val error = assertThrows(Exception::class.java) { replacePlan(current(planId)) }
+        assertEquals(FamilyUploads.GAVE_UP_OWN, Problems.of(error).body)
+        assertEquals(1, begun())
     }
 
     /* The process killed while an upload waits, as a test can. */
@@ -205,14 +220,13 @@ class KeyChangeElsewhereTest {
      */
     @Test
     fun aWaitIsNeverMarkedForAnAccountThatLeft() {
-        val waits = KeyChangeWaits.of(context)
         var begun = 0
         server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) { begun++; rotating } else null }
         assertThrows(JobStopped::class.java) {
-            TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "late.txt").apply { writeText("marker-late") }, "late.txt", "text/plain", plansId, null, null, waits,
-                pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, marking = { false })
+            TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "late.txt").apply { writeText("marker-late") }, "late.txt", "text/plain", plansId, null, null, record("job"),
+                pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, keeping = { false })
         }
-        assertNull(waits.since("job"))
+        assertNull(record("job").keyChangeSince)
         assertEquals(1, begun)
     }
 
@@ -223,7 +237,7 @@ class KeyChangeElsewhereTest {
         var clock = 1_000_000L
         val file = File(context.cacheDir, "late.txt").apply { writeText("marker-late") }
         val error = assertThrows(Exception::class.java) {
-            TransferQueue.runUpload(context, vault, "job", file, "late.txt", "text/plain", plansId, null, null, KeyChangeWaits.of(context),
+            TransferQueue.runUpload(context, vault, "job", file, "late.txt", "text/plain", plansId, null, null, record("job"),
                 pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock })
         }
         assertEquals(FamilyUploads.GAVE_UP_OWN, Problems.of(error).body)

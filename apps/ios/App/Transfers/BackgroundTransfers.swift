@@ -77,7 +77,11 @@ final class BackgroundTransfers {
         typealias Family = FamilyUpload.Family
         var family: Family?
         var keyChangeSince: Date?
-        /* The version a replacement set out to replace, as queued: someone else's newer one is never overwritten. */
+        /*
+         * The version a replacement goes over: the one the person chose, or the one its first look found, saved before anything
+         * is sent (`goesOver`) and kept until the upload lands or is dropped, a Retry included. Someone else's newer one is
+         * never overwritten.
+         */
         var replacingVersionId: String?
         /* A family replacement that went live whose name record is still to be signed again (FamilyUploads). */
         var published: Vault.Published?
@@ -453,15 +457,16 @@ final class BackgroundTransfers {
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
-                replacingVersionId: record.replacingVersionId, thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
+                replacingVersionId: record.replacingVersionId, goesOver: { try await BackgroundTransfers.shared.goesOver($0, record.id) },
+                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
             )
         }
         switch look {
-        case .waits(let since, let replacing):
-            // Counted, so the next pass comes by itself (`scheduleRetry`). A wait that begins, and the version it goes over, reach
-            // the disk now: the rest of the pass may be long, and the app ended in it would start the wait over.
-            update(record.id) { $0.keyChangeSince = since; $0.replacingVersionId = replacing; $0.failures += 1 }
-            if record.keyChangeSince != since || record.replacingVersionId != replacing { save() }
+        case .waits(let since):
+            // Counted, so the next pass comes by itself (`scheduleRetry`). A wait that begins reaches the disk now: the rest of the
+            // pass may be long, and the app ended in it would start the wait over.
+            update(record.id) { $0.keyChangeSince = since; $0.failures += 1 }
+            if record.keyChangeSince != since { save() }
         case .sealed(let sealed):
             // The looks of a wait are no failures of the parts, which have a limit of their own.
             update(record.id) { $0.sealed = sealed; $0.state = .sending; $0.keyChangeSince = nil; $0.failures = 0 }
@@ -469,6 +474,12 @@ final class BackgroundTransfers {
             if save() { try? FileManager.default.removeItem(at: content) }
             start(record.id, skipping: [])
         }
+    }
+
+    /* The version of the file an upload that names none goes over, on disk with its record before anything of it is sent. */
+    private func goesOver(_ version: String, _ id: UUID) throws {
+        update(id) { $0.replacingVersionId = version }
+        if !save() { throw CocoaError(.fileWriteUnknown) }
     }
 
     /*
@@ -488,7 +499,7 @@ final class BackgroundTransfers {
             let thumbnail = Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
-                    .seal(&upload, in: directory, thumbnail: thumbnail) { began in
+                    .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in
                         Task { @MainActor in
                             guard BackgroundTransfers.shared.record(id)?.keyChangeSince == nil else { return }
                             BackgroundTransfers.shared.update(id) { $0.keyChangeSince = began }
@@ -1113,6 +1124,7 @@ extension BackgroundTransfers.Record {
         sealed = upload.sealed
         etags = upload.etags
         keyChangeSince = upload.keyChangeSince
+        replacingVersionId = upload.replacingVersionId
         published = upload.published
     }
 }
