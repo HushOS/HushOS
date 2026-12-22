@@ -10,11 +10,15 @@ import { PersonAvatar } from '@/components/shared/person-avatar';
 
 export type Access = { people: { id: string; name: string }[]; links: number };
 
-/* "You, Sam and anyone with the link": who can open it, said in full. */
-function whoCanOpen({ people, links }: Access) {
-    const parts = ['You', ...people.map((person) => person.name)];
+/*
+ * "Sam and anyone with the link": who it is shared with, by name. What a folder above it is
+ * shared with (`inherited`) opens it too, and is said, or the names would read as all of them.
+ */
+function sharedWith({ people, links }: Access, inherited: boolean, first: string[] = []) {
+    const parts = [...first, ...people.map((person) => person.name)];
     if (links > 0) parts.push('anyone with the link');
-    return parts.length === 1 ? 'Only you' : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+    if (inherited) parts.push('everyone its folder is shared with');
+    return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
@@ -49,7 +53,11 @@ export function AccessCell({
                     !access && 'text-muted-foreground',
                 )}
             >
-                {access ? whoCanOpen(access) : inherited ? 'Same as folder' : 'Only you'}
+                {access
+                    ? sharedWith(access, inherited, ['You'])
+                    : inherited
+                      ? 'Same as folder'
+                      : 'Only you'}
             </span>
         );
     if (!access && alone === null) return null;
@@ -65,7 +73,8 @@ export function AccessCell({
     return (
         <span
             className="flex min-w-0 items-center gap-2 text-[13px]"
-            title={people.length > 0 ? whoCanOpen(access) : undefined}
+            // Not "You and Sam": in a family's folder the whole family opens it as well.
+            title={people.length > 0 ? `Shared with ${sharedWith(access, inherited)}` : undefined}
         >
             {people.length > 0 && (
                 <span className="flex shrink-0 -space-x-1.5">
