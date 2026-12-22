@@ -477,6 +477,8 @@ function RecentView({ page }: { page: RecentPage }) {
                                     action={
                                         <Link
                                             to="/app/recent"
+                                            // Its few lines come with Home, so it opens offline too.
+                                            preload="render"
                                             className="text-link text-[13px] font-semibold whitespace-nowrap"
                                         >
                                             All recent files
