@@ -80,7 +80,7 @@ object LinkKdf {
     /* Counted as the core counts: code points in Unicode NFC, so an accent typed as its own mark adds nothing. */
     fun tooShort(password: String): Boolean {
         val composed = Normalizer.normalize(password, Normalizer.Form.NFC)
-        return composed.length < MIN_PASSWORD
+        return composed.lengths < MIN_PASSWORD
     }
 
     fun current(kdfVersion: Int?, supported: Int = linkKdfVersion().toInt()) = kdfVersion == supported
