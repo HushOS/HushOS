@@ -1966,7 +1966,7 @@ final class FeedServer: @unchecked Sendable {
     /* What something in front of the server answers every feed request with, when set. */
     var foreignRefusal: (status: Int, body: Data)?
     /* The server's own answer when this account has no drive (packages/drive/src/server.ts, workspace). */
-    static let noDrive: (Int, Any) = (404, ["message": "Finish account setup to open Drive.", "code": "not-found"])
+    static var noDrive: (Int, Any) { (404, ["message": "Finish account setup to open Drive.", "code": "not-found"]) }
     var outdated = false
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
