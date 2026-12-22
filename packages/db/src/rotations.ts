@@ -8,7 +8,7 @@ import {
     inRepair,
     REPAIR_MS,
     changeable,
-    cameThroughLink,
+    broughtByLink,
     currentSigningKey,
     lockWorkspace,
     nextChangeSeq,
@@ -745,11 +745,11 @@ export type SignedRecord = {
  * - a legacy signature alone, on a row that carries an origin, only with
  *   `dropOrigin` and only re-sealed (decision D9); in a group's area only
  *   re-sealed, and only for a record there is no writer's signature to keep.
+ * In every scope a stranger's file, sent through a link (`fromLink`), is refused
+ * the ordinary legacy form, which would make it the rotating account's own writing.
  * Outside the re-keyed scope (`inScope` false: rekeyedFor, personal
  * workspaces until native clients read origins) a re-key is refused and the
- * legacy form is taken exactly as before, writing no origin: but for the ordinary
- * one over a record that came through a link (`fromLink`), which would make a
- * stranger's file the rotating account's own writing.
+ * legacy form is taken exactly as before, writing no origin.
  */
 export function checkRotatedRecord(input: {
     stored: StoredRecord;
@@ -771,11 +771,11 @@ export function checkRotatedRecord(input: {
         ? signedForm(key, input.legacy(input.envelope, sent.signature))
         : null;
     if (sent.signature && legacyForm === null) return 'bad-signature';
+    if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
     // Personal workspaces, for now: what shipped clients write, and nothing that leaves an origin.
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
         if (!sent.signature || legacyForm === null) return 'bad-signature';
-        if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
         return { signature: sent.signature, origin: null, dropped: null };
     }
     const kept =
@@ -870,8 +870,14 @@ export async function rotateNodes(input: {
     byRoster?: boolean;
 }) {
     const results: { id: string; status: RotateOutcome }[] = [];
+    const fromLink = await broughtByLink(
+        db,
+        input.nodes.map(({ id }) => id),
+    );
     for (const item of input.nodes) {
-        const status = await db.transaction((tx) => rotateNodeIn(tx, input, item));
+        const status = await db.transaction((tx) =>
+            rotateNodeIn(tx, input, item, fromLink.has(item.id)),
+        );
         results.push({ id: item.id, status });
     }
     return results;
@@ -893,6 +899,8 @@ export async function rotateNodeIn(
         byRoster?: boolean;
     },
     item: RotatedNodeInput,
+    /* Whether a link brought it (broughtByLink): settled as the item was made. */
+    fromLink: boolean,
 ): Promise<RotateOutcome> {
     await lockWorkspace(tx, input.workspaceId, input.userId, {
         roster: input.byRoster,
@@ -1070,7 +1078,6 @@ export async function rotateNodeIn(
     const renames =
         !!rotated.metadataFromKept ||
         (nameBack !== null && nameBack.metadataVersion !== node.metadataVersion);
-    const fromLink = node.kind === 'file' && (await cameThroughLink(tx, item.id));
     let metadata: SignedRecord | 'bad-signature' | 'unsupported';
     if (nameCarried) metadata = { signature: null, origin: null, dropped: null };
     else if (renames) {

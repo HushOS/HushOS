@@ -1042,7 +1042,7 @@ async function claimsSent(
     const key = await currentSigningKey(tx, userId);
     const claimed = (signed?: SignedStatement) =>
         !!key && !!signed && signedForm(key, signed) === 'ordinary';
-    if (claimed(sent.name) && (await cameThroughLink(tx, from.nodeId))) return true;
+    if (claimed(sent.name) && (await broughtByLink(tx, [from.nodeId])).size) return true;
     if (!from.versionId || !claimed(sent.version)) return false;
     const [version] = await tx
         .select({ link: fileVersions.writerLink })
@@ -1050,15 +1050,16 @@ async function claimsSent(
         .where(eq(fileVersions.id, from.versionId));
     return !!version?.link;
 }
-/* Whether a link brought this item: its first version came through one, also once that was purged. */
-export async function cameThroughLink(tx: Tx, nodeId: string) {
-    const [first] = await tx
-        .select({ link: fileVersions.writerLink })
+/*
+ * Which of these a link brought. Any version of theirs says so, since only taking in sets it and
+ * always on a new item; those rows are an index of their own, empty where nobody makes such links.
+ */
+export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
+    const rows = await tx
+        .select({ nodeId: fileVersions.nodeId })
         .from(fileVersions)
-        .where(eq(fileVersions.nodeId, nodeId))
-        .orderBy(fileVersions.createdAt)
-        .limit(1);
-    return !!first?.link;
+        .where(and(isNotNull(fileVersions.writerLink), inArray(fileVersions.nodeId, nodeIds)));
+    return new Set(rows.map(({ nodeId }) => nodeId));
 }
 
 /* The metadata statement for a node's envelope as it is about to be stored. */

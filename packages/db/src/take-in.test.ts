@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     addLinkInput,
@@ -369,7 +369,8 @@ describe('is never signed as its maker’s own writing', () => {
         expect(await rename(file, 1)).toEqual(refused);
         expect((await rename(file, 1, SAVED)).status).toBe('ok');
         const { object, multipartId, expiresAt } = sentFileInput(await link());
-        // What is in the new version is the maker's own; the name is still the one it came with.
+        // What is in the new version is the maker's own; the name is still the one it came with,
+        // also where that version counts as older, its transaction having begun first.
         const begun = await signed.beginUpload({
             workspaceId: owner.workspaceId,
             userId: owner.userId,
@@ -385,6 +386,11 @@ describe('is never signed as its maker’s own writing', () => {
             expiresAt,
         });
         if (begun.status !== 'ok') throw new Error(begun.status);
+        await db
+            .update(fileVersions)
+            .set({ createdAt: new Date(0) })
+            .where(isNull(fileVersions.writerLink));
+        expect(await rename(file, 2)).toEqual(refused);
         const name = {
             metadataVersion: 2,
             keyEpoch: file.keyEpoch,
