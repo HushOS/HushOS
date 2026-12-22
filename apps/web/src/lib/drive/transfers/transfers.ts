@@ -12,6 +12,7 @@ import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
+import { readPhoto } from '@/lib/images/photo-value';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
 import {
     clientFor,
@@ -281,6 +282,7 @@ export const transfers = createTransferManager({
     // sealed again under the folder's new keys once the walk is done, and goes by itself.
     keyChangePause,
     thumbnail: (file, mime) => renderThumbnail(file, mime),
+    readPhoto,
     onPublished: (node, parentId) => {
         markUpload('upload:complete');
         if (!queryClient) return;

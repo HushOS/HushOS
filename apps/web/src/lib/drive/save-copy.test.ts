@@ -44,7 +44,8 @@ const enqueue = vi.hoisted(() =>
 );
 vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { enqueue } }));
 vi.mock('@/lib/drive/drive', () => ({
-    driveClient: {},
+    // What the source's own value says of the file: its id, to tell whose was asked for.
+    driveClient: { photoOf: async ({ id }: DriveNode) => ({ of: id }) },
     fileNow: async (node: DriveNode) => node,
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
@@ -252,6 +253,7 @@ describe('what a copy keeps of its source', () => {
         expect(enqueue.mock.calls[0]![0][0]).toMatchObject({
             name: 'payroll.xlsx',
             attributes: fileAttributes,
+            photo: { of: inner.id },
         });
     });
 });

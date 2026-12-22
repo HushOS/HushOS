@@ -208,7 +208,7 @@ What goes up is the file the phone holds, byte for byte: HEIC stays HEIC, RAW st
 
 ### 3.5 Never twice, without telling the server
 
-Each file's sealed details hold a fingerprint of its whole contents (SHA-256; section 5.2). The phone compares it with its own photos. The server never sees it, and two identical photos look unrelated to it.
+Each file's sealed details hold a fingerprint of its whole contents (SHA-256; section 5.2). The phone compares it with its own photos. The server never sees it, and two identical photos look unrelated to it. **Only a fingerprint this account sealed itself counts** (section 5.2): anyone who can edit a file can write any fingerprint into its details, and a planted one would leave a photo without a backup.
 
 1. **This phone's list** of what it sent answers most cases without reading a file. **The library's id alone is not enough:** an edited photo keeps its id. The list holds the id, the library's change mark (`GENERATION_MODIFIED` on Android, the date the photo was last modified on the iPhone) and the fingerprint. When the mark has moved, the file is read and compared again; a new favourite changes the mark and not the picture, so nothing is sent. A folder picked in Android's folder picker has no such mark, only a size and a date, and Android allows both to be missing. If either is missing or has moved, the file is read again. **An edit can also keep both**, so once a month, while charging, every photo in the folder is read and compared again. Until then such an edit isn't noticed. With the photo permission this gap closes. When the mark can't be trusted, because Android's library version changed or Apple's change history has expired, every photo is compared again.
 2. **Another phone, or this one after a reinstall:** it brings the tree up to date first, then compares fingerprints.
@@ -220,7 +220,7 @@ Each file's sealed details hold a fingerprint of its whole contents (SHA-256; se
 - It must be the current version, complete, and its stored file not missing.
 - It must not be in the Trash, and it must be in the right place:
     - **For a folder only the person can open,** any copy in My files that nobody else can open. So two phones with two private folders keep a photo once, in the folder of whichever sent it first; the Photos page shows it either way. A copy in a family folder, an album others can open or a folder shared for backup doesn't count, since others may delete it, or may stop sharing it.
-    - **For a folder others can open,** only a copy in that same folder. The photo is there for its people, and one kept elsewhere is no use to them.
+    - **For a folder others can open,** only a copy in that same folder. The photo is there for its people, and one kept elsewhere is no use to them. If someone else put the same photo there, this person's goes up too, since only their own fingerprints count.
 - If the answer is no, or there is no answer, the photo isn't skipped. It waits or goes up. A photo the person deleted in HushOS is the one exception (section 3.6).
 - **Photos on this phone's list (1) are asked about once a month.** If a stored file has gone missing and the phone still has the photo, it goes up again. That repairs a loss nobody had noticed.
 
@@ -424,9 +424,11 @@ In the file's own sealed details, so every device has them after one sync. One v
 - the date and time taken, with its time zone;
 - the place, as one of three: latitude and longitude; **looked for and none found; not known**. The last is for a file that wasn't read far enough, or that holds something we can't read, as `PhotoPlace` already tells `unread` from none;
 - picture or video, and a video's length;
-- the file it belongs with (a Live Photo's video, a RAW's JPEG);
+- which half of a pair it is (a Live Photo's picture or video, a RAW or its JPEG), and a random number both halves share. **It pairs files of one folder only:** a number copied from another folder means nothing;
 - the fingerprint from section 3.5, **or a mark that it isn't known**;
-- marks: edited, only copy.
+- a mark: edited.
+
+**It never says more than the stored bytes do.** Time and place are read from the bytes that are sent, never from the phone's library or from another file's value. A photo whose place the phone or a cleaning removed has none here either. That a photo is no longer on the phone isn't here: album members and link visitors would read it. It stays in the phone's own list.
 
 **The danger: a place that outlives the photo it described.** A cleaned photo is a new version of the file, and every app already in people's hands copies attributes onto new versions unchanged. A plain value would then tell a link visitor where the photo was taken after its owner removed it.
 
@@ -434,12 +436,16 @@ In the file's own sealed details, so every device has them after one sync. One v
 
 - A new version has a new key. A value left behind by an older app can't be opened by someone who has only the new version, and our apps treat it as absent.
 - A copy inside one space shares the key and the stored file, so its details still open.
-- A cleaned copy gets a value of its own with no place in it.
+- A cleaned copy gets a value of its own, written from nothing and not copied and blanked: no place, its time not known, no pair, no marks.
 - The server can't swap one photo's details for another's.
 
-It costs one more opening per file, which the photo index then saves. It needs its own cryptographic review and test vectors shared by the core and the web, before anything writes it.
+**The fingerprint is of the bytes that were encrypted.** The file is read once for it before the upload starts, since its details are sealed then. Each part is compared with that reading as it is encrypted. If the file changed in between, the upload starts over once and its details say "not known"; it never fails for that. The cost is reading a file twice: seconds for a very large video.
 
-**Its length is always the same, and every new upload has one, photo or not.** Otherwise the size of the sealed details would tell the server which files are photos, or which photos have a place. It is about 150 characters (estimate), which usually takes a file's sealed details from 256 bytes to 512: 13 MB more for 50,000 files, on every device.
+**Whose fingerprint it is.** Beside it goes a short code only the account that wrote it can make or check: a MAC over the stored file's id and the fingerprint, under a key made from the account's own key. Without it, an editor could seal any fingerprint. The record's signature isn't enough: when keys change, whoever runs the change signs every record again. A fingerprint without the account's own code is shown to nobody as a match. After the account's key is replaced its old codes stop counting, so such photos are compared or sent again; none is skipped wrongly.
+
+It costs one more opening per file, which the photo index then saves. The bytes, the key and the test vectors are in `packages/crypto/src/drive/photo.ts` and `crates/hushos-core/fixtures/photo-cases.json`. When a record would be too long with it, the value is left out and the upload or rename goes on.
+
+**Its length is always the same, and every new upload has one, photo or not.** Otherwise the size of the sealed details would tell the server which files are photos, or which photos have a place. It is 230 characters, which usually takes a file's sealed details from 256 bytes to 512: 13 MB more for 50,000 files, on every device.
 
 ### 5.3 Photos already in HushOS
 
@@ -561,6 +567,8 @@ Not in this round. Finding "dog" or grouping faces means running a model over ev
 
 It can also refuse, delay or lose files; it can always do that. "Backed up" means the server said it has the file. Only Free up space proves it, by reading it back. A changed or swapped file fails to open and is never counted as good.
 
+**Asking whether a copy is really there tells the server something new.** Before a photo is skipped, and once a month, the phone asks about the entry it matched (section 3.5). The server learns that this phone holds the same file as that entry. It learns nothing more of what the file is, and it can't try a file of its own: the comparison happens on the phone.
+
 **Other members of a shared folder or family album** see each photo they can open with its date, place and camera, on their own map and in their own search. The file always held that; it is now easy to see. They don't see the library, a private backup, other albums or a private photo's details. **If the backup goes to a folder they can open, they see each new photo within the hour,** and so roughly where that person is. The turn-on screen's sentence about location and time is there for this. Someone who can edit can put the album's photos in the Trash. A former member keeps what they saved.
 
 **A link visitor** sees the same for what the link opens. **A clean copy** carries no place, date or camera, inside the file or in its sealed details. **A link made with the details on** is live, and shows the originals with everything in them, photos added later included. So does every link made before this. A photo that couldn't be cleaned and was sent anyway keeps everything too. The security page has to say this too, not only the first sentence. An older app's leftover value can't be opened (section 5.2).
@@ -659,7 +667,7 @@ Decisions 5 and 9 to 11 hold up nothing in the first release. Nor does Google's 
 - **Never twice:** same bytes from two phones, after a reinstall, after a hand upload; and never skipped for a file with the same size and other contents.
 - **Never skipped for a copy that isn't there:** a match whose stored file is missing, whose upload never finished, that is in Trash, or in a folder others can open that isn't the one this photo is for; and no answer from the server. A stored file lost later goes up again from the phone.
 - **Originals:** the bytes that come back equal the phone's, for HEIC, RAW, both halves of a Live Photo and a motion photo; an edit never replaces the original.
-- **The sealed value:** it doesn't open under another version's key, for another stored file or after any byte changes; its length is the same with and without a place; an older client's new version leaves nothing readable. Core and web on the same vectors. A fingerprint that isn't known never counts as equal.
+- **The sealed value:** it doesn't open under another version's key, for another stored file or after any byte changes; its length is the same with and without a place; an older client's new version leaves nothing readable. Core and web on the same vectors. A fingerprint that isn't known never counts as equal, and neither does one another person wrote, also after the owner has changed the folder's keys. A file that changes while it is sent has none.
 - **Cleaning:** a canary place in every known block is gone from the file, the thumbnail and the sealed value; "only the place" keeps the date; an uncleanable file stops the send. A place that isn't known is counted as "may", never as none. Replacing one entry leaves the album's as it was, and the question names it.
 - **Quota:** copy, delete, Trash, purge, two at once; the last entry gives the space back exactly once; a move from a full pool with a copy left behind is refused, and one whose copy goes meanwhile starts over; a space with copies from before the change comes out right after the migration and at zero when emptied; the nightly check agrees. What Trash and old versions promise to free is exactly what is freed.
 - **Free up space**, each of these keeps a photo on the phone: one wrong byte; the place hidden by Android; a video handed over converted; the stored copy in Trash, in a shared folder or only in a family album; a photo edited, or a stored copy deleted, between the check and the press; a proof older than 10 minutes; an Android version where the bin can't be read; no bin on the phone; the server not answering. **And while the phone is asking:** a photo edited then is found in the bin, backed up as it is there and asked back; the same after HushOS is stopped at that moment.
@@ -804,3 +812,5 @@ Found while working it in:
 - The phones send a file again in full when a family's keys change while it is on its way. The web doesn't. Backup needs the web's way (section 3.9).
 - In the first design, sharing by an older app would have gone unnoticed by the person: that app knows nothing of backup. So the rule asks for a yes and not for who did it (section 3.3).
 - Clean copies saved beside the original would show twice in Photos, and would reach whoever can open that folder (section 7.3).
+
+**What the cryptographic review of the `photo` value changed** (section 5.2, before PR 1 was written): the account's own code beside the fingerprint; the fingerprint compared with what is encrypted; a cleaned copy's details written from nothing; time and place only from the sent bytes; "only copy" dropped from the marks; pairs within one folder; the value left out of a record that would be too long.

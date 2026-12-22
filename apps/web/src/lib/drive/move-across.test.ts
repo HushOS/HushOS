@@ -38,7 +38,8 @@ const folder = {
 } as unknown as DriveNode;
 
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: () => ({
+    clientFor: (workspaceId: string) => ({
+        photoOf: async ({ id }: DriveNode) => ({ of: id, from: workspaceId }),
         listFolder: async (id: string) => ({ children: id === 'source-folder' ? [file] : [] }),
         createFolderPath: async (
             _parent: DriveNode,
@@ -88,7 +89,12 @@ describe('a move across spaces', () => {
         await moveAcross(queryClient, [folder], destination);
         expect(world.made).toEqual([{ name: 'Plans', attributes: folderAttributes }]);
         expect(world.queued).toHaveLength(1);
-        expect(world.queued[0]).toMatchObject({ name: 'payroll.xlsx', attributes: fileAttributes });
+        expect(world.queued[0]).toMatchObject({
+            name: 'payroll.xlsx',
+            attributes: fileAttributes,
+            // Opened where the file still is, under its keys there.
+            photo: { of: 'source-file', from: 'mine' },
+        });
     });
 
     test('a file moves as it was listed: renamed or moved since, the server leaves it where it is', async () => {

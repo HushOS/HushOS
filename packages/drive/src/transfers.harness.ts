@@ -135,6 +135,7 @@ export function harness(
         waitsForKeyChange?: (target: DriveNode) => boolean;
         openNodes?: TransferManagerOptions['openNodes'];
         inShare?: TransferManagerOptions['inShare'];
+        readPhoto?: TransferManagerOptions['readPhoto'];
         failureWords?: TransferManagerOptions['failureWords'];
         askReplace?: TransferManagerOptions['askReplace'];
         childrenNow?: TransferManagerOptions['childrenNow'];
@@ -149,6 +150,7 @@ export function harness(
         attachLocks?: boolean;
         /* Held until it resolves: the attach, and the encrypt of a chunk index, still on their way. */
         attachHold?: () => Promise<void>;
+        hashHold?: (index: number) => Promise<void> | undefined;
         encryptHold?: (index: number) => Promise<void> | undefined;
         /* The worker's cancel of an upload, held until it resolves (a worker that hangs). */
         cancelHold?: () => Promise<void>;
@@ -244,6 +246,8 @@ export function harness(
         const at = (i: number) => chunk[Math.min(i, chunk.length - 1)] ?? 0;
         return `d-mem-${index}-${chunk.length}-${at(0)}-${at(4096)}-${at(chunk.length - 1)}`;
     };
+    /* What driveUploadHash read of each object, a chunk at a time. */
+    const hashed = new Map<string, string[]>();
     /* As the worker does: a version is sealed only under the epoch asked for. */
     const refuseOtherEpoch = ({ nodeId, keyEpoch }: { nodeId: string; keyEpoch: number }) => {
         const held = options.heldEpoch?.(nodeId);
@@ -315,6 +319,23 @@ export function harness(
                         metadataEnvelope: 'me',
                     })),
                 } as CryptoResults[K];
+            case 'driveUploadHash': {
+                const { objectId, file, index, size } = input as CryptoRequests['driveUploadHash'];
+                const read = index === 0 ? [] : hashed.get(objectId)!;
+                hashed.set(objectId, read);
+                read.push(digestOfInput(file, index));
+                await options.hashHold?.(index);
+                return {
+                    hashed: read.length === Math.max(1, Math.ceil(size / CHUNK)),
+                } as CryptoResults[K];
+            }
+            case 'driveUploadPhoto': {
+                const { objectId, key, details } = input as CryptoRequests['driveUploadPhoto'];
+                // In the clear, for a test to read: what would be sealed, and for which object.
+                const hash = key === 'new' ? (hashed.get(objectId)?.join() ?? null) : null;
+                const photo = JSON.stringify({ objectId, key, details, hash });
+                return { photo } as CryptoResults[K];
+            }
             case 'driveUploadPrepare':
             case 'driveUploadReopen': {
                 const { plaintextSize } = input as CryptoRequests['driveUploadPrepare'];
@@ -338,6 +359,9 @@ export function harness(
                     chunkCount: chunks,
                     ciphertextSize: plaintextSize + 16 * chunks,
                     thumbnail: null,
+                    checks:
+                        hashed.get((input as CryptoRequests['driveUploadPrepare']).objectId) ??
+                        null,
                 } as CryptoResults[K];
             }
             case 'driveUploadDigest': {
@@ -347,8 +371,11 @@ export function harness(
             case 'driveUploadEncrypt': {
                 const { file, index } = input as CryptoRequests['driveUploadEncrypt'];
                 await options.encryptHold?.(index);
+                const digest = digestOfInput(file, index);
                 return {
-                    digest: digestOfInput(file, index),
+                    digest,
+                    // Of the same bytes, by the same name: enough for the engine to tell them apart.
+                    check: digest,
                     bytes: CHUNK + 16,
                 } as CryptoResults[K];
             }
@@ -392,6 +419,7 @@ export function harness(
             }
             case 'driveUploadForget':
                 await options.forgetHold?.();
+                hashed.delete((input as CryptoRequests['driveUploadForget']).objectId);
                 return { forgotten: true } as CryptoResults[K];
             case 'driveUploadRewrap': {
                 const { nodeId, signAs } = input as CryptoRequests['driveUploadRewrap'];
@@ -578,6 +606,7 @@ export function harness(
         offline: options.offline,
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
         inShare: options.inShare,
+        readPhoto: options.readPhoto,
         failureWords: options.failureWords,
         askReplace: options.askReplace,
         childrenNow: options.childrenNow,

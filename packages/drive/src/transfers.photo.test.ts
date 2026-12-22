@@ -1,0 +1,227 @@
+import { expect, test, vi, beforeEach, afterEach, describe } from 'vitest';
+import type { PhotoDetails } from '@hushos/crypto';
+import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
+import { DriveApiError } from './api';
+import { CHUNK, fakeFile, fakeStash, harness, node, settle } from './transfers.harness';
+import type { MemoryFile, ReadPhoto } from './transfers';
+
+/*
+ * The `photo` value every new file's record carries: made of the bytes that are sent and of nothing
+ * else. The fake worker gives the value in the clear, with the object it is for and what was hashed.
+ */
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+const { fingerprint: _, ...unknown } = UNKNOWN_PHOTO;
+type Said = { objectId: string; key: string; details: PhotoDetails; hash: string | null };
+const said = (h: ReturnType<typeof harness>): Said[] =>
+    h.createdMetadata.map((metadata) => JSON.parse(metadata.attributes!.photo!));
+
+const place = { state: 'at', latitudeE6: 38_711_900, longitudeE6: -9_130_400 } as const;
+const taken = { state: 'local', at: 1_718_390_520_000, offsetMinutes: 60 } as const;
+const pair = { state: 'live-still', id: '00112233445566778899aabbccddeeff' } as const;
+const source: PhotoDetails = {
+    kind: 'picture',
+    edited: true,
+    taken,
+    place,
+    lengthMs: 4_000,
+    pair,
+    fingerprint: 'the source’s',
+};
+/* Says a picture was taken where its first byte is 1, and that it names no place where it is 2. */
+const readPhoto: ReadPhoto = async (file, bytes) => {
+    const kind = file.type.startsWith('image/') ? 'picture' : 'other';
+    const first = bytes?.[0]?.[0];
+    if (first === 1) return { ...unknown, kind, taken, place };
+    return { ...unknown, kind, ...(first === 2 && { place: { state: 'none' } as const }) };
+};
+function memory(first: number, size = CHUNK, type = 'image/jpeg'): MemoryFile {
+    const bytes = new Uint8Array(size);
+    bytes[0] = first;
+    return { kind: 'memory', name: 'a.jpg', size, type, lastModified: 1_000, parts: [bytes] };
+}
+/* A picture on disk that counts how often its bytes are read by the page. */
+function picture(first: number, size = CHUNK) {
+    const { parts } = memory(first, size);
+    const read = vi.fn(async () => parts[0]!.slice().buffer);
+    const file = Object.assign(fakeFile(size, 'a.jpg'), { type: 'image/jpeg', arrayBuffer: read });
+    return { file, read };
+}
+
+describe('the photo value of a new file', () => {
+    test('is for the object that is sent, with the hash of every chunk and the details of the same reading', async () => {
+        const h = harness({ readPhoto });
+        const { file, read } = picture(1, 2 * CHUNK + 5);
+        h.manager.enqueue([{ file, parent: node('root', null) }]);
+        await settle(2_000);
+        const [value] = said(h);
+        expect(value).toMatchObject({ key: 'new', details: { kind: 'picture', taken, place } });
+        expect(value!.objectId).toBe(h.server.begins[0]!.objectId);
+        expect(value!.hash!.split(',')).toHaveLength(3);
+        // Read once: details from one reading and a hash of another could be of two different files.
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    test('is sealed again, under a new content key, for a begin the server refused', async () => {
+        const h = harness({ readPhoto });
+        const begin = h.api.beginUpload;
+        let refused = false;
+        h.api.beginUpload = async (...input) => {
+            if (refused) return begin(...input);
+            refused = true;
+            throw new DriveApiError('Keys are being rotated.', 'rotating', 409);
+        };
+        h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(30_000);
+        const seals = h.calls.filter((call) => call === 'driveUploadPhoto');
+        expect(seals.length).toBeGreaterThan(1);
+        expect(seals).toHaveLength(h.calls.filter((c) => c === 'driveUploadPrepare').length);
+        // The file is not read again for it.
+        expect(h.calls.filter((call) => call === 'driveUploadHash')).toHaveLength(1);
+    });
+
+    test('names no hash and no details once the file changes on its way, and the upload still lands', async () => {
+        let changed = false;
+        const h = harness({
+            readPhoto,
+            // Rewritten after it was hashed and before its third chunk is encrypted.
+            digest: (_file, index) => (changed && index === 2 ? 'new bytes' : `old-${index}`),
+            encryptHold: (index) => {
+                if (index === 2) changed = true;
+                return undefined;
+            },
+        });
+        const { file } = picture(1, 3 * CHUNK);
+        const [id] = h.manager.enqueue([{ file, parent: node('root', null) }]);
+        await settle(5_000);
+        expect(h.item(id!).status).toBe('done');
+        const [first, last] = said(h);
+        expect(first!.hash).toBe('old-0,old-1,old-2');
+        expect(said(h)).toHaveLength(2);
+        expect(last).toMatchObject({ hash: null, details: { ...unknown, kind: 'picture' } });
+        // The first attempt's object is let go of: only the second is published.
+        expect(last!.objectId).not.toBe(first!.objectId);
+        expect(h.server.completed).toHaveLength(1);
+    });
+
+    test('is checked against what was hashed after a reload too, chunk by chunk', async () => {
+        const stash = fakeStash();
+        stash.files.set('s', fakeFile(12 * CHUNK, 'movie.mp4'));
+        const input = {
+            file: fakeFile(12 * CHUNK, 'movie.mp4'),
+            parent: node('root', null),
+            origin: 'copy' as const,
+            stash: 's',
+        };
+        const first = harness({ stash, digest: (_file, index) => `old-${index}` });
+        const [id] = first.manager.enqueue([input]);
+        await settle(150);
+        await first.manager.pause(id!);
+        await settle(100);
+        const entry = first.journal.entries.get(id!)!;
+        expect(entry.checks).toHaveLength(12);
+        expect(entry.parts[12]).toBeUndefined();
+        expect(entry.photo).toBe(first.createdMetadata[0]!.attributes!.photo);
+        // Nothing of the details is on the device in the clear: only what the worker sealed.
+        expect(JSON.stringify({ ...entry, photo: undefined })).not.toMatch(/taken|place/);
+        // Its last chunk is another now; the parts that were sent are as they were.
+        const second = harness({
+            stash,
+            journal: first.journal,
+            digest: (_file, index) => (index === 11 ? 'new bytes' : `old-${index}`),
+        });
+        second.server.uploads = first.server.uploads;
+        await second.manager.restore('ws');
+        await settle(8_000);
+        expect(second.item(id!).status).toBe('done');
+        expect(said(second).at(-1)!.hash).toBeNull();
+    });
+
+    test('says only what kind of file it is where its bytes can’t be read ahead', async () => {
+        const h = harness({ readPhoto });
+        const { file } = picture(1);
+        const broken = Object.assign(file, {
+            arrayBuffer: () => Promise.reject(new Error('It changed on disk.')),
+        });
+        const [id] = h.manager.enqueue([{ file: broken, parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(said(h)[0]).toMatchObject({ hash: null, details: { ...unknown, kind: 'picture' } });
+    });
+
+    test('goes along to the copy a conflict makes, whose object it is for', async () => {
+        const h = harness({ readPhoto, conflict: true });
+        h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(3_000);
+        const [first, copy] = said(h);
+        expect(said(h)).toHaveLength(2);
+        expect(copy).toEqual(first);
+    });
+});
+
+describe('a file made from another', () => {
+    /* The source's sealed value, as its record carries it. */
+    const attributes = { colour: 'red', photo: '1.the source’s own value' };
+
+    test('never takes its source’s value: a cleaned copy has none of the time, the place or the pair', async () => {
+        const cleaned = memory(0);
+        const inputs = [
+            { file: cleaned, parent: node('root', null), attributes },
+            { file: memory(0), parent: node('root', null), attributes, produced: {} },
+        ];
+        for (const input of inputs) {
+            const h = harness({ readPhoto });
+            h.manager.enqueue([input]);
+            expect(JSON.stringify([...h.journal.queued.values()])).not.toContain('source’s own');
+            await settle(2_000);
+            const [value] = said(h);
+            expect(h.createdMetadata[0]!.attributes!.colour).toBe('red');
+            expect(value!.details).toEqual({ ...unknown, kind: 'picture' });
+        }
+    });
+
+    test('as a new version keeps the record as it is, and made a file of its own says only its kind', async () => {
+        const replaced = {
+            ...node('doc'),
+            kind: 'file' as const,
+            metadata: { name: 'a.jpg', mime: null, size: 1, modified: null, attributes },
+        };
+        const h = harness({ readPhoto, conflict: true });
+        h.manager.enqueue([{ file: memory(1), parent: node('root', null), replaces: replaced }]);
+        await settle(3_000);
+        expect(h.calls).not.toContain('driveUploadHash');
+        expect(said(h)).toEqual([
+            {
+                objectId: h.server.begins[0]!.objectId,
+                key: 'held',
+                details: { ...unknown, kind: 'picture' },
+                hash: null,
+            },
+        ]);
+    });
+
+    test('moved from another drive fills in what its bytes weren’t read for, never the place or the hash', async () => {
+        const moved = async (file: MemoryFile) => {
+            const h = harness({ readPhoto });
+            const parent = node('root', null);
+            h.manager.enqueue([{ file, parent, origin: 'copy', attributes, photo: source }]);
+            await settle(2_000);
+            return said(h)[0]!;
+        };
+        const plain = await moved(memory(0));
+        expect(plain.details).toEqual({
+            kind: 'picture',
+            edited: true,
+            taken,
+            place: { state: 'unknown' },
+            lengthMs: 4_000,
+            pair,
+        });
+        expect(plain.hash).toMatch(/^d-mem-0/);
+        // What the bytes themselves say wins over a value someone else could have sealed.
+        const none = await moved(memory(2));
+        expect(none.details.place).toEqual({ state: 'none' });
+    });
+});

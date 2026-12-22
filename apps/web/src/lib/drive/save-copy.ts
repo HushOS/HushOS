@@ -121,6 +121,7 @@ export async function saveCopy(
                 signAs: copySignatureForms(node, source),
                 // Its record's attributes come along, every key this client does not know included.
                 attributes: node.metadata?.attributes,
+                photo: (await driveClient.photoOf(node)) ?? undefined,
             });
         } finally {
             await reader.close();

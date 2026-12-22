@@ -13,7 +13,7 @@ import type {
     NodeMetadata,
     ServedRekey,
 } from '@hushos/crypto';
-import { checkName, DRIVE_ENVELOPE_SUITE } from '@hushos/crypto/drive';
+import { checkName, DRIVE_ENVELOPE_SUITE, PHOTO_ATTRIBUTE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
 import {
     OLDER_LIST,
@@ -3790,6 +3790,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
+     * What a file's own sealed `photo` value says of its bytes; null for a file without one, or whose value
+     * is another version's or can't be read. For filling in what its bytes weren't read for, never a check:
+     * whoever may write to the file may have sealed it (@hushos/crypto/photo).
+     */
+    async function photoOf(node: DriveNode) {
+        const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
+        const version = node.currentVersion;
+        if (!photo || !version) return null;
+        const { photos } = await rpc('driveOpenPhotos', {
+            workspaceId: node.workspaceId,
+            files: [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }],
+        });
+        return photos[0]?.state === 'open' ? photos[0].details : null;
+    }
+
+    /*
      * Copies one file into `destination` (whose key is open) under `name`: the
      * worker rewraps the content key under a fresh node key, and the server
      * shares the object. Nothing is downloaded or re-uploaded.
@@ -6520,6 +6536,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         tryAgain,
         opensNowhere,
         copyFile,
+        photoOf,
         copyTree,
         versions,
         restoreVersion,

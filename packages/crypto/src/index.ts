@@ -60,6 +60,7 @@ export type { WorkspaceKeyEnvelope } from './drive/workspace';
 export type { KeptVerdict } from './drive/kept';
 export type { LookVerdict } from './drive/look';
 export type { NodeAttributes, NodeMetadata } from './drive/drive';
+export type { OpenedPhoto, PhotoDetails } from './drive/photo';
 export type { Integrity, NodeKind, SignatureForm } from './primitives/signatures';
 export { checkId, deriveId, newId, type GroupIdKind, type IdKind } from './primitives/ids';
 export type { ContactPin, Settings, SettingsEnvelope, SettingsKeyEnvelope } from './trust/contacts';

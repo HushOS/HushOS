@@ -21,6 +21,8 @@
         "./consent-due": "./src/account/consent-due.ts",
         "./drive": "./src/drive/drive.ts",
         "./made": "./src/drive/made.ts",
+        "./photo": "./src/drive/photo.ts",
+        "./photo-details": "./src/drive/photo-details.ts",
         "./padding": "./src/primitives/padding.ts",
         "./contacts": "./src/trust/contacts.ts",
         "./fingerprint": "./src/primitives/fingerprint.ts",
