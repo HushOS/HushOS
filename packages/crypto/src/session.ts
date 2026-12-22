@@ -4807,7 +4807,12 @@ export function createCryptoSession() {
                 } catch (error) {
                     reject(error);
                 } finally {
-                    if (expected !== generation) clearState();
+                    // The session started over while this ran: what it stored since, the account's and
+                    // the drive's keys alike, goes before the next session's first operation.
+                    if (expected !== generation) {
+                        clearState();
+                        forgetDriveKeys();
+                    }
                     if (answered) pending.delete(reject);
                 }
             });
