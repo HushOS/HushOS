@@ -89,6 +89,7 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
+import com.hushos.app.ui.UnloadedState
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.OpeningScreen
@@ -528,6 +529,11 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                             }
                             words.isNotEmpty() && items.isEmpty() -> item(key = "none") {
                                 EmptyState("No results for “${query.trim()}”", modifier = Modifier.padding(top = 48.dp))
+                            }
+                            // The drive itself, which this folder waits for, or whose top folder was never read here.
+                            !loaded && !state.unreachable && if (folderId == null) (state.unloaded || state.recentsRead == false) && "recents" !in state.loading
+                                else state.unloaded && folderId in state.failedFolders && (current == null || current.node.workspaceId.equals(state.ownWorkspace, ignoreCase = true)) -> item(key = "unloaded") {
+                                UnloadedState(Modifier.padding(top = 96.dp), again = model::loadAgain)
                             }
                             folderId != null && folderId in state.failedFolders && !loaded -> item(key = "failed") {
                                 EmptyState("This folder couldn’t be opened", modifier = Modifier.padding(top = 96.dp)) {

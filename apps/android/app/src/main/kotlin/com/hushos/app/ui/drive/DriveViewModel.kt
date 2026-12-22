@@ -81,6 +81,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
+import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.ShareCopies
 import com.hushos.app.data.drive.ShareView
@@ -235,6 +236,8 @@ data class DriveState(
     val ahead: Map<String, List<Ahead>> = emptyMap(),
     /* When the server last refused this account's own drive (stamp): nothing of it read before then is drawn. */
     val refusedSince: Long = 0L,
+    /* The server refused it and hasn't served it since: each screen that waits for it says so in its list's place, with Try again. */
+    val unloaded: Boolean = false,
     /* Home's Recent rows: the chip's type, a recent folder standing in for what it holds. */
     val recents: List<Opened> = emptyList(),
     /* Whether `recents` is an answer: false when it couldn't be read (the server refuses the drive), null before the first try. */
@@ -434,7 +437,7 @@ data class DriveState(
         val ids = items + setOfNotNull(rootId) + folders.filterValues { rows -> rows.any(its) }.keys
         val left = recents.filterNot(its)
         return copy(
-            refusedSince = at,
+            refusedSince = at, unloaded = true,
             folders = folders - ids, unread = unread - ids,
             ahead = ahead.mapValues { (_, rows) -> rows.filterNot { its(it.row) } }.filterValues { it.isNotEmpty() },
             recents = left, latest = latest.filterNot(its), recentsRead = if (left.isEmpty()) false else recentsRead,
@@ -1615,11 +1618,25 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private suspend fun <T> io(failure: ((String) -> Unit)? = null, block: (Vault) -> T): T? {
         val vault = vault ?: return null
-        return ioOn(vault, failure, block)
+        return ioOn(vault, failure, block = block)
+    }
+
+    /*
+     * What a screen waits for (its lists, the feed): the server's refusal of the drive is said where the list would be
+     * (DriveState.unloaded), never in an alert that leaves an empty screen behind it.
+     */
+    private suspend fun <T> load(from: Vault? = vault, block: (Vault) -> T): T? {
+        from ?: return null
+        return ioOn(from) { v -> try { Result.success(block(v)) } catch (error: DriveRefused) { Result.failure(error) } }
+            ?.also { if (it.isFailure) unloaded(from) }?.getOrNull()
+    }
+
+    private fun unloaded(from: Vault) {
+        if (vault === from) _state.update { it.copy(unloaded = true, recentsRead = if (it.recents.isEmpty()) false else it.recentsRead) }
     }
 
     /* The same on a given vault: a write that must stay on the session it began in, whatever is current by then. */
-    private suspend fun <T> ioOn(vault: Vault, failure: ((String) -> Unit)? = null, block: (Vault) -> T): T? {
+    private suspend fun <T> ioOn(vault: Vault, failure: ((String) -> Unit)? = null, refused: String? = null, block: (Vault) -> T): T? {
         return try {
             withContext(Dispatchers.IO) { block(vault) }
         } catch (error: NotAuthenticated) {
@@ -1630,13 +1647,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Cancelled because the screen that asked went away (left the composition, a restarted
             // effect, a stopped lifecycle): nothing failed, so nothing is said.
             error.rethrowIfCancelled()
-            requestFailed(error, failure)
+            requestFailed(error, failure, refused)
             null
         }
     }
 
-    /* What a failed request says, a 401 aside. */
-    private fun requestFailed(error: Throwable, failure: ((String) -> Unit)?) {
+    /* What a failed request says, a 401 aside. `refused`: what the person was doing, for an alert when the server refuses the drive. */
+    private fun requestFailed(error: Throwable, failure: ((String) -> Unit)?, refused: String? = null) {
         if (error is Unreachable) {
             // No network: say so at the top rather than interrupting; kept files still open.
             _state.update { it.copy(unreachable = true) }
@@ -1653,7 +1670,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         android.util.Log.w("HushOS", "request failed", error)
         lastFailure = error
         if (failure != null) failure(com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
-        else _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) }
+        else _state.update { it.copy(error = if (error is DriveRefused && refused != null) com.hushos.app.data.platform.Problems.refused(refused) else com.hushos.app.data.platform.Problems.of(error)) }
     }
 
     /*
@@ -1698,12 +1715,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun kotlinx.coroutines.CoroutineScope.openDriveFrom(from: Vault, folders: kotlinx.coroutines.CompletableDeferred<Unit>, recent: kotlinx.coroutines.CompletableDeferred<Unit>) {
         // The device first (docs/fast-open-design.md, rule 1): the workspace saved on the phone and Files' top folder opened
         // from the mirror, then Recent's rows, before anything is asked of the server. A first open ever has none of it.
-        val saved = ioOn(from) { v -> v.loadSavedWorkspace()?.root?.id?.let { root -> v.openFromDevice(root); root to v.workspaceId } }
+        val saved = load(from) { v -> v.loadSavedWorkspace()?.root?.id?.let { root -> v.openFromDevice(root); root to v.workspaceId } }
         // Signed out, or into another account, meanwhile: nothing of this one goes back on screen.
         if (vault !== from) return
         saved?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         folders.complete(Unit)
-        if (saved != null) ioOn(from) { it.openRecentFromDevice() }
+        if (saved != null) load(from) { it.openRecentFromDevice() }
         recent.complete(Unit)
         if (vault !== from) return
         // The identity first: a version 1 identity is upgraded here, before anything is signed (the root may be made). With
@@ -1713,7 +1730,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // catalogue's build is judged against it, so it is in hand before the whole tree is. Rows drawn from the device
         // before it lands show no mark (a check that hasn't run says nothing).
         val trust = launch { refreshTrust(join = true) }
-        if (saved == null) ioOn(from) { it.rootId to it.workspaceId }?.let { (id, ws) -> if (vault === from) _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
+        if (saved == null) load(from) { it.rootId to it.workspaceId }?.let { (id, ws) -> if (vault === from) _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         // The server's workspace after the saved one: kept for the next start, and taken in before the feed is pulled.
         else quietly { v -> if (v === from) v.refreshWorkspace() }
         trust.join()
@@ -1758,7 +1775,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Builds the catalogue once, then redraws every list from it. */
     private suspend fun buildCatalogue() {
-        val ready = io { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
+        val ready = load { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
         if (!ready) return
         redraw(state.value.folders.keys)
         // The build took in every change since the last run, so every kept file is checked against it.
@@ -1814,11 +1831,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val owed = from?.owedNow().orEmpty()
         val asked = DriveState.stamp()
         // Null: the server was not asked (no network, or the tree opened from the phone), so the offline line stays.
-        val touched = if (quiet) quietly { it.sync() } else io { it.sync() }
+        val touched = if (quiet) quietly { it.sync() } else load { it.sync() }
         if (touched != null) {
             if (vault === from) pendingUploads.pulled(asked)
             // The feed answered: whatever the last request said, the server is reachable now.
-            if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
+            val served = quiet && state.value.unloaded
+            if (state.value.unreachable || state.value.unloaded) _state.update { it.copy(unreachable = false, unloaded = false) }
+            // Served again, heard by the feed: the screens that said it couldn't be loaded are read again by themselves.
+            if (served) { loadAgain(); refreshTrash() }
             // And whom to trust, if that failed to load: "Couldn’t check" goes by itself, as on the iPhone.
             if (state.value.trust is com.hushos.app.data.trust.TrustState.Failed) viewModelScope.launch { refreshTrust(join = true) }
             val shown = state.value.folders
@@ -2220,6 +2240,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val listed = io({ failed = it }) { v -> try { v.list(folderId) } catch (thrown: Exception) { error = thrown; throw thrown } }
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
+        if (error is DriveRefused && from != null) unloaded(from)
         if (listed != null) _state.update { it.with(folderId, listed, since) }
         // The server or the feed says the folder is gone: what was drawn of it, from the device too, goes. Any other failure
         // keeps it.
@@ -2743,9 +2764,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun loadRecents() {
         val from = vault ?: return
         // Read off the main thread: a family cleared or an account signed out meanwhile keeps its rows out (FamiliesModel.showRecents).
-        val read = ioOn(from) { it.recents(families = true) }
-        if (read != null) families.showRecents(read, from)
+        val read = load(from) { it.recents(families = true) }
+        if (read != null) { families.showRecents(read, from); if (vault === from) _state.update { it.copy(unloaded = false) } }
         else if (vault === from && state.value.recents.isEmpty()) _state.update { it.copy(recentsRead = false) }
+    }
+
+    /* Try again, after the drive didn't load: Home's Recent and tags, and the folders that couldn't be opened. */
+    fun loadAgain() {
+        refreshRecents()
+        refreshTags()
+        state.value.failedFolders.forEach { if (!families.isFamilyFolder(it)) refresh(it) }
     }
 
     private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =
@@ -2764,13 +2792,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val session = families.begin() ?: return
         if (place is TrashPlace.Family) { families.refreshTrash(place.groupId, session); return }
         val failed = { words: String -> updateTrash(place) { it.copy(problem = words) } }.takeIf { state.value.trashes[place]?.loaded != true }
-        families.refreshOwnTrash(session) { requestFailed(it, failed) }
+        families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) else requestFailed(it, failed) }
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
         val from = vault
-        val read = io { it.tags().first }
+        val read = load { it.tags().first }
         // An account since left has no tags to show here.
         if (vault !== from) return@launch
         // A failure never over a list already shown.
@@ -3576,7 +3604,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun refreshStorage() = viewModelScope.launch {
-        io { it.api.storage(it.workspaceId) }?.let { storage -> _state.update { it.copy(storage = storage) } }
+        load { it.api.storage(it.workspaceId) }?.let { storage -> _state.update { it.copy(storage = storage) } }
     }
 
     fun thumbnail(item: Opened) {
@@ -3601,18 +3629,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* `restored`: the write takes something out of the trash (see sync). */
     /* `answered`: runs once the server took the write, before the feed is pulled (a new folder's row drawn from its answer). */
     private suspend fun write(folder: String?, failure: ((String) -> Unit)? = null, restored: Boolean = false, answered: (() -> Unit)? = null,
-                              block: (Vault) -> Unit): Boolean {
+                              refused: String? = null, block: (Vault) -> Unit): Boolean {
         _state.update { it.copy(busy = true) }
         // Cancelled too (a caller's screen went away): busy ends with it.
-        try { return writing(folder, failure, restored, answered, block) } finally { _state.update { it.copy(busy = false) } }
+        try { return writing(folder, failure, restored, answered, refused, block) } finally { _state.update { it.copy(busy = false) } }
     }
 
     private suspend fun writing(folder: String?, failure: ((String) -> Unit)?, restored: Boolean = false, answered: (() -> Unit)? = null,
-                                block: (Vault) -> Unit): Boolean {
+                                refused: String? = null, block: (Vault) -> Unit): Boolean {
         // A copy made without what in it doesn't open says so as a failure, and what it made is in the drive all the same.
         var inPart = false
-        val ok = io(failure) { vault ->
-            try { block(vault) } catch (part: com.hushos.app.data.vault.CopiedInPart) { inPart = true; throw part }
+        val vault = vault
+        val ok = if (vault == null) false else ioOn(vault, failure, refused) { v ->
+            try { block(v) } catch (part: com.hushos.app.data.vault.CopiedInPart) { inPart = true; throw part }
             true
         } ?: false
         val landed = ok || inPart
@@ -3623,7 +3652,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (landed) sync(restored = restored)
         if (landed && folder != null) families.relist(listOf(folder)).forEach { plain ->
             val since = DriveState.stamp()
-            io { it.list(plain) }?.let { listed -> _state.update { it.with(plain, listed, since) } }
+            load { it.list(plain) }?.let { listed -> _state.update { it.with(plain, listed, since) } }
         }
         if (landed) context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         // A change made here inside a kept folder of a share isn't in this drive's feed: look at those now too.
@@ -3644,7 +3673,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var made: Opened? = null
         fun settled(s: DriveState) = s.copy(creating = s.creating.filter { it.key != pending.key })
         try {
-            write(folder, answered = {
+            write(folder, refused = "Couldn’t create the folder. Try again.", answered = {
                 val row = made
                 // Not into a family cleared from this phone meanwhile (removed, refused): its names are gone with it.
                 if (row != null && vault === from && families.drawsAnswer(folder, row)) _state.update { settled(it.withRow(folder, row)) }
@@ -3662,7 +3691,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun rename(item: Opened, name: String) = viewModelScope.launch {
         val top = isShareTop(item)
         // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.
-        if (write(if (top) null else item.node.parentId) { it.rename(item.node.workspaceId, item.id, name) } && top) refreshShares()
+        if (write(if (top) null else item.node.parentId, refused = "Couldn’t rename it. Try again.") { it.rename(item.node.workspaceId, item.id, name) } && top) refreshShares()
     }
     /*
      * One signed write per folder not already that colour (null takes it back to the plain folder colour), each
@@ -3671,7 +3700,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun recolour(items: List<Opened>, colour: String?) = viewModelScope.launch {
         for (item in items.filter { com.hushos.core.folderColour(it.metadata.attributes) != colour }) {
             val top = isShareTop(item)
-            if (!write(if (top) null else item.node.parentId) { it.recolour(item.node.workspaceId, item.id, colour) }) break
+            if (!write(if (top) null else item.node.parentId, refused = "Couldn’t change the colour. Try again.") { it.recolour(item.node.workspaceId, item.id, colour) }) break
             if (top) refreshShares()
         }
     }
@@ -3680,7 +3709,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         it.root?.id == item.id && it.root?.node?.workspaceId.equals(item.node.workspaceId, ignoreCase = true)
     }
     fun move(item: Opened, folder: String) = viewModelScope.launch {
-        if (write(item.node.parentId) { it.move(item.id, folder) }) refresh(folder)
+        if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { it.move(item.id, folder) }) refresh(folder)
     }
     fun copy(items: List<Opened>) = _state.update { it.copy(clipboard = items to false) }
     fun cut(items: List<Opened>) = _state.update { it.copy(clipboard = items to true) }
@@ -3795,7 +3824,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 restore = { moved -> viewModelScope.launch {
                     if (unread == null) undoTrash(moved)
                     // Back in its folder as it was, by its id: there is no key to open what an Undo restores.
-                    else if (write(unread.parentId, restored = true) { it.restoreUnread(unread) }) unread.parentId?.let { refresh(it) }
+                    else if (write(unread.parentId, restored = true, refused = "Couldn’t restore it. Try again.") { it.restoreUnread(unread) }) unread.parentId?.let { refresh(it) }
                 } },
                 settle = { folders -> if (this.vault === vault) viewModelScope.launch { settle(folders) } },
             ))
@@ -4850,7 +4879,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var failed = 0
         for (item in moving) {
             if (item.node.workspaceId == targetWorkspace) {
-                if (write(item.node.parentId) { it.move(item.id, folder) }) item.node.parentId?.let { back.add(item to it) } else failed++
+                if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { it.move(item.id, folder) }) item.node.parentId?.let { back.add(item to it) } else failed++
                 continue
             }
             if (io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); failed++; continue }
@@ -4867,7 +4896,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (moved == 0) return@launch
         val text = if (moving.size == 1) "Moved “${moving[0].name}” to “$folderName”" else "Moved $moved items to “$folderName”"
         // Only a move inside one drive can be taken back exactly; a copy across drives has a new identity.
-        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder) { it.move(item.id, parent) }; refresh(folder) } }
+        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder, refused = "Couldn’t move it back. Try again.") { it.move(item.id, parent) }; refresh(folder) } }
         else notify(text)
     }
 
@@ -4916,7 +4945,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The original of a move across drives, once its copy landed: part of that move, so no notice of its own. */
     private suspend fun trashOne(item: Opened): Boolean {
-        val ok = write(item.node.parentId) { it.trash(item.id) }
+        val ok = write(item.node.parentId, refused = "Couldn’t delete the original. Try again.") { it.trash(item.id) }
         if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
         return ok
     }
@@ -5052,7 +5081,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     suspend fun restoreVersionNow(version: VersionListView, item: Opened): Boolean {
         val top = isShareTop(item)
-        val ok = write(if (top) null else item.node.parentId) { it.restoreVersion(version, item.node.workspaceId, item.id) }
+        val ok = write(if (top) null else item.node.parentId, refused = "Couldn’t restore that version. Try again.") { it.restoreVersion(version, item.node.workspaceId, item.id) }
         if (ok && top) refreshShares().join()
         return ok
     }
@@ -5356,7 +5385,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val same = children.firstOrNull { it.isFolder && it.name == name }
                 if (same != null) { places[path] = same.id to same.name; continue }
                 var created: Opened? = null
-                if (!write(parent.first) { created = it.createFolder(parent.first, name) }) return@launch
+                if (!write(parent.first, refused = "Couldn’t create the folder. Try again.") { created = it.createFolder(parent.first, name) }) return@launch
                 val folder = created ?: return@launch
                 made.add(folder.id)
                 places[path] = folder.id to folder.name

@@ -27,6 +27,7 @@ import com.hushos.app.ui.sharing.ContactStep
 import com.hushos.app.ui.sharing.ReportSheet
 import com.hushos.app.ui.sharing.ShareSheet
 import com.hushos.app.ui.sharing.UnverifiedMark
+import com.hushos.app.ui.UnloadedState
 import com.hushos.app.ui.sharing.WhoCanOpen
 import com.hushos.app.ui.sharing.label
 import com.hushos.app.ui.sharing.names
@@ -551,6 +552,8 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                             trail = listOf(Place(root.id, root.name, root.node.workspaceId))
                         }
                     }
+                } else if (state.unloaded && here.workspaceId.equals(own, ignoreCase = true) && !state.folders.containsKey(here.id)) {
+                    UnloadedState(Modifier.padding(vertical = AlpineSpace.S6), again = model::loadAgain)
                 } else if (folderId != null && !state.folders.containsKey(folderId)) {
                     Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 } else if (folders.isEmpty()) {

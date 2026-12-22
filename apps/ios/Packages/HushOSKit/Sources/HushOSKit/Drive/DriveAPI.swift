@@ -81,6 +81,21 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     static let uploadExpired = "This upload expired. Start it again."
     /* A refusal with no message of its own (a proxy's error page, an empty body). */
     public static let noReply = "Something went wrong. Try again in a moment."
+    /*
+     * The server refused this account's drive, whatever its own words. A screen that waits for the drive says it in its list's
+     * place (DriveStore.unloaded); what a person did says what didn't happen (ErrorWords.say's `otherwise`).
+     */
+    public static let unloaded = "Couldn’t load your files. Try again."
+
+    public static func refusesDrive(_ error: Error) -> Bool {
+        if case DriveAPIError.notFound(unloaded) = error { return true }
+        return false
+    }
+
+    /* What `ask` asks of this account's drive itself: a not-found there is the drive's, never an item's. */
+    static func ofDrive<T>(_ ask: () async throws -> T) async throws -> T {
+        do { return try await ask() } catch DriveAPIError.notFound { throw DriveAPIError.notFound(unloaded) }
+    }
 }
 
 /*
@@ -319,7 +334,7 @@ public final class DriveAPI: Sendable {
 
     /* No grant is the server's own `null`. An answer without the field, or that doesn't read as a workspace, is none. */
     public func workspace() async throws -> WorkspaceView {
-        let data = try await performData(try request("/workspace"), certain: true)
+        let data = try await DriveAPIError.ofDrive { try await performData(try request("/workspace"), certain: true) }
         guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], body["grant"] != nil,
               let view = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
         return view
@@ -362,10 +377,12 @@ public final class DriveAPI: Sendable {
 
     /* A page of the own drive's change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
     func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
-        let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
-            URLQueryItem(name: "since", value: String(since)),
-            URLQueryItem(name: "limit", value: String(limit)),
-        ]), certain: true)
+        let data = try await DriveAPIError.ofDrive {
+            try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
+                URLQueryItem(name: "since", value: String(since)),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]), certain: true)
+        }
         return String(decoding: data, as: UTF8.self)
     }
 

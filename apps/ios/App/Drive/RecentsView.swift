@@ -293,9 +293,7 @@ struct HomeView: View {
         } else if store.recentsRead {
             EmptyStateView(title: "No recent files yet")
         } else {
-            EmptyStateView(title: "Couldn’t load your files") {
-                Button("Try again") { loaded = false; Task { await load() } }.buttonStyle(PrimaryCapsuleStyle())
-            }
+            UnloadedView { loaded = false; await load() }
         }
     }
 
@@ -387,7 +385,9 @@ struct TrashView: View {
         let state = state, plan = plan
         List { Section { Group {
             if state.list.rows.isEmpty {
-                if let problem = state.problem {
+                if place == .mine, store.unloaded, !state.loaded {
+                    UnloadedView { await store.loadAgain(); await store.refreshTrash() }.bareRow(top: Alpine.Space.s12)
+                } else if let problem = state.problem {
                     EmptyStateView(title: "The Trash couldn’t be opened", message: "\(problem) Nothing in it has been deleted.") {
                         Button { Task { await retry() } } label: { Text("Try again") }.buttonStyle(SecondaryCapsuleStyle())
                     }

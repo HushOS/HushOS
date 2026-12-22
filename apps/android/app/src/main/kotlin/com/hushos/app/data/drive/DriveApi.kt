@@ -53,6 +53,10 @@ open class NotFound(message: String, val said: Boolean = false) : Exception(mess
  * answer, a proxy's page, an error of the server's and an app too old for it say nothing of the drive either.
  */
 fun refusesDrive(error: Throwable): Boolean = error is NotFound && error.said
+/* That refusal, thrown on (Vault.askingWorkspace, askingDrive): said as this account's files that didn't load, never as an item that is gone. */
+class DriveRefused : NotFound(SENTENCE, said = true) {
+    companion object { const val SENTENCE = "Couldn’t load your files. Try again." }
+}
 /* A share or link this person may end that is ended already (404 `ended`): an earlier end landed and its answer was lost. */
 class AlreadyEnded(message: String) : NotFound(message)
 /* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */

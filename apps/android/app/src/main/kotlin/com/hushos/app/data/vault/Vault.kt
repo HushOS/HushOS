@@ -58,6 +58,7 @@ import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
 import com.hushos.app.data.drive.refusesDrive
+import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.drive.wellFormed
 import com.hushos.app.data.drive.NotCaughtUp
@@ -806,16 +807,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The server's workspace. One served without a key for this account isn't this account's: refused, and never kept. */
-    private fun askingWorkspace(): JSONObject = api.workspaceJson().also {
-        if (it.isNull("grant")) throw NotFound("No workspace grant", said = true)
+    private fun askingWorkspace(): JSONObject = try {
+        api.workspaceJson().also { if (it.isNull("grant")) throw DriveRefused() }
+    } catch (error: NotFound) {
+        throw if (refusesDrive(error)) DriveRefused() else error
     }
 
     /* What `ask` asks of this account's drive (`workspaceId`, null for whichever it has): a refusal lets go of the drive here, then throws. */
     internal fun <T> askingDrive(workspaceId: String?, ask: () -> T): T = try {
         ask()
     } catch (error: Exception) {
-        if (refusesDrive(error)) letGoOfRefused(workspaceId, error)
-        throw error
+        if (!refusesDrive(error)) throw error
+        throw DriveRefused().also { letGoOfRefused(workspaceId, it) }
     }
 
     /*

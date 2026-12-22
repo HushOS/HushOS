@@ -144,7 +144,9 @@ struct MovePicker: View {
             List {
                 if !trail.isEmpty { crumbs.bareRow(top: 0, bottom: Alpine.Space.s1) }
                 Section {
-                    if let at, store.folders[at] == nil, store.folderProblems[at] != nil {
+                    if let at, store.folders[at] == nil, store.waitsForDrive(at) {
+                        UnloadedView().alpineRow()
+                    } else if let at, store.folders[at] == nil, store.folderProblems[at] != nil {
                         // Gone, or not to be listed now: said, never a spinner without end (`leaveUnavailable` moves on from it).
                         Text("This folder isn’t available.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                             .frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s6).alpineRow()
