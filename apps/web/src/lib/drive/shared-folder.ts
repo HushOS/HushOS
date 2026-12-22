@@ -20,11 +20,11 @@ export type Grant = {
 type Placed = { id: string; workspaceId: string };
 
 /* In the phones' words: Android's for a 404 and a 403, and every client's for a save run with no room. */
-export const SHARE_ENDED = 'This folder was moved, deleted, or isn’t shared with you any more.';
-export const SHARE_VIEW_ONLY = 'You don’t have permission for this. Ask whoever shared it.';
+export const SHARE_ENDED = 'It was moved, deleted, or isn’t shared with you any more.';
+export const SHARE_VIEW_ONLY = 'You can’t do that here. Ask whoever shared it.';
 /* A move out of someone else's drive, or into it from elsewhere: never made, whatever was picked. */
 export const SHARE_STAYS = 'Something shared with you can only move inside the shared folder.';
-export const SHARE_NO_ROOM = 'There isn’t enough room in this shared folder for this.';
+export const SHARE_NO_ROOM = 'There isn’t enough room in this shared folder.';
 
 /*
  * Who this person is in a shared folder, as the server decides it: the grant nearest an item

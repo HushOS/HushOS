@@ -69,7 +69,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 },
             });
             useLogger().error(new Error('A response did not match its schema.'));
-            return status(500, { message: 'Something went wrong on our side. Please try again.' });
+            return status(500, { message: 'Something went wrong. Try again in a moment.' });
         }
         // A route the API does not define is not an outage: nothing is logged as an error. Drive
         // and admin answer 501, never 404: their clients read a 404 as "this item is gone" and drop
@@ -79,7 +79,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 new URL(request.url).pathname,
             )
                 ? status(501, {
-                      message: 'This server does not offer that yet. It may need an update.',
+                      message: 'This server needs an update first.',
                       code: 'unsupported' as const,
                   })
                 : status(404, { message: 'Not found.' });
@@ -156,7 +156,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
             if (error instanceof driveRepository.AccessEndedError)
                 return error.reason === 'held'
                     ? status(409, {
-                          message: 'Another manager has paused your changes in this group for now.',
+                          message: 'Another manager paused your changes for now.',
                           code: 'held' as const,
                       })
                     : status(409, {
@@ -203,6 +203,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                           code: 'held' as const,
                       })
                     : status(404, {
+                          // Clients compare this whole sentence (iPhone's Files): keep it.
                           message: 'This item no longer exists.',
                           code: 'not-found' as const,
                       });
@@ -352,6 +353,14 @@ export const madeBatchSchema = t.Array(
         digest: t.String({ pattern: '^[0-9a-f]{64}$' }),
     }),
     { minItems: 1, maxItems: MAX_TRASH_BATCH },
+);
+/*
+ * An item a key change set aside, at the change number the caller found that nothing opens it. One at a
+ * time: a folder named with something in it would take that along, refused or not.
+ */
+export const frozenBatchSchema = t.Array(
+    t.Object({ id: uuidSchema, changeSeq: t.Integer({ minimum: 1 }) }),
+    { minItems: 1, maxItems: 1 },
 );
 /* Items a key change could not re-key, to look at; and the folders whose keys an earlier look gave. */
 export const lookSchema = t.Object({
@@ -800,7 +809,7 @@ export const groupWriteFloor = groupWriteMinimums(
     parseMinimums(storageEnv.GROUP_WRITE_CLIENT_MINIMUMS),
 );
 
-/* What a signed-out request to each feature is told. */
+/* What a signed-out request to each feature is told. Clients read "Sign in" in Drive's (Android): keep it. */
 const SIGN_IN = {
     drive: 'Sign in to open Drive.',
     billing: 'Sign in to manage billing.',
@@ -845,11 +854,7 @@ export const guards = new Elysia({ name: 'hushos-api-guards' }).use(requestConte
         derive: function familyChangeFloor({ request }) {
             const client = requireClient(request, groupWriteFloor);
             if (!followsGroupWrites(client.name, request.headers.get(GROUP_WRITE_HEADER)))
-                throw new drive.DriveError(
-                    'unsupported',
-                    'This version of HushOS is out of date. Reload the page to update.',
-                    426,
-                );
+                throw new drive.DriveError('unsupported', 'Reload the page to update HushOS.', 426);
             return {};
         },
     },

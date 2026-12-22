@@ -155,6 +155,25 @@
         --id-rule: light-dark(#ead3c6, var(--rule));
     }
 
+    /* The family table: cream under an orange band. */
+    :is(:root:not(.hc) [data-identity='family'], :root:not(.hc):has([data-identity='family'])) {
+        --id-ground: light-dark(#fff4e8, var(--ground));
+        --id-raised: light-dark(#ffffff, var(--surface));
+        --id-ink: light-dark(#241a10, var(--ink));
+        --id-ink-muted: light-dark(#6a5642, var(--ink-muted));
+        --id-quiet: light-dark(#fbe6d0, color-mix(in oklab, var(--ink) 7%, var(--surface)));
+        --id-rule: light-dark(#eed3b8, var(--rule));
+    }
+
+    /* Pocket: white under a mint band the two phones stand on. */
+    :is(:root:not(.hc) [data-identity='apps'], :root:not(.hc):has([data-identity='apps'])) {
+        --id-raised: light-dark(#ffffff, var(--surface));
+        --id-ink: light-dark(#11241a, var(--ink));
+        --id-ink-muted: light-dark(#475c50, var(--ink-muted));
+        --id-quiet: light-dark(#eaf6ef, color-mix(in oklab, var(--ink) 7%, var(--surface)));
+        --id-rule: light-dark(#cfe6d8, var(--rule));
+    }
+
     /* Scoreboard: cool aqua, two sides of one table. */
     :is(:root:not(.hc) [data-identity='compare'], :root:not(.hc):has([data-identity='compare'])) {
         --id-ground: light-dark(#e9f5f7, var(--ground));
@@ -182,6 +201,109 @@
     }
 }
 
+/* The family page's opening. Its card keeps the page's own colours. */
+@media not (prefers-contrast: more) {
+    :root:not(.hc) [data-identity='family'] .id-band {
+        background: light-dark(#ffa037, #3a2208);
+        color: light-dark(#17130c, #ffe3c2);
+    }
+}
+
+/* The Phone apps page's opening. */
+@media not (prefers-contrast: more) {
+    :root:not(.hc) [data-identity='apps'] .id-band {
+        background: light-dark(#c6f0d8, #0e2a20);
+        color: light-dark(#10241a, #d5f3e3);
+    }
+}
+
+/* Its examples (play.tsx): the chosen one is a card on the band, with an edge and a heavier name. */
+.play-row[aria-pressed='true'] {
+    background: var(--id-raised, var(--card));
+    color: var(--foreground);
+    box-shadow: inset 0 0 0 2px var(--foreground);
+}
+@media (forced-colors: active) {
+    .play-row {
+        border: 2px solid transparent;
+    }
+    .play-row[aria-pressed='true'] {
+        border-color: CanvasText;
+    }
+}
+
+/* How a screen arrives on each phone: the iPhone's slides in over the last one, Android's fades. */
+@media (prefers-reduced-motion: no-preference) {
+    .phone-screen[data-how='start'] {
+        animation: screen-fade 180ms var(--ease-out-expo);
+    }
+    [data-platform='ios'] .phone-screen[data-how='press'] {
+        animation: screen-push 420ms var(--ease-out-expo);
+    }
+    [data-platform='ios'] .phone-under[data-how='press'] {
+        animation: screen-leave 420ms var(--ease-out-expo) forwards;
+    }
+    [data-platform='android'] .phone-screen[data-how='press'] {
+        animation: screen-over 300ms var(--ease-out-expo);
+    }
+}
+@keyframes screen-fade {
+    from {
+        opacity: 0;
+    }
+}
+@keyframes screen-push {
+    from {
+        transform: translateX(100%);
+    }
+}
+@keyframes screen-leave {
+    to {
+        transform: translateX(-28%);
+    }
+}
+@keyframes screen-over {
+    from {
+        opacity: 0;
+        transform: translateX(9%);
+    }
+}
+
+/* A seat: it fills from the bottom, after those before it (--wait, seats.tsx). */
+.seat::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--primary);
+    transform: scaleY(0);
+    transform-origin: bottom;
+}
+.seat[data-taken]::before {
+    transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .seat {
+        transition: color 120ms ease-out var(--wait);
+    }
+    .seat::before {
+        transition: transform 220ms var(--ease-out-expo) var(--wait);
+    }
+}
+@media (forced-colors: active) {
+    .seat {
+        border: 1px solid ButtonText;
+    }
+    .seat[data-taken] {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
+    }
+    .seat::before {
+        content: none;
+    }
+}
+
 /*
  * Our side, where a page shows what reaches us: locked dots on navy, in both schemes. High
  * contrast keeps the page's own surface, with an edge.
@@ -194,11 +316,38 @@
     }
 }
 .hc .id-navy {
+    background: var(--card);
     border: 1px solid var(--foreground);
 }
 @media (prefers-contrast: more) {
     .id-navy {
+        background: var(--card);
         border: 1px solid var(--foreground);
+    }
+}
+
+/* The lease's strips are one sheet: no edge round each. */
+.hc .id-navy.lease-strip {
+    border: 0;
+}
+@media (prefers-contrast: more) {
+    .id-navy.lease-strip {
+        border: 0;
+    }
+}
+
+/* Home's lease, covered with dots from the top once it is seen (lease.tsx). */
+.covered {
+    animation: covered 240ms var(--ease-out-expo) calc(450ms + var(--i) * 32ms) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+    .covered {
+        animation: none;
+    }
+}
+@keyframes covered {
+    from {
+        opacity: 0;
     }
 }
 
@@ -215,9 +364,8 @@
     }
 }
 
-/* The band's dithered wash goes with the band, and small dithered marks with it: none in high contrast. */
+/* Small dithered marks are decoration: none in high contrast. */
 @media (prefers-contrast: more) {
-    .id-wash,
     .dither-mark,
     .dither-panel {
         display: none !important;
@@ -232,7 +380,6 @@
         box-shadow: inset 0 0 0 1px var(--field);
     }
 }
-.hc .id-wash,
 .hc .dither-mark,
 .hc .dither-panel {
     display: none !important;
@@ -255,16 +402,6 @@
     .dither-panel {
         display: none !important;
     }
-}
-
-/* A character of a scrambled word: same width as it settles, so nothing reflows. */
-.scramble-glyph {
-    display: inline-block;
-    white-space: pre;
-}
-.scramble-glyph[data-locked] {
-    text-align: center;
-    opacity: 0.6;
 }
 
 /* ── Blog ─────────────────────────────────────────────────────────────── */
@@ -476,6 +613,53 @@ h2:hover > .heading-anchor,
 
 .fits-range {
     accent-color: var(--primary);
+}
+
+/* The planner's dots, a colour for each kind of thing, and the slider that fills them. */
+.kept {
+    --kind-0: light-dark(#2c428e, #aab8f4);
+    --kind-1: light-dark(#c2570c, #ffa037);
+    --kind-2: light-dark(#24704f, #7fd1ad);
+}
+.kept [data-kind='0'] {
+    --kind: var(--kind-0);
+}
+.kept [data-kind='1'] {
+    --kind: var(--kind-1);
+}
+.kept [data-kind='2'] {
+    --kind: var(--kind-2);
+}
+.kept .fits-range {
+    accent-color: var(--kind, var(--primary));
+}
+.kept-dot {
+    position: relative;
+    display: block;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: color-mix(in oklab, var(--foreground) 12%, transparent);
+    forced-color-adjust: none;
+}
+.kept-dot::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--kind, var(--primary));
+    opacity: 0;
+    transform: scale(0.2);
+}
+.kept-dot[data-lit]::after {
+    opacity: 1;
+    transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .kept-dot::after {
+        transition:
+            transform 260ms var(--ease-out-expo) var(--wait, 0ms),
+            opacity 180ms ease-out var(--wait, 0ms);
+    }
 }
 
 /* ── Offer ────────────────────────────────────────────────────────────── */

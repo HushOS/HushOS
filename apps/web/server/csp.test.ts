@@ -28,6 +28,8 @@ describe('csp', () => {
         expect(directive('object-src')).toBe("'none'");
         expect(directive('frame-ancestors')).toBe("'none'");
         expect(directive('worker-src')).toBe("'self' blob:");
+        // A form sent before the page's script has loaded would carry the password in its address.
+        expect(directive('form-action')).toBe("'none'");
         // Analytics, when configured, may load its script and receive its beacons, nothing else.
         const withAnalytics = buildCsp({
             nonce: 'abc123',

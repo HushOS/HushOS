@@ -55,6 +55,11 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +81,37 @@ import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.tokens.AlpineSpace
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import com.hushos.app.data.account.PasswordStrength
+import com.hushos.app.data.account.SignupRules
+import com.hushos.app.data.account.TypedPhrase
+import com.hushos.app.ui.NoKeyboardLearning
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /*
@@ -101,10 +137,7 @@ fun RecoverScreen(model: DriveViewModel, state: DriveState) {
                 DriveViewModel.RecoveryStep.SENT -> SentStep(model, flow)
                 DriveViewModel.RecoveryStep.CHECKING -> {
                     FlowHeading("Checking your link…", null)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("This only takes a moment.", Modifier.padding(start = AlpineSpace.S3), color = Alpine.colors.inkMuted)
-                    }
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
                 DriveViewModel.RecoveryStep.LINK_FAILED -> LinkFailed(model, flow)
                 DriveViewModel.RecoveryStep.KIT -> KitStep(model, flow, inner)
@@ -134,7 +167,7 @@ private fun EmailStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow) 
     var email by rememberSaveable { mutableStateOf(flow.email) }
     var tried by remember { mutableStateOf(false) }
     val invalid = !email.contains("@")
-    FlowHeading("Reset your password", "You’ll need your recovery kit, or the 24 words on it. We’ll email you a link to start.")
+    FlowHeading("Reset your password", "You’ll need your recovery kit or its 24 words.")
     flow.error?.let { FlowNote(it) }
     OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, enabled = !flow.pending,
         isError = tried && invalid, supportingText = if (tried && invalid) ({ Text("Enter your email address.") }) else null,
@@ -147,14 +180,14 @@ private fun EmailStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow) 
 @Composable
 private fun SentStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow) {
     Icon(Icons.Outlined.Mail, null, tint = Alpine.colors.primary, modifier = Modifier.padding(top = AlpineSpace.S4).size(32.dp))
-    FlowHeading("Check your inbox", "We sent a link to ${flow.email}. Open it to reset your password. It works once, for 30 minutes.")
+    FlowHeading("Check your inbox", "We sent a link to ${flow.email}. It works once, for 30 minutes.")
     if (flow.resent) FlowNote("New link sent to ${flow.email}.", danger = false)
     flow.error?.let { FlowNote(it) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = model::recoveryEmailAgain) { Text("Use another email") }
         TextButton(enabled = !flow.pending, onClick = { model.sendRecoveryEmail(flow.email, again = true) }) { Text(if (flow.pending) "Sending…" else "Send a new link") }
     }
-    Text("Not there? Check your spam folder. The link opens HushOS on this phone, or the web anywhere else.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
+    Text("Not there? Check your spam folder.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
 }
 
 /* The web's words for a link that can't be used: another flow's, expired or used, or something else. */
@@ -166,8 +199,8 @@ private fun LinkFailed(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow)
     FlowHeading(
         when { otherFlow -> "This link is for something else"; expired -> "This link has expired"; else -> "This link didn’t work" },
         when {
-            otherFlow -> "It creates an account rather than resetting a password. Open the newest email, or ask for a new link here."
-            expired -> "Links work once, for 30 minutes. Send yourself a new one and open the newest email."
+            otherFlow -> "It’s for creating an account. Open the newest email, or send a new link."
+            expired -> "Links work once, for 30 minutes. Open the newest email, or send a new link."
             else -> error
         },
     )
@@ -189,80 +222,120 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
     var field by retain { mutableStateOf(TextFieldValue("")) }
     val typed = field.text
     var password by retain { mutableStateOf("") }
-    var confirm by retain { mutableStateOf("") }
+    // Reset password was pressed: with the words as they are now (typing more clears it), and at all.
+    var triedWords by remember { mutableStateOf(false) }
     var tried by remember { mutableStateOf(false) }
+    var cameraRefused by remember { mutableStateOf(false) }
+    var inWords by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val atError = remember { BringIntoViewRequester() }
+    val atWords = remember { BringIntoViewRequester() }
+    val atPassword = remember { BringIntoViewRequester() }
     val wordlist = remember { context.resources.openRawResource(com.hushos.app.R.raw.bip39_english).bufferedReader().readLines().filter { it.isNotBlank() } }
+    // Words read from a kit: used as they are when they can be a phrase. A kit changed by hand or damaged opens in the
+    // word box instead, where the word that is wrong is named and can be put right.
+    val use = { name: String, text: String ->
+        notKit = false
+        cameraRefused = false
+        val read = TypedPhrase(text)
+        if (read.valid) { kit = name to read.words.map(String::lowercase); mode = KitMode.CHOOSE }
+        else { kit = null; field = TextFieldValue(text, TextRange(text.length)); mode = KitMode.TYPING }
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         // A kit is a few kilobytes; anything much larger isn't one.
         val text = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input -> java.io.ByteArrayOutputStream().also { out -> input.copyTo(BoundedStream(out, 64 * 1024 + 1)) }.toByteArray() }?.takeIf { it.size <= 64 * 1024 }?.decodeToString()
         }.getOrNull()
-        val found = text?.let(RecoveryKitText::phraseFromKit)
+        val line = text?.let(RecoveryKitText::lineFromKit)
         val name = runCatching {
             context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: "your kit"
-        if (found == null) { notKit = true; kit = null } else { notKit = false; kit = name to found; mode = KitMode.CHOOSE }
+        if (line == null) { notKit = true; kit = null } else use(name, line)
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) mode = KitMode.SCAN }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> cameraRefused = !granted; if (granted) mode = KitMode.SCAN }
     SideEffect { inner.value = if (mode != KitMode.CHOOSE || kit != null) ({ mode = KitMode.CHOOSE; kit = null }) else null }
     DisposableEffect(Unit) { onDispose { inner.value = null } }
     // A refusal belongs to the words it was about: another kit or typing clears it.
     LaunchedEffect(mode, kit) { model.clearRecoveryError() }
 
-    val count = RecoveryKitText.wordsOf(typed).size
-    val words = if (mode == KitMode.TYPING) RecoveryKitText.wordsOf(typed) else kit?.second
+    val phrase = remember(typed) { TypedPhrase(typed) }
+    // Where a word is being typed: a selection is not one, and nothing is once Reset password was pressed.
+    val cursor = field.selection.end.takeIf { inWords && !triedWords && field.selection.collapsed }
+    val words = if (mode == KitMode.TYPING) phrase.words else kit?.second
     val choosing = mode != KitMode.TYPING && kit == null
-    val typedError = if (mode == KitMode.TYPING && count != RecoveryKitText.WORDS)
-        "${if (count < RecoveryKitText.WORDS) "${RecoveryKitText.WORDS - count} ${if (RecoveryKitText.WORDS - count == 1) "word" else "words"} missing." else "Too many words."} Type all ${RecoveryKitText.WORDS}, in order, with spaces between them." else null
-    val passwordError = if (password.length < 12) "Use at least 12 characters." else null
-    val confirmError = if (confirm != password) "The passwords don’t match." else null
+    val typedError = if (mode == KitMode.TYPING) phrase.problem(cursor) ?: (if (triedWords) phrase.refusal() else null) else null
+    val passwordError = if (password.isEmpty()) "Type a new password. At least ${SignupRules.PASSWORD_MIN} characters." else SignupRules.password(password)
+
+    // Always answers: the reset, or what is missing, beside its box, brought into view and said aloud.
+    fun submit() {
+        if (flow.pending || words == null) return
+        tried = true
+        triedWords = true
+        // Only the keyboard goes: with the focus gone too, Enter on a real keyboard would press the back arrow next.
+        keyboard?.hide()
+        val refusal = if (mode == KitMode.TYPING) phrase.refusal() else null
+        val (said, at) = when {
+            refusal != null -> refusal to atWords
+            passwordError != null -> passwordError to atPassword
+            else -> return model.recover(words, password)
+        }
+        @Suppress("DEPRECATION") view.announceForAccessibility(said)
+        // Once the keyboard is on its way down, or there is no room to bring it into.
+        scope.launch { delay(KEYBOARD_LEAVES_MS); at.bringIntoView() }
+    }
+    LaunchedEffect(flow.error) { if (flow.error != null) atError.bringIntoView() }
 
     FlowHeading(
         if (choosing) "Use your recovery kit" else "Choose a new password",
-        if (choosing) "Your email is confirmed. Your kit shows the account is yours; then you choose a new password."
-        else "Resetting gives you a new recovery phrase; you’ll save it next.",
+        if (choosing) "Your email is confirmed."
+        else null,
     )
-    flow.error?.let { FlowNote(it) }
+    flow.error?.let { Box(Modifier.bringIntoViewRequester(atError).semantics { liveRegion = LiveRegionMode.Polite }) { FlowNote(it) } }
     when {
         mode == KitMode.SCAN -> {
             Text("Hold your kit’s code inside the frame.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-            KitScanner { found -> kit = "your kit’s code" to found; mode = KitMode.CHOOSE }
+            KitScanner { found -> use("your kit’s code", found.joinToString(" ")) }
             TextButton(onClick = { mode = KitMode.CHOOSE }) { Text("Cancel") }
         }
         choosing -> {
             if (notKit) FlowNote("That isn’t a HushOS recovery kit. Choose hushos-recovery-kit.txt, or type the words.")
-            KitChoice(Icons.Outlined.QrCodeScanner, "Scan your kit", "Point the camera at the printed kit.") {
+            if (cameraRefused) FlowNote("Allow HushOS to use the camera to scan your kit.")
+            KitChoice(Icons.Outlined.QrCodeScanner, "Scan your kit") {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) mode = KitMode.SCAN
                 else permission.launch(Manifest.permission.CAMERA)
             }
             KitChoice(Icons.Outlined.Description, "Choose the kit file", "hushos-recovery-kit.txt") {
                 pick.launch(arrayOf("text/plain", "*/*"))
             }
-            KitChoice(Icons.Outlined.Edit, "Type the 24 words", "For a kit written by hand.") { mode = KitMode.TYPING }
-            Text("It’s read on this phone and never uploaded.", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
+            KitChoice(Icons.Outlined.Edit, "Type the 24 words") { cameraRefused = false; mode = KitMode.TYPING }
         }
         mode == KitMode.TYPING -> {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Recovery phrase", style = MaterialTheme.typography.labelLarge)
-                Text("$count of ${RecoveryKitText.WORDS} words", style = MaterialTheme.typography.labelLarge,
-                    color = if (count == RecoveryKitText.WORDS) alpine.success else alpine.inkMuted)
+            Column(Modifier.bringIntoViewRequester(atWords)) {
+                Row(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S2), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
+                    Text("Recovery phrase", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    Text("${phrase.known} of ${RecoveryKitText.WORDS} words", style = MaterialTheme.typography.labelLarge,
+                        color = if (phrase.valid) alpine.success else alpine.inkMuted)
+                }
+                // The keyboard is asked not to learn the words, and nothing copies them out of the box: paste and select stay.
+                NoKeyboardLearning {
+                    OutlinedTextField(field, { if (it.text != typed) { model.clearRecoveryError(); triedWords = false }; field = it }, enabled = !flow.pending, minLines = 3, isError = typedError != null,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                        visualTransformation = WrongWords(phrase.wrong(cursor), alpine.danger),
+                        supportingText = typedError?.let { { Text(it, Modifier.semantics { if (!triedWords) liveRegion = LiveRegionMode.Polite }) } },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { inWords = it.isFocused }.leavesOnTab().staysHere())
+                }
             }
-            OutlinedTextField(field, { field = it }, enabled = !flow.pending, minLines = 3, isError = tried && typedError != null,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                supportingText = { Text(if (tried && typedError != null) typedError else "All ${RecoveryKitText.WORDS} words, in order.") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth())
             // The word at the cursor, completed from the BIP-39 list; the cursor lands after it.
-            val cursor = field.selection.end
-            val start = typed.lastIndexOfAny(charArrayOf(' ', '\n', '\t', '\r'), (cursor - 1).coerceAtLeast(0)).let { if (cursor == 0) 0 else it + 1 }
-            val end = typed.indexOfAny(charArrayOf(' ', '\n', '\t', '\r'), cursor).let { if (it < 0) typed.length else it }
-            val partial = if (field.selection.collapsed) typed.substring(start, cursor) else ""
-            val suggestions = RecoveryKitText.complete(partial, wordlist).filter { it != typed.substring(start, end).lowercase() }
+            val at = field.selection.end.takeIf { field.selection.collapsed }
+            val suggestions = phrase.completions(at, wordlist)
             if (suggestions.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 for (word in suggestions) AlpineChip(word, selected = false, onClick = {
-                    val after = typed.substring(end).trimStart(' ')
-                    val text = typed.substring(0, start) + word + " " + after
-                    field = TextFieldValue(text, TextRange(start + word.length + 1))
+                    val (text, place) = phrase.completed(word, at)
+                    field = TextFieldValue(text, TextRange(place))
                 })
             }
             TextButton(onClick = { mode = KitMode.CHOOSE }) { Text("Use your recovery kit instead") }
@@ -278,26 +351,64 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
         }
     }
     if (!choosing && mode != KitMode.SCAN) {
-        PasswordField(password, { password = it }, "New password", enabled = !flow.pending,
-            error = if (tried) passwordError else null, hint = if (!tried || passwordError == null) "At least 12 characters. A few unrelated words work well." else null)
-        PasswordField(confirm, { confirm = it }, "Confirm new password", enabled = !flow.pending,
-            error = if ((tried || confirm.length >= password.length) && confirm.isNotEmpty()) confirmError else null)
-        Button(enabled = !flow.pending, modifier = Modifier.fillMaxWidth().height(48.dp), onClick = {
-            tried = true
-            if (words != null && typedError == null && passwordError == null && confirmError == null) model.recover(words, password)
-        }) { Text(if (flow.pending) "Resetting…" else "Reset password") }
+        Column(Modifier.bringIntoViewRequester(atPassword)) {
+            val strength = PasswordStrength.of(password)
+            PasswordField(password, { password = it }, "New password", enabled = !flow.pending, says = true,
+                error = if (tried) passwordError else null, onGo = ::submit, note = {
+                    Text(buildAnnotatedString {
+                        if (strength.label.isNotEmpty()) {
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = when (strength.score) { 0 -> alpine.danger; 1 -> alpine.warning; else -> alpine.success })) { append(strength.label) }
+                            append(" · ")
+                        }
+                        append(strength.hint)
+                    })
+                })
+        }
+        Button(enabled = !flow.pending, modifier = Modifier.fillMaxWidth().height(48.dp), onClick = ::submit) { Text(if (flow.pending) "Resetting…" else "Reset password") }
     }
 }
 
+/* The keyboard's way down, before what it covered can be shown. */
+private const val KEYBOARD_LEAVES_MS = 250L
+
+/* The words that aren't recovery words, underlined in the box. */
+private class WrongWords(private val wrong: List<IntRange>, private val colour: Color) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val style = SpanStyle(color = colour, textDecoration = TextDecoration.Underline)
+        val spans = wrong.filter { it.last < text.length }.map { AnnotatedString.Range(style, it.first, it.last + 1) }
+        return TransformedText(AnnotatedString(text.text, spans), OffsetMapping.Identity)
+    }
+    override fun equals(other: Any?) = other is WrongWords && other.wrong == wrong && other.colour == colour
+    override fun hashCode() = 31 * wrong.hashCode() + colour.hashCode()
+}
+
+/* No phrase has a tab in it, and a real keyboard has no other way out of a box with many lines. */
 @Composable
-private fun KitChoice(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String, onClick: () -> Unit) {
+private fun Modifier.leavesOnTab(): Modifier {
+    val focus = LocalFocusManager.current
+    return onPreviewKeyEvent {
+        if (it.key != Key.Tab) return@onPreviewKeyEvent false
+        if (it.type == KeyEventType.KeyDown) focus.moveFocus(if (it.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+        true
+    }
+}
+
+/* What is typed here can't be copied, cut, translated or searched for: the clipboard and the apps behind those are not this phone's alone. */
+private fun Modifier.staysHere(): Modifier = this
+    .filterTextContextMenuComponents { it.key == TextContextMenuKeys.PasteKey || it.key == TextContextMenuKeys.SelectAllKey }
+    .onPreviewKeyEvent {
+        (it.isCtrlPressed && (it.key == Key.C || it.key == Key.X || it.key == Key.Insert)) || (it.isShiftPressed && it.key == Key.Delete) || it.key == Key.Copy || it.key == Key.Cut
+    }
+
+@Composable
+private fun KitChoice(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String? = null, onClick: () -> Unit) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).background(alpine.surface, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(AlpineSpace.S4),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = alpine.primary)
         Column(Modifier.padding(start = AlpineSpace.S4)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+            detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
         }
     }
 }
@@ -320,7 +431,8 @@ internal fun <T : Any> QrCamera(read: (ByteArray, Int, Int, Int) -> T?, onFound:
     DisposableEffect(Unit) { onDispose { executor.shutdown() } }
     AndroidView(
         factory = { ctx ->
-            val view = PreviewView(ctx)
+            // Drawn as an ordinary view: a surface of its own runs over the words above and below its frame.
+            val view = PreviewView(ctx).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener({
                 val provider = future.get()
@@ -347,7 +459,7 @@ internal fun <T : Any> QrCamera(read: (ByteArray, Int, Int, Int) -> T?, onFound:
             }, ContextCompat.getMainExecutor(ctx))
             view
         },
-        modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(Alpine.colors.ink, RoundedCornerShape(16.dp)),
+        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(Alpine.colors.ink),
     )
 }
 

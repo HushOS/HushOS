@@ -146,8 +146,8 @@ test('a save that failed says so on a phone’s width, with Save and Close besid
 
 test('files the editor can’t keep exactly open read-only with a note', async () => {
     for (const [name, note] of [
-        ['classic.txt', 'This file uses line endings HushOS can’t edit without changing them.'],
-        ['latin.txt', 'This file uses an encoding HushOS can’t edit without changing it.'],
+        ['classic.txt', 'HushOS can’t edit this file without changing it.'],
+        ['latin.txt', 'HushOS can’t edit this file without changing it.'],
     ] as const) {
         await openEditor(page, name);
         await expect(dialog(page).getByText(note)).toBeVisible();

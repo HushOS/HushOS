@@ -23,7 +23,7 @@ public enum SharedKeychain {
     /* The device key (docs/devices-design.md): survives sign-in, lock and a session ending; goes on sign-out. */
     public static let deviceIdentityAccount = "device-identity"
 
-    public struct Session: Codable, Sendable, Equatable {
+    public struct Session: Codable, Sendable, Hashable {
         public let origin: String
         public let token: String
         public let userId: String

@@ -1,7 +1,6 @@
 import type { KeyCreationOptions, TwoStepMethod, TwoStepStatus } from '@hushos/auth/api';
 import { LostReply } from '@hushos/auth/client';
 import type { SessionUser } from '@hushos/auth/protocol';
-import { PASSWORD_MAX_LENGTH } from '@hushos/auth/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadIcon, EllipsisIcon } from 'lucide-react';
 import {
@@ -835,7 +834,6 @@ function PasswordField({
             label="Password"
             type="password"
             autoComplete="current-password"
-            maxLength={PASSWORD_MAX_LENGTH}
             value={value}
             disabled={disabled}
             onChange={(event) => onChange(event.target.value)}
@@ -863,8 +861,7 @@ async function copyAsSecret(value: string, what: string) {
         toast.add({
             type: 'error',
             title: 'Copy failed',
-            description:
-                'Your browser blocked clipboard access. Select the text and copy it instead.',
+            description: 'Select the value and copy it instead.',
         });
         return false;
     }
@@ -916,7 +913,7 @@ function BackupCodes({
             `Account: ${email}`,
             `Made: ${made}`,
             '',
-            'Each code works once, in place of a code from your authenticator app.',
+            'Each code works once, instead of your authenticator app.',
             '',
             ...codes,
             '',
@@ -992,7 +989,8 @@ function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClo
                 />
                 {removed === null ? (
                     <Problem>
-                        Your other devices weren’t removed. You can remove them under Devices.
+                        We couldn’t check whether your other devices were removed. Look under
+                        Devices.
                     </Problem>
                 ) : (
                     removed > 0 && (
@@ -1167,7 +1165,7 @@ function AppDialog({
                 // section behind this dialog is read again (below).
                 if (turningOn)
                     throw new LostReply(
-                        'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
+                        'The answer didn’t arrive. Check whether two-step sign-in was turned on before you try again.',
                     );
                 onDone(replacing ? 'Authenticator app replaced' : 'Authenticator app added');
                 onClose();
@@ -1435,7 +1433,7 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
                 // missed, and the section behind is read again.
                 if (turningOn)
                     throw new LostReply(
-                        'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
+                        'The answer didn’t arrive. Check whether two-step sign-in was turned on before you try again.',
                     );
                 onDone('Passkey or security key added');
                 onClose();
@@ -1654,7 +1652,7 @@ function DeviceDialog({
             // the server's answer to that, and the section behind is read again.
             if (turningOn)
                 throw new LostReply(
-                    'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
+                    'The answer didn’t arrive. Check whether two-step sign-in was turned on before you try again.',
                 );
             onDone('Approve on another device is on');
             onClose();
@@ -1986,7 +1984,7 @@ function RemoveDialog({
             }
             description={
                 last
-                    ? 'Your password alone will sign you in, and your backup codes will stop working.'
+                    ? 'Your password alone will sign you in. Your backup codes stop working.'
                     : app
                       ? 'Its codes will stop working for sign-in.'
                       : another

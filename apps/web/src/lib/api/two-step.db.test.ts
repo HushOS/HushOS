@@ -334,7 +334,7 @@ describe('signing in to an account with the step on', () => {
         const old = await edge.signIn(who);
         expect(old.status).toBe(409);
         expect(old.body).toEqual({
-            message: 'Update HushOS to sign in. This account asks for a second step.',
+            message: 'Update HushOS to sign in.',
             code: 'update-required',
         });
         expect(old.session).toBeUndefined();
@@ -1275,7 +1275,7 @@ describe('what the server does about its own faults', () => {
                 // The server's own 503, told from a proxy's by its code.
                 code: 'step-unavailable',
                 message:
-                    'Two-step sign-in is unavailable on this server right now. Use your recovery phrase, or try again later.',
+                    'Two-step sign-in isn’t working right now. Use your recovery phrase, or try later.',
             },
         };
         expect(
@@ -1387,7 +1387,7 @@ describe('what the account hears and keeps of wrong answers', () => {
         expect(atSignIn).toMatchObject({
             to: who.email,
             subject: expect.stringMatching(
-                /^Someone signed in with your password but did not pass the second step · .* UTC · HushOS$/,
+                /^Someone used your password but didn’t pass the second step · .* UTC · HushOS$/,
             ),
         });
         expect(atSignIn!.text).toContain('Nobody got in.');
@@ -1410,11 +1410,11 @@ describe('what the account hears and keeps of wrong answers', () => {
         expect(atChange).toMatchObject({
             to: who.email,
             subject: expect.stringMatching(
-                /^Someone tried to change your account and did not pass the second step · .* UTC · HushOS$/,
+                /^Someone tried to change your account but didn’t pass the second step · .* UTC · HushOS$/,
             ),
         });
         expect(atChange!.text).toContain(
-            'Someone signed in to your account tried to change it and did not pass the second step.',
+            'Someone tried to change your account but didn’t pass the second step.',
         );
         expect(atChange!.text).toContain(
             'If this wasn’t you, check your devices and change your password.',
@@ -1468,8 +1468,7 @@ describe('a spent code budget', () => {
             status: 429,
             body: {
                 code: 'step-limited',
-                message:
-                    'Too many wrong codes. Try again in 15 minutes, or use your recovery phrase.',
+                message: 'Too many wrong codes. Wait 15 minutes, or use your recovery phrase.',
             },
         });
         expect(await edge.db.select().from(edge.schema.twoStepAttempts)).toMatchObject([

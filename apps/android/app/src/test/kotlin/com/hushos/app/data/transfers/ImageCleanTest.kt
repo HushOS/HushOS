@@ -64,6 +64,8 @@ class ImageCleanTest {
         var released = 0
         var clean: suspend () -> Unit = {}
         var onDiscard: () -> Unit = {}
+        /* Versions this person may not delete. */
+        var others: Set<String> = emptySet()
         /* While the bytes go up, before the completion is sent; then, as SaveRun does, the hold is asked. */
         var uploading: () -> Unit = {}
         var hold: () -> Boolean = { true }
@@ -110,7 +112,7 @@ class ImageCleanTest {
             override fun holdTo(stillOn: () -> Boolean) { hold = stillOn }
         }
         override fun versions(item: Opened) = versions.mapIndexed { index, id ->
-            VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01")
+            VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01", mayDelete = id !in others)
         }
         override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
             discarded += version.id
@@ -255,11 +257,12 @@ class ImageCleanTest {
     /*
      * The sheet closes while the share is on its way: one whose request is out is seen through, its outcome said and its copy
      * left with whom it was shared; one not sent yet is stopped and its copy goes. Fails if the result is lost with the sheet,
-     * which would delete what someone was just given.
+     * which would delete what someone was just given, or if the closed sheet is told it as an open one would be. Unconfined runs
+     * the share in place, so its outcome is always there before the caller waits for it; on IO it usually isn't.
      */
     @Test
     fun aSheetClosedOnceTheRequestIsOutNeverTakesTheCopyAway() = runBlocking {
-        for (sent in listOf(true, false)) {
+        for (io in listOf(kotlinx.coroutines.Dispatchers.Unconfined, kotlinx.coroutines.Dispatchers.IO)) for (sent in listOf(true, false)) {
             val drive = FakeDrive(opened("photo", "quadrants.jpg"))
             val cleaned = clean(drive, ImageClean.Mode.COPY)
             val scope = kotlinx.coroutines.CoroutineScope(Job())
@@ -267,14 +270,14 @@ class ImageCleanTest {
             val sheet = kotlinx.coroutines.CoroutineScope(Job())
             var got: String? = null
             val press = sheet.launch {
-                got = ImageClean.seeThrough(scope, kotlinx.coroutines.Dispatchers.IO, cleaned, after = { outcome, closed -> heard += outcome to closed }) { onSend ->
+                got = ImageClean.seeThrough(scope, io, cleaned, after = { outcome, closed -> heard += outcome to closed }) { onSend ->
                     if (sent) { onSend(); sheet.coroutineContext[Job]!!.cancel() } else { sheet.coroutineContext[Job]!!.cancel(); onSend() }
                     "made"
                 }
             }
             press.join()
             scope.coroutineContext[Job]!!.children.forEach { it.join() }
-            assertEquals("the closed sheet hears nothing", null, got)
+            assertEquals("the closed sheet hears nothing ($io, sent: $sent)", null, got)
             val (outcome, closed) = heard.single()
             assertTrue(closed)
             if (sent) {
@@ -435,6 +438,20 @@ class ImageCleanTest {
         assertEquals("ver-1", cleaned.versionId)
         assertEquals(1, drive.ended)
         assertEquals(0, drive.cancelled)
+    }
+
+    /* A member who doesn't manage the family, over a version somebody else wrote. Fails if anything is read or saved before the refusal. */
+    @Test
+    fun anOriginalThisPersonCannotDeleteIsNeverReplaced() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original", "v-older"))
+        drive.others = setOf("v-older")
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals("Only a family manager can delete the original of “quadrants.jpg”. Save a new file instead.", refused.message)
+        assertFalse(drive.read)
+        assertTrue(drive.made.isEmpty() && drive.discarded.isEmpty())
+        // A cleaned copy beside it is still theirs to make.
+        clean(drive, ImageClean.Mode.COPY)
+        assertEquals(1, drive.files.size)
     }
 
     @Test

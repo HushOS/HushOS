@@ -71,9 +71,7 @@ export function outputSizes(
 /* Saving `count` pages as images: a page past IMAGES_MAX_PIXELS refused by its number before anything is made. */
 export class PageTooLarge extends Error {
     constructor(readonly page: number) {
-        super(
-            `Page ${page} is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.`,
-        );
+        super(`Page ${page} is too large. Choose 150 dpi or fewer pages.`);
         this.name = 'PageTooLarge';
     }
 }

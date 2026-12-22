@@ -296,8 +296,8 @@ final class AppModel {
         guard openDrive(as: user) else { return false }
         // Words checked with no session to say so (a rotation's, a reset's): recorded now, if they were this sign-in's.
         // Best effort: unrecorded, they are only asked about again. The server refuses any version but the current one.
-        if let version = ownChange.signedIn(userId: user.id, origin: origin) {
-            Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
+        if let session = vault?.api.session, let version = ownChange.signedIn(under: session) {
+            Task { try? await Auth.confirmRecovery(recoveryVersion: version, as: session) }
         }
         // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to this server's account.
         confirmed(user, at: origin, of: SharedKeychain.session)
@@ -669,11 +669,18 @@ final class AppModel {
     /* The emailed link's token, until the reset screen trades it for the enrollment. */
     var recoveryLink: String?
 
-    func startRecovery() { recovering = true }
+    /* What was typed at sign-in, so it isn't typed twice; in memory only. */
+    private(set) var recoveryEmail = ""
+
+    func startRecovery(email: String = "") {
+        recoveryEmail = email.trimmingCharacters(in: .whitespaces)
+        recovering = true
+    }
 
     func recoveryDone() {
         recovering = false
         recoveryLink = nil
+        recoveryEmail = ""
         // The reset's words are saved (or the reset was left before it began): a link that waited for them opens now.
         resetReleased()
     }
@@ -684,6 +691,13 @@ final class AppModel {
     var signupLink: String?
     /* Signed in with words this phone made that wait to be checked (WordsWaiting): the kit shows before the drive. */
     private(set) var wordsWaiting = false
+
+    /*
+     * When the words waiting were asked for, if they were made here just now: only while the app has stayed in front
+     * since are they shown without the phone's check, once. At a later start, or after the app was away, it asks.
+     */
+    private var phraseMade: Foreground.Stay?
+    func takePhraseMade() -> Foreground.Stay? { defer { phraseMade = nil }; return phraseMade }
 
     func startSignup() { signingUp = true }
 
@@ -720,6 +734,7 @@ final class AppModel {
      * when the account exists but the sign-in didn't happen.
      */
     func createAccount(_ enrollment: SignupEnrollment, name: String, password: String) async throws -> Bool {
+        let asked = Foreground.shared.stay
         creatingAccount = true
         defer {
             creatingAccount = false
@@ -740,6 +755,7 @@ final class AppModel {
         }
         await anotherAccount(since: previous)
         signupDone()
+        phraseMade = asked
         signedIn(user)
         return true
     }
@@ -767,7 +783,8 @@ final class AppModel {
     }
 
     /* The reset, then the app signed in under the new password, as a sign-in leaves it. */
-    func recover(_ enrollment: RecoveryEnrollment, password: String, phrase: [String]) async throws -> RecoveredAccount {
+    func recover(_ enrollment: RecoveryEnrollment, password: String, phrase: [String]) async throws -> NewWords {
+        let asked = Foreground.shared.stay
         signInGeneration += 1
         signingIn += 1
         defer { signingIn -= 1 }
@@ -797,7 +814,23 @@ final class AppModel {
             ownChange.hold()
         }
         // Either way the words are on the reset's screen now, and a link still waits until they are saved (`recoveryDone`).
-        return account
+        return NewWords(account: account, asked: asked)
+    }
+
+    /* A reset's new words, and when the reset was asked for. */
+    struct NewWords {
+        let account: RecoveredAccount
+        let asked: Foreground.Stay
+    }
+
+    /*
+     * A reset's words that are the account's, when that account is no longer the one signed in here: its session ended
+     * (`ended`), or another signed in through the Files app. The reset's screen covers everything and nothing on it could
+     * be finished, so it goes. The words stay marked as waiting (WordsWaiting): the account's next sign-in shows them first.
+     */
+    func resetWordsWait(ended: SharedKeychain.Session?) {
+        if let ended { sessionLost(ended: ended) }
+        recoveryDone()
     }
 
     /*

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { coreJoin } from './fixtures';
-import { sessionHoldsMark, sessionRules } from './verdicts';
+import { core, coreJoin } from './fixtures';
+import { sessionHoldsMark, sessionRules, verdict } from './verdicts';
 
 /*
  * The oracles the fuzz kinds hold both twins to, against the fixtures: an
@@ -8,6 +8,19 @@ import { sessionHoldsMark, sessionRules } from './verdicts';
  * judges a wrong one right finds nothing. The core's twin is the test in
  * crates/hushos-core/fuzz/src/targets.rs.
  */
+describe('the recovery phrase oracle', () => {
+    const judge = (typed: string) => verdict('recovery_phrase', new TextEncoder().encode(typed));
+
+    it("opens the fixture's account with its phrase, and tells another account's from no phrase", async () => {
+        const { phrase, accountKey } = core().recovery;
+        const words: string[] = phrase.split(' ');
+        expect(await judge(phrase.toUpperCase())).toEqual({ ok: true, out: { accountKey } });
+        expect(await judge(core().signup.phrase)).toEqual({ ok: true, out: { accountKey: null } });
+        expect(await judge(words.slice(1).join(' '))).toEqual({ ok: false });
+        expect(await judge(words.join(','))).toEqual({ skip: true });
+    });
+});
+
 describe('the join session oracle', () => {
     const base = coreJoin().joinPreviews;
     const chain = (history: string, through: number) => ({ history, through, cut: null });

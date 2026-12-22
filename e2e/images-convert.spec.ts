@@ -220,7 +220,7 @@ test('HEIC converts where the browser decodes it, and is refused in words elsewh
     await dialog(page).getByRole('button', { name: 'Convert', exact: true }).click();
     if (browserName !== 'webkit') {
         await expect(transfers(page)).toContainText(
-            'This browser can’t open HEIC photos such as “quadrants.heic”. Use Safari, or HushOS on your phone.',
+            'This browser can’t open HEIC photos such as “quadrants.heic”. Use Safari or the HushOS app.',
             { timeout: 60_000 },
         );
         await expect(row(page, 'quadrants (3).jpg')).toHaveCount(0);
@@ -240,7 +240,7 @@ test('HEIC converts where the browser decodes it, and is refused in words elsewh
 test('a header of 400 megapixels is refused before anything is made', async () => {
     await convert(page, ['bomb.png']);
     await expect(dialog(page).getByRole('alert')).toHaveText(
-        'This image is larger than 100 megapixels, too large to convert here.',
+        'This image is too large to convert here.',
         { timeout: 30_000 },
     );
     await expect(dialog(page).getByRole('button', { name: 'Convert', exact: true })).toHaveCount(0);

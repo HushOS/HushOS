@@ -93,6 +93,27 @@ extension OnFakeDrive {
         }
 
         /*
+         * A photo's name an earlier key change took along since nothing opened it: the photo gets its new key with the rest, and its name
+         * goes along as it is, still marked. Fails if the walk waits for it, or if the name is sealed again, here where it happens to open.
+         */
+        @Test func aWalkTakesAlongWhatIsMarked() async throws {
+            let (family, server, deep) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            var marked = try #require(server.node(family.photo.id))
+            marked.metadataUnopened = true
+            server.put(marked)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
+            for id in [family.rootId, family.docs.id, family.fileId, deep.id, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
+            let photo = try #require(server.node(family.photo.id))
+            #expect(photo.metadataEnvelope == marked.metadataEnvelope && photo.metadataUnopened == true)
+        }
+
+        /*
          * Only a key change this device saw re-key the top folder is walked: a run from another node,
          * to another epoch, or one route 25 names in a form that doesn't read is never walked on the
          * server's word, and a malformed one never keeps the list from loading. Fails if the walk

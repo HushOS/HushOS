@@ -1,3 +1,4 @@
+import { StandingAction } from '@/components/site/family/standing-action';
 import { FitPlanner, SizeDots } from '@/components/site/pricing/fit-planner';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import {
@@ -24,9 +25,7 @@ import { currencyLabel, pickCurrency } from '@/lib/billing/currency';
 import { authError } from '@/lib/platform/form';
 import { usePageRestored } from '@/lib/platform/page-restore';
 import { faqFor } from '@/lib/billing/pricing-faq';
-import { familiesQueryOptions } from '@/lib/families/families-shell';
-import { familyStanding } from '@/lib/families/family-signup';
-import { sessionQueryOptions } from '@/lib/auth/session';
+import { useVisitorStanding, type VisitorStanding } from '@/lib/families/visitor-standing';
 import {
     billingQueryOptions,
     catalogueQueryOptions,
@@ -318,7 +317,7 @@ function PricingPage() {
     const family = familyOffers(catalogue, interval, currency, byMonth);
     const questions = faqFor(familyOffers(catalogue, 'month', currency), currency, saving);
     // Where the visitor stands with families, for the family cards' buttons and the planner's.
-    const standing = usePricingStanding(hasSession);
+    const standing = useVisitorStanding(hasSession);
     // Each family tier has its own button only for someone who can make a family.
     const buyingFamily = standing?.kind === 'signed-out' || standing?.kind === 'none';
     // Signed in: the buttons say where this person stands rather than "start".
@@ -429,16 +428,10 @@ function PricingPage() {
             </Link>
         );
     }
-    /* What the planner's button will charge, at the interval chosen above the cards. */
-    function priceNote(tier: Tier | null) {
-        // Free's note is for a newcomer; to a subscriber it would read as a pitch to downgrade.
-        if (!tier) return hasSession ? '' : 'No card needed.';
+    /* What the planner says a tier costs, at the interval and in the currency chosen above the cards. */
+    function costOf(tier: Tier) {
         const plan = tier[interval] ?? tier.month ?? tier.year;
-        if (!plan) return '';
-        const price = amount(plan);
-        return plan.interval === 'year'
-            ? yearlyPrice(price.amount, price.currency, byMonth).line
-            : `${money(price.amount, price.currency)} a month, billed monthly.`;
+        return plan ? { ...amount(plan), interval: plan.interval } : undefined;
     }
     return (
         <SitePage identity="pricing">
@@ -636,14 +629,13 @@ function PricingPage() {
                                     name: 'Free',
                                     quotaBytes: Number(catalogue.freeQuotaBytes),
                                     action: planAction(null, 'planner'),
-                                    note: priceNote(null),
                                 },
                                 ...tiers.map((tier) => ({
                                     key: tier.key,
                                     name: tier.name,
                                     quotaBytes: Number(tier.quotaBytes),
                                     action: planAction(tier, 'planner'),
-                                    note: priceNote(tier),
+                                    cost: costOf(tier),
                                 })),
                             ]}
                             families={family.flatMap((offer) => {
@@ -662,14 +654,17 @@ function PricingPage() {
                                             includedMembers: offer.plan.includedMembers,
                                             interval: offer.plan.interval,
                                         },
-                                        action: buyingFamily ? (
-                                            <FamilyTierAction
-                                                offer={offer}
-                                                signedOut={standing?.kind === 'signed-out'}
-                                                place="planner"
-                                                lead={!live}
-                                            />
-                                        ) : undefined,
+                                        action: buyingFamily
+                                            ? (people: number) => (
+                                                  <FamilyTierAction
+                                                      offer={offer}
+                                                      signedOut={standing?.kind === 'signed-out'}
+                                                      place="planner"
+                                                      lead={!live}
+                                                      people={people}
+                                                  />
+                                              )
+                                            : undefined,
                                     },
                                 ];
                             })}
@@ -753,33 +748,6 @@ function Business() {
 }
 
 /*
- * Where the visitor stands with families, for the family section's buttons: signed out (a
- * session cookie with no account behind it counts), in no family, in one, waiting to join one
- * (familyStanding), or unknown (the families can't be read). Null until that is known, so
- * nothing shows that the server would refuse or that would make a second family.
- */
-type PricingStanding =
-    | { kind: 'signed-out' }
-    | { kind: 'none' }
-    | { kind: 'in'; name: string }
-    | { kind: 'waiting'; name: string; groupId: string }
-    | { kind: 'unknown' };
-
-function usePricingStanding(hasSession: boolean): PricingStanding | null {
-    const session = useQuery({ ...sessionQueryOptions, enabled: hasSession });
-    const userId = session.data?.id;
-    const families = useQuery({ ...familiesQueryOptions(userId ?? ''), enabled: Boolean(userId) });
-    if (!hasSession || (session.isSuccess && !session.data)) return { kind: 'signed-out' };
-    if (session.isError || families.isError) return { kind: 'unknown' };
-    if (!userId || families.isPending) return null;
-    const standing = familyStanding(families.data);
-    if (standing.kind === 'in') return { kind: 'in', name: standing.family.name };
-    if (standing.kind === 'waiting')
-        return { kind: 'waiting', name: standing.family.name, groupId: standing.family.id };
-    return { kind: 'none' };
-}
-
-/*
  * A family tier's button, as a personal plan's (docs/families-shared-pool.md 7.4). Signed out,
  * it signs up with the tier as the plan: sign-up says what it is, and the first visit after it
  * opens Create a family with it. Signed in and in no family, it opens Create a family with it,
@@ -791,11 +759,14 @@ function FamilyTierAction({
     signedOut,
     place = 'card',
     lead = false,
+    people,
 }: {
     offer: FamilyOffer;
     signedOut: boolean;
     place?: Place;
     lead?: boolean;
+    /* How many people the planner priced it for. */
+    people?: number;
 }) {
     const className = buttonVariants({
         variant: lead ? 'default' : 'tint',
@@ -805,7 +776,7 @@ function FamilyTierAction({
     return signedOut ? (
         <Link
             to="/register"
-            search={{ plan: offer.plan.id, currency: offer.currency }}
+            search={{ plan: offer.plan.id, currency: offer.currency, people }}
             className={className}
         >
             Start with {offer.name}
@@ -813,7 +784,7 @@ function FamilyTierAction({
     ) : (
         <Link
             to="/app/family"
-            search={{ create: offer.plan.id, currency: offer.currency }}
+            search={{ create: offer.plan.id, currency: offer.currency, people }}
             className={className}
         >
             Choose {offer.name}
@@ -827,7 +798,7 @@ function FamilySection({
     buying,
 }: {
     offers: FamilyOffer[];
-    standing: PricingStanding | null;
+    standing: VisitorStanding | null;
     buying: boolean;
 }) {
     // The same on every tier (a tier change keeps the family's places), as the questions say too.
@@ -835,21 +806,6 @@ function FamilySection({
     // Each tier has its own button for someone who can make a family (`buying`). Someone in one,
     // or waiting to join one, is offered that family instead, once; where the families can't be
     // read, the family page says which.
-    const sectionClass = buttonVariants({ size: 'lg', className: 'w-full shrink-0 lg:w-fit' });
-    const sectionAction =
-        standing?.kind === 'waiting' ? (
-            <Link
-                to="/app/families/$groupId/join"
-                params={{ groupId: standing.groupId }}
-                className={sectionClass}
-            >
-                Continue joining {standing.name}
-            </Link>
-        ) : standing?.kind === 'in' || standing?.kind === 'unknown' ? (
-            <Link to="/app/family" className={sectionClass}>
-                {standing.kind === 'in' ? `Open ${standing.name}` : 'Family'}
-            </Link>
-        ) : null;
     return (
         <section
             aria-labelledby="family-plan"
@@ -866,11 +822,16 @@ function FamilySection({
                         Storage for up to {maxMembers} people, and folders you share.
                     </h2>
                     <p className="max-w-[40em] text-base leading-relaxed">
-                        Each plan includes {includedMembers} members, and every member can open the
-                        family folders. {FAMILY_POOL_LINE}
+                        Each plan includes {includedMembers} members. {FAMILY_POOL_LINE}
                     </p>
                 </div>
-                {sectionAction}
+                <StandingAction
+                    standing={standing}
+                    className={buttonVariants({
+                        size: 'lg',
+                        className: 'w-full shrink-0 lg:w-fit',
+                    })}
+                />
             </div>
             <ul className="grid gap-4 lg:grid-cols-3">
                 {offers.map((offer) => (

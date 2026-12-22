@@ -286,7 +286,7 @@ describe('adding someone and sharing with them', () => {
         full.fail.pending = new DOMException('full', 'QuotaExceededError');
         await expect(addContact(query, ME, MAYA_EMAIL)).rejects.toThrow(GUARD_UNSAVED);
         expect(full.server.saves).toBe(0);
-        await expect(trustGrantee(ME, MAYA, full.maya)).rejects.toThrow(/not in your contacts/);
+        await expect(trustGrantee(ME, MAYA, full.maya)).rejects.toThrow(/Add them to Contacts/);
     });
 });
 
@@ -1123,7 +1123,7 @@ describe('listing what was shared, and opening it', () => {
         const saves = w.server.saves;
         // Listing waits, here (the guard holds her) and on a device that never met her.
         await expect(trustGranter(granter(w.maya))).rejects.toThrow(
-            'You removed Maya from your contacts. Open this to add them again.',
+            'You removed Maya. Open this to add them again.',
         );
         const fresh = createIndexedDbContactGuard(sealerOf(w.device), `fresh-${Math.random()}`);
         setContactGuard({ store: fresh, persist: async () => true });
@@ -1161,7 +1161,7 @@ describe('listing what was shared, and opening it', () => {
                 removedContacts: { [MAYA]: new Date().toISOString() },
             });
         await expect(trustGranter(granter(w.maya))).rejects.toThrow(
-            'You removed Maya from your contacts. Open this to add them again.',
+            'You removed Maya. Open this to add them again.',
         );
         expect((await w.stored()).contacts[MAYA]).toBeUndefined();
         expect((await w.stored()).removedContacts).toEqual({ [MAYA]: expect.any(String) });

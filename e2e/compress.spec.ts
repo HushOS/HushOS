@@ -253,7 +253,7 @@ test('a folder of mixed files becomes a zip in Drive that a standard unzip reads
     await expect(form.getByLabel('Name')).toHaveValue('Mixed.zip', { timeout: 30_000 });
     await expect(form).toContainText('5 files, 3 folders');
     // Past 256 MB of files: the card asks first.
-    await expect(form).toContainText('Compressing them takes a while.');
+    await expect(form).toContainText(' takes a while.');
     await form.getByRole('button', { name: 'Continue' }).click();
     await expect(form).toHaveCount(0);
     const served = await script;

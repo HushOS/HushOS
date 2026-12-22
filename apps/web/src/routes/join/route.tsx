@@ -111,7 +111,7 @@ function JoinPage() {
         return (
             <AuthLayout
                 title="This invitation link is incomplete"
-                description="Open the link from the invitation email again. If it still doesn’t work, ask for a new invitation."
+                description="Open the link in the email again, or ask for a new invitation."
                 art="JOIN"
             />
         );
@@ -120,7 +120,7 @@ function JoinPage() {
         return (
             <AuthLayout
                 title="You’re invited to a family"
-                description="Sign in, or create a HushOS account, with the email address the invitation was sent to."
+                description="Use the email address the invitation was sent to."
                 art="JOIN"
             >
                 <AuthActions
@@ -240,7 +240,7 @@ function OpenInvitation({
             return (
                 <AuthLayout
                     title="This invitation is for someone else"
-                    description="It was sent to another email address. Sign in with that address to open it."
+                    description="It was sent to another email address. Sign in with that one."
                     art="JOIN"
                     footer={signedInAs}
                 />
@@ -248,11 +248,7 @@ function OpenInvitation({
         return (
             <AuthLayout
                 title={gone ? 'This invitation is no longer open' : 'This invitation didn’t open'}
-                description={
-                    gone
-                        ? 'It was used, cancelled, or it ran out. Ask the person who invited you for a new one.'
-                        : errorCopy(opened.error)
-                }
+                description={gone ? 'Ask for a new invitation.' : errorCopy(opened.error)}
                 art="JOIN"
                 footer={signedInAs}
             >
@@ -279,8 +275,8 @@ function OpenInvitation({
         !ownFiles || code === 'email-mismatch' || code === 'already-member'
             ? null
             : ownPlan
-              ? `${ownPlan} From then on your files use the family’s storage. They take ${ownFiles} now.`
-              : `Once you’re let in, your files use the family’s storage. They take ${ownFiles} now.`;
+              ? `${ownPlan} Once you’re in, your files (${ownFiles}) use the family’s storage.`
+              : `Once you’re in, your files (${ownFiles}) use the family’s storage.`;
     return (
         <AuthLayout
             title={`Join ${invitation.name}`}
@@ -314,7 +310,7 @@ function OpenInvitation({
             ) : error !== null ? (
                 <AuthNote tone="danger">
                     {code === 'email-mismatch'
-                        ? `This invitation is for another email address than ${email}. Sign in with that one.`
+                        ? 'This invitation is for another email address. Sign in with that one.'
                         : errorCopy(error, { family: invitation.name })}
                 </AuthNote>
             ) : null}

@@ -323,6 +323,43 @@ const ledgerSteps = fc
     .array(ledgerStep, { minLength: 1, maxLength: 24 })
     .map((steps) => ({ target: 'area_ledger' as Target, data: utf8(JSON.stringify({ steps })) }));
 
+/*
+ * A recovery phrase with a few words changed, swapped, added or left out, in
+ * any capitals and spacing. One separator in the list is a comma, which only
+ * the phones forgive: the twins skip those.
+ */
+const phraseEdit = fc.record({
+    kind: fc.nat(5),
+    at: fc.nat(23),
+    to: fc.nat(23),
+    letter: fc.constantFrom('a', 'e', 's', 'z', 'x'),
+});
+const phraseSpace = fc.constantFrom(' ', ' ', '  ', '\n', '\r\n', '\t', ', ');
+const phrases = (seeds: Uint8Array[]) =>
+    fc
+        .record({
+            seed: fc.nat(seeds.length - 1),
+            edits: fc.array(phraseEdit, { maxLength: 3 }),
+            space: phraseSpace,
+            capitals: fc.nat(3),
+        })
+        .map(({ seed, edits, space, capitals }) => {
+            const words = new TextDecoder().decode(seeds[seed]).trim().split(/\s+/);
+            for (const { kind, at, to, letter } of edits) {
+                const word = words[at % words.length]!;
+                if (kind === 0) words.splice(at, 1);
+                else if (kind === 1) words.splice(at, 0, words[to % words.length]!);
+                else if (kind === 2) words[at % words.length] = word + letter;
+                else if (kind === 3) words[at % words.length] = word.slice(0, -1);
+                else if (kind === 4) words[at % words.length] = letter + word.slice(1);
+                else words[at % words.length] = words[to % words.length]!;
+                if (!words.length) words.push(letter);
+            }
+            const text = words.join(space);
+            const spelt = capitals === 0 ? text.toUpperCase() : text;
+            return { target: 'recovery_phrase' as Target, data: utf8(spelt) };
+        });
+
 export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uint8Array }> {
     const seeds = documents(target);
     switch (target) {
@@ -340,6 +377,7 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
         case 'key_seal_open':
         case 'area_grant_open':
         case 'origin_open':
+        case 'photo':
             return flipped(target, seeds);
         case 'accept':
             // Histories only as the entry point builds them: an edit could break the shape the
@@ -349,6 +387,11 @@ export function inputs(target: Target): fc.Arbitrary<{ target: Target; data: Uin
             return fc.oneof(structured(target), edited(target, seeds));
         case 'area_ledger':
             return fc.oneof(ledgerSteps, edited(target, seeds));
+        case 'recovery_phrase':
+            return fc.oneof(
+                { weight: 3, arbitrary: phrases(seeds) },
+                { weight: 1, arbitrary: flipped(target, seeds) },
+            );
         default:
             return edited(target, seeds);
     }

@@ -56,7 +56,7 @@ export function signatureFormFor(
 }
 
 /* Said when something would be written from a row whose check has not run yet: never a guess at its verdict. */
-export const STILL_CHECKING = 'HushOS is still checking who made this. Try again in a moment.';
+export const STILL_CHECKING = 'HushOS is still checking who made this. Try again soon.';
 
 /* Both records of a file written again from `node` (see signatureFormFor): its metadata and its current version. */
 export function copySignatureForms(

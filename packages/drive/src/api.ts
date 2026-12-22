@@ -511,7 +511,7 @@ export type Listing = {
 };
 
 export type TrashListing = {
-    items: { node: NodeView; ancestors: NodeView[]; parentTrashed: boolean }[];
+    items: { node: NodeView; ancestors: NodeView[]; parentTrashed: boolean; mayDelete: boolean }[];
     nextCursor: string | null;
 };
 
@@ -557,7 +557,8 @@ export type RestoreBatchItem =
  * top folder. `purged` went, with its change number; `covered` goes with `by`,
  * a folder of the same request that was purged, as anything inside a purged
  * folder does; `refused` stayed. Refusals: `not-found` (or not a member),
- * `root`, `not-trashed`, and `busy`: the request ran out of its share of the
+ * `root`, `not-trashed`, `forbidden` (a family member who doesn't manage it, for what isn't theirs
+ * alone), and `busy`: the request ran out of its share of the
  * workspace's lock before it reached this one (or the folder covering it),
  * so send it again. Whole-request failures as for trash-batch.
  *
@@ -567,9 +568,14 @@ export type RestoreBatchItem =
  * decided in the purge's own transaction. One that isn't is refused `changed` and stays in the Trash
  * whole; `not-trashed` is one someone put back. `nodeIds` is left out so that a server from before
  * this refuses the request (422) rather than delete without looking.
+ *
+ * Or `{ frozen: [{ id, changeSeq }] }`: Delete forever for one item a key change set aside, which the
+ * caller found nothing opens at that change number. One that isn't set aside any more, or has changed
+ * since, is refused `changed` and stays in the Trash. Alone in the body too, for the same reason.
  */
+export type FrozenNode = { id: string; changeSeq: number };
 export type MadeNode = { id: string; trashedAt: string } & Made;
-export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy' | 'changed';
+export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'forbidden' | 'busy' | 'changed';
 export type PurgeBatchItem =
     | { id: string; status: 'purged'; changeSeq: number }
     | { id: string; status: 'covered'; by: string }
@@ -659,6 +665,11 @@ export type VersionListView = VersionView & {
     current: boolean;
     supersededAt: string | null;
     createdAt: string;
+    /*
+     * Whether this person may delete it: theirs, or they own the drive or manage the family. The
+     * current one only once it's replaced.
+     */
+    mayDelete: boolean;
 };
 
 export type CopyInput = {
@@ -927,6 +938,7 @@ export interface DriveApi {
     restoreBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: RestoreBatchItem[] }>;
     purgeBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: PurgeBatchItem[] }>;
     purgeMade(workspaceId: string, made: MadeNode[]): Promise<{ results: PurgeBatchItem[] }>;
+    purgeFrozen(workspaceId: string, frozen: FrozenNode): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
     emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;

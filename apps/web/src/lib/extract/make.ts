@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
@@ -386,7 +386,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         const said = [extractWords.done(top), leftWords(manifest!.left)].filter(Boolean).join('. ');
         row.update({
             phase: 'done',
-            line: retired ? said : `${said} You may be asked about it next time.`,
+            line: retired ? said : `${said}. ${MAY_ASK_AGAIN}`,
             outcome: extractWords.extracted(job.archive.name),
             progress: null,
         });

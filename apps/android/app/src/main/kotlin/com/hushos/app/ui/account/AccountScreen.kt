@@ -1,6 +1,7 @@
 package com.hushos.app.ui.account
 
 import androidx.compose.runtime.retain.retain
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -78,6 +79,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.AnimatedVisibility
@@ -92,7 +94,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
+import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
+import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
@@ -512,18 +516,22 @@ private fun StorageRow(label: String, value: String, colour: androidx.compose.ui
     }
 }
 
-/* A password field with the eye, as on sign-in. */
+/* A password field with the eye, as on sign-in; `says`: Show and Hide in words, where the password is typed only once. `note` goes beneath when there is no error. */
 @Composable
-fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null, hint: String? = null, enabled: Boolean = true, placeholder: String? = null, onGo: (() -> Unit)? = null) {
+fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null, hint: String? = null, enabled: Boolean = true, placeholder: String? = null, says: Boolean = false, note: (@Composable () -> Unit)? = null, onGo: (() -> Unit)? = null) {
     var shown by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true, enabled = enabled, isError = error != null,
         placeholder = placeholder?.let { { Text(it) } },
-        supportingText = (error ?: hint)?.let { { Text(it) } },
+        supportingText = (error ?: hint)?.let { { Text(it) } } ?: note,
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Default),
         keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }),
-        trailingIcon = { IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (shown) "Hide password" else "Show password") } },
+        trailingIcon = {
+            val names = if (shown) "Hide password" else "Show password"
+            if (says) TextButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = names }) { Text(if (shown) "Hide" else "Show") }
+            else IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, names) }
+        },
         modifier = modifier.fillMaxWidth(),
     )
 }
@@ -547,12 +555,13 @@ private fun PasswordScreen(model: DriveViewModel, onBack: () -> Unit) {
     AccountPage("Change password", onBack = if (pending) null else onBack) {
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             PasswordField(current, { current = it; error = null }, "Current password", error = error, enabled = !pending)
-            PasswordField(new, { new = it }, "New password", hint = "At least 12 characters. A few unrelated words work well.", enabled = !pending)
+            PasswordField(new, { new = it }, "New password", hint = "At least 12 characters. A few unrelated words work well.",
+                error = if (new.length > SignupRules.PASSWORD_MAX) SignupRules.password(new) else null, enabled = !pending)
             PasswordField(repeat, { repeat = it }, "Repeat new password", error = if (mismatch) "The new passwords don’t match." else null, enabled = !pending)
             StepUpFields(step, enabled = !pending)
             Text("Your other devices will be signed out.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             Button(
-                enabled = !pending && !step.asking && current.isNotEmpty() && new.length >= 12 && new == repeat,
+                enabled = !pending && !step.asking && current.isNotEmpty() && SignupRules.password(new) == null && new == repeat,
                 onClick = {
                     // A passkey or security key, when it is the step's way, is asked by this press; the change goes once it answered.
                     scope.withStep(step, sheet) { twoStep ->
@@ -581,21 +590,21 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var kit by remember { mutableStateOf<DriveViewModel.RecoveryKit?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    // The phone's check comes before the words, however this page was reached (its row, a picker's "Save your recovery
+    // words", words left unchecked at an earlier start); only words made just now are shown without it.
+    val check = retain { model.phraseCheck(fresh) }
     var saved by rememberSaveable { mutableStateOf(false) }
-    var checking by rememberSaveable { mutableStateOf(false) }
-    var attempt by remember { mutableStateOf(0) }
+    // The words being picked back out of the kit: they stay while the app is away, so the kit can be looked at elsewhere.
+    var checking by retain { mutableStateOf<DriveViewModel.RecoveryKit?>(null) }
     SecureWindow()
-    LaunchedEffect(attempt) { failed = false; kit = model.recoveryKit(); if (kit == null) failed = true }
+    PhraseGate(check, inFront = checking == null)
     // The kit file is only on this phone while this page is open.
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
-    val current = kit
-    if (checking && current != null) {
-        BackHandler { checking = false }
-        CheckWordsScreen(current.phrase, onBack = { checking = false }) {
+    checking?.let { kept ->
+        BackHandler { checking = null }
+        CheckWordsScreen(kept.phrase, onBack = { checking = null }) {
             scope.launch {
-                when (model.confirmRecovery(current)) {
+                when (model.confirmRecovery(kept)) {
                     true -> { model.notify("Recovery phrase saved"); onDone() }
                     false -> model.notify("Couldn’t record that. Check your connection and try again.")
                     // The session ended: sign-in is on screen now, and the words come first after it.
@@ -613,13 +622,10 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                 else "These 24 words get you back in if you forget your password. Keep them somewhere private and offline.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
             )
-            when {
-                failed -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    Text("Your recovery phrase didn’t open. Try again.", color = alpine.danger)
-                    Button(onClick = { attempt++ }) { Text("Try again") }
-                }
-                current == null -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            when (val state = check.state.collectAsStateWithLifecycle().value) {
+                !is PhraseCheck.State.Shown -> PhraseAsk(check, state)
                 else -> {
+                    val current = state.words
                     PhraseWords(current.phrase)
                     // One filled button a screen: while the check below is offered, it is that one.
                     val checkOffered = fresh || !current.confirmed
@@ -639,7 +645,7 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                             Checkbox(checked = saved, onCheckedChange = null)
                             Text("I’ve saved my kit or written the words down, somewhere private.", modifier = Modifier.padding(start = AlpineSpace.S3))
                         }
-                        Button(enabled = saved, onClick = { checking = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Button(enabled = saved, onClick = { checking = current }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                             Text(if (firstKit) "Continue" else if (fresh) "I’ve saved it" else "Check three words")
                         }
                     }
@@ -903,7 +909,9 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
     var saved by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
+    val check = retain { model.phraseCheck(held) }
     SecureWindow()
+    PhraseGate(check, inFront = !checking)
     if (checking) {
         BackHandler { checking = false }
         CheckWordsScreen(phrase, onBack = { checking = false }) { model.notify("Recovery phrase saved"); onDone() }
@@ -915,6 +923,9 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             // Nothing confirmed the change was made: the old words are not said to be dead.
             Text(held.lead, style = MaterialTheme.typography.bodyMedium, color = if (held.certain) alpine.inkMuted else alpine.warning)
+            // The app was away: its own check first. On a phone that can't check they are shown, since they are nowhere else.
+            val state = check.state.collectAsStateWithLifecycle().value
+            if (state !is PhraseCheck.State.Shown) { PhraseAsk(check, state); return@Column }
             PhraseWords(phrase)
             Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 OutlinedButton(onClick = { shareKit(context, held.email, held.userId, kit) }) { Text("Save the kit") }

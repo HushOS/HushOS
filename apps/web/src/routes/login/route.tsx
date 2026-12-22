@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { rememberReturn, returnTarget, safeReturnPath } from '@/lib/auth/return-to';
 import { ensureSessionUser, sessionQueryOptions } from '@/lib/auth/session';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { authError, emailValue } from '@/lib/platform/form';
 import { oneOf } from '@/lib/platform/search';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
@@ -36,7 +37,7 @@ const storage = oneOf(['blocked', 'timeout', 'unavailable']);
 
 const loginFields = z.object({
     email: emailValue,
-    password: z.string().min(1, 'Enter your password.').max(128),
+    password: z.string().min(1, 'Enter your password.'),
 });
 
 export const Route = createFileRoute('/login')({
@@ -140,7 +141,11 @@ function LoginPage() {
         void authClient
             .session()
             .catch(() => {})
-            .finally(() => setRemoved(authClient.takeRemovedNotice()));
+            .finally(() => {
+                // The note is read once and gone: only finding it says anything. React runs this
+                // twice in development, and the second read would unsay the first.
+                if (authClient.takeRemovedNotice()) setRemoved(true);
+            });
     }, []);
     const form = useForm({
         defaultValues: { email: '', password: '' },
@@ -169,7 +174,7 @@ function LoginPage() {
                 setError(
                     // An old page that cannot answer a second step: a reload brings one that can.
                     (error as { code?: unknown } | null)?.code === 'update-required'
-                        ? 'This page is out of date and can’t ask for your second step. Reload it, then sign in again.'
+                        ? 'This page is out of date. Reload it, then sign in again.'
                         : authError(error, { signIn: true }),
                 );
             } finally {
@@ -179,12 +184,15 @@ function LoginPage() {
             }
         },
     });
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'email' || name === 'password') form.setFieldValue(name, value);
+    });
     const notice = securityChanged
         ? securityChanged === 'password' && unreadable
             ? {
                   ...notices.password,
                   tone: 'warning' as const,
-                  text: `${new DeviceStorageUnreadable(unreadable).why.replace(/^./, (c) => c.toUpperCase())}, so you weren’t signed in here. Sign in with your new password.`,
+                  text: `You weren’t signed in here: ${new DeviceStorageUnreadable(unreadable).why}. Use your new password.`,
               }
             : notices[securityChanged]
         : null;
@@ -227,6 +235,8 @@ function LoginPage() {
                     <div className="flex flex-col gap-5">
                         <AuthHead title="Welcome back" />
                         <form
+                            ref={early}
+                            method="post"
                             onSubmit={(event) => {
                                 event.preventDefault();
                                 // Sign in, Unlock and Try again: always as this device.
@@ -242,7 +252,9 @@ function LoginPage() {
                                     </AuthNote>
                                 )}
                                 {removed && !notice && (
-                                    <AuthNote>This browser was removed from your account.</AuthNote>
+                                    <AuthNote>
+                                        This browser was removed from your account. Sign in again.
+                                    </AuthNote>
                                 )}
                                 {error && <AuthNote tone="danger">{error}</AuthNote>}
                                 <form.Field name="email">
@@ -287,7 +299,6 @@ function LoginPage() {
                                             errors={field.state.meta.errors}
                                             disabled={pending}
                                             required
-                                            maxLength={128}
                                         />
                                     )}
                                 </form.Field>
@@ -346,6 +357,6 @@ const notices = {
     uncertain: {
         tone: 'warning',
         title: 'We lost the connection',
-        text: 'Your change may not have saved. Try your new password first, then the old one.',
+        text: 'Try your new password first, then the old one.',
     },
 } as const;

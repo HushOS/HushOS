@@ -61,7 +61,7 @@ export function transferHeadline({
         return out(`Transferring ${plural(moving, 'file')}`, 'moving');
     if (uploading) return out(`Uploading ${plural(uploading, 'file')}`, 'moving');
     if (downloadsActive) return out(`Downloading ${plural(downloadsActive, 'file')}`, 'moving');
-    if (waiting) return out(`${plural(waiting, 'file')} waiting for a key change`, 'waiting');
+    if (waiting) return out(`${plural(waiting, 'file')} waiting for a folder update`, 'waiting');
     if (paused) return out(`${paused} paused`, 'paused');
     if (failed) return out(`${plural(failed, 'transfer')} didn’t finish`, 'failed');
     if (doneDownloads === 0 && doneUploads > 0)

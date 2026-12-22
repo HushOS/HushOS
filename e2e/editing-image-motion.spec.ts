@@ -108,7 +108,7 @@ for (const [edit, make, source] of motionEdits)
         await expect(stage(page)).toBeVisible({ timeout: 60_000 });
         await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
         await expect(page.getByRole('menu')).toContainText(
-            'Saved as a new picture beside the original, which keeps its video.',
+            'Saved as a new picture. The original keeps its video.',
         );
         await page.keyboard.press('Escape');
         await make();

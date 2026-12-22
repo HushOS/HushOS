@@ -338,14 +338,14 @@ function BillingPage() {
                 if (confirmPayment)
                     setNotice({
                         tone: 'warning',
-                        text: `Your bank needs to confirm this payment. ${plan.name} starts once it’s confirmed.`,
+                        text: `Confirm this payment with your bank. ${plan.name} starts after that.`,
                     });
                 window.location.assign(url);
                 return 'redirected';
             }
             settle(await billingApi.summary());
             cue('success');
-            setNotice({ tone: 'success', text: `You’re on ${plan.name}. Thank you.` });
+            setNotice({ tone: 'success', text: `You’re on ${plan.name}` });
         });
 
     const portal = () =>
@@ -359,7 +359,7 @@ function BillingPage() {
         run('resume', async () => {
             settle(await billingApi.resume());
             cue('success');
-            setNotice({ tone: 'success', text: 'Your plan will renew as usual.' });
+            setNotice({ tone: 'success', text: 'Your plan renews again.' });
         });
 
     // `?plan=` is the plan being considered. A new subscriber goes straight to

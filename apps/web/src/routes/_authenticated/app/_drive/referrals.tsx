@@ -149,7 +149,7 @@ function Invite({
         title: 'Join me on HushOS',
         url: data.url,
         ...(signup.given && {
-            text: `${signup.full ? 'You' : 'We both'} get ${bonus} more space when you join.`,
+            text: `${signup.full ? 'You' : 'We both'} get ${bonus} more space.`,
         }),
     };
 
@@ -465,7 +465,10 @@ function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
             >
                 <Mono>{affiliate.code}</Mono>
             </Setting>
-            <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
+            {/* Without a discount at Polar, checkout takes nothing off: their page names none either. */}
+            {affiliate.providerDiscountId && (
+                <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
+            )}
             <Fact label="You earn">
                 {describeCommission(affiliate.commissionBps)} of what they pay
             </Fact>

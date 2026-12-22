@@ -227,6 +227,19 @@ public actor Vault {
     var rotationsOwed: RotationsOwed { owedStore ?? RotationsOwed(session: copySession) }
     /* A test's own place for them. */
     var owedStore: RotationsOwed?
+    /* What moves and renames replaced, still to be looked at (Vault+Kept): what each drive's feed said last, by lowercased workspace, and how far the passes are. */
+    var keptSaid: [String: KeptSaid] = [:]
+    /* Items set aside that a look here found nothing opens, at the change number each had then (Vault+Looks). */
+    var shutHere: [NodeRef: UInt64] = [:]
+    /* How long a walk rests when the server has had too many looks from this account (429). */
+    var lookRest: Duration = .seconds(10)
+    var keptWalks: [String: KeptWalk] = [:]
+    var keptRunning: Set<String> = []
+    var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
+    /* A test's own place for them. */
+    var keptLooksStore: KeptLooks?
+    /* How long a key change rests when the server has answered too many questions about what is kept. */
+    var keptRest: Duration = .seconds(10)
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle {
@@ -816,18 +829,18 @@ public actor Vault {
         forgetSigners()
     }
 
-    /* The 24 words again, for someone who holds the account key and wants to check their copy. */
-    /* The phrase with its recovery version, so a check confirms the words it showed, not a kit made since elsewhere. */
-    public func recoveryPhraseAndVersion() async throws -> (phrase: String, version: UInt64) {
-        let (envelope, _) = try await Auth.recoveryKey(as: session)
+    /*
+     * The 24 words again, for someone the phone has just checked (PhraseCheck): this vault's account's, whoever is
+     * signed in by now.
+     */
+    public func recoveryPhrase(_: PhrasePass) async throws -> OwnPhrase {
+        let (envelope, confirmed) = try await Auth.recoveryKey(as: session)
         let phrase = try HushOSCore.recoveryPhrase(userId: session.userId, accountKey: try unlockAccount(), envelope: envelope)
-        return (phrase, envelope.recoveryVersion)
+        return OwnPhrase(phrase: phrase, version: envelope.recoveryVersion, confirmed: confirmed, session: session)
     }
 
-    public func recoveryPhrase() async throws -> String {
-        let (envelope, _) = try await Auth.recoveryKey(as: session)
-        return try HushOSCore.recoveryPhrase(userId: session.userId, accountKey: try unlockAccount(), envelope: envelope)
-    }
+    /* Returns when `typed` is the password of the account `recoveryPhrase` reads, whoever is signed in by now; a wrong one throws. */
+    public func checkPassword(_ typed: String) async throws { try await Devices.checkPassword(typed, as: session) }
 
     /* The workspace a node lives in: a share's subtree belongs to the granter's. */
     public func workspaceId(of nodeId: String) async throws -> String {
@@ -931,7 +944,7 @@ public actor Vault {
      * drive, which a change stopped by the app's end needs to go on; one still held from this run (Vault+Rotation) stays.
      * One that doesn't open keeps nothing.
      */
-    private func keepPreviousKey(of node: NodeView, key: Data) {
+    func keepPreviousKey(of node: NodeView, key: Data) {
         guard node.isFolder else { return }
         if node.workspaceId.lowercased() == workspace?.workspaceId.lowercased() {
             if rotatedKeys[node.ref]?.epoch == node.keyEpoch { return }
@@ -1023,6 +1036,20 @@ public actor Vault {
         let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
         try openChain(chain)
         remember(chain)
+    }
+
+    /*
+     * The same for a key change, which needs the folders' keys and not their names: the rows, the outermost first, whether or not
+     * each opened whole, down to the first in a later format: what is below it takes no key from here.
+     */
+    func openWalkChain(_ folderId: String, in workspaceId: String) async throws -> [NodeView] {
+        let page = try await api.children(of: folderId, workspaceId: workspaceId, after: nil)
+        let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
+        do {
+            try openChain(chain)
+            remember(chain)
+        } catch where Damage.explains(error) {}
+        return Array((page.ancestors + [page.folder]).prefix { (try? $0.checkEnvelopeSuite()) != nil })
     }
 
     /*
@@ -1248,7 +1275,7 @@ public actor Vault {
         // One opened since (another listing's newer row of it) is an item, not a row that doesn't open.
         // Only the folder's own drive's: moved to the Trash by its id, one naming another drive would be taken there.
         let unreadable = found.closed.values.filter { opened[$0.node.ref] == nil && $0.node.trashedAt == nil && $0.node.ref.workspaceId == listing.folder.ref.workspaceId }
-            .map { UnreadableItem($0.node) }
+            .map { UnreadableItem($0.node, opensNowhere: opensNowhere($0.node)) }
         return FolderContents(items: items, unreadable: unreadable.sorted(by: UnreadableItem.inOrder), held: standings(of: held))
     }
 
@@ -1504,7 +1531,7 @@ public actor Vault {
                     let item = try open(entry.node)
                     // A newer row held here says it came back or went elsewhere: not in the Trash any more.
                     if item.node.trashedAt == nil { continue }
-                    list.rows.append(TrashRow(item: item, parentTrashed: entry.parentTrashed, above: above.reversed()))
+                    list.rows.append(TrashRow(item: item, parentTrashed: entry.parentTrashed, above: above.reversed(), mayDelete: entry.mayDelete != false))
                 } catch {
                     list.unread.append(UnreadTrash(id: entry.node.id, above: Set(entry.ancestors.filter(mine).map(\.id))))
                 }

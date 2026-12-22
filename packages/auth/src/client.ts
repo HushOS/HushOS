@@ -39,6 +39,7 @@ import {
 } from './login-reply';
 import { ordinaryFailure } from './ordinary-failure';
 import { createAuthStore } from './store';
+import { withTypedPassword } from './typed-password';
 import { withStorageEvents } from './with-storage-events';
 import {
     createDeviceSigningKey,
@@ -98,7 +99,7 @@ export type PasskeyDriver = {
     create(options: KeyCreationOptions): Promise<KeyRegistration>;
 };
 /* Nothing was sent: the sheet was closed, timed out, or found no key it could use. */
-const PASSKEY_UNUSED = 'Your passkey or security key wasn’t used. Try again, or use another way.';
+const PASSKEY_UNUSED = 'That didn’t work. Try again, or use another way.';
 const PASSKEY_NOT_ADDED = 'Your passkey or security key wasn’t added. Try again.';
 const passkeyUnused = (cause: unknown, message = PASSKEY_UNUSED) =>
     // `kept`: refused on this device, before anything was sent, so the step is still there.
@@ -261,7 +262,7 @@ const STEP_HELD_MS = 6 * 60_000;
 /* How long one password exchange may take before the next is let through. */
 export const PASSWORD_EXCHANGE_MS = 60_000;
 const LOST_REPLY =
-    'The server’s answer didn’t arrive, so HushOS can’t tell whether you were signed in. Enter your password again. If you used a code, wait for the next one.';
+    'We couldn’t tell whether you were signed in. Try again, with a new code if you used one.';
 const STEP_OVER = 'This sign-in timed out. Enter your password again.';
 /* The codes a step's refusal carries (docs/two-step-design.md 4), and what each leaves possible. */
 const STEP_CODES: Record<string, StepFailureReason> = {
@@ -299,7 +300,7 @@ export function stepFailure(error: unknown): StepFailure {
     if (typeof status !== 'number')
         return new StepFailure(
             'offline',
-            'We couldn’t reach HushOS. Check your connection, then try again.',
+            'Couldn’t reach HushOS. Check your connection and try again.',
             { cause: error },
         );
     if (status >= 500)
@@ -347,12 +348,9 @@ export function answeredRefusal(error: unknown) {
 }
 /* What a person is told when the server refused a change that would have replaced something. */
 const NOT_DONE: Record<SecurityAction, string> = {
-    password:
-        'Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
-    'master-key':
-        'Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
-    'recovery-key':
-        'Your recovery phrase was not replaced. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
+    password: 'Your password and recovery phrase weren’t changed. Try again.',
+    'master-key': 'Your account key and recovery phrase weren’t changed. Try again.',
+    'recovery-key': 'Your recovery phrase wasn’t replaced. Try again.',
 };
 /*
  * The server's reason, when it gave one of its own, then what that means for the account. Its
@@ -375,9 +373,7 @@ export class LostReply extends Error {
     }
 }
 const lostChange = (what: string) =>
-    new LostReply(
-        `The server’s answer didn’t arrive, so HushOS can’t tell whether ${what}. Check before you try again.`,
-    );
+    new LostReply(`The answer didn’t arrive. Check whether ${what} before you try again.`);
 
 export function createAuthClient(
     createTransport: () => CryptoTransport,
@@ -402,6 +398,13 @@ export function createAuthClient(
     let askedWith: { privateKey: CryptoKey; publicKey: string } | undefined;
     let transport: CryptoTransport | undefined;
     let epoch = 0;
+    /*
+     * The account open here whose password turned out to be a longer one cut at 128
+     * (`withTypedPassword`), so that the next confirmation starts with that form. Only that it is
+     * so, in this tab's memory, until the next lock: a sign-out and a password change lock too.
+     */
+    let heldOpens: string | null = null;
+    const heldFirst = () => heldOpens !== null && heldOpens === store.getState().unlockedUserId;
     const { store, canPersist } = createAuthStore();
     let restoring: Promise<void> | undefined;
     let busy = false;
@@ -451,6 +454,7 @@ export function createAuthClient(
                 /* A hook's failure is its own: the lock goes on. */
             }
         epoch += 1;
+        heldOpens = null;
         pendingStep = undefined;
         askedWith = undefined;
         const active = transport;
@@ -699,8 +703,10 @@ export function createAuthClient(
     function ensureDevice(user: Pick<AuthUser, 'id' | 'email'>, known?: SessionDevice) {
         if (!identities || !describeDevice || known?.registered) return Promise.resolve();
         ensuring ??= withDeviceLock(async () => {
-            // Read again under the lock: another tab may have registered meanwhile.
-            const device = (await readSession()).device;
+            // Read again under the lock: another tab may have registered meanwhile. Straight from
+            // the server: `readSession` clears a removed device under this same lock, and would
+            // wait for itself. The next check does that.
+            const { device } = await api.session();
             if (!device || device.registered) return;
             // The key another device approved this one by, when it asked before it signed in.
             const key = askedWith ?? (await createDeviceSigningKey());
@@ -828,15 +834,20 @@ export function createAuthClient(
         const attempt = ++signIns;
         if (step === 'ask') askedBy = { attempt, owner: options.owner };
         const stored = identities && !options.asNewDevice ? await storedIdentity(identities) : null;
-        const start = await own('loginStart', { password });
-        const challenge = await api.loginStart({ email, ...start });
-        // Whether this server reads `twoStepMethods`: said in every reply, for any address.
+        const { opened, result: proven } = await withTypedPassword(password, async (typed) => {
+            if (epoch !== loginEpoch)
+                throw new Error('Your account was locked. Please sign in again.');
+            const start = await own('loginStart', { password: typed });
+            const answer = await api.loginStart({ email, ...start });
+            // Whether this server reads `twoStepMethods`: said in every reply, for any address.
+            writeAdvert(answer.twoStepMethods === true);
+            return { challenge: answer, finish: await own('loginFinish', answer) };
+        });
+        const { challenge, finish } = proven;
         const advertised = challenge.twoStepMethods === true;
-        writeAdvert(advertised);
-        const finish = await own('loginFinish', challenge);
         const device = await deviceProof(stored, email, challenge.attemptToken);
         // A lock here has already dropped the export key; do not create a session for it.
-        if (epoch !== loginEpoch) throw new Error('Your account was locked. Please sign in again.');
+        if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
         const finishWith = (methods: boolean) =>
             api.loginFinish({
                 attemptToken: challenge.attemptToken,
@@ -856,8 +867,7 @@ export function createAuthClient(
         if (reply.kind === 'lost') throw new StepFailure('lost', LOST_REPLY);
         if (reply.kind === 'step') {
             if (step === 'refuse') throw new Error('This account asks for a second step.');
-            if (epoch !== loginEpoch)
-                throw new Error('Your account was locked. Please sign in again.');
+            if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
             if (typeof step === 'object') {
                 // The step names the recovery key the account has now. Only if that is the
                 // reset's is the new phrase the account's phrase: anything else is left
@@ -900,24 +910,25 @@ export function createAuthClient(
         // The envelope the server hands over is the one this change sealed, if it landed.
         if (typeof step === 'object' && reply.session.envelope.wrappingSalt === step.envelopeSalt)
             step.landed();
-        return openSession(reply.session, loginEpoch);
+        return openSession(reply.session, loginEpoch, opened !== password);
     }
     /* The second half of a sign-in: the session is open, and the envelope opens the account here. */
-    async function openSession(result: LoginSession, loginEpoch: number) {
+    async function openSession(result: LoginSession, loginEpoch: number, held = false) {
         // A device the proof did not bring back registers itself; never in the way of signing in.
         void ensureDevice(result.user, result.device).catch(() => {});
         try {
             await own('unlock', { userId: result.user.id, envelope: result.envelope });
         } catch {
             throw new Error(
-                'Signed in, but your account key could not be unlocked. Please sign in again.',
+                'You’re signed in, but your account couldn’t be unlocked. Sign in again.',
             );
         }
-        if (epoch !== loginEpoch) throw new Error('Your account was locked. Please sign in again.');
+        if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
         // The account is open in the worker: nothing is held that another operation could
         // throw away. Let go before saying so, because the app acts on "unlocked" at once
         // (Drive opens the identity), and saving device access below can take a while.
         holding = false;
+        heldOpens = held ? result.user.id : null;
         store.setState({ unlockedUserId: result.user.id, rememberError: '' });
         // Which step a failed save stopped at, and why: the banner says only that it failed.
         let saving = 'storage';
@@ -950,7 +961,7 @@ export function createAuthClient(
             );
             store.setState({
                 rememberError:
-                    'This browser could not save device access. You can continue, but a refresh will require your password.',
+                    'This browser couldn’t save your sign-in. You’ll need your password after a reload.',
             });
         }
         return result.user;
@@ -963,10 +974,7 @@ export function createAuthClient(
     ): Promise<StepInput> {
         if (answer.kind === 'webauthn') {
             if (!challenge.webauthn || !passkeys?.supported())
-                throw new StepFailure(
-                    'wrong',
-                    'A passkey or security key can’t be used for this step here.',
-                );
+                throw new StepFailure('wrong', 'That can’t be used here. Use another way.');
             // The sheet opens here, on the press that sent this answer.
             const response = await passkeys.get(challenge.webauthn).catch((cause: unknown) => {
                 throw passkeyUnused(cause);
@@ -984,7 +992,7 @@ export function createAuthClient(
                 proof: { kind: answer.kind, code: answer.code.trim() },
             };
         if (!challenge.phrase)
-            throw new StepFailure('wrong', 'Your recovery phrase can’t be used for this step.');
+            throw new StepFailure('wrong', 'That can’t be used here. Use another way.');
         const { signature } = await worker('twoStepPhrase', {
             phrase: answer.phrase,
             userId: challenge.phrase.userId,
@@ -1099,8 +1107,7 @@ export function createAuthClient(
         if (asked !== epoch) throw lockedSince();
         return action(proof);
     }
-    const lockedSince = () =>
-        new Error('This browser was locked or signed out meanwhile. Nothing was changed.');
+    const lockedSince = () => new Error('You were locked or signed out, so nothing was changed.');
     /*
      * One password exchange at a time. The worker holds a single exchange's state between its
      * start and its finish, so a second one begun meanwhile would overwrite the first's, and
@@ -1124,11 +1131,23 @@ export function createAuthClient(
             let over = false;
             let timer: ReturnType<typeof setTimeout> | undefined;
             const run = (async () => {
-                const start = await rpc('reauthStart', { password });
-                const challenge = await reauth(start);
-                if (over) throw new Error('This took too long. Please try again.');
-                const finish = await rpc('reauthFinish', challenge);
-                return { attemptToken: challenge.attemptToken, ...finish };
+                const { opened, result } = await withTypedPassword(
+                    password,
+                    async (typed) => {
+                        // Between a wrong password and its second try: given up on, or locked.
+                        if (over) throw new Error('This took too long. Please try again.');
+                        if (asked !== epoch) throw lockedSince();
+                        const start = await rpc('reauthStart', { password: typed });
+                        const challenge = await reauth(start);
+                        if (over) throw new Error('This took too long. Please try again.');
+                        const finish = await rpc('reauthFinish', challenge);
+                        return { attemptToken: challenge.attemptToken, ...finish };
+                    },
+                    heldFirst(),
+                );
+                if (opened !== password && asked === epoch)
+                    heldOpens = store.getState().unlockedUserId;
+                return result;
             })();
             // Rejects only after it was given up on, when nobody is waiting for it any more.
             run.catch(() => {});
@@ -1251,14 +1270,11 @@ export function createAuthClient(
                     if ((error as { invalid?: unknown } | null)?.invalid === true)
                         store.setState({
                             device: null,
-                            rememberError: `Saved device access could not be restored (${describeTrail()}). Please sign in again.`,
+                            rememberError: `Your sign-in couldn’t be opened (${describeTrail()}). Sign in again.`,
                         });
                     else
                         store.setState({
-                            rememberError:
-                                error instanceof DeviceStorageTimeout
-                                    ? `Saved device access did not respond (${describeTrail()}). Enter your password to continue.`
-                                    : `Saved device access could not be opened this time (${describeTrail()}). Enter your password to continue.`,
+                            rememberError: `Your sign-in couldn’t be opened (${describeTrail()}). Enter your password to continue.`,
                         });
                 } finally {
                     store.setState({ restoring: false, restoreStep: null });
@@ -1305,9 +1321,18 @@ export function createAuthClient(
         enrollment: (purpose: 'register' | 'recover' = 'register') => api.enrollment(purpose),
         deleteAccount: (password: string, twoStep?: StepInput) =>
             exclusive(async () => {
-                const start = await own('loginStart', { password });
-                const challenge = await api.deleteStart(start);
-                const finish = await own('loginFinish', challenge);
+                const asked = epoch;
+                const { result } = await withTypedPassword(
+                    password,
+                    async (typed) => {
+                        if (asked !== epoch) throw lockedSince();
+                        const start = await own('loginStart', { password: typed });
+                        const answer = await api.deleteStart(start);
+                        return { challenge: answer, finish: await own('loginFinish', answer) };
+                    },
+                    heldFirst(),
+                );
+                const { challenge, finish } = result;
                 const reply = await api.deleteFinish({
                     attemptToken: challenge.attemptToken,
                     ...finish,
@@ -1455,13 +1480,35 @@ export function createAuthClient(
              * whose only second step is the phrase would be locked out without these words.
              */
             exclusive(async () => {
+                const known = heldFirst();
                 lock();
-                const start = await own('securityStart', { action, password, newPassword });
-                const challenge = await api.securityStart({ action, ...start });
-                if (challenge.userId !== user.id || challenge.action !== action)
-                    throw new Error('Your account changed. Sign in again.');
                 const changeEpoch = epoch;
-                const finish = await own('securityFinish', challenge);
+                // `opened`: what this account's password turned out to be, for the sign-in after a
+                // rotation, which keeps it.
+                const { opened, result } = await withTypedPassword(
+                    password,
+                    async (typed) => {
+                        if (epoch !== changeEpoch)
+                            throw new Error('Your account was locked. Please try again.');
+                        const start = await own('securityStart', {
+                            action,
+                            password: typed,
+                            newPassword,
+                        });
+                        const answer = await api.securityStart({ action, ...start });
+                        if (answer.userId !== user.id || answer.action !== action)
+                            throw new Error('Your account changed. Sign in again.');
+                        return { challenge: answer, finish: await own('securityFinish', answer) };
+                    },
+                    known,
+                );
+                // The page compared the two as typed; this account's may be the current one cut.
+                if (
+                    action === 'password' &&
+                    newPassword?.normalize('NFC') === opened.normalize('NFC')
+                )
+                    throw new Error('Choose a password you haven’t used here.');
+                const { challenge, finish } = result;
                 // A rotation's new words, out of the worker before anything is sent.
                 const fresh =
                     action === 'password' ? null : (await own('recoveredPhrase', {})).phrase;
@@ -1531,7 +1578,7 @@ export function createAuthClient(
                 try {
                     await login(
                         user.email,
-                        action === 'password' ? (newPassword ?? password) : password,
+                        action === 'password' ? (newPassword ?? opened) : opened,
                         {},
                         fresh && finish.recovery
                             ? {

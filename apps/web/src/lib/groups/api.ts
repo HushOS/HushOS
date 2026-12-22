@@ -49,7 +49,7 @@ export function isNotMember(error: unknown) {
 }
 
 /* The same sentence errorCopy gives for status 0 (DESIGN.md, Errors). */
-export const NO_ANSWER = 'Couldn’t reach HushOS. Check your connection, then retry.';
+export const NO_ANSWER = 'Couldn’t reach HushOS. Check your connection and try again.';
 
 async function answer<
     R extends { data: unknown; error: unknown; status: number; response?: unknown },

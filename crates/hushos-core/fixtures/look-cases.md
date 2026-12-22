@@ -26,6 +26,8 @@ One for each of `page.items`, in their order, with its `id` and `changeSeq`.
 
 On a `rekey`, `again` says that its present envelope opens for nobody and its previous one does: a member's batch gave it a dead key in the change that runs. `partial` says that something is carried and something was left out: what is kept for the item stays.
 
+`folders`, on a case that says it: each folder the page's items lead to, at its key epoch, and whether it is `whole` for the walk's next look. What an earlier look found of a folder still counts, but one that is on a page where the tries ran out, or that is cut, isn't whole any more: what is kept for it may have come again.
+
 ## Rules
 
 1. **Open everything** as rules 1 and 2 of `kept-cases.md` do, with the `known` keys as if the page had led to them. They come after the drive's own, in the order listed.

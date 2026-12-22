@@ -1029,16 +1029,10 @@ function NoPreview({ node, onDownload }: { node: DriveNode; onDownload: () => vo
 }
 
 function TooLarge({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
-    const kind = previewKind(node);
     return (
         <Notice
             icon={<FileMark node={node} size="large" />}
             title={viewerWords.tooLarge(nodeSize(node) ?? 0)}
-            text={
-                kind === 'video' || kind === 'audio'
-                    ? viewerWords.elsewhereMedia
-                    : viewerWords.elsewhere
-            }
             onDownload={onDownload}
         />
     );

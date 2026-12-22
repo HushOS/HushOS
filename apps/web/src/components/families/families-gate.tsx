@@ -18,7 +18,7 @@ export function FamiliesGate({ children }: { children: ReactNode }) {
             <EmptyState
                 icon={UsersIcon}
                 title="This page couldn’t be opened"
-                body="Couldn’t reach HushOS. Check your connection, then retry."
+                body="Couldn’t reach HushOS. Check your connection and try again."
             >
                 <Button variant="outline" onClick={() => void capabilities.refetch()}>
                     <RotateCcwIcon />

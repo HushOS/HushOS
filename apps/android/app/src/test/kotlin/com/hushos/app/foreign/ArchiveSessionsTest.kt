@@ -194,33 +194,44 @@ class ArchiveSessionsTest {
         }
     }
 
+    /*
+     * Where a cancel can land: before the core made a session, nothing to close; before the archive has it, the thread that made it
+     * closes it; once the archive has it, its close does, in the background; after the open, the screen or Extract closes it.
+     * The middle two are forced here. Fails if either leaves the session open with its key and its listing.
+     */
     @Test fun aSessionMadeAsItsOpenIsCancelledIsClosedNotLeftWithItsKey() = runBlocking {
-        val (content, stored) = sealed(File(fixtures, "aes.zip").readBytes())
-        val sessions = ArchiveSessions()
-        val made = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val produced = java.util.concurrent.atomic.AtomicReference<com.hushos.core.ZipArchiveSession?>()
-        // Held on the call's thread once the core has made the session, before the caller hears of it.
-        sessions.made = { session ->
-            produced.set(session)
-            made.countDown()
-            release.await(30, TimeUnit.SECONDS)
+        for (step in listOf(ArchiveSessions.Step.MADE, ArchiveSessions.Step.HELD)) {
+            val (content, stored) = sealed(File(fixtures, "aes.zip").readBytes())
+            val sessions = ArchiveSessions()
+            val reached = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val closed = CountDownLatch(1)
+            val produced = java.util.concurrent.atomic.AtomicReference<com.hushos.core.ZipArchiveSession?>()
+            sessions.heard = { session, now ->
+                if (now == step) {
+                    produced.set(session)
+                    reached.countDown()
+                    release.await(30, TimeUnit.SECONDS)
+                }
+                if (now == ArchiveSessions.Step.CLOSED && session === produced.get()) closed.countDown()
+            }
+            val opening = async(kotlinx.coroutines.Dispatchers.IO) { sessions.open(store(stored), content) }
+            assertTrue(reached.await(30, TimeUnit.SECONDS))
+            assertTrue("$step: nothing was open to close", produced.get()!!.entries().isNotEmpty())
+            // Exactly then. The open has given its archive up by the time its caller hears of the cancel.
+            opening.cancel()
+            try {
+                opening.await()
+                fail("opened after a cancel")
+            } catch (_: CancellationException) {
+            }
+            release.countDown()
+            assertTrue("$step: the session was never closed", closed.await(20, TimeUnit.SECONDS))
+            val session = produced.get()!!
+            assertTrue("$step: its listing is left", session.entries().isEmpty())
+            assertFalse(session.unlocked())
+            assertEquals(0, sessions.count)
         }
-        val opening = async(kotlinx.coroutines.Dispatchers.IO) { sessions.open(store(stored), content) }
-        assertTrue(made.await(30, TimeUnit.SECONDS))
-        // Exactly then, Back (or a sign-out) cancels the open.
-        opening.cancel()
-        try {
-            opening.await()
-            fail("opened after a cancel")
-        } catch (_: CancellationException) {
-        }
-        release.countDown()
-        // The session the caller never heard of is closed: its listing and its key are gone.
-        val session = produced.get()!!
-        assertTrue(session.entries().isEmpty())
-        assertFalse(session.unlocked())
-        sessions.closeAll()
     }
 
     @Test fun aFamilyLetGoOfClosesItsArchiveAndWritesNothingMore() = runBlocking {

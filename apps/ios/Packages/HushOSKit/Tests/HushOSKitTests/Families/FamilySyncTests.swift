@@ -1347,6 +1347,8 @@ final class FamilyServer: @unchecked Sendable {
     var trashAlsoLists: String?
     /* A folder the Trash listing puts nearest above a node, whatever workspace it is in. */
     var trashAlsoAbove: [String: NodeView] = [:]
+    /* What the Trash listing says of rows as `mayDelete`; nothing of the others, as a server from before it. */
+    var trashMayDelete: [String: Bool] = [:]
     /*
      * A move's source changed on another device right after its begin was taken (a new version): its
      * completion is then `stale`, as packages/db `moveStillHolds` answers it, and the source stays.
@@ -1366,6 +1368,8 @@ final class FamilyServer: @unchecked Sendable {
     var beginAnswers: [(Int, [String: Any])] = []
     var completeAnswers: [(Int, [String: Any])] = []
     var metadataAnswers: [(Int, [String: Any])] = []
+    /* The app is below the server's minimum: the Drive and family routes answer 426, the account's (its settings) still serve it. */
+    var outdated = false
     /* Completions made but answered with a 503, as if the answer was lost on the way. */
     var loseCompletions = 0
     /* Uploads completed: a second completion answers `completed` with the node as it is, as the server's startCompleting. */
@@ -1578,6 +1582,9 @@ final class FamilyServer: @unchecked Sendable {
         return node
     }
 
+    /* A server that keeps what moves and renames replace (KeptFamilyTests): asked before every other Drive route. */
+    var keptRoute: ((_ method: String, _ rest: [String], _ sent: [String: Any], _ query: [URLQueryItem]) -> (Int, Any)?)?
+
     func answer(_ request: URLRequest, body: Data?) -> (Int, Any) {
         let path = request.url?.path ?? ""
         let method = request.httpMethod ?? "GET"
@@ -1604,8 +1611,10 @@ final class FamilyServer: @unchecked Sendable {
             guard range.count == 2 else { return (200, object) }
             return (206, object.subdata(in: range[0] ..< min(range[1] + 1, object.count)))
         }
+        if !path.hasPrefix("/api/auth"), lock.withLock({ outdated }) { return (426, ["code": "unsupported", "message": "Update ios to version 9.0.0 or later to keep using Drive."]) }
         // The session ended: every group route answers 401.
         if path.hasPrefix("/api/groups"), lock.withLock({ unauthorized }) { return (401, ["message": "Sign in."]) }
+        if let keptRoute, parts.count > 2, let routed = keptRoute(method, Array(parts.dropFirst(2)), sent, query) { return routed }
         if let routed = documentRoute(method: method, parts: parts, sent: sent) { return routed }
         if let routed = rotationRoute(method: method, path: path, sent: sent, query: query) { return routed }
         if let routed = manageRoute(request, method: method, path: path, body: body, sent: sent) { return routed }
@@ -1711,7 +1720,9 @@ final class FamilyServer: @unchecked Sendable {
                     var cursor = node.parentId
                     while let id = cursor, let above = tree[id] { ancestors.insert(above, at: 0); cursor = above.parentId }
                     if let odd = trashAlsoAbove[node.id] { ancestors.append(odd) }
-                    return ["node": json(node), "ancestors": ancestors.map(json), "parentTrashed": ancestors.contains { $0.trashedAt != nil }]
+                    var row: [String: Any] = ["node": json(node), "ancestors": ancestors.map(json), "parentTrashed": ancestors.contains { $0.trashedAt != nil }]
+                    if let may = trashMayDelete[node.id] { row["mayDelete"] = may }
+                    return row
                 }
                 return (200, ["items": items, "nextCursor": from + 2 < all.count ? String(from + 2) as Any : NSNull()])
             }
@@ -1959,6 +1970,9 @@ extension NodeView {
         node.metadataSigner = metadataSigner
         node.metadataSignature = signature ?? metadataSignature
         node.metadataRekey = metadataRekey
+        node.metadataUnopened = metadataEnvelope == nil ? metadataUnopened : nil
+        // Set aside at its key's epoch: new keys end it.
+        node.frozen = keyEpoch == nil ? frozen : nil
         let previous = prev ?? (prevKeyEnvelope.map { ($0, prevKeyEpoch ?? 0, prevParentKeyEpoch ?? 0) })
         node.prevKeyEnvelope = previous?.envelope
         node.prevKeyEpoch = previous?.epoch

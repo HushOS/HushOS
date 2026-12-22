@@ -103,6 +103,7 @@ function EnterCode({ email, onLinkOnly }: { email: string; onLinkOnly: (why: str
             {resent && <AuthNote tone="success">New code sent to {email}.</AuthNote>}
             {failed && <AuthNote tone="danger">{failed}</AuthNote>}
             <form
+                method="post"
                 className="flex flex-col gap-4"
                 noValidate
                 aria-busy={doing === 'checking'}

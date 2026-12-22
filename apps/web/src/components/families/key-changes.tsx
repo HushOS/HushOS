@@ -160,7 +160,7 @@ export function FolderKeys({
                         </span>
                         <span className="block text-muted-foreground tabular-nums">
                             Key version {area.view.workspaceKeyVersion}
-                            {area.view.rotation ? ' · Finishing a key change…' : ''}
+                            {area.view.rotation ? ' · Updating this folder…' : ''}
                         </span>
                     </span>
                     {manager && (

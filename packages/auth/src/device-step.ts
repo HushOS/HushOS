@@ -80,6 +80,11 @@ export type DeviceAsk = {
     poll(): Promise<DeviceAskState>;
 };
 
+const endedAs = ({ ended }: Record<string, unknown>): DeviceAskState => ({
+    state: 'ended',
+    ended: ended === 'replaced' || ended === 'over' ? ended : 'refused',
+});
+
 /*
  * The purpose of the request that turns the method on. It is answered the other way round:
  * the device that approves draws a code of its own, signs the request with the code's digest
@@ -153,17 +158,14 @@ export async function askAnotherDevice(
             return looking;
         },
     };
-    async function look(): Promise<DeviceAskState> {
+    async function standing() {
         const status = await api.approvalStatus(requestId, input.stepToken);
         if (!record(status) || !text(status.state)) throw new Error('Please try again.');
-        if (status.state === 'ended')
-            return {
-                state: 'ended',
-                ended:
-                    status.ended === 'replaced' || status.ended === 'over'
-                        ? status.ended
-                        : 'refused',
-            };
+        return status;
+    }
+    async function look(): Promise<DeviceAskState> {
+        const status = await standing();
+        if (status.state === 'ended') return endedAs(status);
         if (status.state === 'waiting') return { state: 'waiting' };
         // The approving device's value is fixed now, and this device has not seen it
         // before: only here does it show what it committed to.
@@ -181,11 +183,20 @@ export async function askAnotherDevice(
         }
         if (turningOn && !key32(status.approverKey)) throw new Error('Please try again.');
         if (!revealed && status.state === 'opened') {
-            await api.approvalReveal(requestId, {
-                stepToken: input.stepToken,
-                deviceSigningKey: input.deviceSigningKey,
-                nonce,
-            });
+            try {
+                await api.approvalReveal(requestId, {
+                    stepToken: input.stepToken,
+                    deviceSigningKey: input.deviceSigningKey,
+                    nonce,
+                });
+            } catch (cause) {
+                // The request moved on after this look: the other device pressed Deny, or a newer
+                // request replaced it. How it ended is the answer, not that the reveal came late.
+                if ((cause as { status?: unknown } | null)?.status !== 409) throw cause;
+                const now = await standing();
+                if (now.state !== 'ended') throw cause;
+                return endedAs(now);
+            }
             revealed = true;
         }
         if (status.state === 'approved') return { state: 'approved', code };
@@ -342,9 +353,7 @@ export async function openApproval(
     if (scanned !== undefined && scanned !== (before ?? asked).commitment)
         throw await refuse('That code is for another request. Start again.');
     if (!before && asked.approverKey)
-        throw await refuse(
-            'This request was opened before this page was reloaded. Ask again on the other device.',
-        );
+        throw await refuse('This request ended. Ask again on the other device.');
     const mine: OpenedApproval = before ?? {
         id: asked.id,
         purpose: asked.purpose,
@@ -357,7 +366,7 @@ export async function openApproval(
     if (!record(opened) || !key32(opened.approverKey)) throw new Error('Please try again.');
     if (opened.approverKey !== mine.approverKey)
         throw await refuse(
-            'The server changed this device’s part of the code, so nothing was approved. Ask again on the other device.',
+            'The approval didn’t match, so nothing was approved. Ask again on the other device.',
         );
     return mine;
 }

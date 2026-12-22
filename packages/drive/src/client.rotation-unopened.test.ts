@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
-import { openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
+import { generateKey, openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import { db } from '../../db/src/client';
 import { metadataStatement } from '../../db/src/signatures';
@@ -28,6 +28,7 @@ import {
 } from './client';
 import { MAX_FOLDER_BATCH } from './protocol';
 import * as server from './server';
+import { WriteRefused } from './write-gate';
 
 /*
  * A key change among items that don't open. An editor can leave any number of them in a shared
@@ -194,8 +195,11 @@ async function browser(
     const ws = owner.workspaceId;
     const requests: { what: string; of: string }[] = [];
     const tried: string[] = [];
-    /* Run as each batch goes out, before the server takes it. */
-    const hooks = { beforeBatch: async (_ids: string[]): Promise<void> => {} };
+    /* Run as each batch or delete goes out, before the server takes it. */
+    const hooks = {
+        beforeBatch: async (_ids: string[]): Promise<void> => {},
+        beforePurge: async (_id: string): Promise<void> => {},
+    };
     const asked = <T>(what: string, of: string, answer: Promise<unknown>) => {
         requests.push({ what, of });
         return answer.catch((error: unknown) => {
@@ -230,8 +234,23 @@ async function browser(
             asked('freeze', id, server.freezeNodes(owner.userId, ws, id, nodes)),
         rotationItems: (_ws: string, id: string, items: string[]) =>
             asked('items', id, server.rotationItems(owner.userId, ws, id, items)),
+        trash: (_ws: string, id: string) =>
+            asked('trash', id, server.trashNode(owner.userId, ws, id)),
+        restore: (_ws: string, id: string) =>
+            asked('restore', id, server.restoreNode(owner.userId, ws, id)),
+        trashListing: (_ws: string, after?: string) =>
+            asked('trash listing', ws, server.listTrash(owner.userId, ws, after)),
+        purgeFrozen: async (_ws: string, { id, changeSeq }: { id: string; changeSeq: number }) => {
+            await hooks.beforePurge(id);
+            const purge = server.purgeNodes(owner.userId, ws, [id], { frozen: changeSeq });
+            return asked('purge', id, purge);
+        },
         allocateEpochs: (_ws: string, count: number) =>
             asked('epochs', ws, server.allocateEpochs(owner.userId, ws, count)),
+        createLink: (_ws: string, id: string, input: Parameters<typeof server.createLink>[3]) =>
+            asked('link', id, server.createLink(owner.userId, ws, id, input)),
+        nodeLinks: (_ws: string, id: string) =>
+            asked('links', id, server.listNodeLinks(owner.userId, ws, id)),
         rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
             await hooks.beforeBatch(nodes.map((node) => node.id));
             return asked('rotate', id, server.rotateNodes(owner.userId, ws, id, nodes));
@@ -650,6 +669,95 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         await server.restoreNodes(owner.userId, owner.workspaceId, [planted!]);
         const back = await row();
         expect([back.frozen, client.opensNowhere(back)]).toEqual([true, false]);
+        await expect(client.deleteShut(back)).rejects.toMatchObject({ code: 'stale' });
+        expect((await row()).trashedAt).toBeNull();
+    });
+
+    test('deletes one forever only as a look in the trash finds it', async () => {
+        const planted = await plant(shared, 8);
+        const [gone, moved, late, theirs, touched, unread, left, back] = planted as [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+        ];
+        const { client, hooks } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
+        const listed = async () => (await client.listFolder(shared.id)).children;
+        const rows = new Map((await listed()).map((node) => [node.id, node]));
+        const inTrash = async () => (await client.listTrash()).map(({ node }) => node);
+        const { workspaceId } = owner;
+        const again = async (id: string) => {
+            await server.restoreNodes(owner.userId, workspaceId, [id]);
+            await server.trashNode(owner.userId, workspaceId, id);
+        };
+        /* Its key wrapped so that it opens, as whoever made it can. */
+        const opening = async (id: string) => {
+            const { key_epoch: keyEpoch } = await rowNow(id);
+            const { key_epoch: parentKeyEpoch } = await rowNow(shared.id);
+            const at = { parentId: shared.id, parentKeyEpoch, keyEpoch };
+            const place = { workspaceId, nodeId: id, ...at };
+            const parent = await keyNow(shared.id);
+            return { ...at, keyEnvelope: b64(await wrapNodeKey(generateKey(), parent, place)) };
+        };
+        const set = (id: string, envelope: Buffer, parentKeyEpoch: number) =>
+            db.$client.query(
+                'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
+                [id, envelope, parentKeyEpoch],
+            );
+        const opens = async (id: string) => {
+            const { keyEnvelope, parentKeyEpoch } = await opening(id);
+            await set(id, bytes(keyEnvelope), parentKeyEpoch);
+        };
+        const deleting = (id: string) => client.deleteShut(rows.get(id)!);
+
+        expect(await deleting(gone)).toBe('deleted');
+        // Moved by another device since it was listed: it opens, though the server has it frozen still.
+        await server.moveNode(owner.userId, workspaceId, moved, await opening(moved));
+        expect((await rowNow(moved)).key_epoch).toBe(1);
+        expect(await deleting(moved)).toBe('opens');
+        expect(await frozenIn(shared.id)).toContain(moved);
+        // As late as between that look and the delete, and put back by someone else with it.
+        hooks.beforePurge = async (id) => {
+            await opens(id);
+            await server.restoreNodes(owner.userId, workspaceId, [id]);
+        };
+        expect(await deleting(late)).toBe('opens');
+        // And put in the trash by someone else by then, who meant it to be there.
+        hooks.beforePurge = async (id) => {
+            await opens(id);
+            await again(id);
+        };
+        expect(await deleting(theirs)).toBe('in-trash');
+        // Changed each time, and opening for nobody: neither deleted nor said to open.
+        hooks.beforePurge = again;
+        await expect(deleting(touched)).rejects.toMatchObject({ message: 'It’s in the Trash.' });
+        hooks.beforePurge = async () => {};
+        // Not this app's to read: no look says that nothing opens it.
+        await db.$client.query('update drive_nodes set envelope_suite = 9 where id = $1', [unread]);
+        await expect(deleting(unread)).rejects.toMatchObject({ message: 'It’s in the Trash.' });
+        const stay = async () => new Set((await inTrash()).map(({ id }) => id));
+        expect(await stay()).toEqual(new Set([theirs, touched, unread]));
+        expect((await listed()).map(({ id }) => id).sort()).toEqual(
+            [moved, late, left, back].sort(),
+        );
+
+        // Listed in the trash: put back by someone since, or opening there, and then opening no more.
+        for (const id of [left, back]) await server.trashNode(owner.userId, workspaceId, id);
+        const there = new Map((await inTrash()).map((node) => [node.id, node]));
+        for (const id of [left, back]) expect(await client.tryAgain(there.get(id)!)).toBe('shut');
+        await opens(back);
+        await server.restoreNodes(owner.userId, workspaceId, [back]);
+        expect(await client.deleteShut(there.get(back)!)).toBe('opens');
+        await opens(left);
+        expect(await client.deleteShut(there.get(left)!)).toBe('in-trash');
+        await set(left, randomBytes(72), (await rowNow(left)).parent_key_epoch);
+        expect(await client.deleteShut(there.get(left)!)).toBe('deleted');
+        expect(await stay()).toEqual(new Set([theirs, touched, unread]));
     });
 
     test('freezes 250 planted items, re-keys everything else, and finishes', async () => {
@@ -857,6 +965,32 @@ async function keyNow(id: string, epoch?: number): Promise<Uint8Array> {
 describe('what a key change carried, and what it froze, afterwards', () => {
     const running = async () => (await server.getWorkspace(owner.userId)).rotation;
 
+    /* `item`, in `shared`, frozen in a change of it, by a device whose look was cut, say. */
+    async function frozenInPassing(item: Placed) {
+        // A walk broken off once its folder had new keys.
+        const { client: first, hooks } = await browser();
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(shared.id);
+        };
+        expect(await changeKeys(first)).toBeInstanceOf(Error);
+        const { children: before } = await server.listChildren(
+            owner.userId,
+            owner.workspaceId,
+            shared.id,
+        );
+        const changeSeq = before.find((node) => node.id === item.id)!.changeSeq!;
+        const [frozen] = (
+            await server.freezeNodes(owner.userId, owner.workspaceId, shared.id, [
+                { id: item.id, changeSeq },
+            ])
+        ).results;
+        expect(frozen!.status).toBe('ok');
+        expect(await (await browser()).client.resumeRotation()).toMatchObject({ rotated: 0 });
+        expect(await running()).toBeNull();
+    }
+
     test('a name a change carried is opened by no reader, though its key opens it', async () => {
         const plans = await folder(shared, 'Plans');
         await db.$client.query('update drive_nodes set metadata_unopened = true where id = $1', [
@@ -881,33 +1015,19 @@ describe('what a key change carried, and what it froze, afterwards', () => {
             parentKeyEpoch: shared.keyEpoch,
             keyEnvelope: b64(randomBytes(72)),
         });
-        // A walk broken off once its folder had new keys; a device whose look was cut froze it then.
-        const { client: first, hooks } = await browser();
-        let reached = false;
-        hooks.beforeBatch = async (ids) => {
-            if (reached) throw new TypeError('Failed to fetch');
-            reached = ids.includes(shared.id);
-        };
-        expect(await changeKeys(first)).toMatchObject({ message: 'Failed to fetch' });
-        const { children: before } = await server.listChildren(
-            owner.userId,
-            owner.workspaceId,
-            shared.id,
-        );
-        const changeSeq = before.find((node) => node.id === item.id)!.changeSeq!;
-        const [frozen] = (
-            await server.freezeNodes(owner.userId, owner.workspaceId, shared.id, [
-                { id: item.id, changeSeq },
-            ])
-        ).results;
-        expect(frozen!.status).toBe('ok');
-        expect(await (await browser()).client.resumeRotation()).toMatchObject({ rotated: 0 });
-        expect(await running()).toBeNull();
+        await frozenInPassing(item);
 
-        const { client } = await browser(await unlocked(), { look: true });
+        const { client, api } = await browser(await unlocked(), { look: true });
         const { children } = await client.listFolder(shared.id);
         const row = children.find((node) => node.id === item.id)!;
         expect([row.frozen, client.opensNowhere(row)]).toEqual([true, false]);
+        // Asked for a rest first, it says what it finds after it.
+        restBetweenLooks(5);
+        const lookAt = api.lookAt.bind(api);
+        api.lookAt = async () => {
+            api.lookAt = lookAt;
+            throw new DriveApiError('Too many requests.', 'conflict', 429);
+        };
         expect(await client.tryAgain(row)).toBe('opened');
         expect(await running()).toBeNull();
         const { client: fresh } = await browser(await unlocked());
@@ -915,6 +1035,36 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         expect([now.name, now.frozen, now.openError]).toEqual(['Item', undefined, null]);
         expect(inside.map((node) => [node.name, node.keyEpoch])).toEqual([['Inner', now.keyEpoch]]);
         expect(inner.id).toBe(inside[0]!.id);
+    });
+
+    test('a frozen item whose key and name are both kept gets both back, with new keys', async () => {
+        const item = await folder(shared, 'Item');
+        const inner = await folder(item, 'Inner');
+        const { workspaceId } = owner;
+        await server.renameNode(editor.userId, workspaceId, item.id, {
+            metadataVersion: 1,
+            keyEpoch: item.keyEpoch,
+            ...garbageName(item.id, 2),
+        });
+        await server.moveNode(editor.userId, workspaceId, item.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        await frozenInPassing(item);
+
+        const { client } = await browser(await unlocked(), { look: true });
+        const told: string[] = [];
+        await client.settleKept(workspaceId, {
+            changeKeys: client.changeKeptKeys,
+            onRestored: ({ id }) => told.push(id),
+        });
+        expect(await running()).toBeNull();
+        const { client: fresh } = await browser(await unlocked());
+        const { folder: now, children } = await fresh.listFolder(item.id);
+        expect([now.name, now.frozen, now.openError]).toEqual(['Item', undefined, null]);
+        expect(children.map(({ id, name }) => [id, name])).toEqual([[inner.id, 'Inner']]);
+        expect(told).toEqual([item.id]);
     });
 
     test('a child an app wrapped under its folder’s new key with the old one’s label gets new keys, not frozen', async () => {
@@ -1115,6 +1265,187 @@ describe('a child wrapped under its folder’s new key with the old one’s labe
         const { client } = await browser(await unlocked());
         await client.resumeRotation().catch(() => null);
         expect((await rowNow(plans.id)).key_epoch).toBe(before.key_epoch);
+    });
+});
+
+describe('a link whose secret opens with no key of its item as it is now', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+    const links: Record<string, string> = {};
+    const ledger: SharingLedger = {
+        read: async () => ({ shares: {}, links: { ...links } }),
+        addShare: async () => {},
+        removeShare: async () => {},
+        addLink: async (linkId, nodeId) => void (links[linkId] = nodeId),
+        removeLink: async () => {},
+    };
+    const looking = (call: Call) => browser(call, { look: true, client: { ledger } });
+    /* The editor's move of an item to where it is, with `key` for the item's. */
+    async function swaps(node: NodeView, key: Uint8Array) {
+        await server.moveNode(editor.userId, owner.workspaceId, node.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEpoch: node.keyEpoch,
+            keyEnvelope: b64(
+                await wrapNodeKey(key, await keyNow(shared.id), {
+                    workspaceId: owner.workspaceId,
+                    nodeId: node.id,
+                    parentId: shared.id,
+                    parentKeyEpoch: shared.keyEpoch,
+                    keyEpoch: node.keyEpoch,
+                }),
+            ),
+        });
+    }
+    /* A link the owner makes on another device: its address. */
+    async function link(node: NodeView) {
+        const { client } = await looking(await unlocked());
+        const { folder: row } = await client.listFolder(node.id);
+        const { secret, token } = await client.createLink(row, { password: null, expiresAt: null });
+        return `https://hushos.test/s/${token}#${secret}`;
+    }
+    async function urls(node: NodeView) {
+        const { client } = await looking(await unlocked());
+        const { folder: row } = await client.listFolder(node.id);
+        const found = await client.nodeLinks(row);
+        return Promise.all(found.map((each) => client.linkUrl(row, each, 'https://hushos.test')));
+    }
+
+    test('stands where a key kept for the item opens it, though the item itself is healthy', async () => {
+        const plans = await folder(shared, 'Plans');
+        const right = await keyNow(plans.id);
+        await swaps(plans, crypto.getRandomValues(new Uint8Array(32)));
+        const url = await link(plans);
+        await swaps(plans, right);
+
+        // A look that isn't answered ends nothing: the change waits, and the link stands.
+        const { client, api } = await looking(await unlocked());
+        const lookAt = api.lookAt.bind(api);
+        api.lookAt = async () => {
+            throw new DriveApiError('Try later.', 'unavailable', 503);
+        };
+        expect(await changeKeys(client)).toMatchObject({ status: 503 });
+        expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+
+        api.lookAt = lookAt;
+        const { client: later } = await looking(await unlocked());
+        expect(await later.resumeRotation()).toMatchObject({ rotated: 1 });
+        expect(await running()).toBeNull();
+        expect(await urls(plans)).toEqual([url]);
+        expect(await rekeyed(plans)).toEqual(['Plans']);
+    });
+
+    /* Two folders, each with a link made while the editor's key was in the place of its own: their addresses. */
+    async function twoLinked() {
+        const nodes = [await folder(shared, 'Plans'), await folder(shared, 'Notes')];
+        const made: string[] = [];
+        for (const node of nodes) {
+            const right = await keyNow(node.id);
+            await swaps(node, crypto.getRandomValues(new Uint8Array(32)));
+            made.push(await link(node));
+            await swaps(node, right);
+        }
+        return { nodes, made };
+    }
+
+    test('stands when news from another device holds its batch back before the look', async () => {
+        const plans = await folder(shared, 'Plans');
+        const right = await keyNow(plans.id);
+        await swaps(plans, crypto.getRandomValues(new Uint8Array(32)));
+        const url = await link(plans);
+        await swaps(plans, right);
+        // One that goes in the same batch, and that batch is made again.
+        const notes = await folder(shared, 'Notes');
+        const { client, api } = await looking(await unlocked());
+        const rotateNodes = api.rotateNodes.bind(api);
+        let held = 0;
+        api.rotateNodes = async (ws, id, part) => {
+            if (!held && part.some((node) => node.id === notes.id)) {
+                held++;
+                throw new WriteRefused('News from another device comes first.');
+            }
+            return rotateNodes(ws, id, part);
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+        expect(held).toBe(1);
+        expect(await running()).toBeNull();
+        expect(await urls(plans)).toEqual([url]);
+    });
+
+    test('stands where a look at several items stops before the key that opens it', async () => {
+        const { nodes, made } = await twoLinked();
+        const { client, requests, worker } = await looking(await unlocked());
+        const { answer } = worker;
+        const looks: number[] = [];
+        // The judge at the end of its tries: what is kept for several items is left out, and it says so.
+        worker.answer = async (operation, input) => {
+            if (operation !== 'driveLookNodes') return answer(operation, input);
+            const { page, ...rest } = input as CryptoRequests['driveLookNodes'];
+            looks.push(page.items.length);
+            if (page.items.length === 1) return answer(operation, input);
+            const items = page.items.map((item) => ({ ...item, keys: [] }));
+            return answer(operation, { ...rest, page: { ...page, items, cut: true } });
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+        expect(await running()).toBeNull();
+        for (const [index, node] of nodes.entries())
+            expect(await urls(node)).toEqual([made[index]]);
+        // Together once, then each by itself, once.
+        expect(looks).toEqual([2, 1, 1]);
+        expect(requests.filter(({ what }) => what === 'look')).toHaveLength(3);
+    });
+
+    /*
+     * The item opens, so what a look for its link says of the item itself counts for nothing: a page
+     * that stopped short of its keys can take it for lost, or for one to wait with.
+     */
+    test.each(['freeze', 'wait'] as const)(
+        'never keeps its item from its new keys, though each look answers %s',
+        async (verdict) => {
+            const { nodes, made } = await twoLinked();
+            // The second one's link opens with nothing at all.
+            await db.$client.query(
+                'update drive_links set secret_envelope = $1 where node_id = $2',
+                [randomBytes(136), nodes[1]!.id],
+            );
+            const { client, requests, worker } = await looking(await unlocked());
+            const { answer } = worker;
+            const looks: number[] = [];
+            worker.answer = async (operation, input) => {
+                const result = await answer(operation, input);
+                if (operation !== 'driveLookNodes') return result;
+                const judged = result as CryptoResults['driveLookNodes'];
+                looks.push(judged.looks.length);
+                const said = judged.looks.map(({ id, changeSeq }) =>
+                    verdict === 'freeze'
+                        ? { id, changeSeq, do: verdict, sure: false }
+                        : { id, changeSeq, do: verdict },
+                );
+                return { ...judged, looks: said, cut: said.map(({ id }) => id) };
+            };
+            expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+            expect(await running()).toBeNull();
+            expect(requests.filter(({ what }) => what === 'freeze')).toEqual([]);
+            // The first look's keys open the one link; the other's item once more by itself, and it ends.
+            expect(looks).toEqual([2, 1]);
+            expect(await urls(nodes[0]!)).toEqual([made[0]]);
+            expect(await urls(nodes[1]!)).toEqual([]);
+            expect((await rekeyed(shared, ...nodes)).slice(1)).toEqual(['Plans', 'Notes']);
+        },
+    );
+
+    test('ends where nothing does, after one look, and the change finishes', async () => {
+        const plans = await folder(shared, 'Plans');
+        await link(plans);
+        await db.$client.query('update drive_links set secret_envelope = $1 where node_id = $2', [
+            randomBytes(136),
+            plans.id,
+        ]);
+        const { client, requests } = await looking(await unlocked());
+        expect(await changeKeys(client)).toMatchObject({ rotated: 2 });
+        expect(await running()).toBeNull();
+        expect(await urls(plans)).toEqual([]);
+        expect(await rekeyed(plans)).toEqual(['Plans']);
+        expect(requests.filter(({ what }) => what === 'look')).toHaveLength(1);
     });
 });
 

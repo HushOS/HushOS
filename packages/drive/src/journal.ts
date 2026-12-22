@@ -72,6 +72,16 @@ export type JournalEntry = {
      * these same bytes, so the thumbnail is encrypted once under its nonce.
      */
     thumbnail?: Uint8Array | null;
+    /*
+     * The new file's sealed `photo` value as its record has it (@hushos/crypto/photo), for a record made
+     * again beside it: never its details, which name when and where. Absent for a new version, which has none.
+     */
+    photo?: string;
+    /*
+     * What each chunk must give when it is encrypted (driveUploadPrepare's `checks`), so a file that changes
+     * while the page is away never leaves the hash in that value on other bytes. Absent for one not hashed.
+     */
+    checks?: string[];
     /* The object's declared size, trailer included: what the server reserved and will verify. */
     ciphertextSize?: number;
     file: { name: string; size: number; lastModified: number; type: string };

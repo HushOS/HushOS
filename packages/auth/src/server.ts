@@ -20,6 +20,7 @@ import {
 } from '@hushos/crypto/recovery';
 import { authEnv } from '@hushos/env/auth';
 import {
+    accountKeysRepository,
     adminRepository,
     authRepository,
     billingRepository,
@@ -49,7 +50,7 @@ import {
 } from './two-step';
 import { log as serverLog } from '@hushos/logging';
 import { boundAttemptHolds, type BoundPurpose } from './bound-attempt';
-import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
+import { hash, noticeWhen, randomToken, serverSetup } from './internal';
 import { clientNetwork } from './client-network';
 import {
     codesOpen,
@@ -61,6 +62,7 @@ import {
     takeTry,
     triesLeft,
 } from './signup-code';
+import { envelopeFromStore, envelopeToStore, sealAfterSignIn, sealKeyId } from './account-key-seal';
 
 import {
     ENVELOPE_VERSION,
@@ -192,7 +194,8 @@ async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: B
 /*
  * Consumes a password proof a signed-in session made (`boundAttemptHolds` has every check)
  * and throws `failure` unless it holds. A proof that holds takes its start off the
- * unfinished count.
+ * unfinished count. Answers the seal key's id the start kept
+ * (account-key-seal.ts); of its callers only the password change stores a key and uses it.
  */
 export async function consumeBoundAttempt(
     purpose: BoundPurpose,
@@ -213,8 +216,9 @@ export async function consumeBoundAttempt(
         },
         proof.finishLoginRequest,
     );
-    if (!holds) throw failure();
+    if (!attempt || !holds) throw failure();
     await authRepository.releaseRateLimit(hash(`auth:security:unfinished:${user.id}`));
+    return attempt.sealKeyId;
 }
 
 const INTENT_VALUE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -249,10 +253,10 @@ export async function requestRegistrationEmail(
      * apps claim (app-links.server.ts). A web sign-up's link stays in the browser even on a phone
      * with an app installed that can't finish it there.
      *
-     * `code`: asked for by a page that can take the code in the same tab. The email then has one
-     * beside the link, and the answer a handle for that tab (signup-code.ts). Without it, as the
-     * phone apps and older pages ask, the email has the link alone, and always will: they have
-     * nowhere to type a code.
+     * `code`: asked for by a page or an app that can take the code where it asked. The email then
+     * has one beside the link, and the answer a handle to use it with (signup-code.ts). Without it,
+     * as older pages and every phone app up to 1.15.1 ask, the email has the link alone, and always
+     * will: they have nowhere to type a code.
      */
     { app = false, code: wantsCode = false }: { app?: boolean; code?: boolean } = {},
 ): Promise<{ message: string; handle?: string }> {
@@ -261,7 +265,7 @@ export async function requestRegistrationEmail(
     await limitEmail(purpose === 'recover' ? 'recover-email' : 'register', normalizedEmail);
     // Decided before anything is looked up, and answered alike whoever has an account.
     const signup =
-        purpose === 'register' && wantsCode && !app && (await codesOpen(normalizedEmail, address))
+        purpose === 'register' && wantsCode && (await codesOpen(normalizedEmail, address))
             ? makeSignupCode(normalizedEmail)
             : null;
     const sent = {
@@ -317,21 +321,20 @@ export async function requestRegistrationEmail(
 }
 
 export async function verifyEmail(token: string) {
-    if (!TOKEN_PATTERN.test(token))
-        throw new AuthError('This verification link is invalid or has expired. Request a new one.');
+    // Clients read "expired" in this sentence, here and below, to say the link is over: keep it.
+    if (!TOKEN_PATTERN.test(token)) throw new AuthError('This link has expired. Send a new one.');
     const enrollmentToken = randomToken();
     const enrollment = await authRepository.verifyEnrollment(
         hash(token),
         hash(enrollmentToken),
         new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
     );
-    if (!enrollment)
-        throw new AuthError('This verification link is invalid or has expired. Request a new one.');
+    if (!enrollment) throw new AuthError('This link has expired. Send a new one.');
     return { enrollment, enrollmentToken };
 }
 
 /*
- * The code from a sign-up's email, typed in the tab that asked for it (signup-code.ts). Nothing
+ * The code from a sign-up's email, typed in the tab or app that asked for it (signup-code.ts). Nothing
  * is counted until the handle proves an email was sent for it, so nobody spends a budget with
  * made-up ones. Every refusal reads the same for an address that has an account, for which no
  * code exists.
@@ -452,19 +455,19 @@ export async function startRegistration(
         enrollmentId,
     );
     await ready;
+    const setup = await serverSetup();
+    let response;
     try {
-        return {
-            ...server.createRegistrationResponse({
-                serverSetup: await serverSetup(),
-                userIdentifier: enrollment.id,
-                registrationRequest,
-            }),
-            userId: enrollment.id,
-            profileVersion: OPAQUE_PROFILE_VERSION,
-        };
+        response = server.createRegistrationResponse({
+            serverSetup: setup,
+            userIdentifier: enrollment.id,
+            registrationRequest,
+        });
     } catch {
         throw new AuthError('Could not start registration. Please try again.');
     }
+    await authRepository.noteRegistrationStart(enrollment.id, await sealKeyId());
+    return { ...response, userId: enrollment.id, profileVersion: OPAQUE_PROFILE_VERSION };
 }
 
 function decodeField(value: string, length: number) {
@@ -525,12 +528,16 @@ export async function finishRegistration(
         registrationRecord: input.registrationRecord,
         profileVersion: OPAQUE_PROFILE_VERSION,
         serverSetupId: config().serverSetupId,
-        envelope: {
-            envelopeVersion: ENVELOPE_VERSION,
-            wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
-            wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
-            encryptedKey: decodeField(input.envelope.encryptedKey, 48),
-        },
+        envelope: await envelopeToStore(
+            enrollment.sealKeyId,
+            enrollment.id,
+            input.envelope.credentialVersion,
+            {
+                wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
+                wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
+                encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+            },
+        ),
     });
     if (result.status === 'exists')
         throw new AuthError('An account already uses this email. Please sign in.', 409);
@@ -543,6 +550,8 @@ export async function finishRegistration(
 // indistinguishable after a setup rotation.
 let setupChecked = 0;
 async function assertCredentialsMatchSetup() {
+    // A missing setup says so here, before anything could mistake it for a wrong password.
+    await serverSetup();
     if (Date.now() - setupChecked < 60_000) return;
     if (await authRepository.hasCredentialsOutside(OPAQUE_PROFILE_VERSION, config().serverSetupId))
         throw new AuthError(
@@ -587,6 +596,7 @@ export async function startLogin(
         });
     } catch {
         // A signed-in session's malformed request is not a lost session: 400, so no client signs out over it.
+        // Clients read "Unable to sign in" at the start of the other sentence: keep it.
         throw binding
             ? new AuthError('Your password couldn’t be checked. Try again.', 400)
             : new AuthError('Unable to sign in. Check your email and password.', 401);
@@ -598,6 +608,7 @@ export async function startLogin(
         credentialVersion: credential?.version ?? null,
         profileVersion: OPAQUE_PROFILE_VERSION,
         serverState: response.serverLoginState,
+        sealKeyId: await sealKeyId(),
         purpose: binding?.purpose ?? 'login',
         sessionTokenHash: binding?.sessionTokenHash ?? null,
         expiresAt: new Date(Date.now() + 5 * 60_000),
@@ -632,6 +643,7 @@ export async function finishLogin(
     device?: { id: string; signature: string },
     options: { twoStep?: boolean; twoStepMethods?: readonly string[] | null } = {},
 ) {
+    // Clients read "Unable to sign in" at the start of this sentence: keep it.
     const failure = () => new AuthError('Unable to sign in. Check your email and password.', 401);
     if (!TOKEN_PATTERN.test(attemptToken)) throw failure();
     const attempt = await authRepository.consumeLoginAttempt(hash(attemptToken));
@@ -653,6 +665,21 @@ export async function finishLogin(
         throw failure();
     }
     if (!attempt.userId || !attempt.credentialVersion) throw failure();
+    // Before a session or a step is made: a stored key this server can't open is a 503 that
+    // leaves nothing behind.
+    const held = await accountKeysRepository.getAccountKey(
+        attempt.userId,
+        attempt.credentialVersion,
+    );
+    if (!held) throw failure();
+    await envelopeFromStore(held);
+    // OPAQUE has accepted this account's password, under the setup the start had.
+    afterReply(sealAfterSignIn(attempt.sealKeyId, held), (error) =>
+        serverLog.error({
+            message: 'A stored account key could not be sealed after a sign-in.',
+            failure: error instanceof Error ? error.name : typeof error,
+        }),
+    );
 
     const token = randomToken();
     const previousToken =
@@ -681,11 +708,7 @@ export async function finishLogin(
         // A client that cannot ask for the step never gets an envelope it should not have,
         // and the person is told why instead of seeing a broken sign-in.
         if (!options.twoStep)
-            throw new AuthError(
-                'Update HushOS to sign in. This account asks for a second step.',
-                409,
-                { code: 'update-required' },
-            );
+            throw new AuthError('Update HushOS to sign in.', 409, { code: 'update-required' });
         return {
             twoStep: await startLoginStep({
                 userId: attempt.userId,
@@ -699,14 +722,7 @@ export async function finishLogin(
     const { key, user } = result;
     return {
         user,
-        envelope: {
-            envelopeVersion: supportedEnvelope(key.envelopeVersion),
-            keyVersion: key.keyVersion,
-            credentialVersion: key.credentialVersion,
-            wrappingSalt: key.wrappingSalt.toString('base64url'),
-            wrappingNonce: key.wrappingNonce.toString('base64url'),
-            encryptedKey: key.encryptedKey.toString('base64url'),
-        },
+        envelope: await envelopeFromStore(key),
         device: {
             id: result.device.id,
             attached: result.device.attached,
@@ -940,13 +956,16 @@ export async function succeedIdentity(
         case 'not-upgraded':
             throw new AuthError('Update HushOS to replace your keys.', 409);
         case 'stale':
-            throw new AuthError('Your keys changed on another device. Reload and try again.', 409);
+            throw new AuthError(
+                'Your account changed on another device. Reload and try again.',
+                409,
+            );
         case 'unchanged':
             throw new AuthError('The new keys must differ from the current ones.', 400);
         case 'bad-signature':
             throw new AuthError('The new keys are not signed by your current keys.', 400);
         case 'history-full':
-            throw new AuthError('This account has replaced its keys as many times as it can.', 409);
+            throw new AuthError('This account can’t replace its keys again. Contact support.', 409);
     }
 }
 
@@ -1146,10 +1165,7 @@ export async function putSettingsKey(sessionToken: string | null, input: Setting
     });
     if (stored === 'session') throw new AuthError(signIn, 401);
     if (stored === 'exists')
-        throw new AuthError(
-            'Your settings key was already saved on another device. Reload and try again.',
-            409,
-        );
+        throw new AuthError('Your account changed on another device. Reload and try again.', 409);
     return { ok: true as const };
 }
 
@@ -1180,11 +1196,9 @@ export async function putSettings(
         nonce: Buffer.from(input.nonce, 'base64url'),
         ciphertext: Buffer.from(input.ciphertext, 'base64url'),
     });
+    // Clients read "another device" in this sentence to save again: keep it.
     if (result.status === 'conflict')
-        throw new AuthError(
-            'Your settings changed on another device. They have been reloaded; try again.',
-            409,
-        );
+        throw new AuthError('Your settings changed on another device. Try again.', 409);
     if (result.status === 'no-key')
         throw new AuthError('Save your settings key before settings sealed under it.', 409);
     if (result.status === 'unsupported')
@@ -1849,10 +1863,11 @@ export async function startRecovery(
     if (!credential || !recovery)
         throw new AuthError('No recovery key is available for this account.', 409);
     await ready;
+    const setup = await serverSetup();
     let response;
     try {
         response = server.createRegistrationResponse({
-            serverSetup: await serverSetup(),
+            serverSetup: setup,
             userIdentifier: credential.userId,
             registrationRequest,
         });
@@ -1865,6 +1880,7 @@ export async function startRecovery(
         userId: credential.userId,
         enrollmentId: enrollment.id,
         credentialVersion: credential.version,
+        sealKeyId: await sealKeyId(),
         expiresAt: new Date(Date.now() + 5 * 60_000),
     });
     return {
@@ -1887,7 +1903,7 @@ export async function finishRecovery(
         input.enrollmentId,
     );
     const failure = () =>
-        new AuthError('Could not recover your account. Check your recovery phrase and try again.');
+        new AuthError('Couldn’t recover your account. Check your phrase and try again.');
     if (!TOKEN_PATTERN.test(input.attemptToken)) throw failure();
     const attempt = await authRepository.consumeRecoveryAttempt(hash(input.attemptToken));
     if (
@@ -1941,9 +1957,16 @@ export async function finishRecovery(
         serverSetupId: config().serverSetupId,
         envelope: {
             keyVersion: input.envelope.keyVersion,
-            wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
-            wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
-            encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+            ...(await envelopeToStore(
+                attempt.sealKeyId,
+                attempt.userId,
+                input.envelope.credentialVersion,
+                {
+                    wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
+                    wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
+                    encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+                },
+            )),
         },
         recovery: decodeRecovery(
             input.recovery,
@@ -2120,18 +2143,18 @@ async function refuseWhileHoldingGroups(userId: string) {
     // The last member of a family with a plan still paid for: deleting would dissolve it.
     if (blockers.some((blocker) => blocker.reason === 'billed'))
         throw new AuthError(
-            'Your family has a plan that is still being paid for. Cancel it under Billing on the family’s page at hushos.com before deleting your account; the family keeps it until the end of the period.',
+            'Your family still has a paid plan. Cancel it on the family’s page at hushos.com first, or contact support.',
             409,
         );
     // In DESIGN.md's words: an organizer can't leave, and nor can a family's last manager.
     if (blockers.some((blocker) => blocker.reason === 'organizer'))
         throw new AuthError(
-            'You’re the organizer of a family. Make someone else the organizer before deleting your account.',
+            'Make someone else the family’s organizer before deleting your account.',
             409,
         );
     if (blockers.length > 0)
         throw new AuthError(
-            'You’re the only one who manages a family. Let someone else manage the family before deleting your account.',
+            'Let someone else manage the family before deleting your account.',
             409,
         );
 }
@@ -2158,7 +2181,7 @@ export async function finishAccountDeletion(
         'Sign in before deleting your account.',
     );
     const failure = () =>
-        new AuthError('Could not delete your account. Check your password and try again.');
+        new AuthError('Your account wasn’t deleted. Check your password and try again.');
     await refuseWhileHoldingGroups(user.id);
     await consumeBoundAttempt('delete', user, token, input, failure);
     // An account with two-step sign-in on is deleted only with its second step
@@ -2206,7 +2229,7 @@ export async function finishAccountDeletion(
     } catch (error) {
         if (beforeDelete && error instanceof AuthError && error.status === 403)
             throw new AuthError(
-                'Your plan was stopped, but your account was not deleted: it needs your second step first. Try again.',
+                'Your plan was stopped, but your account wasn’t deleted. It needs your second step.',
                 403,
                 { code: error.code },
             );
@@ -2230,21 +2253,21 @@ function notDeleted(
     switch (result) {
         case 'group-holder':
             return new AuthError(
-                `${your} account was not deleted: another member just left your family, and it needs someone else as its organizer or to manage it first. Hand that over, then delete your account.`,
+                `${your} account wasn’t deleted: your family needs another organizer or manager first.`,
                 409,
             );
         case 'unavailable':
-            return new AuthError(`${your} account could not be deleted just now. Try again.`, 503);
+            return new AuthError(`${your} account couldn’t be deleted just now. Try again.`, 503);
         // They became the payer of a renewing family plan after billing was checked (a resume landed).
         case 'pays':
             return new AuthError(
-                `${your} account was not deleted: you pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.`,
+                `${your} account wasn’t deleted: you pay for a family plan. Hand over its billing or cancel it on the family’s page at hushos.com first.`,
                 409,
             );
         // A change to the family plan they pay for was under way: the departure waits for it.
         case 'busy':
             return new AuthError(
-                `${your} account was not deleted: another change to your family’s plan is in progress. Try again in a moment.`,
+                `${your} account wasn’t deleted: your family’s plan is changing. Try again in a moment.`,
                 409,
             );
         default:
@@ -2322,14 +2345,7 @@ export async function startSecurityChange(
         ...registration,
         action: input.action,
         userId: user.id,
-        envelope: {
-            envelopeVersion: supportedEnvelope(e.envelopeVersion),
-            keyVersion: e.keyVersion,
-            credentialVersion: e.credentialVersion,
-            wrappingSalt: e.wrappingSalt.toString('base64url'),
-            wrappingNonce: e.wrappingNonce.toString('base64url'),
-            encryptedKey: e.encryptedKey.toString('base64url'),
-        },
+        envelope: await envelopeFromStore(e),
         recovery: encodeRecovery(bundles.recovery),
         workspaces: bundles.workspaces.map(encodeWorkspaceGrant),
         identity: encodeIdentity(i),
@@ -2371,8 +2387,8 @@ export async function finishSecurityChange(
         'Sign in before changing account security.',
     );
     const failure = () =>
-        new AuthError('Account security could not be changed. Sign in again and retry.', 409);
-    await consumeBoundAttempt(input.action, user, token, input, failure);
+        new AuthError('That couldn’t be changed. Sign in again, then retry.', 409);
+    const startedUnder = await consumeBoundAttempt(input.action, user, token, input, failure);
     // The replacement registration record must parse before anything is stored.
     try {
         const { startLoginRequest } = client.startLogin({ password: randomToken() });
@@ -2421,9 +2437,11 @@ export async function finishSecurityChange(
             registrationRecord: input.registrationRecord,
             envelope: {
                 keyVersion,
-                wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
-                wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
-                encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+                ...(await envelopeToStore(startedUnder, user.id, input.envelope.credentialVersion, {
+                    wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
+                    wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
+                    encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+                })),
             },
             recovery: input.recovery
                 ? decodeRecovery(input.recovery, old.recovery.recoveryVersion + 1, keyVersion)
@@ -2462,3 +2480,4 @@ export async function finishSecurityChange(
 export { afterReply, afterReplySettled } from './after-reply';
 export * from './notifications';
 export * from './two-step';
+export { reportServerSetup } from './account-key-seal';

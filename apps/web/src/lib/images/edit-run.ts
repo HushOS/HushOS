@@ -30,12 +30,12 @@ const THUMBNAIL_EDGE = 512;
 
 export const IMAGE_EDIT_WORDS = {
     damaged: 'This image couldn’t be opened for editing.',
-    heic: 'This browser can’t open HEIC photos. Use Safari, or HushOS on your phone.',
+    heic: 'This browser can’t open HEIC photos. Use Safari or the HushOS app.',
     tooLarge: 'This image is too large to edit here.',
     tooMuchMemory: 'This image is too large to edit in this browser.',
     resultTooLarge: 'This image would be too large to save.',
     invalid: 'This edit couldn’t be saved.',
-    animated: 'This image is animated, so HushOS can’t edit it without losing its frames.',
+    animated: 'This image is animated, so it can’t be edited.',
     text: 'This browser can’t draw text on images, so the edit wasn’t saved.',
 };
 

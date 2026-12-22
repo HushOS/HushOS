@@ -8,6 +8,7 @@ import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
+import com.hushos.core.ItemAt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -152,6 +153,11 @@ data class NodeView(
     /* Who wrote the metadata envelope and their signature; null before signatures (and the signer on link routes). */
     val metadataSigner: Signer? = null, val metadataSignature: String? = null,
     val previousKey: PreviousKey? = null,
+    /*
+     * A key change took the name along as it was, since nothing opened it; and one went by the item, since nothing opened its
+     * key (docs/drive-design.md, "Items that don't open in a key change").
+     */
+    val metadataUnopened: Boolean = false, val frozen: Boolean = false,
 ) {
     val isFolder get() = kind == "folder"
 
@@ -168,6 +174,7 @@ data class NodeView(
             json.toString(),
             if (json.isNull("envelopeSuite")) ENVELOPE_SUITE else json.getInt("envelopeSuite"),
             Signer.from(json.optJSONObject("metadataSigner")), json.nullableString("metadataSignature"), PreviousKey.from(json),
+            json.optBoolean("metadataUnopened"), json.optBoolean("frozen"),
         )
     }
 }
@@ -182,11 +189,16 @@ data class GrantView(val json: JSONObject) {
 
 data class WorkspaceView(val workspaceId: String, val changeSeq: Int, val grant: GrantView?, val root: NodeView?)
 data class Listing(val folder: NodeView, val ancestors: List<NodeView>, val children: List<NodeView>, val nextCursor: String?)
-data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean)
+/* `mayDelete`: whether this person may delete it for good, all in it included; true from a server that lets every member. */
+data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean, val mayDelete: Boolean = true)
 data class EmptyTrashResult(val purged: Int, val remaining: Int)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
 data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?)
-data class ChangeFeed(val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean)
+/*
+ * `kept`: something a move or a rename replaced waits for this account's device (vault/Kept.kt); from a server that keeps it, to a
+ * drive's owner or a family's manager. `head`: the drive's change number now.
+ */
+data class ChangeFeed(val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean, val kept: Boolean? = null, val head: Int? = null)
 data class PartUrl(val partNumber: Int, val url: String)
 /* `expiresAt`: when the server lets the reservation go (epoch ms), as begin's answer says, if it does. */
 data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null)
@@ -195,6 +207,10 @@ data class VersionListView(
     val contentNonce: String, val plaintextSize: String?, val current: Boolean, val createdAt: String,
     /* When a newer version replaced it; the server deletes it 30 days later. */
     val supersededAt: String? = null,
+    /* A key change went by it: nothing opened it then. */
+    val unopened: Boolean = false,
+    /* Whether this person may delete it (the current one: once it is replaced); true from a server that lets every member. */
+    val mayDelete: Boolean = true,
 )
 data class StorageBreakdown(val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int)
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
@@ -278,7 +294,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * With a `call`, the body is read in pieces, stopping at the first read after a cut and past
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
-    private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject {
+    private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
+        answer(connection, call).let { text -> if (text.isEmpty()) JSONObject() else JSONObject(text) }
+
+    /* The body as it came, once the status said it is an answer. */
+    private fun answer(connection: HttpURLConnection, call: RangeCall? = null): String {
         val status: Int
         val text: String
         try {
@@ -317,7 +337,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
         }
-        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+        return text
     }
 
     private fun get(path: String): JSONObject = finish(open(path, "GET"))
@@ -408,13 +428,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
             VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
                 it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
                 it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
-                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() })
+                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() }, it.optBoolean("unopened"), it.optBoolean("mayDelete", true))
         }
 
     fun trashListing(workspaceId: String, after: String?): TrashListing =
         get("/workspaces/$workspaceId/trash" + q("after" to after)).let {
             TrashListing(it.getJSONArray("items").objects().map { e ->
-                TrashEntry(NodeView.from(e.getJSONObject("node")), e.getJSONArray("ancestors").objects().map(NodeView::from), e.getBoolean("parentTrashed"))
+                TrashEntry(NodeView.from(e.getJSONObject("node")), e.getJSONArray("ancestors").objects().map(NodeView::from), e.getBoolean("parentTrashed"), e.optBoolean("mayDelete", true))
             }, if (it.isNull("nextCursor")) null else it.getString("nextCursor"))
         }
 
@@ -426,8 +446,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString())).let {
             ChangeFeed(it.getJSONArray("changes").objects().map { c ->
                 NodeChange(c.getString("kind"), c.getInt("changeSeq"), c.optJSONObject("node")?.let(NodeView::from), c.optString("nodeId").takeIf { s -> s.isNotEmpty() })
-            }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"))
+            }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"),
+                if (it.isNull("kept")) null else it.getBoolean("kept"), if (it.isNull("head")) null else it.getInt("head"))
         }
+
+    /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
+    fun kept(workspaceId: String, after: String? = null, item: String? = null): String =
+        answer(open("/workspaces/$workspaceId/kept" + q("after" to after, "item" to item), "GET"))
+
+    /* The device says so in as many words: every kept key that opens is the present one. Each item with why it was refused, or null. */
+    fun confirmKept(workspaceId: String, items: List<Pair<String, ULong>>): List<Pair<String, String?>> {
+        val sent = JSONArray()
+        for ((id, changeSeq) in items) sent.put(JSONObject().put("id", id).put("changeSeq", changeSeq.toLong()).put("everyKeptKeyIsThePresentOne", true))
+        return write(workspaceId, "/workspaces/$workspaceId/kept/confirm", JSONObject().put("items", sent)).getJSONArray("results").objects()
+            .map { it.getString("id") to if (it.getString("status") == "confirmed") null else it.optString("reason") }
+    }
 
     /*
      * A workspace document: its envelope and version, or null when the server says none was written yet; a later suite is
@@ -513,8 +546,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* A rotation of `nodeId` started (or the one running resumed): the node it runs from, when the server says, and its target. */
-    fun startRotationRun(workspaceId: String, nodeId: String): Pair<String?, ULong> =
-        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId)).getJSONObject("rotation").let {
+    fun startRotationRun(workspaceId: String, nodeId: String, frozen: Boolean = false): Pair<String?, ULong> =
+        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId).apply { if (frozen) put("frozen", true) }).getJSONObject("rotation").let {
             it.optString("nodeId").ifEmpty { null } to it.getLong("targetEpoch").toULong()
         }
 
@@ -522,20 +555,46 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun rekeysDue(workspaceId: String): List<String> =
         get("/workspaces/$workspaceId/rekeys").optJSONArray("nodes")?.objects()?.mapNotNull { it.optString("nodeId").ifEmpty { null } }.orEmpty()
 
-    fun startRotation(workspaceId: String, nodeId: String): ULong =
-        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId)).getJSONObject("rotation").getLong("targetEpoch").toULong()
+    /*
+     * `frozen`: for an item set aside, which opens after all. Without it the server ends the change at once, with nothing done, and
+     * that would be taken for new keys.
+     */
+    fun startRotation(workspaceId: String, nodeId: String, frozen: Boolean = false): ULong =
+        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId).apply { if (frozen) put("frozen", true) })
+            .getJSONObject("rotation").getLong("targetEpoch").toULong()
 
     fun rotationWork(workspaceId: String, nodeId: String, after: String?): RotationWork =
         get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after)).let { json ->
             RotationWork(
                 json.getJSONObject("rotation").getLong("targetEpoch").toULong(),
-                json.getJSONArray("nodes").objects().map { n ->
-                    RotationWorkNode(NodeView.from(n), n.optJSONArray("versions")?.objects().orEmpty(), n.optJSONArray("shares")?.objects().orEmpty(), n.optJSONArray("links")?.objects().orEmpty())
-                },
+                json.getJSONArray("nodes").objects().map(::workNode),
                 if (json.isNull("nextCursor")) null else json.getString("nextCursor"),
                 json.optBoolean("done"),
             )
         }
+
+    private fun workNode(n: JSONObject) =
+        RotationWorkNode(NodeView.from(n), n.optJSONArray("versions")?.objects().orEmpty(), n.optJSONArray("shares")?.objects().orEmpty(), n.optJSONArray("links")?.objects().orEmpty(),
+            n.optJSONObject("nameBefore"))
+
+    /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
+    fun rotationItems(workspaceId: String, nodeId: String, items: List<String>): List<RotationWorkNode> = items.chunked(200).flatMap { some ->
+        write(workspaceId, "/nodes/$nodeId/rotation/items", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode)
+    }
+
+    /* Sets items of the running change aside, each as it was at the change number given. */
+    fun freezeNodes(workspaceId: String, nodeId: String, items: List<Pair<String, ULong>>): List<com.hushos.app.data.vault.FreezeOutcome> {
+        val nodes = JSONArray(items.map { (id, changeSeq) -> JSONObject().put("id", id).put("changeSeq", changeSeq.toLong()) })
+        return write(workspaceId, "/nodes/$nodeId/rotation/freeze", JSONObject().put("workspaceId", workspaceId).put("nodes", nodes)).getJSONArray("results").objects()
+            .map { com.hushos.app.data.vault.FreezeOutcome(it.getString("id"), it.getString("status"), if (it.isNull("changeSeq")) null else it.getLong("changeSeq").toULong()) }
+    }
+
+    /* Named items with all that is kept for them and the folders above, as the server sent it. */
+    fun lookAt(workspaceId: String, ask: com.hushos.core.LookAsk): String {
+        val had = JSONArray(ask.had.map { JSONObject().put("nodeId", it.nodeId).put("keyEpoch", it.keyEpoch.toLong()).put("changeSeq", it.changeSeq.toLong()) })
+        // It asks and changes nothing, so no write's gate is in its way.
+        return send("/workspaces/$workspaceId/kept/look", JSONObject().put("items", JSONArray(ask.items)).put("had", had)).toString()
+    }
 
     /* Each node's outcome, by id. */
     fun rotateNodes(workspaceId: String, nodeId: String, nodes: JSONArray): List<Pair<String, String>> =
@@ -643,8 +702,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     // Writes
 
-    override fun allocateEpoch(workspaceId: String): ULong =
-        write(workspaceId, "/workspaces/$workspaceId/epochs", JSONObject().put("count", 1)).getLong("from").toULong()
+    override fun allocateEpoch(workspaceId: String): ULong = allocateEpochs(workspaceId, 1)
+
+    /* The first of `count` fresh epochs in a row. */
+    fun allocateEpochs(workspaceId: String, count: Int): ULong =
+        write(workspaceId, "/workspaces/$workspaceId/epochs", JSONObject().put("count", count)).getLong("from").toULong()
 
     override fun createRoot(workspaceId: String, root: RootInput): NodeView =
         NodeView.from(write(workspaceId, "/workspaces/$workspaceId/root", root.body()).getJSONObject("root"))
@@ -701,18 +763,30 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private fun <T> againOnce(write: () -> T): T = try { write() } catch (_: Unreachable) { write() }
 
     /* `metadataSignature` is over `metadataVersion + 1`, the version the server stores. */
-    fun rename(nodeId: String, workspaceId: String, metadataVersion: ULong, keyEpoch: ULong, metadataEnvelope: String, metadataSignature: String): NodeView =
+    /* `changeSeq`: as a move's (`Rewrapped`). */
+    fun rename(nodeId: String, workspaceId: String, metadataVersion: ULong, keyEpoch: ULong, metadataEnvelope: String, metadataSignature: String, changeSeq: Int? = null): NodeView =
         NodeView.from(write(workspaceId, "/nodes/$nodeId/metadata", JSONObject().put("workspaceId", workspaceId).put("metadataVersion", metadataVersion.toLong())
-            .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)).getJSONObject("node"))
+            .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)
+            .apply { if (changeSeq != null) put("changeSeq", changeSeq) }).getJSONObject("node"))
 
     /*
      * A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current
      * (409 `stale`). `keyEpoch` is the one of the key in `keyEnvelope`: without it the server can't tell an envelope of a key
      * from before a key change.
+     *
+     * `changeSeq`: the change number of the very row whose envelope opened to that key (`Vault.seen`), or, putting a kept key
+     * back, of the row the present one was found wrong in. It tells the server this device knows what it replaces, which it then
+     * doesn't keep: a number read beside a key opened earlier could throw away the only copy of the right one. Null from a device
+     * that isn't sure, and what it replaces is kept (SeenChange, packages/drive/src/api.ts). `sameKey`: the key is the item's
+     * present one, as in any move; never said of a kept key put back, since the item then needs new keys.
      */
-    class Rewrapped(val parentKeyEpoch: ULong, val keyEnvelope: String, val keyEpoch: ULong) {
-        fun into(body: JSONObject): JSONObject =
+    class Rewrapped(val parentKeyEpoch: ULong, val keyEnvelope: String, val keyEpoch: ULong, val changeSeq: Int? = null, val sameKey: Boolean = false) {
+        fun into(body: JSONObject): JSONObject {
             body.put("parentKeyEpoch", parentKeyEpoch.toLong()).put("keyEnvelope", keyEnvelope).put("keyEpoch", keyEpoch.toLong())
+            if (changeSeq != null) body.put("changeSeq", changeSeq)
+            if (sameKey) body.put("sameKey", true)
+            return body
+        }
     }
 
     fun move(nodeId: String, workspaceId: String, parentId: String, wrapped: Rewrapped): NodeView =
@@ -733,13 +807,22 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * Sent without `nodeIds`, so a server from before it refuses the body (422; 413 where it is past that server's smaller
      * cap) and deletes nothing: BatchUnsupported.
      */
-    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit = {}): List<BatchAnswer> {
-        val items = made.map { (id, what) ->
+    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit = {}): List<BatchAnswer> =
+        purgeBatch(workspaceId, "made", made.map { (id, what) ->
             JSONObject().put("id", id).put("trashedAt", what.trashedAt).put("key", what.made.key).put("count", what.made.count.toInt())
                 .put("digest", what.made.digest)
-        }
+        }, before)
+
+    /*
+     * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
+     * Like `purgeMade`, refused by a server from before it.
+     */
+    fun purgeFrozen(workspaceId: String, frozen: ItemAt): BatchAnswer? =
+        purgeBatch(workspaceId, "frozen", listOf(JSONObject().put("id", frozen.id).put("changeSeq", frozen.changeSeq.toLong()))).firstOrNull()
+
+    private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit = {}): List<BatchAnswer> {
         return try {
-            againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put("made", org.json.JSONArray(items))) }
+            againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put(kind, org.json.JSONArray(items))) }
         } catch (error: ApiError) {
             throw if (error.status == 422) BatchUnsupported() else error
         } catch (error: BatchRefused) {
@@ -769,9 +852,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         return batchAnswers(status, text)
     }
 
-    fun trash(nodeId: String, workspaceId: String) {
-        write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId))
-    }
+    /* The item as the server has it now, once it is there. */
+    fun trash(nodeId: String, workspaceId: String): NodeView? =
+        write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId)).optJSONObject("node")?.let(NodeView::from)
 
     fun restore(nodeId: String, workspaceId: String, toRoot: Rewrapped?, onSend: () -> Unit = {}): NodeView {
         val body = JSONObject().put("workspaceId", workspaceId)

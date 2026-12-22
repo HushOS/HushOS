@@ -141,6 +141,7 @@ export async function moveAcross(
                 signAs: copySignatureForms(node, 'drive'),
                 // Its record's attributes come along, every key this client does not know included.
                 attributes: node.metadata?.attributes,
+                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
                 move: {
                     of: {
                         workspaceId: node.workspaceId,
@@ -200,7 +201,7 @@ async function refuseLarge(node: DriveNode): Promise<void> {
             throw new Error(`“${node.name}” couldn’t be opened on this device, so it can’t move.`);
         if (size > MOVE_MAX_BYTES)
             throw new Error(
-                `“${node.name}” is too large to move between your files and the family’s here. Download it, then upload it there.`,
+                `“${node.name}” is too large to move here. Download it, then upload it there.`,
             );
         return;
     }

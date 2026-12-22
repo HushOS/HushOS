@@ -144,6 +144,7 @@ import {
     type SaveQuestion,
     type WhoCanOpen,
 } from '@/lib/images/edit-save';
+import { mayReplaceOriginal } from '@/lib/images/clean-plan';
 import { cropOffset, snapCrop, textInk, textWidth } from '@/lib/images/edit-screen';
 import type { ConvertFormat } from '@/lib/images/limits';
 import type { EditOpenSummary } from '@/lib/images/protocol';
@@ -183,9 +184,9 @@ export const imageEditorWords = {
     saved: 'Saved',
     savedAs: (name: string) => `Saved as “${name}”`,
     heic: 'Saved as a new JPEG beside the original.',
-    motion: 'Saved as a new picture beside the original, which keeps its video.',
+    motion: 'Saved as a new picture. The original keeps its video.',
     failed: 'This file couldn’t be opened for editing.',
-    movedAway: 'This file was moved or deleted, so it can’t be opened here.',
+    movedAway: 'This file was moved or deleted.',
     tryAgain: 'Try again',
     cancel: 'Cancel',
     width: 'Width',
@@ -193,39 +194,35 @@ export const imageEditorWords = {
     resizeTitle: 'Resize image',
     redactedTitle: 'Save the redacted image',
     redactedText:
-        'A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it.',
+        'A new version keeps the original in Versions, where anyone who can open the file sees it.',
     locationTitle: 'Save without the location',
     locationText:
-        'A new version would keep the original, with its location, in this file’s history, where anyone who can open the file can see it.',
+        'A new version keeps the original in Versions, where anyone who can open the file sees it.',
     asNewFile: 'Save as a new file',
     replace: 'Replace and delete the original',
     confirmTitle: 'Delete the original for good?',
-    confirmRedacted: 'The unredacted original and its earlier versions are deleted for good.',
-    confirmLocation:
-        'The original, with its location and camera details, and its earlier versions are deleted for good.',
+    confirmRedacted: 'The original and its earlier versions are deleted for good.',
+    confirmLocation: 'The original and its earlier versions are deleted for good.',
     couldHaveIt: (who: string) => `${who} could already have opened or kept it.`,
     replaceButton: 'Replace and delete',
     purged: 'Saved. Earlier versions deleted.',
-    purgeLeft: 'Saved. An earlier version couldn’t be deleted: delete it from Versions.',
+    purgeLeft: 'Saved, but earlier versions are still there. Delete them in Versions.',
     purgeLeftTitle: 'The original is still in this file’s history',
-    purgeUnsupported:
-        'Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS.',
+    purgeUnsupported: 'Saved, but earlier versions are still there. Delete them in Versions.',
     ok: 'OK',
     staleTitle: 'This file changed',
-    staleText:
-        'Someone saved a newer version while you were editing. Your changes aren’t saved yet.',
+    staleText: 'Someone saved a newer version. Yours isn’t saved yet.',
     goneTitle: 'This file was moved or deleted',
-    goneText: 'Your changes aren’t saved yet. Save them as a new file to keep them.',
+    goneText: 'Your changes aren’t saved. Save them as a new file.',
     onTop: 'Save on top',
     copy: 'Save as a copy',
     theirs: 'Open theirs',
     theirsTitle: 'Discard your changes?',
-    theirsText: 'The newer version opens instead, and your changes are lost.',
+    theirsText: 'The newer version opens. Your changes are lost.',
     discard: 'Discard changes',
     theirsGone: 'This file is no longer there.',
     finishing: 'Finishing your save, then closing',
-    tooManyChanges:
-        'This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on.',
+    tooManyChanges: 'An edit holds 1,000 changes. Save it, then open the image again to go on.',
 };
 
 type Phase =
@@ -973,7 +970,7 @@ export function ImageEditor({
                         orUnknown(audienceNow(driveClient, file)),
                         // The new file leaves nothing behind it but the photo, which its name speaks of.
                         apart && startedFrom
-                            ? [{ id: startedFrom }]
+                            ? [{ id: startedFrom, mayDelete: false }]
                             : orUnknown(clientFor(file.workspaceId).versionsNow(file)),
                     ]),
                 )
@@ -990,11 +987,12 @@ export function ImageEditor({
             }
             const [who, listed] = told ?? [null, null];
             const decided = plan(behind(known.current, listed, onTopOf ?? startedFrom), who);
-            const next = nextStep(decided, retry?.attempt ?? null);
+            const mayReplace = !apart && mayReplaceOriginal(listed);
+            const next = nextStep(decided, retry?.attempt ?? null, mayReplace);
             if (next.do === 'save') return go(decided);
             askingNow.current = true;
             endSaving(false);
-            const asked = { reason: next.reason, onTopOf, edit, who };
+            const asked = { reason: next.reason, onTopOf, edit, who, mayReplace };
             if (next.do === 'confirm') setConfirming(asked);
             else setQuestion(asked);
         },
@@ -1631,15 +1629,17 @@ export function ImageEditor({
                     </AlertDialogHeader>
                     <AlertDialogFooter className="sm:flex-wrap">
                         <AlertDialogCancel>{imageEditorWords.cancel}</AlertDialogCancel>
-                        <Button
-                            variant="outline"
-                            onClick={() => {
-                                if (question) setConfirming(question);
-                                setQuestion(null);
-                            }}
-                        >
-                            {imageEditorWords.replace}
-                        </Button>
+                        {question?.mayReplace && (
+                            <Button
+                                variant="outline"
+                                onClick={() => {
+                                    setConfirming(question);
+                                    setQuestion(null);
+                                }}
+                            >
+                                {imageEditorWords.replace}
+                            </Button>
+                        )}
                         <Button
                             onClick={() => {
                                 if (!question) return;
@@ -1783,13 +1783,15 @@ export function ImageEditor({
 
 /*
  * What a save asks, and the exact edit it asks about. `onTopOf`: whose version a Replace and delete goes
- * on top of (after a stale save); `who` could have opened the original, as asked for this question.
+ * on top of (after a stale save); `who` could have opened the original, as asked for this question;
+ * `mayReplace`: every version the file has is this person's to delete.
  */
 type Asked = {
     reason: Exclude<SaveQuestion, null>;
     onTopOf: string | undefined;
     edit: Edit;
     who: WhoCanOpen | null;
+    mayReplace: boolean;
 };
 
 /* What a refused save was, for its stale choices. */

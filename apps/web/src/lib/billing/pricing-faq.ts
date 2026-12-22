@@ -52,20 +52,28 @@ export function faqFor(
     // Whether "two months free" is true of this catalogue (twoMonthsFree); said only then.
     twoMonths = true,
 ): Question[] {
-    const first = family[0];
-    if (!first) return [paidPlans, ...middle(twoMonths), selfHosting];
-    const { includedMembers, maxMembers } = first.plan;
-    const price = familyPrice(first.plan, currency);
-    const perMonth = first.plan.interval === 'month';
-    const extra = price
-        ? ` Each member after that is ${formatMoney(price.perMember, price.currency)} ${perMonth ? 'a month' : 'a year'}, up to ${maxMembers}.`
-        : ` A family can have up to ${maxMembers} members.`;
+    if (!family.length) return [paidPlans, ...middle(twoMonths), selfHosting];
     return [
         {
             q: paidPlans.q,
             a: `On a personal plan, more storage. On a family plan, storage that covers everyone’s own files and the family folders. Every plan protects your files the same way: your password never leaves your device and your keys are made on it.`,
         },
         ...middle(twoMonths),
+        ...familyQuestions(family, currency),
+        selfHosting,
+    ];
+}
+
+/* The questions about family plans, which the family page asks too. */
+export function familyQuestions(family: readonly FamilyOffer[], currency = 'usd'): Question[] {
+    const first = family[0];
+    if (!first) return [];
+    const { includedMembers, maxMembers } = first.plan;
+    const price = familyPrice(first.plan, currency);
+    const extra = price
+        ? ` Each member after that is ${formatMoney(price.perMember, price.currency)} ${first.plan.interval === 'month' ? 'a month' : 'a year'}, up to ${maxMembers}.`
+        : ` A family can have up to ${maxMembers} members.`;
+    return [
         {
             q: 'What is a family plan?',
             a: `One plan with ${includedMembers} members included.${extra} It gives family folders that every member can open, end-to-end encrypted. ${poolsLine(family)}, and that storage covers everyone’s own files and the family folders together. You can be in one family. Family folders work on the web, iPhone and Android.`,
@@ -90,6 +98,5 @@ export function faqFor(
             q: 'What happens when a family plan is cancelled?',
             a: 'The member who pays cancels it on the family’s page. The plan stays until the end of the time paid for. Then everyone’s own files go back to their own storage, as when someone leaves. Nobody can upload to the family folders, and nobody new can join, until someone chooses a plan again. Nothing is deleted.',
         },
-        selfHosting,
     ];
 }

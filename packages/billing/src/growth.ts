@@ -6,12 +6,15 @@ import type {
     OfferLanding,
     ReferralLanding,
     ReferralSummary,
+    SignupInviteAnswer,
 } from './api';
 import {
     BillingError,
     billingEnabled,
     createProviderDiscount,
     deleteProviderDiscount,
+    askProviderDiscount,
+    coversProduct,
     findProviderDiscount,
     listCatalogue,
     updateProviderDiscount,
@@ -45,12 +48,11 @@ export async function attributeNewAccount(userId: string, code: string | undefin
     if (!code) return;
     const referral = await growthRepository.attributeSignup({ userId, code });
     if (!referral || referral.kind !== 'user') return;
-    const settings = referralSettings();
-    if (settings.bonusBytes <= 0n) return;
+    const { bonusBytes, signupCapBytes } = referralSettings();
     await growthRepository.grantReferralRewards({
         referralId: referral.id,
-        bonusBytes: settings.bonusBytes,
-        signupCapBytes: settings.signupCapBytes,
+        bonusBytes,
+        signupCapBytes,
     });
 }
 
@@ -147,18 +149,21 @@ export async function getAffiliateOffer(
     slug: string,
 ): Promise<Pick<OfferLanding, 'name' | 'code' | 'terms'> | null> {
     if (!OFFER.test(slug)) return null;
-    const bySlug = SLUG.test(slug) ? await growthRepository.getAffiliateBySlug(slug) : null;
+    const bySlug = await growthRepository.getAffiliateBySlug(slug);
     const resolved = bySlug ? null : await growthRepository.resolveCode(slug);
     const affiliate = bySlug ?? (resolved?.kind === 'affiliate' ? resolved.affiliate : null);
     if (!affiliate?.active) return null;
     return { name: affiliate.name, code: affiliate.code, terms: affiliateTerms(affiliate) };
 }
 
+/* None for a creator enrolled without billing: with no discount at Polar, checkout has nothing to apply. */
 function affiliateTerms(affiliate: {
+    providerDiscountId: string | null;
     percentOff: number;
     duration: 'once' | 'forever' | 'repeating';
     durationMonths: number | null;
 }): OfferLanding['terms'] {
+    if (!affiliate.providerDiscountId) return null;
     return {
         type: 'percentage',
         percentOff: affiliate.percentOff,
@@ -168,12 +173,15 @@ function affiliateTerms(affiliate: {
 }
 
 /*
- * The public offer page. `caller` names who is asking (their address) for the limit on looking up
- * unknown codes at Polar; past it the page is simply missing, as for a code that doesn't exist.
+ * What stands behind /go/<slug>, or that Polar didn't answer. `caller` names who is asking (their
+ * address) for the limit on looking up unknown codes at Polar; past it this throws the 429.
  */
-export async function getOfferLanding(slug: string, caller: string): Promise<OfferLanding | null> {
+async function findOffer(
+    slug: string,
+    caller: string,
+): Promise<Omit<OfferLanding, 'catalogue'> | null | 'unreachable'> {
     if (!OFFER.test(slug)) return null;
-    const bySlug = SLUG.test(slug) ? await growthRepository.getAffiliateBySlug(slug) : null;
+    const bySlug = await growthRepository.getAffiliateBySlug(slug);
     const resolved = bySlug ? null : await growthRepository.resolveCode(slug);
     const affiliate = bySlug ?? (resolved?.kind === 'affiliate' ? resolved.affiliate : null);
     if (affiliate && affiliate.active)
@@ -184,27 +192,66 @@ export async function getOfferLanding(slug: string, caller: string): Promise<Off
             terms: affiliateTerms(affiliate),
             endsAt: null,
             productIds: [],
-            catalogue: await listCatalogue(),
         };
     if (affiliate || resolved) return null;
     // A paused creator's slug and code are theirs still: no page, not the provider's code either.
     if (await growthRepository.findAffiliateByHandle(slug)) return null;
-    const discount = await findProviderDiscount(slug, `address:${caller}`).catch(
-        (error: unknown) => {
-            if (error instanceof BillingError && error.status === 429) return null;
-            throw error;
-        },
-    );
-    if (!discount) return null;
-    return {
-        kind: 'code',
-        name: discount.name,
-        code: discount.code,
-        terms: discount.terms,
-        endsAt: discount.endsAt,
-        productIds: discount.productIds,
-        catalogue: await listCatalogue(),
-    };
+    const discount = await askProviderDiscount(slug, `address:${caller}`);
+    if (!discount || discount === 'unreachable') return discount;
+    const { name, code, terms, endsAt, productIds } = discount;
+    return { kind: 'code', name, code, terms, endsAt, productIds };
+}
+
+const askedTooOften = (error: unknown) => error instanceof BillingError && error.status === 429;
+
+/* The public offer page: past the limit, or while Polar doesn't answer, it is simply missing. */
+export async function getOfferLanding(slug: string, caller: string): Promise<OfferLanding | null> {
+    const offer = await findOffer(slug, caller).catch((error: unknown) => {
+        if (askedTooOften(error)) return null;
+        throw error;
+    });
+    if (!offer || offer === 'unreachable') return null;
+    return { ...offer, catalogue: await listCatalogue() };
+}
+
+/*
+ * What a code typed at sign-up, or brought there by a link, stands for. Of an inviter only what
+ * their invite page shows. The limit on unknown codes is the offer page's, `caller` as there.
+ * `plan`: the one picked on Pricing, so an offer is promised only where checkout gives it.
+ */
+export async function getSignupInvite(
+    code: string,
+    caller: string,
+    plan?: string,
+): Promise<SignupInviteAnswer> {
+    const resolved = await growthRepository.resolveCode(code);
+    if (resolved?.kind === 'user') {
+        // The rule that grants it, asked now: what the line promises is what signing up gives.
+        const gives = await growthRepository.signupRewardsOf(resolved.userId, referralSettings());
+        return {
+            kind: 'friend',
+            code: resolved.code,
+            inviter: resolved.name,
+            bonusBytes: gives.referred.toString(),
+            both: gives.referrer > 0n,
+        };
+    }
+    try {
+        const offer = await findOffer(code, caller);
+        if (!offer) return 'unknown';
+        if (offer === 'unreachable') return 'busy';
+        const coversPlan = coversProduct(offer.productIds, plan);
+        return {
+            kind: 'offer',
+            code: offer.code,
+            name: offer.name,
+            terms: coversPlan ? offer.terms : null,
+            coversPlan,
+        };
+    } catch (error) {
+        if (askedTooOften(error)) return 'busy';
+        throw error;
+    }
 }
 
 /* A signed-in visitor on an offer page: the code is kept for their next checkout. */

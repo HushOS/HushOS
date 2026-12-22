@@ -1,11 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
+import {
+    createCryptoSession,
+    type CryptoRequests,
+    type CryptoResults,
+    type FamilySharesMark,
+} from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity, publicIdentity } from '@hushos/crypto/identity';
 import { generateKey, openNodeKey, sealMetadata, wrapNodeKey } from '../../crypto/src/drive/drive';
 import { openAreaSelfGrant } from '../../crypto/src/drive/workspace';
 import { digest } from '../../crypto/src/primitives/signatures';
 import { driveRepository } from '@hushos/db';
+import { groupRosters } from '@hushos/db/schema';
 import { db } from '../../db/src/client';
 import { holdKey, rowOf } from '../../db/test/kept-device';
 import { metadataStatement } from '../../db/src/signatures';
@@ -18,7 +24,7 @@ import {
 import * as signed from '../../db/test/signed';
 import type { DriveApi, NodeView, RotationView } from '../src/api';
 import { DriveApiError } from '../src/api';
-import { createDriveClient, type Rpc } from '../src/client';
+import { createDriveClient, type FamilySharing, type Rpc } from '../src/client';
 import * as server from '../src/server';
 import { minted } from './fixtures';
 
@@ -88,13 +94,15 @@ export async function family() {
     const { id: groupId, area } = body;
     const ws = area.workspaceId;
     const { mlDsaPublicKey } = publicIdentity(identity);
+    /* The member lists the server has, the newest last. */
+    const rosters = [body.roster];
     /* The family's sync on a device: its member list accepted, and the folder's key opened. */
     async function synced(call: Call, creating: { stagedEnvelope: string } | null) {
         const accepted = await call('groupAccept', {
             userId,
             groupId,
             served: {
-                rosters: [body.roster],
+                rosters,
                 successions: [],
                 firstKeys: body.groupKey,
                 signerKeys: { [await digest(raw(mlDsaPublicKey))]: mlDsaPublicKey },
@@ -150,6 +158,47 @@ export async function family() {
     const top = server.nodeView(made.root);
     await mine('driveOpenNodes', { workspaceId: ws, nodes: [{ ...top, parentId: ws }] });
 
+    /* The family's managers let everyone share from the folder with people outside the family. */
+    async function letsShare() {
+        await mine('groupOpenSeal', {
+            groupId,
+            seal: {
+                groupKeyVersion: 1,
+                holderKeyVersion: 1,
+                sealerUserId: userId,
+                rosterVersion: 1,
+                rosterDigest: await digest(raw(body.roster.statement)),
+                envelope: body.keySeal.envelope,
+            },
+            sealerMlDsaPublicKey: mlDsaPublicKey,
+        });
+        const staged = await mine('groupStage', {
+            groupId,
+            expectedRevision: 1,
+            op: { kind: 'policies', policies: { sharing: 'everyone' } },
+            kems: {},
+        });
+        if (staged.outboxId === null) throw new Error('Nothing was changed.');
+        await mine('groupDrop', { outboxId: staged.outboxId });
+        rosters.push(staged.body.roster);
+        const digests = await Promise.all(rosters.map((at) => digest(raw(at.statement))));
+        await db.insert(groupRosters).values(
+            rosters.map((roster, at) => ({
+                groupId,
+                version: at + 1,
+                digest: raw(digests[at]!),
+                previousDigest: at ? raw(digests[at - 1]!) : null,
+                groupKeyVersion: 1,
+                signerUserId: userId,
+                signerMlDsaPublicKey: raw(mlDsaPublicKey),
+                statement: raw(roster.statement),
+                ed25519Signature: raw(roster.signature.ed25519),
+                mlDsaSignature: raw(roster.signature.mlDsa),
+                signerSignature: raw(roster.signerSignature),
+            })),
+        );
+        await synced(mine, null);
+    }
     /* A folder of the manager's that opens. */
     async function folder(parent: Placed, name: string) {
         const { id, seed } = minted('node', ws);
@@ -171,12 +220,21 @@ export async function family() {
         return created.nodes[0] as NodeView;
     }
 
-    /* The manager's browser: the real client over the server's functions. */
-    async function browser(call: Call = mine) {
+    /*
+     * The manager's browser: the real client over the server's functions. `shares`: with the folder's
+     * list of what is shared outside the family, as the web gives it.
+     */
+    async function browser(call: Call = mine, { shares = false }: { shares?: boolean } = {}) {
         const requests: { what: string; ids: string[] }[] = [];
         /* Asked as each batch goes out: throw to stop the walk there. */
         const hooks = {
-            beforeBatch: (_ids: string[]): void => {},
+            beforeBatch: (_ids: string[]): void | Promise<void> => {},
+            /* Asked before the work is, and before items are set aside. */
+            beforeWork: async () => {},
+            beforeLook: async () => {},
+            beforeFreeze: async (_ids: string[]) => {},
+            /* What the worker answered, as the client is to see it. */
+            answered: (_operation: keyof CryptoRequests, answer: unknown): unknown => answer,
             /* False for one who may walk a key change and be shown nothing kept, as a member is. */
             holder: true,
         };
@@ -194,8 +252,10 @@ export async function family() {
                 asked('children', [id], server.listChildren(by, ws, id, after)),
             startRotation: (_ws: string, id: string, options?: { frozen?: boolean }) =>
                 asked('start', [id], server.startRotation(by, ws, id, options?.frozen === true)),
-            rotationWork: (_ws: string, id: string, after?: string | null) =>
-                asked('work', [id], server.rotationWork(by, ws, id, after)),
+            rotationWork: async (_ws: string, id: string, after?: string | null) => {
+                await hooks.beforeWork();
+                return asked('work', [id], server.rotationWork(by, ws, id, after));
+            },
             confirmKept: (_ws: string, items: Parameters<typeof server.confirmKept>[2]) =>
                 asked('confirm', [], server.confirmKept(by, ws, items)),
             move: (_ws: string, id: string, input: Parameters<typeof server.moveNode>[3]) =>
@@ -205,36 +265,61 @@ export async function family() {
             trashListing: () => asked('trash', [], server.listTrash(by, ws)),
             kept: (_ws: string, ask: { after?: string; item?: string }) =>
                 asked('kept', [], server.kept(by, ws, ask)),
-            lookAt: (_ws: string, ask: { items: string[]; had: server.HadPathWire[] }) =>
-                hooks.holder
-                    ? asked('look', ask.items, server.lookAt(by, ws, ask))
-                    : Promise.reject(new DriveApiError('Not yours.', 'forbidden', 403)),
-            freezeNodes: (_ws: string, id: string, nodes: { id: string; changeSeq: number }[]) =>
-                asked(
-                    'freeze',
-                    nodes.map((node) => node.id),
-                    server.freezeNodes(by, ws, id, nodes),
-                ),
+            lookAt: async (_ws: string, ask: { items: string[]; had: server.HadPathWire[] }) => {
+                await hooks.beforeLook();
+                if (!hooks.holder) throw new DriveApiError('Not yours.', 'forbidden', 403);
+                return asked('look', ask.items, server.lookAt(by, ws, ask));
+            },
+            freezeNodes: async (
+                _ws: string,
+                id: string,
+                nodes: { id: string; changeSeq: number }[],
+            ) => {
+                const ids = nodes.map((node) => node.id);
+                await hooks.beforeFreeze(ids);
+                return asked('freeze', ids, server.freezeNodes(by, ws, id, nodes));
+            },
             rotationItems: (_ws: string, id: string, items: string[]) =>
                 asked('items', items, server.rotationItems(by, ws, id, items)),
             allocateEpochs: (_ws: string, count: number) =>
                 asked('epochs', [], server.allocateEpochs(by, ws, count)),
+            createLink: (_ws: string, id: string, input: Parameters<typeof server.createLink>[3]) =>
+                asked('link', [id], server.createLink(by, ws, id, input)),
+            nodeLinks: (_ws: string, id: string) =>
+                asked('links', [id], server.listNodeLinks(by, ws, id)),
+            document: (_ws: string, kind: string) =>
+                asked('document', [], server.workspaceDocument(by, ws, kind)),
+            putDocument: (
+                _ws: string,
+                kind: string,
+                input: Parameters<typeof server.putWorkspaceDocument>[3],
+            ) => asked('put', [], server.putWorkspaceDocument(by, ws, kind, input)),
             rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
                 const ids = nodes.map((node) => node.id);
-                hooks.beforeBatch(ids);
+                await hooks.beforeBatch(ids);
                 return asked('rotate', ids, server.rotateNodes(by, ws, id, nodes));
             },
         } as unknown as DriveApi;
         /* What the worker answered for each item it could not re-key, in order. */
         const failed: { id: string; error: string; unopened?: string }[] = [];
         const rpc = (async (operation: string, input: never) => {
-            const answer = await call(operation as keyof CryptoRequests, input);
+            const answer = await hooks.answered(
+                operation as keyof CryptoRequests,
+                await call(operation as keyof CryptoRequests, input),
+            );
             if (operation === 'driveRotateNodes')
                 for (const node of (answer as CryptoResults['driveRotateNodes']).nodes)
                     if (node.error !== undefined) failed.push(node);
             return answer;
         }) as Rpc;
+        let mark: FamilySharesMark | null = null;
+        const familyShares: FamilySharing = {
+            rosters: async () => rosters.map(({ statement }) => statement),
+            readMark: () => mark,
+            writeMark: (_ws, next) => void (mark = next),
+        };
         const client = createDriveClient(rpc, api, {
+            ...(shares ? { familyShares } : {}),
             signers: async () => ({}),
             rotationTrust: async () => ({ groupId, staged: null, writers: [] }),
             view: async () => ({
@@ -246,7 +331,7 @@ export async function family() {
             }),
         });
         await client.open(by);
-        return { client, requests, failed, hooks };
+        return { client, requests, failed, hooks, api };
     }
     /* The key change that runs in the folder, if any. */
     async function running(): Promise<RotationView | null> {
@@ -297,10 +382,12 @@ export async function family() {
                 key,
                 under,
                 shares = [],
+                links = [],
             }: {
                 key?: Uint8Array;
                 under?: Uint8Array;
                 shares?: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer }[];
+                links?: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
             } = {},
         ) {
             const rotation = (await driveRepository.activeRotation(db, ws))!;
@@ -327,7 +414,7 @@ export async function family() {
                                 : garbageName(),
                             versions: [],
                             shares,
-                            links: [],
+                            links,
                             unsealableLinks: [],
                         },
                     },
@@ -367,8 +454,8 @@ export async function family() {
             ]);
             return nodes[0] as NodeView;
         },
-        /* An item moved into a folder, its key wrapped again under a key of hers, or noise. */
-        async moves(nodeId: string, parentId: string, under?: Uint8Array) {
+        /* An item moved into a folder, its key (or `key` for it) wrapped again under a key of hers, or noise. */
+        async moves(nodeId: string, parentId: string, under?: Uint8Array, key?: Uint8Array) {
             const parent = await rowOf(parentId);
             const { keyEpoch } = await rowOf(nodeId);
             await server.moveNode(member.userId, ws, nodeId, {
@@ -377,7 +464,13 @@ export async function family() {
                 keyEpoch,
                 keyEnvelope: b64(
                     under
-                        ? await wrapped(await keyOf(nodeId), nodeId, keyEpoch, parent, under)
+                        ? await wrapped(
+                              key ?? (await keyOf(nodeId)),
+                              nodeId,
+                              keyEpoch,
+                              parent,
+                              under,
+                          )
                         : garbage(),
                 ),
             });
@@ -416,6 +509,7 @@ export async function family() {
         folder,
         browser,
         device,
+        letsShare,
         running,
         theirs,
         reads,

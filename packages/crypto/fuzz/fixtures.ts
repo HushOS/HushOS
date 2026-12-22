@@ -43,12 +43,18 @@ function read(relative: string): Json {
 export const core = () => read('packages/crypto/src/__fixtures__/core.json');
 /* crates/hushos-core/fixtures/web.json: records this twin sealed. */
 export const web = () => read('crates/hushos-core/fixtures/web.json');
+/* crates/hushos-core/fixtures/photo-cases.json: the `photo` value as a third implementation writes it. */
+export const photoCases = () => read('crates/hushos-core/fixtures/photo-cases.json');
 /* packages/crypto/src/__fixtures__/core-groups.json: the group history, seals and cases. */
 export const groups = () => read('packages/crypto/src/__fixtures__/core-groups.json');
 /* crates/hushos-core/fixtures/web-groups.json: the same history as this twin signed it. */
 export const webGroups = () => read('crates/hushos-core/fixtures/web-groups.json');
 /* crates/hushos-core/fixtures/area-ledger-scenarios.json: the family write rules as steps. */
 export const ledgerScenarios = () => read('crates/hushos-core/fixtures/area-ledger-scenarios.json');
+/* crates/hushos-core/fixtures/kept-cases.json: what a device makes of kept keys and names. */
+export const keptCases = () => read('crates/hushos-core/fixtures/kept-cases.json').cases;
+/* crates/hushos-core/fixtures/look-cases.json: what a key change does with what doesn't open. */
+export const lookCases = () => read('crates/hushos-core/fixtures/look-cases.json').cases;
 /* packages/crypto/src/__fixtures__/core-area-ledger.json: the core's run of them, and the nodes it walked. */
 export const coreLedger = () => read('packages/crypto/src/__fixtures__/core-area-ledger.json');
 /* crates/hushos-core/fixtures/web-area-ledger.json: the same as this twin ran and walked them. */

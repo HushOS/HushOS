@@ -327,6 +327,8 @@ export type EmptyPlan = {
     going: TrashItem[];
     /* What stays: items in folders this device can't change. */
     stays: number;
+    /* What stays too: items that aren't this person's to delete, in folders this device can change. */
+    others: number;
     /* Some of what stays is in a folder whose keys changed: Check again may let it go. */
     keysChanged: boolean;
     /* A folder is among what goes, so what is inside it goes too. */
@@ -336,18 +338,20 @@ export type EmptyPlan = {
 };
 
 /*
- * Only items in folders this device may write are asked for. That rule is the page's alone: the
- * server checks only that the person is in the family.
+ * Only items in folders this device may write are asked for, a rule that is the page's alone, and
+ * only those this person may delete for good, which the server holds them to.
  */
 export function emptyPlan(
     items: readonly TrashItem[],
     refused: (item: TrashItem) => TrashRefused,
     unopened = false,
 ): EmptyPlan {
-    const going = items.filter((item) => refused(item) === null);
+    const changeable = items.filter((item) => refused(item) === null);
+    const going = changeable.filter((item) => item.mayDelete);
     return {
         going,
-        stays: items.length - going.length,
+        stays: items.length - changeable.length,
+        others: changeable.length - going.length,
         keysChanged: items.some((item) => refused(item) === 'keys-changed'),
         folders: going.some((item) => item.node.kind === 'folder'),
         unopened,
@@ -362,7 +366,7 @@ const count = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
 
 const allOf = (n: number) => (n === 1 ? count(n) : `All ${count(n)}`);
 
-const CHECK_AGAIN = 'If a folder’s keys changed, use Check again on that folder.';
+const CHECK_AGAIN = 'If a folder’s keys changed, check it again.';
 
 type Stays = Pick<EmptyPlan, 'stays' | 'keysChanged' | 'unopened'>;
 
@@ -371,18 +375,23 @@ type Stays = Pick<EmptyPlan, 'stays' | 'keysChanged' | 'unopened'>;
  * couldn't open: why those rows have no actions, and why Empty Trash leaves them. Null when
  * there is nothing to explain.
  */
-export function staysLine(plan: Stays) {
+export function staysLine(plan: Stays & Pick<EmptyPlan, 'others'>) {
     const parts = [
+        plan.others > 0 ? 'Only a family manager can delete what others added or changed.' : null,
         plan.stays > 0
-            ? `Items in folders this device can’t change stay until they’re deleted from a device that can, or after ${TRASH_RETENTION_DAYS} days.`
+            ? `Items this device can’t change stay up to ${TRASH_RETENTION_DAYS} days.`
             : null,
         plan.stays > 0 && plan.keysChanged ? CHECK_AGAIN : null,
         plan.unopened
-            ? 'Some family folders couldn’t be opened on this device, so their Trash isn’t shown here.'
+            ? 'Some family folders couldn’t be opened, so their Trash isn’t shown.'
             : null,
     ].filter(Boolean);
     return parts.length ? parts.join(' ') : null;
 }
+
+/* Added to a confirmation when some of what is selected isn't this person's to delete. */
+export const othersStay = (n: number) =>
+    n > 0 ? `${count(n)} others added or changed ${n === 1 ? 'stays' : 'stay'}.` : null;
 
 /*
  * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never
@@ -394,12 +403,10 @@ export function emptyResult(outcome: Stays & { asked: number; gone: number; why:
     const failed = outcome.asked - outcome.gone;
     const left = [
         outcome.stays > 0
-            ? `${count(outcome.stays)} in folders this device can’t change ${outcome.stays === 1 ? 'is' : 'are'} still there.`
+            ? `${count(outcome.stays)} this device can’t change ${outcome.stays === 1 ? 'is' : 'are'} still there.`
             : null,
         outcome.stays > 0 && outcome.keysChanged ? CHECK_AGAIN : null,
-        outcome.unopened
-            ? 'Some family folders couldn’t be opened on this device; anything in their Trash is still there.'
-            : null,
+        outcome.unopened ? 'Trash in family folders that couldn’t be opened is still there.' : null,
     ].filter(Boolean);
     if (failed > 0)
         return {
@@ -419,7 +426,7 @@ export function emptyResult(outcome: Stays & { asked: number; gone: number; why:
     return {
         type: 'success' as const,
         title: 'Trash emptied',
-        description: 'Their space frees up in a moment.',
+        description: undefined,
     };
 }
 
@@ -437,50 +444,40 @@ export type TrashWords = {
 /* My files' Trash; `tabs` when the family's is beside it, so Empty Trash says which it empties. */
 export const myTrashWords = (tabs: boolean): TrashWords => ({
     label: 'Trash',
-    description: `Items stay here for ${TRASH_RETENTION_DAYS} days, then they’re deleted for good. They count towards your storage until then.`,
-    empty: `Items you move to the Trash stay here for ${TRASH_RETENTION_DAYS} days.`,
+    description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
+    empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: tabs ? 'Empty My files’ Trash?' : 'Empty the Trash?',
     emptyText: ({ going }) =>
-        `${allOf(going.length)}${tabs ? ' in My files’ Trash' : ''} ${going.length === 1 ? 'is' : 'are'} deleted for good. This can’t be undone.`,
+        `${allOf(going.length)} ${going.length === 1 ? 'is' : 'are'} deleted. This can’t be undone.`,
     deleteText: (items) =>
-        items.length === 1
-            ? items[0]!.node.kind === 'folder'
-                ? 'Everything inside goes too. It can’t be restored after this.'
-                : 'It can’t be restored after this.'
-            : items.some((item) => item.node.kind === 'folder')
-              ? 'Everything inside the folders goes too. They can’t be restored after this.'
-              : 'They can’t be restored after this.',
+        items.some((item) => item.node.kind === 'folder')
+            ? 'Everything inside goes too. This can’t be undone.'
+            : 'This can’t be undone.',
 });
 
 /* The family folders' Trash: everyone's in the family, so what is deleted goes for everyone. */
 export const FAMILY_TRASH_WORDS: TrashWords = {
     label: 'Family folders’ Trash',
-    description: `Items stay here for ${TRASH_RETENTION_DAYS} days, then they’re deleted for good. They count towards the family’s storage until then.`,
-    empty: `What anyone in the family moves to the Trash from the family folders stays here for ${TRASH_RETENTION_DAYS} days.`,
+    description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
+    empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: 'Empty the family folders’ Trash?',
     emptyText: (plan) => {
         const goes = plan.going.length;
         return [
-            `${plan.stays === 0 && !plan.unopened ? allOf(goes) : count(goes)} in the family folders’ Trash ${goes === 1 ? 'is' : 'are'} deleted for good, for everyone in the family.`,
+            `${plan.stays === 0 && !plan.unopened ? allOf(goes) : count(goes)} ${goes === 1 ? 'is' : 'are'} deleted for everyone in the family.`,
             plan.folders ? 'What’s inside a folder goes with it.' : null,
             plan.stays > 0
-                ? `${count(plan.stays)} in folders this device can’t change ${plan.stays === 1 ? 'stays' : 'stay'}.`
+                ? `${count(plan.stays)} this device can’t change ${plan.stays === 1 ? 'stays' : 'stay'}.`
                 : null,
             plan.stays > 0 && plan.keysChanged ? CHECK_AGAIN : null,
-            plan.unopened
-                ? 'Anything in the Trash of family folders this device couldn’t open stays too.'
-                : null,
+            plan.unopened ? 'Trash in family folders that couldn’t be opened stays.' : null,
             'This can’t be undone.',
         ]
             .filter(Boolean)
             .join(' ');
     },
     deleteText: (items) =>
-        items.length === 1
-            ? items[0]!.node.kind === 'folder'
-                ? 'Everything inside goes too, for everyone in the family. It can’t be restored after this.'
-                : 'It goes for everyone in the family. It can’t be restored after this.'
-            : items.some((item) => item.node.kind === 'folder')
-              ? 'Everything inside the folders goes too, for everyone in the family. They can’t be restored after this.'
-              : 'They go for everyone in the family. They can’t be restored after this.',
+        items.some((item) => item.node.kind === 'folder')
+            ? 'Everything inside goes too, for everyone in the family. This can’t be undone.'
+            : `${items.length === 1 ? 'It’s' : 'They’re'} deleted for everyone in the family. This can’t be undone.`,
 };

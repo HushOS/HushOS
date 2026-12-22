@@ -439,7 +439,7 @@ test.describe.serial('sharing from a family folder', () => {
         await expect.poll(() => readyVersions(db, maya.page, copy), { timeout: 60_000 }).toBe(2);
         share.release();
         await expect(sheet).toContainText(
-            `“${copy}” was changed or shared by someone else meanwhile, so it was kept.`,
+            `“${copy}” was changed or shared meanwhile, so it was kept.`,
             { timeout: 60_000 },
         );
         await sam.page.screenshot({ path: test.info().outputPath('08-sam-kept.png') });
@@ -454,6 +454,48 @@ test.describe.serial('sharing from a family folder', () => {
         });
         await expect(lee.page.locator(`[data-shared="${copy}"]`)).toHaveCount(0);
         await sam.page.keyboard.press('Escape');
+    });
+
+    /* The photo is Sam's alone; the copy is his too, until Maya saved over it in the test before. */
+    test('in the family’s Trash Sam deletes for good only what is his alone; Maya, who manages it, all of it', async () => {
+        const copy = 'harbour (cleaned).jpg';
+        await openFamilyFolder(sam, 'Family');
+        for (const name of ['harbour.jpg', copy]) {
+            await sam.page.getByRole('button', { name: `More for ${name}` }).click();
+            await sam.page.getByRole('menuitem', { name: /^Move to Trash/ }).click();
+            await expect(fileRow(sam.page, name)).toHaveCount(0, { timeout: 60_000 });
+        }
+        const trashed = (who: Person, name: string) =>
+            who.page.locator('[data-family-trash] [data-node-id]').filter({
+                has: who.page.getByText(name, { exact: true }),
+            });
+        await sam.page.goto('/app/trash?view=family');
+        await expect(trashed(sam, copy)).toBeVisible({ timeout: 90_000 });
+        await expect(trashed(sam, copy).getByRole('button', { name: 'Restore' })).toBeVisible();
+        await expect(
+            sam.page.getByRole('button', { name: `Delete “${copy}” forever` }),
+        ).toHaveCount(0);
+        await expect(sam.page.getByRole('button', { name: 'Empty Trash' })).toHaveCount(0);
+        await expect(sam.page.locator('[data-family-trash-stays]')).toContainText(
+            'Only a family manager can delete what others added or changed.',
+        );
+        await sam.page.screenshot({ path: test.info().outputPath('09-sam-trash.png') });
+        await sam.page.getByRole('button', { name: 'Delete “harbour.jpg” forever' }).click();
+        await sam.page
+            .getByRole('alertdialog')
+            .getByRole('button', { name: 'Delete forever' })
+            .click();
+        await expect(trashed(sam, 'harbour.jpg')).toHaveCount(0, { timeout: 60_000 });
+        await expect(trashed(sam, copy)).toBeVisible();
+
+        await maya.page.goto('/app/trash?view=family');
+        await expect(trashed(maya, copy)).toBeVisible({ timeout: 90_000 });
+        await maya.page.getByRole('button', { name: 'Empty Trash' }).click();
+        await maya.page
+            .getByRole('alertdialog')
+            .getByRole('button', { name: 'Empty Trash' })
+            .click();
+        await expect(maya.page.getByText('Trash is empty')).toBeVisible({ timeout: 60_000 });
     });
 
     test('Sam closes the sheet once the share is made: Lee keeps the file', async () => {

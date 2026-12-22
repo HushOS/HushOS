@@ -4,7 +4,7 @@ import { familyPlaces, planTierName } from '@hushos/billing/protocol';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { z } from 'zod';
 import { AuthInput } from '@/components/auth/auth-input';
 import {
@@ -14,11 +14,11 @@ import {
     AuthNote,
     authLink,
 } from '@/components/auth/auth-layout';
+import { InviteCode, useInviteCode, type LinkInvite } from '@/components/auth/invite-code';
 import { familyCost } from '@/components/site/pricing/fit-answer';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError, emailValue } from '@/lib/platform/form';
-import { getOfferLandingServerFn, getReferralLandingServerFn } from '@/lib/billing/growth';
 import { pickCurrency, type LocaleHint } from '@/lib/billing/currency';
 import { familySignupCurrency } from '@/lib/families/family-signup';
 import {
@@ -43,6 +43,7 @@ import {
     sentIn,
     subscribeSent,
 } from '@/lib/auth/link-sent';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -64,63 +65,34 @@ export function useSent(purpose: Sent['purpose']): Sent | null {
 export function EmailStep({
     purpose,
     intent,
+    invite = null,
 }: {
     purpose: 'register' | 'recover';
+    /* The plan picked on Pricing. */
     intent?: SignupIntent;
+    /* What an invite link brought. */
+    invite?: LinkInvite | null;
 }) {
     const router = useRouter();
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
-    // The invite code sits behind "I have an invite code", so it never reads as a password or as
-    // the emailed code; it is open when a link filled one in, and opens whenever it is what stops
-    // the form. Opened by a press, the cursor goes to it.
-    const [codeOpen, setCodeOpen] = useState(Boolean(intent?.referral));
-    const inviteCode = useRef<HTMLDivElement>(null);
-    const [codeAsked, setCodeAsked] = useState(false);
-    useEffect(() => {
-        if (codeAsked) inviteCode.current?.querySelector('input')?.focus();
-    }, [codeAsked]);
-    const codeValue = z
-        .string()
-        .trim()
-        .regex(/^[A-Za-z0-9_-]{0,64}$/, 'A code is letters, digits, dashes and underscores.');
+    const register = purpose === 'register';
+    const code = useInviteCode(invite, intent?.plan);
     const form = useForm({
-        // A code from an invite link or a creator's page is filled in; anyone can type one.
-        defaultValues: { email: '', code: intent?.referral ?? '' },
+        defaultValues: { email: '' },
         validationLogic: revalidateLogic(),
         validators: {
-            onDynamic: z.object({ email: emailValue, code: codeValue }),
-        },
-        onSubmitInvalid: ({ formApi }) => {
-            if (formApi.getFieldMeta('code')?.errors.length) setCodeOpen(true);
+            onDynamic: z.object({ email: emailValue }),
         },
         onSubmit: async ({ value }) => {
             setError('');
             setPending(true);
             try {
-                const code = value.code.trim();
-                let signup = intent;
-                if (purpose === 'register' && code) {
-                    // Checked before the email goes out, so a typo is caught here and not
-                    // discovered as missing space after the account exists.
-                    const [referral, offer] = await Promise.all([
-                        getReferralLandingServerFn({ data: { code } }),
-                        getOfferLandingServerFn({ data: { slug: code } }),
-                    ]);
-                    if (!referral && !offer) {
-                        setCodeOpen(true);
-                        form.setFieldMeta('code', (meta) => ({
-                            ...meta,
-                            errorMap: {
-                                ...meta.errorMap,
-                                onSubmit:
-                                    'We don’t recognise that code. Check it, or leave it empty.',
-                            },
-                        }));
-                        return;
-                    }
-                    signup = { ...intent, referral: code, source: 'referral' };
-                }
+                // Known before the email goes out, so a typo is caught here and not discovered as
+                // missing space after the account exists.
+                const referral = register ? await code.settle() : undefined;
+                if (referral === null) return;
+                const signup = referral ? { ...intent, referral, source: 'referral' } : intent;
                 const email = value.email.trim();
                 const { handle } = await authClient.requestEmail(email, purpose, signup);
                 rememberSent({ email, purpose, intent: signup, handle });
@@ -137,7 +109,9 @@ export function EmailStep({
             }
         },
     });
-    const register = purpose === 'register';
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'email') form.setFieldValue(name, value);
+    });
     return (
         <AuthLayout
             step={register ? 1 : undefined}
@@ -146,7 +120,7 @@ export function EmailStep({
             description={
                 register
                     ? 'We’ll email you a code.'
-                    : 'You’ll need your recovery kit, or the 24 words on it. We’ll email you a link to start.'
+                    : 'You’ll need your recovery kit or its 24 words.'
             }
             footer={
                 register ? (
@@ -170,6 +144,8 @@ export function EmailStep({
                 <ChosenPlan id={intent.plan} currency={intent.currency} people={intent.people} />
             )}
             <form
+                ref={early}
+                method="post"
                 onSubmit={(event) => {
                     event.preventDefault();
                     void form.handleSubmit();
@@ -198,69 +174,26 @@ export function EmailStep({
                             />
                         )}
                     </form.Field>
-                    {register && (
-                        // Hidden, not gone, while closed: a code typed and put away still counts.
-                        <div ref={inviteCode} id="invite-code-field" hidden={!codeOpen}>
-                            <form.Field name="code">
-                                {(field) => (
-                                    <AuthInput
-                                        label="Invite code"
-                                        optional
-                                        hint="A friend’s code gives you both more space."
-                                        id="code"
-                                        name={field.name}
-                                        type="text"
-                                        autoComplete="off"
-                                        autoCapitalize="none"
-                                        spellCheck={false}
-                                        placeholder="k7m2p4qz"
-                                        className="font-mono"
-                                        value={field.state.value}
-                                        onChange={(event) => field.handleChange(event.target.value)}
-                                        onBlur={field.handleBlur}
-                                        errors={field.state.meta.errors}
-                                        disabled={pending}
-                                        maxLength={64}
-                                        data-1p-ignore
-                                        data-lpignore="true"
-                                    />
-                                )}
-                            </form.Field>
-                        </div>
-                    )}
+                    {register && <InviteCode invite={code} disabled={pending} />}
                     <AuthActions
                         action={
-                            <Button size="lg" type="submit" disabled={pending}>
+                            <Button ref={code.submit} size="lg" type="submit" disabled={pending}>
                                 {pending ? 'Sending…' : register ? 'Continue' : 'Send link'}
                             </Button>
                         }
                     />
                     {register && (
-                        <div className="flex flex-col items-start gap-3 text-[13px] text-muted-foreground">
-                            <p>
-                                By continuing you agree to the{' '}
-                                <Link to="/terms" target="_blank" className={policyLink}>
-                                    Terms
-                                </Link>{' '}
-                                and{' '}
-                                <Link to="/privacy" target="_blank" className={policyLink}>
-                                    Privacy Policy
-                                </Link>
-                                .
-                            </p>
-                            <button
-                                type="button"
-                                aria-expanded={codeOpen}
-                                aria-controls="invite-code-field"
-                                onClick={() => {
-                                    setCodeOpen(!codeOpen);
-                                    setCodeAsked(!codeOpen);
-                                }}
-                                className={`cursor-pointer ${policyLink}`}
-                            >
-                                I have an invite code
-                            </button>
-                        </div>
+                        <p className="text-[13px] text-muted-foreground">
+                            By continuing you agree to the{' '}
+                            <Link to="/terms" target="_blank" className={policyLink}>
+                                Terms
+                            </Link>{' '}
+                            and{' '}
+                            <Link to="/privacy" target="_blank" className={policyLink}>
+                                Privacy Policy
+                            </Link>
+                            .
+                        </p>
                     )}
                 </AuthFields>
             </form>
@@ -418,11 +351,11 @@ function ChosenFamily({
         <ChosenCard title={`${familyTierName(plan)} · ${formatQuota(plan.quotaBytes)}`} family>
             {places > plan.includedMembers
                 ? `A family plan for ${places} people.`
-                : `A family plan with ${plan.includedMembers} members included.`}{' '}
+                : `${plan.includedMembers} members included.`}{' '}
             {plan.interval === 'year'
                 ? yearlyPrice(amount, price.currency, yearsByMonth(catalogue, price.currency)).line
                 : `${formatMoney(amount, price.currency)} a month.`}{' '}
-            You name your family and pay after your account is set up.
+            You pay after your account is set up.
         </ChosenCard>
     );
 }

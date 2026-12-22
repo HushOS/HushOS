@@ -27,8 +27,8 @@ class TrashPlaceTest {
         NodeMetadata(id, null, 3uL, null, emptyMap()),
     )
 
-    private fun row(id: String, folder: Boolean = false, above: List<Opened> = emptyList()) =
-        TrashItem(opened(id, folder), above.isNotEmpty(), above.firstOrNull()?.name ?: "top", above + opened("top", folder = true, trashed = false))
+    private fun row(id: String, folder: Boolean = false, above: List<Opened> = emptyList(), mayDelete: Boolean = true) =
+        TrashItem(opened(id, folder), above.isNotEmpty(), above.firstOrNull()?.name ?: "top", above + opened("top", folder = true, trashed = false), mayDelete)
 
     private val trips = row("Trips", folder = true)
     private val beach = row("beach", above = listOf(opened("Trips", folder = true)))
@@ -192,5 +192,28 @@ class TrashPlaceTest {
         assertEquals("1 item in My files’ Trash is deleted for good. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine, inFamily = true))
         assertEquals("1 item is deleted for good. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine, inFamily = false))
         assertEquals("3 items restored. 2 went back to their family folders: their folders are still in the Trash.", TrashWords.restored(3, listOf("Family", "Photos")))
+    }
+
+    /*
+     * What others added or changed: restored by anyone, deleted by a manager alone. Fails if Empty Trash is offered over it, if
+     * it is among what is deleted, or if deleting several says nothing of what stays.
+     */
+    @Test
+    fun whatOthersAddedIsRestoredButNotDeleted() {
+        val theirs = row("theirs", mayDelete = false)
+        val plan = EmptyTrashPlan.of(TrashList(listOf(loose, theirs, row("kept", mayDelete = false)))) { if (it.item.id == "kept") TrashRefused.READ_ONLY else null }
+        assertEquals(listOf("loose", "theirs"), plan.changeable.map { it.item.id })
+        assertEquals(listOf("loose"), plan.going.map { it.item.id })
+        assertEquals(1 to 1, plan.stays to plan.others)
+        assertFalse(TrashWords.empties(plan, family))
+        assertTrue(TrashWords.stays(plan)!!.endsWith("Only a family manager can delete what others added or changed."))
+        assertEquals("It goes for everyone in the family. It can’t be restored after this. 1 item others added or changed stays.",
+            TrashWords.deletePicked(listOf(loose, theirs), family))
+        assertFalse(TrashWords.emptied(plan, setOf("loose")) == "Trash emptied")
+        // Refused all the same (someone saved over it since the list was read): who can, never "ask whoever shared it".
+        val refused = com.hushos.app.data.drive.ApiError(403, "Only a family manager can delete this for good.", "forbidden")
+        assertEquals("Only a family manager can delete this for good.", TrashWords.problem(refused))
+        // All of it theirs: emptied as before.
+        assertTrue(TrashWords.empties(EmptyTrashPlan.of(TrashList(listOf(loose))) { null }, family))
     }
 }

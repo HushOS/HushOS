@@ -67,6 +67,8 @@ type WorkerMessage = {
     kept?: boolean;
     /* The saved unlock does not open with the device key it was given (SavedAccessError). */
     invalid?: boolean;
+    /* The password itself is wrong, found in the worker (`wrongPassword`). */
+    wrongPassword?: boolean;
     progress?: unknown;
     /* The worker began the request: its turn came. */
     started?: boolean;
@@ -158,6 +160,7 @@ function workerChannel(createWorker: () => Worker): CryptoTransport {
                     new Error(event.data.error),
                     event.data.kept ? { kept: true } : {},
                     event.data.invalid ? { invalid: true } : {},
+                    event.data.wrongPassword ? { wrongPassword: true } : {},
                 ),
             );
         else task.resolve(event.data.result);

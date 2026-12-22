@@ -3,6 +3,7 @@ import type {
     CryptoResults,
     NodeAttributes,
     NodeMetadata,
+    PhotoDetails,
     UploadBytes,
     SignatureForm,
     UploadPartProgress,
@@ -14,8 +15,10 @@ import {
     chunkCount,
     ciphertextSize,
     contentLength,
+    PHOTO_ATTRIBUTE,
     wellFormed,
 } from '@hushos/crypto/drive';
+import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
 import type { DriveApi, NodeView, PartUrl } from './api';
@@ -185,6 +188,12 @@ export type EnqueueInput = {
      */
     attributes?: NodeAttributes;
     /*
+     * A move or a save of the same bytes from another drive: what this account itself sealed of them
+     * there (the client's photoOf), never what anyone else did. Fills in only what can't be read from
+     * the bytes, and never the place, the pair or the hash.
+     */
+    photo?: PhotoDetails;
+    /*
      * A result a tool or an editor produced (the save path, ./save-runs.ts), uploaded from
      * memory. It is never journaled, so it never resumes: an interrupted one is lost and its
      * run cleans up. As a new version it never becomes a conflict copy: a version race fails it
@@ -239,7 +248,7 @@ const KEY_MOVED = 'This file’s keys changed while it was saving. Try again.';
 
 export class StaleVersionError extends Error {
     constructor(readonly currentVersionId: string | null) {
-        super('Someone else saved a newer version of this file, so this one wasn’t saved.');
+        super('Someone saved a newer version, so this one wasn’t saved.');
         this.name = 'StaleVersionError';
     }
 }
@@ -280,8 +289,23 @@ export class SignedOutError extends Error {
     }
 }
 
+/*
+ * A file up to this is read once before it is sent, for its hash; a picture whole into memory, so that its
+ * details are of the same bytes. A larger one starts at once and has neither: its hash comes with the seal
+ * at completion (docs/photos-design.md, "The fingerprint of large files").
+ */
+export const PHOTO_READ_MAX = 64 * 1024 * 1024;
+
+/* What a file's own bytes say of it, without the hash; with no `bytes`, only what kind of file it is. */
+export type ReadPhoto = (
+    file: { name: string; type: string },
+    bytes: Uint8Array[] | null,
+) => Promise<Omit<PhotoDetails, 'fingerprint'>>;
+
 export type TransferManagerOptions = {
     rpc: Rpc;
+    /* Without one, every new file's record says of its photo that nothing is known but its hash. */
+    readPhoto?: ReadPhoto;
     /*
      * What an upload into `workspaceId` waits for before anything is allocated, held or sealed for
      * it: that workspace's own client ready to write there (DriveClient.ready: the server's
@@ -444,6 +468,15 @@ type Internal = {
     signAs: UploadSignatures;
     /* What the new node's record carries beside the name (EnqueueInput.attributes); journaled. */
     attributes: NodeAttributes | undefined;
+    /* What its source's `photo` value said (EnqueueInput.photo); not kept over a reload. */
+    source: PhotoDetails | undefined;
+    /* An in-memory file's details, read before its bytes move to the worker. */
+    details: Omit<PhotoDetails, 'fingerprint'> | undefined;
+    /* Its record's sealed `photo` value and the checks its chunks must give (JournalEntry). */
+    photo: string | undefined;
+    checks: string[] | undefined;
+    /* It changed while it was sent: its record says so little that no change can make it wrong. */
+    changing: boolean;
     uploadId: string | null;
     keyEpoch: number;
     /* The journal row, once begin has succeeded; null before, and for finished uploads. */
@@ -509,9 +542,36 @@ function signaturesOf(origin: UploadOrigin, signAs: UploadSignatures | undefined
     return { metadata: form, version: form };
 }
 
-/* Attributes to carry, or undefined for none: `{}` is none, as sealMetadata writes it. */
+/*
+ * Attributes to carry, or undefined for none: `{}` is none, as sealMetadata writes it. Never the sealed
+ * `photo` value: it is about its own object's bytes, which these aren't, and a cleaned copy that took it
+ * along would go on naming the place that was removed.
+ */
 function attributesOf(attributes: NodeAttributes | undefined) {
-    return attributes && Object.keys(attributes).length ? { ...attributes } : undefined;
+    const { [PHOTO_ATTRIBUTE]: _, ...others } = attributes ?? {};
+    return Object.keys(others).length ? others : undefined;
+}
+
+function withPhoto(metadata: NodeMetadata, photo: string): NodeMetadata {
+    return { ...metadata, attributes: { ...metadata.attributes, [PHOTO_ATTRIBUTE]: photo } };
+}
+
+/* What the bytes say, and from the source's value over the same bytes what they weren't read for. */
+function photoOf(
+    read: Omit<PhotoDetails, 'fingerprint'>,
+    source: PhotoDetails | undefined,
+): Omit<PhotoDetails, 'fingerprint'> {
+    if (!source) return read;
+    return {
+        kind: read.kind === 'unknown' ? source.kind : read.kind,
+        edited: read.edited || source.edited,
+        taken: read.taken.state === 'unknown' ? source.taken : read.taken,
+        // Never the source's: whoever could write there may have said there is none where there is one.
+        place: read.place,
+        lengthMs: read.lengthMs ?? source.lengthMs,
+        // Nor its pair, which names a file of the folder it left.
+        pair: read.pair,
+    };
 }
 
 /* Every upload lands in its folder's workspace: the owner's, for a folder shared with an editor. */
@@ -565,7 +625,7 @@ const STALE_LOOK_MS = 1_000;
 /* How often an upload waiting for a family folder's key change looks the folder up again. */
 const KEY_CHANGE_RECHECK_MS = 5_000;
 export const KEY_CHANGE_GAVE_UP =
-    'The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later.';
+    'This folder is being updated, so this wasn’t uploaded. Retry later.';
 
 /* The server refused because a family folder's key change has not reached the folder (or the file). */
 function isRotating(error: unknown) {
@@ -605,7 +665,7 @@ function abortSettled(failure: unknown) {
  * some other folder) never becomes the upload's destination, sealed for its members.
  */
 export const DESTINATION_CHANGED =
-    'HushOS answered with a different folder than the one this was going to. Nothing was uploaded there.';
+    'HushOS answered with a different folder, so nothing was uploaded.';
 function sameDestination(
     row: JournalEntry | QueuedEntry,
     looked: { parent: DriveNode; replaces?: DriveNode; unopened?: boolean },
@@ -637,8 +697,7 @@ function moveRefused(error: unknown) {
 /* A new version that waited out a key change, while someone else's version became current. */
 /* A replacement brought back after a reload whose file left its folder, or whose chosen version isn't known. */
 export const REPLACED_GONE = 'The file this was going to replace is gone.';
-export const CHOOSE_AGAIN =
-    'A file with this name is already there. Upload it again to choose what to do.';
+export const CHOOSE_AGAIN = 'A file with this name is already there. Add it again to choose.';
 export const VERSION_MOVED =
     'This file changed before it was uploaded. Upload it again to replace the newer version.';
 
@@ -739,8 +798,7 @@ function ownedPiece(bytes: Uint8Array) {
  */
 export const FEED_WINDOW_BYTES = 4 * CHUNK_SIZE;
 /* What a fed file says when it would have to be read again from its start. */
-export const FEED_RESTART =
-    'This file was saved as it was read, so it can’t be started again. Try again.';
+export const FEED_RESTART = 'This couldn’t be restarted. Start it again.';
 
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
@@ -748,6 +806,7 @@ const FORGET_TIMEOUT_MS = 5_000;
 /* What an upload asks the worker that wraps a key, signs, or has it hold the upload's key (`seal`). */
 type Sealing =
     | 'driveCreateNodes'
+    | 'driveUploadPhoto'
     | 'driveUploadPrepare'
     | 'driveUploadReopen'
     | 'driveUploadRewrap';
@@ -1298,7 +1357,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      * again. The row stays in the list as failed, without a retry.
      */
     async function lost(u: Internal) {
-        await endForGood(u, 'This copy did not finish before the page closed. Save it again.');
+        await endForGood(u, 'This copy didn’t finish. Save it again.');
         options.onEvent?.({ type: 'lost', item: u.item });
     }
     /*
@@ -1652,6 +1711,56 @@ export function createTransferManager(options: TransferManagerOptions) {
             ?.putQueued(u.queued)
             .catch(() => {});
     }
+    /*
+     * What a new file's record will say of its bytes, with each chunk hashed in the worker on the way: the
+     * record is sealed at begin, before any byte is encrypted. A picture's details are read from the same
+     * bytes in memory as its hash, never from the file a second time. Whatever can't be read is not known;
+     * only a lock, or bytes that are gone, stop the upload. Null when the upload was cancelled meanwhile.
+     */
+    async function describePhoto(u: Internal, generation: number, file: UploadFile) {
+        const { readPhoto } = options;
+        const named = { name: u.item.name, type: file.type };
+        const kindOnly = (await readPhoto?.(named, null)) ?? UNKNOWN_PHOTO;
+        // A picture that can't be read is still hashed.
+        const about = async (bytes: Uint8Array[]) =>
+            (await readPhoto?.(named, bytes).catch(() => null)) ?? kindOnly;
+        // A fed file's bytes come once, as it is sent, one that changed as it was sent may again, and a
+        // large one would keep the person waiting for its first byte.
+        if (u.changing || file.size > PHOTO_READ_MAX || (inMemory(file) && file.feed))
+            return photoOf(kindOnly, u.source);
+        let details = u.details ?? kindOnly;
+        try {
+            let whole: Uint8Array | null = null;
+            if (inMemory(file)) {
+                if (!u.details && !detached(file)) details = await about(file.parts);
+                u.details = details;
+            } else if (kindOnly.kind === 'picture') {
+                whole = new Uint8Array(await file.arrayBuffer());
+                details = await about([whole]);
+            }
+            const from = await bytesFor(u, file);
+            for (let index = 0; index === 0 || index * CHUNK_SIZE < file.size; index++) {
+                if (u.generation !== generation) return null;
+                const bytes = whole?.slice(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE);
+                await rpc(
+                    'driveUploadHash',
+                    {
+                        objectId: u.objectId,
+                        file: from,
+                        size: file.size,
+                        index,
+                        ...(bytes && { bytes }),
+                    },
+                    bytes && { transfer: [bytes.buffer] },
+                );
+            }
+        } catch (error) {
+            if (isLockError(error) || isSourceGone(error)) throw error;
+            // What of it was hashed is no hash of the file: the worker says so of its own accord.
+            details = kindOnly;
+        }
+        return u.generation === generation ? photoOf(details, u.source) : null;
+    }
     async function prepareInner(
         u: Internal,
         generation: number,
@@ -1679,6 +1788,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         await mintIds(u, workspaceId);
         if (u.generation !== generation) return;
         const seeds = u.seeds!;
+        // A new version keeps its file's record, whose value is about the bytes before it.
+        const details = u.replaces ? null : await describePhoto(u, generation, file);
+        if (u.generation !== generation) return;
         const metadata: NodeMetadata = {
             name: u.item.name,
             mime: u.item.mime,
@@ -1786,6 +1898,14 @@ export function createTransferManager(options: TransferManagerOptions) {
                     u.keyEpoch = u.replaces.keyEpoch;
                 } else {
                     const from = await takeEpoch(workspaceId);
+                    // With a content key of its own each time round, as the envelopes below have.
+                    const { photo } = await seal(u, generation, 'driveUploadPhoto', {
+                        workspaceId,
+                        objectId: u.objectId,
+                        key: 'new',
+                        details: details!,
+                    });
+                    u.photo = photo;
                     // Never under a key a walk's batch holds pending in the folder (walk-holds.ts).
                     const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
                         seal(u, generation, 'driveCreateNodes', {
@@ -1797,7 +1917,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                                     parentId: parent.id,
                                     parentKeyEpoch: parent.keyEpoch,
                                     keyEpoch: from,
-                                    metadata,
+                                    metadata: withPhoto(metadata, photo),
                                     // A saved copy is signed by where it came from: saved from a link,
                                     // re-locked when the original did not verify, ordinary when it did.
                                     signAs: u.signAs.metadata,
@@ -1859,6 +1979,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
             u.prepared = true;
             if (u.generation !== generation) return;
+            u.checks = prepared.checks ?? undefined;
             // Padded: the object has the chunks of its bucket, which may be more than the file needs.
             set(u, { total: prepared.ciphertextSize, chunkCount: prepared.chunkCount });
             let begun: Awaited<ReturnType<DriveApi['beginUpload']>>;
@@ -2005,6 +2126,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             contentNonce: prepared.contentNonce,
             contentSuite: CONTENT_SUITE,
             thumbnail: prepared.thumbnail,
+            ...(u.photo && { photo: u.photo }),
+            ...(u.checks && { checks: u.checks }),
             ciphertextSize: prepared.ciphertextSize,
             file: {
                 name: file.name,
@@ -2076,6 +2199,17 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (before !== undefined && before !== encrypted.digest) {
                 u.inFlight.delete(part);
                 if (u.generation === generation) await startOver(u);
+                return;
+            }
+            // Other bytes than the ones its record names the hash and the details of: sent again as a
+            // file that changes, its record saying neither.
+            const check = u.checks?.[index];
+            if (check !== undefined && check !== encrypted.check) {
+                u.inFlight.delete(part);
+                if (u.generation === generation) {
+                    u.changing = true;
+                    await startOver(u);
+                }
                 return;
             }
             u.digests.set(part, encrypted.digest);
@@ -2450,6 +2584,20 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.produced || (u.item.shared && entry.newNode)
                 ? u.item.name
                 : conflictCopyName(u.item.name);
+        // The new file's own value goes with it: the object and its key are the same. A new version that
+        // becomes a file of its own was never read for one: it says what kind of file it is.
+        const photo =
+            u.photo ??
+            (
+                await seal(u, generation, 'driveUploadPhoto', {
+                    workspaceId,
+                    objectId: u.objectId,
+                    key: 'held',
+                    details:
+                        (await options.readPhoto?.({ name, type: u.item.mime ?? '' }, null)) ??
+                        UNKNOWN_PHOTO,
+                })
+            ).photo;
         const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
             seal(u, generation, 'driveCreateNodes', {
                 workspaceId,
@@ -2460,16 +2608,19 @@ export function createTransferManager(options: TransferManagerOptions) {
                         parentId: parent.id,
                         parentKeyEpoch: parent.keyEpoch,
                         keyEpoch: from,
-                        metadata: {
-                            name,
-                            mime: u.item.mime,
-                            size: u.item.size,
-                            modified: u.file?.lastModified
-                                ? new Date(u.file.lastModified).toISOString()
-                                : null,
-                            // The copy kept beside the version it found stands for the same file.
-                            ...(u.attributes ? { attributes: u.attributes } : {}),
-                        },
+                        metadata: withPhoto(
+                            {
+                                name,
+                                mime: u.item.mime,
+                                size: u.item.size,
+                                modified: u.file?.lastModified
+                                    ? new Date(u.file.lastModified).toISOString()
+                                    : null,
+                                // The copy kept beside the version it found stands for the same file.
+                                ...(u.attributes ? { attributes: u.attributes } : {}),
+                            },
+                            photo,
+                        ),
                         signAs: u.signAs.metadata,
                     },
                 ],
@@ -2538,6 +2689,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                         if (error instanceof StaleVersionError) return void staleOut(u, error);
                         if (moveRefused(error) === true) return void movedOn(u, error);
                         if (isLockError(error)) return locked();
+                        // Hashed before anything is sent, so this is where bytes a lock took are missed.
+                        if (isSourceGone(error)) return void sourceGone(u);
                         fail(
                             u,
                             wordsOf(u, error, 'The upload could not start.'),
@@ -2615,6 +2768,11 @@ export function createTransferManager(options: TransferManagerOptions) {
             seeds: null,
             signAs: signaturesOf(item.origin, undefined),
             attributes: undefined,
+            source: undefined,
+            details: undefined,
+            photo: undefined,
+            checks: undefined,
+            changing: false,
             uploadId: null,
             keyEpoch: 0,
             entry: null,
@@ -2693,6 +2851,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.stash = input.stash ?? null;
             u.signAs = signaturesOf(u.item.origin, input.signAs);
             u.attributes = attributesOf(input.attributes ?? input.replaces?.metadata?.attributes);
+            u.source = input.photo;
             if (input.replaces) {
                 u.nodeId = input.replaces.id;
                 u.expected = input.replaces.currentVersion?.id ?? null;
@@ -2859,7 +3018,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             case 'completing':
                 // The server is still finishing it; a retry reconciles again. Starting
                 // over here would upload a duplicate beside the one about to appear.
-                fail(u, 'This upload is still being finished on the server. Retry in a moment.');
+                fail(u, 'This upload is still finishing. Retry in a moment.');
                 return true;
             default:
                 return false;
@@ -2885,8 +3044,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         u.uploadId = null;
         u.prepared = false;
-        // Fresh ids, minted again in the folder's workspace at the next prepare.
+        // Fresh ids, minted again in the folder's workspace at the next prepare, and all bound to them.
         u.seeds = null;
+        u.photo = undefined;
+        u.checks = undefined;
         u.versionId = '';
         u.objectId = '';
         if (!u.replaces) u.nodeId = '';
@@ -3460,6 +3621,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.stash = stash;
             u.signAs = signaturesOf(u.item.origin, entry.signAs);
             u.attributes = attributesOf(entry.attributes);
+            u.photo = entry.photo;
+            u.checks = entry.checks;
             u.nodeId = entry.nodeId;
             u.versionId = entry.versionId;
             u.objectId = entry.objectId;

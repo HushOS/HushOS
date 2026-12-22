@@ -92,7 +92,7 @@ class FamilyFixture(val server: FakeDrive) {
     private val groupSeed = groupSeedCreate()
     private val area = newId(IdKind.WORKSPACE, groupId)
     val workspaceId: String = area.id
-    private val areaKey = randomBytes(32u)
+    val areaKey = randomBytes(32u)
     private val rootKey = randomBytes(32u)
     private val owner = creator.entry(listOf(GroupRole.BILLING, GroupRole.MEMBERS), 1uL)
     val r1: SignedGroupStatement = rosterSign(rosterFirst(groupId, GroupKind.FAMILY, owner, listOf(AreaKey(workspaceId, areaKey, rootKey)), 2u), groupSeed, creator.keys)

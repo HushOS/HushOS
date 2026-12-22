@@ -15,6 +15,7 @@ const world = vi.hoisted(() => {
         objectStatus: 'ready',
         content: null,
         integrity: null,
+        mayDelete: true,
     });
     /* The file's versions, newest first: the current one, then the one it replaced. */
     const history = (current: string, earlier: string) => async () => [
@@ -153,4 +154,13 @@ test('a list asked for by an earlier opening and answered after this one opened 
     await user.click(await screen.findByRole('button', { name: 'Delete earlier version' }));
     await user.click(screen.getByRole('button', { name: 'Delete version' }));
     expect(world.sent).toEqual(['delete v2']);
+});
+
+test('a version this person may not delete is there to restore, and offers no Delete', async () => {
+    const own = world.list;
+    world.list = async () =>
+        (await own()).map((version) => ({ ...(version as object), mayDelete: false }));
+    opened(new QueryClient());
+    expect(await screen.findByRole('button', { name: 'Restore earlier version' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Delete earlier version' })).toBeNull();
 });

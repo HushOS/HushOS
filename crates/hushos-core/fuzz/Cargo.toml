@@ -148,6 +148,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "photo"
+path = "fuzz_targets/photo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pins"
 path = "fuzz_targets/pins.rs"
 test = false
@@ -178,6 +185,27 @@ bench = false
 [[bin]]
 name = "area_ledger"
 path = "fuzz_targets/area_ledger.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kept"
+path = "fuzz_targets/kept.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_phrase"
+path = "fuzz_targets/recovery_phrase.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "look"
+path = "fuzz_targets/look.rs"
 test = false
 doc = false
 bench = false

@@ -164,7 +164,7 @@ class DriveViewModelTest {
         val (asked, user) = Shared.session(app)!! to model.state.value.user!!
         model.signOut()
         eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
-        model.rotated(rotated(), asked, stillOpen = false, user, "a password here")
+        model.rotated(rotated(), asked, stillOpen = false, user, "a password here", model.foreground.stay)
         assertEquals("new words", model.heldWords?.kit?.phrase)
         assertEquals("the password is kept", null, model.heldWords?.password)
         model.heldWordsSaved()
@@ -172,7 +172,7 @@ class DriveViewModelTest {
         assertEquals(null to Gate.SIGNED_OUT, model.heldWords to model.state.value.gate)
         assertEquals("signed in again", emptyList<String>(), signInsAsked())
 
-        model.rotated(rotated(), asked, stillOpen = false, user, "a password here")
+        model.rotated(rotated(), asked, stillOpen = false, user, "a password here", model.foreground.stay)
         signedInAgain(asked)
         model.resumed()
         eventually("the picker's session opens") { model.state.value.gate == Gate.SIGNED_IN }
@@ -201,7 +201,7 @@ class DriveViewModelTest {
             assertNotEquals(what, asked.token, Shared.session(app)?.token)
             assertEquals("$what: the app signed in over it", emptyList<String>(), signInsAsked())
         }
-        model.rotated(rotated(), first, stillOpen = true, user, "a password here")
+        model.rotated(rotated(), first, stillOpen = true, user, "a password here", model.foreground.stay)
         assertEquals("a password here", model.heldWords?.password)
         val again = signedInAgain(first)
         stays("a rotation", first) { model.heldWordsSaved() }
@@ -305,6 +305,85 @@ class DriveViewModelTest {
         model.lostSession()
         eventually("the picker's session is opened") { model.currentVault?.api?.session?.token == "picked" }
         assertEquals(picked, Shared.session(app))
+    }
+
+    /*
+     * The recovery words are being picked back out of the kit when a file picker's sign-in replaces the session. They are
+     * recorded as saved for the account they were read from; the other's words, which nobody saved, never are, and the end
+     * of the words' own session ends nothing of the other's. Fails if the record goes out under whichever session is stored.
+     */
+    @Test
+    fun wordsAreRecordedAsSavedForTheAccountTheyAreOf() {
+        val app = RuntimeEnvironment.getApplication()
+        val made = com.hushos.core.recoveryCreate(server.userId, server.accountKey, 4uL, 1uL)
+        val saved = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        server.extraRoutes = { method, segments, _, body ->
+            when (method to segments) {
+                "GET" to listOf("auth", "recovery-key") -> 200 to org.json.JSONObject().put("recovery", com.hushos.app.data.account.Auth.json(made.envelope)).put("confirmed", false)
+                "POST" to listOf("auth", "recovery-key", "confirm") -> { saved.add(body.getLong("recoveryVersion")); 200 to org.json.JSONObject().put("success", true) }
+                else -> null
+            }
+        }
+        // A session the server can end, unlike the one the test began with.
+        val first = Shared.session(app)!!.copy(token = "words-" + java.util.UUID.randomUUID())
+        server.renewed.add(first.token)
+        Shared.writeSession(app, first)
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(first.userId, "", "", 0uL))
+        main()
+        val vault = model.currentVault!!
+        assertEquals(first, vault.api.session)
+        val check = com.hushos.app.data.account.PhraseCheck(model.viewModelScope, com.hushos.app.data.account.Foreground().apply { entered() },
+            system = { com.hushos.app.data.account.ScreenLockAnswer.PASSED }, password = {},
+            read = { pass -> DriveViewModel.RecoveryKit(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vault.recoveryPhrase(pass) }) })
+        check.present()
+        eventually("the words are shown") { check.state.value is com.hushos.app.data.account.PhraseCheck.State.Shown }
+        val kit = (check.state.value as com.hushos.app.data.account.PhraseCheck.State.Shown).words
+        assertEquals(made.phrase, kit.phrase)
+        fun record(): Boolean? {
+            val asked = model.viewModelScope.async { model.confirmRecovery(kit) }
+            eventually("the record was answered") { asked.isCompleted }
+            return asked.getCompleted()
+        }
+
+        // The server knows no such session: a record sent under it is refused.
+        val picked = first.copy(token = "picked-" + java.util.UUID.randomUUID())
+        Shared.writeSession(app, picked)
+        assertEquals(true, record())
+        assertEquals(listOf(4L), saved.toList())
+        assertEquals(picked, Shared.session(app))
+
+        server.renewed.add(picked.token)
+        server.renewed.remove(first.token)
+        assertEquals("said as an ended session", null, record())
+        repeat(20) { main(); Thread.sleep(20) }
+        assertEquals("the words' session took the next one with it", picked, Shared.session(app))
+        assertEquals(1, saved.size)
+    }
+
+    /*
+     * Words checked with no session are recorded at the sign-in after them. A file picker stores someone else's session just
+     * as that sign-in lands, and the drive opens on it. Fails if the check goes by who signed in rather than by the session
+     * it is recorded under: the other account's words, which nobody saved, would count as saved.
+     */
+    @Test
+    fun wordsCheckedWithNoSessionAreRecordedOnlyUnderTheirOwnAccounts() {
+        val app = RuntimeEnvironment.getApplication()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        server.extraRoutes = { method, segments, _, body ->
+            if (method == "POST" && segments == listOf("auth", "recovery-key", "confirm")) { saved.add(body.getLong("recoveryVersion")); 200 to org.json.JSONObject().put("success", true) } else null
+        }
+        val mine = Shared.session(app)!!
+        fun signInAfterWords(version: Long, stored: Shared.Session) {
+            DriveViewModel::class.java.getDeclaredField("ownChange").apply { isAccessible = true }
+                .set(model, com.hushos.app.data.account.OwnChange().begin().hold().wordsChecked(com.hushos.app.data.account.CheckedWords(mine.userId, mine.origin, version)))
+            Shared.writeSession(app, stored)
+            DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(mine.userId, "", "", 0uL))
+            repeat(20) { main(); Thread.sleep(20) }
+        }
+        signInAfterWords(4, mine.copy(userId = java.util.UUID.randomUUID().toString()))
+        signInAfterWords(5, mine)
+        eventually("recorded") { 5L in saved }
+        assertEquals("recorded for whoever the picker signed in", listOf(5L), saved.toList())
     }
 
     /*

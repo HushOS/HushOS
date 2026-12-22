@@ -757,10 +757,6 @@ export function FolderView({ folderId }: { folderId: string }) {
                     made === 1 && nodes[0]!.kind === 'file'
                         ? `Saving “${nodes[0]!.name}” to your files`
                         : `Saving ${made} items to your files`,
-                description:
-                    made === 1
-                        ? 'It shows up in My files as it copies.'
-                        : 'They show up in My files as they copy.',
             });
         } catch (error) {
             cue('error');
@@ -1019,8 +1015,6 @@ export function FolderView({ folderId }: { folderId: string }) {
                         nodes.length === 1 && nodes[0]!.kind === 'file'
                             ? `“${nodes[0]!.name}” copied to ${where}`
                             : `${moved} items copied to ${where}`,
-                    // In someone else's drive they count against its owner's.
-                    description: shared ? undefined : 'The copies count against your storage.',
                 });
                 return;
             }
@@ -1421,6 +1415,11 @@ export function FolderView({ folderId }: { folderId: string }) {
         const index = id ? drawnIds.indexOf(id) : -1;
         return index >= 0 ? [index] : [];
     });
+    /* What the list holds in place as Info opens or closes: the item picked, or the last of several. */
+    const beside = {
+        open: wide && detailsOpen,
+        picked: single?.id ?? (focused && selected.has(focused) ? focused : null),
+    };
 
     const actions: NodeActions = {
         onOpen: open,
@@ -1498,9 +1497,6 @@ export function FolderView({ folderId }: { folderId: string }) {
                     <p className="px-6 text-center text-xl font-bold text-accent-foreground">
                         Drop to add to “{title}”
                     </p>
-                    <p className="text-sm text-accent-foreground">
-                        Files and whole folders both work.
-                    </p>
                 </div>
             )}
             <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-1 pb-3 sm:gap-6 sm:px-8 sm:pb-4">
@@ -1574,7 +1570,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             {area && <AreaNotice area={area} waiting={waiting} />}
             {sharedBy && (
                 <AccessBanner
-                    text={`${sharedBy.granter.name} shared this folder with you. You can ${
+                    text={`Shared by ${sharedBy.granter.name}. You can ${
                         sharedBy.role === 'editor' ? 'view, add and change' : 'view and download'
                     } what’s inside.`}
                 />
@@ -1743,6 +1739,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                     ids={drawnIds}
                                     estimate={57}
                                     keep={keep}
+                                    beside={beside}
                                     row={(index, stagger) => {
                                         const node = drawn[index]!;
                                         const entering = isEntering(node.id);
@@ -1778,6 +1775,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 className="grid grid-cols-2 content-start gap-2 px-3 pt-1 pb-6 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-3 sm:px-6"
                                 ids={drawnIds}
                                 keep={keep}
+                                beside={beside}
                                 tile={(index, stagger) => {
                                     const node = drawn[index]!;
                                     const entering = isEntering(node.id);

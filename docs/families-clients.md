@@ -41,13 +41,13 @@ A relaunch finishes from the joins record. Nobody compares words to join.
 
 - A family folder's nodes open only through `open_listed_node`, and its writes take keys from the ledger only, at the epoch opened: `new_node_key` (dropped with `forget_node_key` when the server refuses), `writable_node_key`, and `rewrap_node` for a move. Never the personal key path.
 - A record signed again (a rename, a copy, a replacement's name) takes its form from the core's `copy_form` over the committed chain, never from the person's own trust set alone.
-- Delete forever deletes exactly the row given, in its own workspace: a family's or this account's, never a share's.
+- Delete forever deletes exactly the row given, in its own workspace: a family's or this account's, never a share's. It is offered where the server's `mayDelete` says so: to a manager, and to others for what is theirs alone (`docs/drive-design.md`, "Who may delete for good").
 - Restore puts an item back in place, or under its family folder's own top folder while its folder is in the Trash too.
 - Copy stays within its place. Only Move crosses between one's own files and a family folder, as the web's `lib/drive/move-across.ts`:
     - each file is downloaded at the version read and uploaded under the destination's keys, with `moveOf` on begin;
     - the server deletes the source in the transaction that completes the upload. Nothing goes to the Trash, and a source that changed fails `stale` and stays;
     - a folder is made at the destination, its files moved one by one, and the source folder goes to the Trash once it holds only folders. It is never purged.
-- A completion refused because a key change reached the file while its parts went up (409 `conflict` with `data.conflicted`, a late `rotating` or `stale`) is waited out: aborted, and sealed afresh. The wait gives up after half an hour, and its row says "Finishing a key change…" meanwhile.
+- A completion refused because a key change reached the file while its parts went up (409 `conflict` with `data.conflicted`, a late `rotating` or `stale`) is waited out: aborted, and sealed afresh. The wait gives up after half an hour, and its row says "Updating this folder…" meanwhile.
 
 ### New family folder
 
@@ -61,6 +61,8 @@ A key change carried through a folder, node by node, with the core's `rotate_nod
 - No batch holds a node beside its parent. The server judges each node on its own, so another device could win the parent while this one wins the child, sealed under a key nobody kept.
 - A batch holds the folder's key lock from its first fresh key until each is committed or dropped, and every write that derives a key takes the same lock. Otherwise a write could be sealed under a pending key the server then refuses.
 - Only what the server applied is committed (`rotate_commit`); the rest is dropped (`rotate_drop`).
+- A page of the work that took no new keys is passed, never asked for again from the start: what can't be re-keyed comes first in the work for good, and would hide everything after it.
+- A node the ledger refuses is tried with every key it and its folder have had, when the server kept any and this account manages the family (`rotate_node_with_kept`), before it is called broken.
 - A parent in or under a trashed folder is found through the folder's change feed from its start, with no page cap. The children route refuses those.
 - A background pass is bound to its session and stops only between batches, never with a batch's keys pending.
 
@@ -68,7 +70,7 @@ A key change carried through a folder, node by node, with the core's `rotate_nod
 
 - **Invite** (route 11): the client picks the invitation's id, a fresh lowercase UUID. The core signs the statement (`invitation_sign`) with roles `[members]` or none and an expiry of now + 7 days in whole seconds, worked out once per send; the server takes it within five minutes of its own. `SyncFirst` syncs the family once in its turn and signs again.
 - **Let them in** opens a dialog once this device has checked what the invitation gives (the core's `invited_roles`, with the inviter's ML-DSA key from route 6). It says "{first} will manage the family." only when the statement gives `members`. A check that couldn't be made says so, with Try again, and Let them in waits for one that succeeded.
-- The roles the dialog showed are held to. An admission whose member list gives the newcomer other roles is never written or sent, a kept one from an earlier press included, and is said as "What {first}’s invitation gives has changed. Open Let them in again."
+- The roles the dialog showed are held to. An admission whose member list gives the newcomer other roles is never written or sent, a kept one from an earlier press included, and is said as "{first}’s invitation changed. Open Let them in again."
 - A statement that doesn't check out gives nothing: a plain member, logged, and nothing said to the person.
 - Admitting, in this order:
     1. The newcomer is pinned first-seen (`firstSeen: "family"`). A changed account goes to the changed-account steps.
@@ -176,7 +178,7 @@ The rules are `docs/family-sharing-design.md`'s ("A list written out of turn").
 - It runs in every list update, at each family check's read, in a walk's batch, and before a roster call gathers the folder.
 - In a walk, while the list waits, items with a share or link wait, with everything below them, and the rest get their new keys. None of those is tried, so none counts as an item that can’t take the new keys. So do they wait on a device whose mark has no number and meets `OLDER_LIST`. The walk ends as a wait, not a failure: no attempt counted, tried again in two minutes while the app is open (by the background work too, when it runs then) and at the next hourly check with it closed, and said with the key change: "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device." (a manager's device whose repairs kept losing: "HushOS finishes it on this device the next time it checks the family."). An item's own key change answers busy.
 - A walk a removal has to finish walks again on a wait, ending what the list can't vouch for and leaving the list as it is.
-- Shares still live that a repair left off are said once to that manager: "The shares of “Beach” in “Family” will end. Share them again if you still need them.", or "Some shares in “Family” will end. …" when an item can't be named or there are more than three. Nothing when none. Said once the edit the repair was part of is through, without the shares that edit lists: one just made is live before the list names it. The phones keep them on disk until the family is on screen, since a check with the app closed may do the repair, and wipe them with the account.
+- Shares still live that a repair left off are said once to that manager: "Some shares of “Beach” in “Family” will end. If someone loses access, share with them again.", or "Some shares in “Family” will end. …" when an item can't be named or there are more than three. Nothing when none. Said once the edit the repair was part of is through, without the shares that edit lists: one just made is live before the list names it. The phones keep them on disk until the family is on screen, since a check with the app closed may do the repair, and wipe them with the account.
 
 ### Shares in a walk
 

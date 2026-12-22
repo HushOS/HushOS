@@ -1137,7 +1137,7 @@ describe('a save run', () => {
         expect(stopped.keptVersions).toBe(0);
         expect(stopped.uncertainVersions).toBe(1);
         expect(stopped.message).toBe(
-            'Cancelled. A new version may have been saved. Some of what was made may still be there. You’ll be asked about it next time.',
+            'Cancelled. A new version may have been saved. Some of it may still be there. HushOS will ask again.',
         );
         // The row still names both: the file that lands later is the next open's to remove.
         expect(w.runs.rows.get(run.id)).toMatchObject({
@@ -1245,7 +1245,7 @@ describe('a save run', () => {
             expect(stopped.message).toBe(
                 all
                     ? RUN_CANCELLED
-                    : 'Cancelled. What was made is in the Trash, not deleted, since it may have changed.',
+                    : 'Cancelled. It may have changed, so it’s in the Trash, not deleted.',
             );
             expect(w.runs.rows.size).toBe(0);
         },
@@ -1311,9 +1311,7 @@ describe('a save run', () => {
         };
         const stopped = await run.cancel();
         expect(stopped.cleanup).toBe('put-back');
-        expect(stopped.message).toBe(
-            'Cancelled. Some of what was made was put back from the Trash, so it’s still there.',
-        );
+        expect(stopped.message).toBe('Cancelled. Some of it was put back from the Trash.');
         expect(w.server.live.has('made-1')).toBe(true);
         expect(w.server.trash.size).toBe(0);
         expect(w.runs.rows.size).toBe(0);
@@ -1772,9 +1770,9 @@ describe('a save run', () => {
         const stopped = await run.cancel();
         expect(stopped.cleanup).toBe('left');
         expect(stopped.message).toBe(
-            'Cancelled. Some of what was made may still be there. You’ll be asked about it next time.',
+            'Cancelled. Some of it may still be there. HushOS will ask again.',
         );
-        // The space no longer the person's: it may remain, and they can no longer remove it.
+        // The space no longer the person's: it may remain, and they can’t change that folder any more.
         const gone = world();
         const other = await startRun(gone.deps, { targets: [folder('f')], results: [] });
         const result = other.file({ name: 'a', bytes: bytes(), mime: null, ...own });
@@ -1786,7 +1784,7 @@ describe('a save run', () => {
         const denied = await other.cancel();
         expect(denied.cleanup).toBe('no-access');
         expect(denied.message).toBe(
-            'Cancelled. Some of what was made may still be there, and you can no longer remove it.',
+            'Cancelled. Some of it may still be there, and you can’t change that folder any more.',
         );
     });
 
@@ -2217,7 +2215,7 @@ describe('a save run', () => {
         expect(stopped.reason).toBe('failed');
         expect(stopped.cleanup).toBe('left');
         expect(stopped.message).not.toContain('Nothing was saved');
-        expect(stopped.message).toContain('You’ll be asked about it next time.');
+        expect(stopped.message).toContain('HushOS will ask again.');
         const [row] = await interruptedRuns({
             exclusive: freeLock,
             current: () => true,
@@ -2501,7 +2499,7 @@ describe('a save run', () => {
         const stopped = await run.cancel();
         expect(stopped.cleanup).toBe('left');
         expect(stopped.message).toBe(
-            'Cancelled. Changes are paused in this family, so what was made is still there. You’ll be asked about it next time.',
+            'Cancelled. Changes are paused in this family, so what was made is still there.',
         );
         expect(w.server.live.has('node-a')).toBe(true);
         // Never taken for lost access: the row stays for the next open.

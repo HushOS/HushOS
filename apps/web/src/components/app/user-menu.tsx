@@ -210,7 +210,7 @@ function SignOutDialog({
                 {failed && (
                     <Alert variant="destructive">
                         <AlertDescription>
-                            Locked, but not signed out. Check your connection, then try again.
+                            Locked, but not signed out. Check your connection and try again.
                         </AlertDescription>
                     </Alert>
                 )}

@@ -139,7 +139,6 @@ function VersionList({
             toast.add({
                 type: 'success',
                 title: `Earlier version of “${node.name}” restored`,
-                description: 'The one it replaced is now the earlier version.',
             });
             onOpenChange(false);
         } catch (error) {
@@ -296,7 +295,7 @@ function VersionList({
                                 >
                                     <DownloadIcon />
                                 </Button>
-                                {writable && (
+                                {writable && earlier.mayDelete && (
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"
@@ -313,8 +312,7 @@ function VersionList({
                         </div>
                     ) : (
                         <p className="px-3 py-5 text-sm text-muted-foreground">
-                            No earlier version. When you replace this file, the old one waits here
-                            for 30 days.
+                            Older versions stay here for 30 days.
                         </p>
                     ))}
             </div>

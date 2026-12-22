@@ -1,5 +1,5 @@
 import { guardRowId, openGuardRow, sealGuardRow, type GuardRowKind } from './trust/contact-guard';
-import { CryptoError, RefusedError, UnopenedError } from './primitives/errors';
+import { CryptoError, RefusedError, UnopenedError, wrongPassword } from './primitives/errors';
 import { sameBytes } from './primitives/canonical';
 import { recoveryStepKey, signTwoStepPhrase } from './account/two-step';
 import { checkPassword, normalizePassword } from './primitives/password';
@@ -53,6 +53,8 @@ import {
     type KeptVerdict,
 } from './drive/kept';
 import { judgeLook, type Looked, type LookInput, type LookVerdict } from './drive/look';
+import { chunkCheck, chunkHash, createFileHash, type FileHash } from './drive/file-hash';
+import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
 import { openShareKey, sealShareKey, type GranteeSecrets, type ShareContext } from './drive/shares';
 import {
     copyForm,
@@ -677,9 +679,15 @@ type BaseRequests = {
      * Items a key change could not re-key, as the server's look at them has them (judgeLook), and what
      * becomes of each. The keys found stay here, and what was decided of an item: driveRotateNodes goes
      * by it while the item has the same change number. `fresh`: the first of a walk, which keeps no
-     * folder's keys of an earlier one.
+     * folder's keys of an earlier one. `forLinks`: the items open, and only the keys kept for them are
+     * wanted, for their links: nothing decided of them is gone by, and the keys they have stay.
      */
-    driveLookNodes: { workspaceId: string; page: LookInput['page']; fresh?: boolean };
+    driveLookNodes: {
+        workspaceId: string;
+        page: LookInput['page'];
+        fresh?: boolean;
+        forLinks?: boolean;
+    };
     /*
      * Uploads. Prepare mints the content key and nonce for one object and wraps the
      * key under the file's node key (opened or created earlier); the key stays here.
@@ -698,6 +706,37 @@ type BaseRequests = {
         thumbnail?: Uint8Array | null;
         /* The version statement to sign (see DriveNodeInput): a saved copy signs `saved` or `resealed`. */
         signAs?: SignatureForm;
+    };
+    /*
+     * One chunk of a new file, read and hashed before anything is sealed for it: its record is made
+     * at begin, and says the SHA-256 of what will be sent (./drive/photo). In order from 0, which
+     * starts afresh; a file of no bytes has the one empty chunk. What each chunk held is kept here,
+     * so prepare can say what each must be when it is encrypted. `bytes`: the chunk itself, where the
+     * page read the file whole and its details are of those very bytes.
+     */
+    driveUploadHash: {
+        objectId: string;
+        file: UploadBytes;
+        size: number;
+        index: number;
+        bytes?: Uint8Array;
+    };
+    /*
+     * The sealed `photo` value for an upload's object. `new` mints the object's content key, which the
+     * next prepare for it takes up, and names the file's hash once all of it was read
+     * (driveUploadHash); `held` is under the key of the upload open here, for a new version that
+     * becomes a file of its own, and names none.
+     */
+    driveUploadPhoto: {
+        workspaceId: string;
+        objectId: string;
+        key: 'new' | 'held';
+        details: Omit<PhotoDetails, 'fingerprint'>;
+    };
+    /* What files' `photo` values say, each under its version's content key: null where one can't be read. */
+    driveOpenPhotos: {
+        workspaceId: string;
+        files: { nodeId: string; version: DriveVersionEnvelope; photo: string }[];
     };
     /*
      * Reopen reinstates an upload after a reload or a lock from what the journal
@@ -1150,6 +1189,8 @@ type BaseResults = {
          * move puts back either (judgeKept).
          */
         shut: string[];
+        /* Those a key was left out for, or not tried: what one of them doesn't open may open yet. */
+        cut: string[];
     };
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
@@ -1165,10 +1206,19 @@ type BaseResults = {
         ciphertextSize: number;
         /* The sealed trailer, for the journal; null when the file has no thumbnail. */
         thumbnail: Uint8Array | null;
+        /*
+         * What each chunk with bytes of the file must give as `check` when it is encrypted, or null
+         * for a file that wasn't hashed first. Keyed, so the journal can hold them.
+         */
+        checks: string[] | null;
     };
+    driveUploadHash: { hashed: boolean };
+    driveUploadPhoto: { photo: string };
+    driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveUploadDigest: { digest: string };
-    driveUploadEncrypt: { digest: string; bytes: number };
+    /* `check`: of the file's own bytes in the chunk (see driveUploadPrepare); null where it is all padding. */
+    driveUploadEncrypt: { digest: string; bytes: number; check: string | null };
     driveSourceAttach: { size: number };
     /* The bytes it holds now: from `base` (let go of below it) to `end`. */
     driveSourceAppend: { base: number; end: number };
@@ -1576,6 +1626,16 @@ export function createCryptoSession() {
         encrypted: Map<number, Uint8Array<ArrayBuffer>>;
     };
     const uploads = new Map<string, Upload>();
+    /* New files read before begin (driveUploadHash), by object: kept over every begin of an attempt. */
+    const hashes = new Map<string, FileHash>();
+    /* Content keys driveUploadPhoto minted, by object, until prepare takes them up. */
+    const staged = new Map<string, Uint8Array<ArrayBuffer>>();
+    function forgetStaged(objectId: string) {
+        staged.get(objectId)?.fill(0);
+        staged.delete(objectId);
+    }
+    const photoOwner = () =>
+        accountKey && unlockedUserId ? { userId: unlockedUserId, accountKey } : null;
     type Download = {
         workspaceId: string;
         /* The object the reader opened, which every chunk's decryption is bound to. */
@@ -1796,16 +1856,25 @@ export function createCryptoSession() {
         return { base: source.base, end: source.base + sourceSize(source.parts) };
     }
     /* Chunk `index` of the upload: the file's bytes, then zeros where suite 3 pads past its end. */
-    async function readChunk(upload: Upload, file: UploadBytes, index: number) {
+    function readChunk(upload: Upload, file: UploadBytes, index: number) {
+        const length = chunkPlaintextLength(upload.contentLength, index);
+        return readBytes(file, upload.plaintextSize, index, length);
+    }
+    async function readBytes(
+        file: UploadBytes,
+        plaintextSize: number,
+        index: number,
+        length: number,
+    ) {
         const held = file instanceof Blob ? null : sources.get(file.source);
         if (!(file instanceof Blob) && !held)
             throw new CryptoError('This upload’s bytes are no longer on this device.');
         const size = held ? held.size : (file as Blob).size;
-        if (size !== upload.plaintextSize)
+        if (size !== plaintextSize)
             throw new CryptoError('The file changed since the upload started.');
         const start = index * CHUNK_SIZE;
-        const chunk = new Uint8Array(chunkPlaintextLength(upload.contentLength, index));
-        const end = Math.min(upload.plaintextSize, start + chunk.length);
+        const chunk = new Uint8Array(length);
+        const end = Math.min(plaintextSize, start + chunk.length);
         if (end <= start) return chunk;
         if (!held) {
             chunk.set(new Uint8Array(await (file as Blob).slice(start, end).arrayBuffer()));
@@ -1837,6 +1906,8 @@ export function createCryptoSession() {
         groups.forget();
         ledger.clear();
         for (const objectId of uploads.keys()) forgetUpload(objectId, Infinity);
+        for (const objectId of staged.keys()) forgetStaged(objectId);
+        hashes.clear();
         cancels.clear();
         for (const reader of downloads.keys()) closeDownload(reader);
         for (const sourceId of sources.keys()) releaseSource(sourceId);
@@ -1995,13 +2066,15 @@ export function createCryptoSession() {
     }
     /*
      * Every key a page gave of its items and the folders above them, for a key change to try and a
-     * put-back to use (ledger.keptAt); any other is let go of.
+     * put-back to use (ledger.keptAt); any other is let go of. `forLinks`: for the links
+     * of items that open, and nothing else is put right by the page.
      */
     function holdOpened(
         workspaceId: string,
         page: Pick<KeptInput['page'], 'items' | 'above'>,
         judged: KeptOpened,
         version: number | null,
+        forLinks = false,
     ) {
         const taken = new Set<Uint8Array>();
         for (const { node } of [...page.above, ...page.items]) {
@@ -2015,8 +2088,10 @@ export function createCryptoSession() {
                     node.id,
                     epoch,
                     ordered.map(({ key }) => key as Uint8Array<ArrayBuffer>),
+                    forLinks,
                 );
             }
+            if (forLinks) continue;
             const now = judged.present.get(node.id);
             if (now)
                 ledger.correctNodeKey(
@@ -2427,7 +2502,9 @@ export function createCryptoSession() {
                 password = '';
                 state = '';
                 if (!result)
-                    throw new CryptoError('Unable to sign in. Check your email and password.');
+                    throw wrongPassword(
+                        new CryptoError('Unable to sign in. Check your email and password.'),
+                    );
                 exportKey = result.exportKey;
                 phase = 'unlock';
                 return { finishLoginRequest: result.finishLoginRequest };
@@ -2463,7 +2540,9 @@ export function createCryptoSession() {
                     keyStretching: KEY_STRETCHING,
                 });
                 if (!result)
-                    throw new RefusedError('That password isn’t right. Check it and try again.');
+                    throw wrongPassword(
+                        new RefusedError('That password isn’t right. Check it and try again.'),
+                    );
                 // The export key is not needed and not kept: this proves the password, nothing more.
                 return { finishLoginRequest: result.finishLoginRequest };
             }
@@ -3631,12 +3710,7 @@ export function createCryptoSession() {
                     workspaceId,
                     ...keys,
                     page,
-                    // What is kept for a folder comes again once something at or above it changed,
-                    // so it is no more whole than this page; what was found before still counts.
-                    known: [...known.values()].map((each) => ({
-                        ...each,
-                        whole: each.whole && !(page.cut && nodes.has(each.nodeId)),
-                    })),
+                    known: [...known.values()],
                 });
                 if (expected !== generation) zeroOpened(judged);
                 checkGeneration(expected);
@@ -3644,7 +3718,7 @@ export function createCryptoSession() {
                     ...folder,
                     keys: folder.keys.map((key) => key.slice()),
                 }));
-                holdOpened(workspaceId, page, judged, version);
+                holdOpened(workspaceId, page, judged, version, message.input.forLinks);
                 // A folder's keys are as they were found while nothing at or above it has changed.
                 for (const folder of folders) {
                     const at = keptRef(folder.nodeId, folder.keyEpoch);
@@ -3669,6 +3743,7 @@ export function createCryptoSession() {
                 }
                 paths.set(workspaceId, known);
                 for (const [index, look] of judged.looks.entries()) {
+                    if (message.input.forLinks) break;
                     const at = `${workspaceId}/${look.id}`;
                     if (look.do !== 'rekey') {
                         looked.delete(at);
@@ -3681,6 +3756,7 @@ export function createCryptoSession() {
                 }
                 return {
                     looks: judged.looks,
+                    cut: judged.cut,
                     shut: judged.verdicts.flatMap((verdict) =>
                         judged.present.has(verdict.id) ||
                         (verdict.do === 'repair' && verdict.key?.back)
@@ -3703,7 +3779,9 @@ export function createCryptoSession() {
                 if (node.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 forgetUpload(objectId, arrival);
-                const contentKey = generateKey();
+                // The key its `photo` value was sealed under, or a fresh one where it has none.
+                const contentKey = staged.get(objectId) ?? generateKey();
+                staged.delete(objectId);
                 const contentNonce = generateContentNonce();
                 // The trailer is sealed now, so the envelope and the declared size are
                 // final before a byte leaves; a thumbnail over the cap is simply dropped.
@@ -3728,6 +3806,10 @@ export function createCryptoSession() {
                     { workspaceId, nodeId, versionId, objectId, suite: CONTENT_SUITE },
                 );
                 const length = contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes);
+                const hash = hashes.get(objectId);
+                if (hash && hash.size !== plaintextSize)
+                    throw new CryptoError('The file changed since the upload started.');
+                const checks = await hash?.checks(contentKey);
                 uploads.set(objectId, {
                     workspaceId,
                     contentKey,
@@ -3751,7 +3833,67 @@ export function createCryptoSession() {
                     chunkCount: chunkCount(length),
                     ciphertextSize: ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes),
                     thumbnail: thumbnail ? thumbnail.slice() : null,
+                    checks: checks ?? null,
                 };
+            }
+            case 'driveUploadHash': {
+                const { objectId, file, size, index, bytes } = message.input;
+                if (index === 0) hashes.set(objectId, await createFileHash(size));
+                const hash = hashes.get(objectId);
+                if (hash?.size !== size)
+                    throw new CryptoError('The file changed since the upload started.');
+                const length = Math.max(0, Math.min(CHUNK_SIZE, size - index * CHUNK_SIZE));
+                const chunk = bytes ?? (await readBytes(file, size, index, length));
+                if (chunk.byteLength !== length)
+                    throw new CryptoError('The file changed since the upload started.');
+                await hash.add(chunk, index);
+                chunk.fill(0);
+                return { hashed: hash.hashed() };
+            }
+            case 'driveUploadPhoto': {
+                const { workspaceId, objectId, key, details } = message.input;
+                requireWritable(workspaceId);
+                const ctx = { workspaceId, objectId };
+                if (key === 'held') {
+                    const upload = uploads.get(objectId);
+                    if (!upload) throw new CryptoError('This upload is not open here.');
+                    const known = { ...details, fingerprint: null };
+                    return {
+                        photo: await sealPhoto(known, upload.contentKey, ctx, photoOwner()),
+                    };
+                }
+                forgetStaged(objectId);
+                const contentKey = generateKey();
+                staged.set(objectId, contentKey);
+                const fingerprint = hashes.get(objectId)?.fingerprint() ?? null;
+                const known = { ...details, fingerprint };
+                return { photo: await sealPhoto(known, contentKey, ctx, photoOwner()) };
+            }
+            case 'driveOpenPhotos': {
+                const { workspaceId } = message.input;
+                const photos: (OpenedPhoto | null)[] = [];
+                for (const { nodeId, version, photo } of message.input.files) {
+                    const node = nodeKey(workspaceId, nodeId);
+                    let contentKey: Uint8Array | null = null;
+                    try {
+                        if (!node) throw new CryptoError('Open the containing folder first.');
+                        const opened = await openVersionUnder(
+                            node.key,
+                            workspaceId,
+                            nodeId,
+                            version,
+                        );
+                        contentKey = opened.contentKey;
+                        const ctx = { workspaceId, objectId: version.objectId };
+                        photos.push(await openPhoto(photo, contentKey, ctx, photoOwner()));
+                    } catch (error) {
+                        if (!(error instanceof CryptoError)) throw error;
+                        photos.push(null);
+                    } finally {
+                        contentKey?.fill(0);
+                    }
+                }
+                return { photos };
             }
             case 'driveThumbnailFetch': {
                 const { workspaceId, nodeId, version, url } = message.input;
@@ -4127,7 +4269,10 @@ export function createCryptoSession() {
                 if (!upload)
                     throw new CryptoError('This upload is no longer prepared. Start it again.');
                 const plaintext = await readChunk(upload, file, index);
-                const [chunk, digest] = await Promise.all([
+                // The file's own bytes, without the padding: what driveUploadHash read of it.
+                const own = plaintext.subarray(0, upload.plaintextSize - index * CHUNK_SIZE);
+                const padding = index > 0 && upload.plaintextSize <= index * CHUNK_SIZE;
+                const [chunk, digest, check] = await Promise.all([
                     encryptChunk(plaintext, upload.contentKey, upload.contentNonce, {
                         workspaceId: upload.workspaceId,
                         objectId,
@@ -4138,6 +4283,9 @@ export function createCryptoSession() {
                         thumbnailBytes: upload.thumbnailBytes,
                     }),
                     chunkDigest(plaintext, upload.contentKey),
+                    padding
+                        ? null
+                        : chunkHash(own).then((hash) => chunkCheck(hash, upload.contentKey)),
                 ]);
                 plaintext.fill(0);
                 // The last part carries the trailer after the last chunk: one PUT, one range.
@@ -4150,7 +4298,7 @@ export function createCryptoSession() {
                 }
                 upload.encrypted.get(index)?.fill(0);
                 upload.encrypted.set(index, ciphertext);
-                return { digest: encode(digest), bytes: ciphertext.byteLength };
+                return { digest: encode(digest), bytes: ciphertext.byteLength, check };
             }
             case 'driveUploadSend':
                 // Sent from the queue by handle, which does not wait here for the store's answer.
@@ -4159,6 +4307,8 @@ export function createCryptoSession() {
                 // Handled out of band (handle), never on the queue behind the PUT it stops.
                 return cancelUpload(message.input, arrival);
             case 'driveUploadForget':
+                hashes.delete(message.input.objectId);
+                forgetStaged(message.input.objectId);
                 return { forgotten: forgetUpload(message.input.objectId, arrival) };
             case 'driveDownloadOpen': {
                 const { reader, workspaceId, nodeId, version } = message.input;

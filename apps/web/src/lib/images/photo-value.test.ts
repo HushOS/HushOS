@@ -1,0 +1,91 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
+import { describe, expect, it } from 'vitest';
+import Vips from 'wasm-vips';
+import { openBytes, startVips } from './engine';
+import { readPhoto } from './photo-value';
+
+/*
+ * What a new file's record says of its photo, from real photos: a wrong moment sorts it on another day,
+ * and a place left unsaid ("none" where it can't be told) is one a person shares without knowing.
+ */
+
+const IMAGES = join(__dirname, '../../../../../e2e/fixtures/images');
+const bytes = (name: string) => new Uint8Array(readFileSync(join(IMAGES, name)));
+const of = (name: string, type = '') => readPhoto({ name, type }, [bytes(name)]);
+const { fingerprint: _, ...nothing } = UNKNOWN_PHOTO;
+/* 16:20:05 by the camera's clock, an hour ahead of UTC. */
+const taken = { state: 'local', at: Date.UTC(2026, 10, 30, 16, 20, 5), offsetMinutes: 60 };
+
+describe('what a picture’s record says of it', () => {
+    it('keeps the camera’s own clock and offset, and the place in millionths of a degree', async () => {
+        const said = await of('edit/details/camera.jpg', 'image/jpeg');
+        expect(said).toEqual({ ...nothing, kind: 'picture', taken, place: expect.anything() });
+        expect((await of('edit/photo.heic', 'image/heic')).place).toEqual({
+            state: 'at',
+            latitudeE6: 51_507_361,
+            longitudeE6: -127_500,
+        });
+    });
+
+    it('says there is no place only where all of it was read, never where one may be', async () => {
+        expect((await of('edit/location/plain.webp')).place).toEqual({ state: 'none' });
+        expect((await of('edit/location/xmp-gps.jpg')).place).toEqual({ state: 'unknown' });
+        // Coordinates in another map's datum are somewhere else on this one's.
+        const table = JSON.parse(new TextDecoder().decode(bytes('info/info.json'))) as {
+            blocks: { tiff: string; info: { offMap?: boolean; place?: unknown } }[];
+        };
+        const { tiff } = table.blocks.find(({ info }) => info.offMap && info.place)!;
+        const exif = Buffer.concat([Buffer.from('Exif\0\0'), Buffer.from(tiff, 'hex')]);
+        const length = exif.length + 2;
+        const head = [0xff, 0xd8, 0xff, 0xe1, length >> 8, length & 0xff];
+        const jpeg = Uint8Array.from([...head, ...exif, 0xff, 0xd9]);
+        const elsewhere = await readPhoto({ name: 'a.jpg', type: 'image/jpeg' }, [jpeg]);
+        expect(elsewhere.place).toEqual({ state: 'unknown' });
+        // A page of text named like a photo: nothing is said for it.
+        const text = new TextEncoder().encode('not a photo');
+        const said = await readPhoto({ name: 'a.jpg', type: 'image/jpeg' }, [text]);
+        expect(said).toEqual({ ...nothing, kind: 'picture' });
+    });
+
+    it('reads the same from bytes in pieces as from one', async () => {
+        const whole = bytes('edit/details/camera.jpg');
+        const parts = [whole.slice(0, 7), whole.slice(7, 1000), whole.slice(1000)];
+        const file = { name: 'camera.jpg', type: 'image/jpeg' };
+        expect(await readPhoto(file, parts)).toEqual(await readPhoto(file, [whole]));
+    });
+
+    it('says nothing of the original’s time or place once they were removed, by the real engine', async () => {
+        const wasm = createRequire(import.meta.url).resolve('wasm-vips/vips.wasm');
+        const vips = await startVips(Vips, new WebAssembly.Module(readFileSync(wasm)));
+        const original = await of('edit/details/camera.jpg', 'image/jpeg');
+        expect(original).toMatchObject({ taken, place: { state: 'at' } });
+        const image = openBytes(vips, bytes('edit/details/camera.jpg'), 100_000_000);
+        try {
+            const cleaned = image.encode({ format: 'jpeg', metadata: 'profile-only' });
+            const said = await readPhoto({ name: 'camera.jpg', type: 'image/jpeg' }, [cleaned]);
+            expect(said).toEqual({ ...nothing, kind: 'picture', place: { state: 'none' } });
+        } finally {
+            image.close();
+        }
+    });
+});
+
+describe('what kind of file it is', () => {
+    it('knows a photo, a video and a RAW by name or type, and doesn’t guess at the rest', async () => {
+        const kind = async (name: string, type = '') =>
+            (await readPhoto({ name, type }, null)).kind;
+        expect(await kind('IMG_1.HEIC')).toBe('picture');
+        expect(await kind('DSC_1.NEF')).toBe('picture');
+        expect(await kind('IMG_1.MOV', 'video/quicktime')).toBe('video');
+        expect(await kind('CLIP.MTS', 'video/mp2t')).toBe('video');
+        expect(await kind('notes.pdf', 'application/pdf')).toBe('other');
+        expect(await kind('notes.md')).toBe('other');
+        expect(await kind('backup')).toBe('unknown');
+        // TypeScript to some systems, a camcorder's recording to others.
+        expect(await kind('00001.ts', 'video/mp2t')).toBe('unknown');
+    });
+});

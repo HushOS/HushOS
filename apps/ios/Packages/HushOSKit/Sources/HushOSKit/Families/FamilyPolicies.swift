@@ -149,13 +149,14 @@ extension Vault {
      * change of the item and everything under it, walked here with the family's carry, so the other
      * listed shares on it are sealed again. The folder's top folder is refused by the server (403
      * `forbidden`): `top`. Another key change running in the folder (409, or the run's top elsewhere): `busy`.
+     * `thawing`: the item was set aside, and opens after all.
      */
-    public func rekeyFamilyItem(_ nodeId: String, in workspaceId: String) async throws -> FamilyRekey {
+    public func rekeyFamilyItem(_ nodeId: String, in workspaceId: String, thawing: Bool = false) async throws -> FamilyRekey {
         let started: RotationView
         do {
             started = try await writing {
                 guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
-                return try await api.startRotation(workspaceId: workspaceId, nodeId: nodeId)
+                return try await api.startRotation(workspaceId: workspaceId, nodeId: nodeId, frozen: thawing)
             }
         } catch DriveAPIError.forbidden {
             return .top

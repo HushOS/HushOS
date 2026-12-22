@@ -387,6 +387,8 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
+    /* Items this phone put right after someone's move or rename, said on their rows and in Info until they are looked at. */
+    private(set) var restoredMarks: RestoredMarks
     @ObservationIgnored private var loadingSigners: Session?
     /*
      * Families (docs/groups-mobile-plan.md, iOS 1, read only): route 2's list (nil until it
@@ -680,6 +682,7 @@ final class DriveStore {
     func adopt(_ next: Vault) async {
         guard next !== vault else { return }
         vault = next
+        restoredMarks = RestoredMarks(next)
         // Folders made under the last session are this one's to list again, never to know from memory.
         createdFolders.reset()
         pendingFolders.reset()
@@ -721,6 +724,7 @@ final class DriveStore {
 
     init(vault: Vault) {
         self.vault = vault
+        restoredMarks = RestoredMarks(vault)
         sessionGate.session = { [weak self] in self?.vault }
         keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
@@ -1211,7 +1215,39 @@ final class DriveStore {
         await keyChanges.finish(asked, walk: { root in asked === vault ? await changeKeys(of: root, asked: false) : .nothing }) {
             say($0)
         }
+        // Last, and behind everything: what someone else's moves and renames replaced, in this drive and in families managed here.
+        for workspaceId in await asked.keptToCheck() where asked === vault {
+            await asked.checkKept(in: workspaceId, walk: { @MainActor root in asked === self.vault ? await self.changeKeys(of: root, asked: false) : .nothing },
+                                  restored: { @MainActor item in if asked === self.vault { self.restoredMarks.add(item) } })
+        }
     }
+
+    /* "Restored after Carol’s change", on an item this phone put right, until it is looked at. */
+    func restoredLine(for item: Opened) -> String? {
+        // Its folders are climbed only for an item that has a mark.
+        guard restoredMarks.has(item.ref) else { return nil }
+        var above: [String] = []
+        var cursor = item.node.parentId
+        while let id = cursor, above.count < 256 {
+            above.append(id)
+            cursor = known(id)?.node.parentId
+        }
+        return restoredMarks.words(for: item.ref, above: above, me: vault.api.session.userId) { who in
+            // As this person's contacts have them, else as the family's member list does.
+            let member = familyAreaGroups[item.node.workspaceId.lowercased()].flatMap { memberNames($0)[who] }
+            return (pins[who]?.name ?? member).flatMap { shownName(name: $0) }
+        }
+    }
+
+    /* A family folder this phone no longer has takes its marks with it. */
+    func forgetRestored(in workspaces: Set<String>) { restoredMarks.remove(in: workspaces) }
+
+    /* The row that says so was opened, or the Info that does closed: it has been read. Nothing for an item whose line isn't shown. */
+    func sawRestored(_ item: Opened) { if restoredLine(for: item) != nil { restoredMarks.remove([item.ref]) } }
+
+    /* The rows on screen, so a folder opened by its row is told from one reached another way (a link, a notification). */
+    @ObservationIgnored var rowsOnScreen: Set<NodeRef> = []
+    func sawRestored(folder id: String) { if !restoredMarks.isEmpty, let folder = known(id), rowsOnScreen.contains(folder.ref) { sawRestored(folder) } }
 
     /* What is said of access or keys: until its OK, or until the change of keys it waits for is made. */
     func say(_ sentence: any WholeSentence) {
@@ -2497,6 +2533,54 @@ final class DriveStore {
         }
     }
 
+    /* The items being tried again now. */
+    private(set) var tryingAgain: Set<NodeRef> = []
+
+    /* Whether an item a key change went by is this person's to put right: in their own drive, or in a family they manage. */
+    func mayPutRight(_ item: UnreadableItem) -> Bool {
+        let workspace = item.id.workspaceId.lowercased()
+        if let group = familyAreaGroups[workspace] { return manages(group) }
+        return workspace == myWorkspace?.lowercased()
+    }
+
+    /* Try again: a look first, and new keys if it opens now (Vault+Looks). */
+    func tryAgain(_ item: UnreadableItem, in folder: String) async {
+        guard tryingAgain.insert(item.id).inserted else { return }
+        defer { tryingAgain.remove(item.id) }
+        let asked = vault
+        do {
+            let outcome = try await asked.tryAgain(item) { @MainActor root in asked === self.vault ? await self.changeKeys(of: root, asked: false) : .nothing }
+            guard asked === vault else { return }
+            switch outcome {
+            case .opened: notify("It opens again")
+            case .busy: notify("HushOS is busy with this drive. Try again in a moment.")
+            case .shut, .unsure: notify("It still doesn’t open")
+            }
+        } catch {
+            guard asked === vault else { return }
+            if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t try again. " + why) }
+        }
+        await settle([folder])
+    }
+
+    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
+    func deleteForever(_ item: UnreadableItem, in folder: String) async {
+        guard trashingIds.insert(item.id.nodeId).inserted else { return }
+        defer { trashingIds.remove(item.id.nodeId) }
+        do {
+            let outcome = try await vault.deleteForever(item)
+            if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
+            switch outcome {
+            case .gone: notify("Deleted forever")
+            case .opens: notify("It opens again")
+            case .inTrash: notify("It opens again. It’s in the Trash.")
+            }
+        } catch {
+            if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
+        }
+        await settle([folder])
+    }
+
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
     func dropRows(_ ids: Set<String>) {
         createdFolders.left(ids)
@@ -2838,6 +2922,7 @@ final class DriveStore {
         let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, landed: { ids in
             self.trashes[place]?.working.subtract(ids)
             self.trashes[place]?.drop(ids)
+            self.restoredMarks.remove(Set(rows.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working.subtract(rows.map(\.id))
         if result.stopped { return }
@@ -2866,7 +2951,10 @@ final class DriveStore {
         let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, starting: { row, done, total in
             self.trashes[place]?.working = [row.id]
             self.trashes[place]?.emptying = (done, total + unseen)
-        }, landed: { self.trashes[place]?.drop($0) })
+        }, landed: { ids in
+            self.trashes[place]?.drop(ids)
+            self.restoredMarks.remove(Set(plan.going.filter { ids.contains($0.id) }.map(\.item.ref)))
+        })
         trashes[place]?.working = []
         if result.stopped { return }
         var left = result.gone.count < plan.going.count

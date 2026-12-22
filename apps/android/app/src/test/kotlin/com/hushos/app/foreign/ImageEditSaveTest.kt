@@ -217,9 +217,13 @@ class ImageEditSaveTest {
         server.newVersion(copy, File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes())
         val theirs = server.node(copy).version!!.id
         server.linked.add(copy)
+        // Theirs isn't this person's to delete, as the server says: Replace and delete isn't one of the answers.
+        server.mayDelete = mapOf(theirs to false)
         edit.add(com.hushos.core.ImageEditOp.Rotate(1u))
         edit.save()
         eventually("the save over their version never asked: ${edit.status}") { edit.question != null }
+        assertFalse(edit.question!!.sharing.purges)
+        server.mayDelete = emptyMap()
         assertEquals(theirs, server.node(copy).version!!.id)
         edit.answer(ImageEditing.Answer.CANCEL)
         server.restore(copy, 1)
@@ -227,6 +231,7 @@ class ImageEditSaveTest {
         edit.save()
         eventually("the save over the restored version never asked: ${edit.status}") { edit.question != null }
         assertNull(edit.question!!.onTopOf)
+        assertTrue(edit.question!!.sharing.purges)
         assertEquals(mine, server.node(copy).version!!.id)
     }
 

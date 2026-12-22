@@ -307,7 +307,8 @@ export function checkClient(
             message:
                 client.name === 'web'
                     ? 'This version of HushOS is out of date. Reload the page to update.'
-                    : `Update ${client.name} to version ${minimum} or later to keep using Drive.`,
+                    : // The phones say these words themselves; ones from before they did show the server's.
+                      'Update HushOS to keep using it.',
         };
     return { ok: true, client };
 }

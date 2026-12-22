@@ -6,19 +6,15 @@ import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { StoreLinks } from '@/components/site/store-links';
 
 /*
- * The share links for the phone apps. /apps is a page: both badges, for the visitor to tap.
- * /ios and /android send a person straight to their store from the server (appStoreRedirect),
- * and show this page, with our card (cardMeta), only to link previews: a link straight to a
- * store shows the store's card, which messengers crop.
+ * The share links for one phone's app. /ios and /android send a person straight to their store
+ * from the server (appStoreRedirect), and show this page, with our card (cardMeta), only to link
+ * previews: a link straight to a store shows the store's card, which messengers crop. The page
+ * for both apps is /apps (apps/apps-page.tsx).
  */
 
 export type AppStore = 'appStore' | 'play';
 
 const words = {
-    apps: {
-        title: 'HushOS on your phone.',
-        body: 'Your files, folders and family on iPhone and Android, locked on your phone before they upload.',
-    },
     appStore: {
         title: 'HushOS for iPhone.',
         body: 'Your files, folders and family, locked on your iPhone before they upload. On the App Store, for iOS 26 and later.',
@@ -29,8 +25,8 @@ const words = {
     },
 } as const;
 
-export function AppLinksPage({ only }: { only: AppStore | null }) {
-    const { title, body } = words[only ?? 'apps'];
+export function AppLinksPage({ only }: { only: AppStore }) {
+    const { title, body } = words[only];
     return (
         <SitePage>
             <SiteHeader />
@@ -40,7 +36,7 @@ export function AppLinksPage({ only }: { only: AppStore | null }) {
                     <p className="max-w-xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg">
                         {body}
                     </p>
-                    <StoreLinks only={only ?? undefined} className="justify-center" />
+                    <StoreLinks only={only} className="justify-center" />
                 </div>
                 <Phones screen="home" alt="HushOS Home: search, tags and recent files" priority />
                 <Link

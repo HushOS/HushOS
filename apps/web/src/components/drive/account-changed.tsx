@@ -128,14 +128,14 @@ export function AccountChangedStep({
             )}
             {settled && (
                 <p className="text-sm text-muted-foreground">
-                    Nothing needs doing: you can share with {name} as before.
+                    You can keep sharing with {name} as before.
                 </p>
             )}
             {lookup?.changed && (
                 <>
                     <p className="text-sm">
                         {checkFirst
-                            ? `You’d checked it was ${name} before. You may want to check again.`
+                            ? `You’d checked ${name} before. You may want to check again.`
                             : `You can keep sharing with ${name} as before.`}
                     </p>
                     <details className="group">
@@ -147,8 +147,7 @@ export function AccountChangedStep({
                             />
                         </summary>
                         <p className="mt-2 text-[13px] text-muted-foreground">
-                            {name}’s keys are different from the ones your device remembered, and
-                            their previous keys didn’t sign the change.
+                            {name}’s keys changed, and their old keys didn’t confirm it.
                         </p>
                         <dl className="mt-2 flex flex-col gap-2 text-[13px]">
                             <div>

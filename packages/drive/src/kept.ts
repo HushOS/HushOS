@@ -244,6 +244,8 @@ export function createKeptPass(does: {
                 .map((each) => each.node)
                 .reverse();
             let inside = above.map(({ id }) => id);
+            // Nothing is sealed in a frozen item: the change that gives it new keys puts its name back.
+            const inChange = verdict.name !== null && verdict.newKeys && node.frozen === true;
             try {
                 // Named by the page and not on it: what the judge would have left waiting.
                 if (above.at(-1)?.id !== node.parentId) throw new Error('Its folder is missing.');
@@ -256,7 +258,7 @@ export function createKeptPass(does: {
                     if (verdict.key.out) inside = [to.id];
                 }
                 const name = names.get(verdict.id);
-                if (verdict.name !== null && name) {
+                if (verdict.name !== null && name && !inChange) {
                     const was =
                         item.names.find((each) => each.metadataVersion === verdict.name) ??
                         item.node;
@@ -271,7 +273,7 @@ export function createKeptPass(does: {
                 if (!refused) done.retry = true;
                 return true;
             }
-            const whole = verdict.key === null || verdict.key.back;
+            const whole = !inChange && (verdict.key === null || verdict.key.back);
             if (whole && (verdict.key || verdict.name !== null)) restored(node, verdict.by, inside);
             if (verdict.newKeys)
                 due.set(node.id, { node, inside, ...(whole ? {} : { by: verdict.by }) });

@@ -2,6 +2,14 @@ package com.hushos.app.ui.drive
 
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontStyle
@@ -170,12 +178,13 @@ fun NodeRow(
     val who = shownWho(model, state, item, note)
     val time = if (away) "Not on this phone" else note ?: listOfNotNull(whenText(if (recent) item.recentMillis ?: item.changedMillis else item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }
     val keepProblem = keepProblemOf(model, state, item, note)
+    val restored = if (note == null || note.startsWith("In ")) model.restoredLine(item, state) else null
     val showingInfo = LocalInfoShown.current == (item.node.workspaceId to item.id)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .background(if (selected || showingInfo) alpine.tint else Color.Transparent)
             .semantics { this.selected = selected }
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = { if (restored != null && !selecting) model.sawRestored(item); onClick() }, onLongClick = onLongClick)
             .padding(start = AlpineSpace.S4, end = if (onMore != null && !selecting) AlpineSpace.S1 else AlpineSpace.S4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -188,7 +197,8 @@ fun NodeRow(
             // A long name gets a second line at large font sizes before it is cut; one line at the usual size.
             val nameLines = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 2 else 1
             Text(item.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = nameLines, overflow = TextOverflow.Ellipsis)
-            ItemLine(model, state, item, who, time, keepProblem, maxLines = 3, color = if (noteIsProblem) alpine.danger else alpine.inkMuted)
+            ItemLine(model, state, item, who, time, keepProblem, maxLines = 3, color = if (noteIsProblem) alpine.danger else alpine.inkMuted,
+                restored = restored)
         }
         when {
             working -> CircularProgressIndicator(modifier = Modifier.padding(horizontal = 13.dp).size(22.dp), strokeWidth = 2.5.dp)
@@ -207,16 +217,17 @@ fun NodeRow(
 /*
  * A row that is in the folder and doesn't open here, as the web shows it: its name unread, said quietly, with when it
  * changed. There is no key or name to act by, so it takes no tap and no selection, and its menu (`onMore`, or a long press;
- * null where this person may not write) holds Move to Trash alone.
+ * null where this person may not write) holds Move to Trash. `told`: whether this person is told that a key change went by it (the
+ * drive's owner, or a manager of the family), who may try it again.
  */
 @Composable
-fun UnreadableRow(node: NodeView, onMore: (() -> Unit)? = null) {
+fun UnreadableRow(node: NodeView, told: Boolean = false, onMore: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).longPress(onMore).padding(start = AlpineSpace.S4, end = if (onMore != null) AlpineSpace.S1 else AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         UnreadableMark(node)
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp).semantics(mergeDescendants = true) { disabled() }) {
             UnreadableName()
-            changedText(node)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
+            (unreadableLine(node, told) ?: changedText(node))?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
         }
         if (onMore != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $UNREADABLE_NAME", tint = alpine.inkMuted) }
     }
@@ -257,12 +268,33 @@ internal fun Modifier.pendingShown(row: PendingRow): Modifier = onGloballyPositi
 internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =
     if (action == null) this else pointerInput(action) { detectTapGestures(onLongPress = { action() }) }
 
-/* An unreadable row's sheet: what it is called here, and the one thing that may be done with it. */
+internal fun unreadableLine(node: NodeView, told: Boolean): String? = if (told && node.frozen) "Doesn’t open" else null
+
+/*
+ * An unreadable row's sheet: what it is called here, and what may be done with it. One a key change went by may be tried again, and,
+ * once a look on this phone found that nothing opens it, deleted for good from here.
+ */
 @Composable
-fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit) = Sheet(onDismissRequest = dismiss) {
-    Column(Modifier.padding(bottom = AlpineSpace.S4)) {
-        UnreadableRow(node)
-        SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trashUnread(node); dismiss() }
+fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit) {
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val told = model.mayPutRight(node)
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Delete this item forever?") },
+            text = { Text("It and everything in it are deleted. This can’t be undone.") },
+            confirmButton = { TextButton(onClick = { model.deleteUnreadForever(node); dismiss() }) { Text("Delete forever", color = Alpine.colors.danger) } },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        )
+        return
+    }
+    Sheet(onDismissRequest = dismiss) {
+        Column(Modifier.padding(bottom = AlpineSpace.S4)) {
+            UnreadableRow(node, told)
+            if (told && node.frozen) SheetRow("Try again", Icons.Outlined.Refresh) { model.tryAgain(node); dismiss() }
+            SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trashUnread(node); dismiss() }
+            if (told && model.opensNowhere(node)) SheetRow("Delete forever", Icons.Outlined.DeleteForever, danger = true) { deleting = true }
+        }
     }
 }
 
@@ -295,7 +327,9 @@ fun keepProblemOf(model: DriveViewModel, state: DriveState, item: Opened, note: 
  * A record this account can't verify the writer of starts the line with the small Unverified mark.
  */
 @Composable
-fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCanOpen?, time: String?, keepProblem: String?, maxLines: Int, color: Color) {
+fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCanOpen?, time: String?, keepProblem: String?, maxLines: Int, color: Color,
+             /* Put right here after someone's move or rename: said first, whole, on as many lines as that takes. */
+             restored: String? = null) {
     val alpine = Alpine.colors
     val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(who?.label(), time).joinToString(" · ")
     val kept = model.keptMark(item, state)
@@ -304,11 +338,12 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     // Up to three of its tags as dots after the line, as iOS and the web mark them.
     val tags = state.tagsOf(item)
     val unverified = !opening && model.marked(item, state)
-    if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified) return
+    if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified && restored == null) return
     val text = androidx.compose.ui.text.buildAnnotatedString {
         val whole = { part: String -> part.replace(' ', '\u00A0').replace('\u202F', '\u00A0') }
         val parts = { part: String -> part.split(" · ").joinToString(" · ") { whole(it) } }
         if (opening) append(line) else {
+            if (restored != null) { append(restored); if (line.isNotEmpty() || kept) append(" · ") }
             if (linked) { appendInlineContent("link", "\u200B"); append("\u00A0") }
             who?.label()?.let { append(whole(it)); if (time != null || kept) append(" · ") }
             if (kept) { appendInlineContent("phone", "Kept on this phone, "); append("\u00A0") }
@@ -323,7 +358,7 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (unverified) UnverifiedMark(model, state, item)
         if (text.isNotEmpty()) Text(
-            text, style = MaterialTheme.typography.bodyMedium, maxLines = maxLines, overflow = TextOverflow.Ellipsis, color = color,
+            text, style = MaterialTheme.typography.bodyMedium, maxLines = if (restored != null) maxOf(maxLines, 4) else maxLines, overflow = TextOverflow.Ellipsis, color = color,
             inlineContent = mapOf("link" to subtitleGlyph(Icons.Outlined.Link, alpine.primary), "phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted)),
             modifier = Modifier.weight(1f, fill = false),
         )

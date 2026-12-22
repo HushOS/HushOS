@@ -205,12 +205,12 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             'apps/web/src/routes/recover/',
             'apps/web/src/routes/register/',
         ],
-        specs: [...SESSION, ...TWO_STEP, 'signup'],
+        specs: [...SESSION, ...TWO_STEP, 'signup', 'typed-early'],
     },
     { paths: ['apps/web/src/routes/join/'], specs: FAMILIES },
     {
         paths: ['apps/web/src/components/auth/', `${LIB}/auth/`, 'packages/auth/src/signup-code'],
-        specs: [...SESSION, ...TWO_STEP, 'account', 'signup'],
+        specs: [...SESSION, ...TWO_STEP, 'account', 'signup', 'typed-early'],
     },
     {
         paths: [

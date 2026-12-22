@@ -114,6 +114,49 @@ class FamilyWalksTest {
     }
 
     /*
+     * A file's name an earlier key change took along since nothing opened it: any member's walk takes it along again, byte for
+     * byte, and ends. Fails if it is sealed again, here where the name happens to open.
+     */
+    @Test
+    fun aWalkTakesAlongWhatIsMarked() {
+        val phone = opened()
+        server.node(family.fileId).metadataUnopened = true
+        val name = server.node(family.fileId).metadataEnvelope
+        server.holds = { false }
+        family.replaceKeys()
+        val target = accepted(phone).areas.single().walkTarget()!!
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertFalse(server.running(family.rootId))
+        for (id in listOf(family.fileId, sub, deep)) assertEquals("$id at the new keys", 100L, server.node(id).keyEpoch)
+        assertEquals(true to name, server.node(family.fileId).metadataUnopened to server.node(family.fileId).metadataEnvelope)
+    }
+
+    /*
+     * The server takes nothing of the first page (another device is at those rows: each comes back stale, again and again), and
+     * the rest of the folder is past it. The walk goes on past the page and re-keys the rest; once the page is taken, all of it
+     * is done. Fails if a page refused whole is asked for again from the start, which hides everything after it and ends the walk.
+     */
+    @Test
+    fun aPageTheServerRefusesWholeHidesNothingAfterIt() {
+        val phone = opened()
+        family.replaceKeys()
+        val target = accepted(phone).areas.single().walkTarget()!!
+        server.rotationBatch = 1
+        // The first row under the top folder changes each time it is sent, until the others are through.
+        var first: String? = null
+        var sends = 0
+        server.beforeRotationSend = { ids ->
+            if (++sends > 60) throw java.io.IOException("The same page again and again")
+            val id = ids.single()
+            if (first == null) first = id
+            val others = listOf(family.fileId, sub, deep) - setOfNotNull(first)
+            if (id == first && others.any { server.node(it).keyEpoch != 100L && server.node(it).parentId != first }) server.touch(id)
+        }
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        walkedEverything()
+    }
+
+    /*
      * Two devices walk the same run, and the server judges each node on its own: Sam's device re-keys the subfolder just
      * before this phone's batch lands. The phone never sends the subfolder's child beside the subfolder, so nothing it
      * sends is sealed under a key the server refused: the child goes in a later batch, under the key Sam's device put

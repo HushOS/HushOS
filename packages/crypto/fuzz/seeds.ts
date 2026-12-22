@@ -13,7 +13,10 @@ import {
     groups,
     joinCheckCases,
     joinSessionScenarios,
+    keptCases,
+    lookCases,
     ledgerScenarios,
+    photoCases,
     repository,
     web,
     webGroups,
@@ -842,6 +845,15 @@ export function documents(target: Target): Uint8Array[] {
         }
         case 'accept':
             return g.cases.map((k: Json) => json(k.input));
+        case 'kept':
+            // The input alone: its name and what it expects are the cases'.
+            return keptCases().map((k: Json) =>
+                json({ ...k, name: undefined, expected: undefined }),
+            );
+        case 'look':
+            return lookCases().map((k: Json) =>
+                json({ ...k, name: undefined, expected: undefined }),
+            );
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [
@@ -856,6 +868,45 @@ export function documents(target: Target): Uint8Array[] {
                     f.rotations.flatMap((k: Json) => k.rekeyedInputs.map(json)),
                 ),
             ];
+        case 'recovery_phrase': {
+            const phrase: string = c.recovery.phrase;
+            const words = phrase.split(' ');
+            return [
+                phrase,
+                ` ${phrase.toUpperCase().replaceAll(' ', '\n\t')}\r\n`,
+                // Another account's, one word short, one over, one misspelt and two swapped.
+                c.signup.phrase,
+                words.slice(1).join(' '),
+                `${phrase} zoo`,
+                phrase.replace(words[3]!, `${words[3]}x`),
+                [words[1], words[0], ...words.slice(2)].join(' '),
+                '',
+            ].map(utf8);
+        }
+        case 'photo': {
+            const cases = photoCases();
+            return [
+                ...[...cases.written, ...cases.read].map(
+                    ({ body }: Json) => new Uint8Array(Buffer.from(body, 'hex')),
+                ),
+                // As text: whole values and near ones, and which app one is for: this, a later one, none.
+                ...[
+                    ...cases.written.map(({ value }: Json) => value),
+                    ...cases.later.map(({ value }: Json) => value),
+                    `${cases.written[0].value}=`,
+                    cases.written[0].value.slice(0, -1),
+                    '',
+                    '1.',
+                    '1.AAAA',
+                    '2.',
+                    '2.AAAA',
+                    '02.',
+                    '10.x',
+                    'red',
+                    '\u{e9}.x',
+                ].map((text: string) => new TextEncoder().encode(text)),
+            ];
+        }
         case 'origin_open': {
             const r = c.rekeyed.metadata;
             const theirs = w.rekeyed.metadata;
@@ -880,6 +931,16 @@ export function fuzzerSeeds(target: Target): Uint8Array[] {
         return Array.from({ length: 16 }, (_, i) =>
             Uint8Array.from({ length: 64 }, (_, j) => (i * 37 + j * 11) & 0xff),
         );
+    if (target === 'recovery_phrase') {
+        // What only the phones forgive too: the core's reader is held to its opening on these.
+        const words: string[] = core().recovery.phrase.split(' ');
+        return [
+            ...documents(target),
+            utf8(words.join(', ')),
+            utf8(words.map((word, i) => `${i + 1}. ${word}`).join('\n')),
+            utf8(words.map((word) => `${word[0]}\u0301${word.slice(1)}`).join('\u00a0')),
+        ];
+    }
     return documents(target);
 }
 

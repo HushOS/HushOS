@@ -112,8 +112,7 @@ export function familyGuardAfter(groupId: string, held: GroupPin | null, pin: Gr
 }
 
 export const GUARD_UNREADABLE = 'HushOS couldn’t check this right now.';
-export const GUARD_UNSAVED =
-    'HushOS couldn’t save this on this device. Free up some space, then try again.';
+export const GUARD_UNSAVED = 'This couldn’t be saved here. Free up some space, then try again.';
 export const GUARD_RACED = 'This changed in another tab. Try again.';
 
 /* The guard could not be read: a pause for that person, never first use. */

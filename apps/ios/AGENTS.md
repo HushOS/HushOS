@@ -160,6 +160,10 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - A request the system cancelled (`URLError.cancelled` while the task runs: a torn-down session, a killed request) stays `transport`, retried and reported. Otherwise a failed upload looks finished.
 - A save or upload loop never takes a cancellation for success. Save to HushOS stages through `StagedSave`, which puts the shared copy back and always has words.
 - Store-wide state (trust, mounts) is never left to a view's task to finish.
+- A 426 (this version is below the server's minimum) is `AppUpdate`: the same words everywhere, and a button to the App Store, or to the releases on GitHub for a sideloaded build (`AppUpdate.page`). Never the session's end.
+    - `GroupsAPI`'s reads say it too. A family write's own 426 stays "Update HushOS to do this."
+    - Every transfer waits for the update where it was, says so in the list, and keeps its files (`BackgroundTransfers.outdated`). The queue asks the server nothing more until the app comes on screen, gets background time or starts again.
+    - An upload already sealed must finish within `UPLOAD_TTL_HOURS` (24): past it the server has let go of it, and its file is gone from the phone.
 
 ## Design rules
 
@@ -190,6 +194,15 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Nothing names a file on the Lock Screen. The Live Activity and transfer notifications carry counts, and a finished summary's second line says where a tap goes (Android's words).
 - The app covers itself in the app switcher (`PrivacyCover`, a window above sheets).
 - `PhraseGrid` hides the words while the screen is captured.
+- Nothing shows the 24 words before `PhraseCheck` says so (`HushOSKit/Account/PhraseCheck.swift`; Android's `PhraseCheck.kt` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
+    - It asks the phone (`ScreenLock`: Face ID, Touch ID or the passcode), every time a screen of words opens.
+    - No passcode on the phone: the password of the account the words are of (`Vault.checkPassword`), whoever Files has signed in since. Too many wrong tries is a no, never the way to the password.
+    - `Foreground` counts the times the app went to the background. The check, the kit's share sheet and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
+    - Going to the background ends all of it: the words, an answer under way, the kit, a typed password. Coming back asks. Face ID's own prompt only makes the app inactive.
+    - Words made just now are shown at once, once (`AppModel.takePhraseMade`, `PhraseCheck.made`).
+    - Words only in memory, with no certain session, are shown on a phone that can't check: they are nowhere else.
+    - A new screen of words uses `PhraseSections` and `phraseGate`.
+    - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
 - Copies to the pasteboard are local-only and expire.
 
 ### Keyboards and password fields
@@ -197,7 +210,8 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Third-party keyboards are refused (`AppDelegate`).
 - The eye shows a password in place by switching the field's secure entry (`ShowablePasswordField`: no autocorrection, predictions or Writing Tools). This is safe only because the app refuses third-party keyboards.
 - In the Files sign-in sheet (an extension that can't refuse them) it stays a secure field with the characters drawn over it (`revealed`).
-- The recovery phrase goes into `PhraseEntry` (no autocorrection, predictions or Writing Tools).
+- The recovery phrase goes into `PhraseEntry` (no autocorrection, predictions or Writing Tools; paste, select and delete, but no copy, cut, share or drag).
+- A UIKit text view wrapped for SwiftUI never writes back a value it reported itself (`TypedEcho`, HushOSKit): with VoiceOver or another accessibility tool on, iOS announces each letter and SwiftUI updates the view with the text from before it, and writing that took the letter away (“old” became “od”). The same goes for the value of the update before, handed over again once everything typed was seen back. `if view.text != text { view.text = text }` alone is that bug. To see it, type fast in the simulator with accessibility on; without it the bug never shows.
 - An approval's code goes into `CodeEntry` (`ApprovalCodeField`, App/Account/DeviceApproval.swift), a UIKit field for the same reason: no autocorrection, spell checking, capitals, predictions (bar or inline), smart punctuation or Writing Tools. SwiftUI's `TextField` can only say the first three.
     - While the screen is recorded, mirrored or AirPlayed (`ScreenCapture`), the field and the words offered under it are blurred, as `StepField` is. A code a screen shows (`ShownCode`: the asking panel's, and the one drawn on Approve) is not drawn then, as the authenticator key and the backup codes are not. No unit test: `ScreenCapture` is the app target's, which has none.
 
@@ -388,7 +402,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Caught up (`catalogueCaughtUp`) means the last feed session got to the end: one cancelled (a 401 between batches, a mirror that didn't read) or ended short clears it, so the next write pulls first. A write refused while catching up (`CatchingUp`) was never sent and is transient: `Resumable.retryable`, the families' `unanswered`, the save runs' clean-ups and Files' errors (`serverUnreachable`) all take it for one to try again, so a queued upload keeps its sealed parts. A pull the server refused (signed out, refused, too old) is said as that.
     - The Trash (and so Empty Trash's count) answers from the catalogue only once a pull reached the end of the feed since the build (`catalogueCaughtUp`), and not while a session's rows are still opening (`catalogueOpening`); before that it is the server's listing, which offline fails. A copy may lack what another device trashed, and Empty Trash deletes everything the server holds.
     - Rows from the device are for display only until this session's pull reached the server's head (`rowsAheadOfServer`). A row may carry a key another device replaced meanwhile; a move that wraps it under the new folder is refused by the epoch it names, and a server from before that check would write it and the folder could never be opened again. Writes and feed sessions take one turn (`withFeedTurn`; a write's from preparing to its answer, nested writes inside it), so no write takes a key while a session's rows are half opened. A write lets it go while bytes move and no catalogue key is read (`outsideWriteTurn`): an upload's parts, sealing a background upload's parts to disk, and a copy's download. Its begin and completion hold it, so a sync or the launch's build waits at most one of those. A family upload waiting for a key change (up to half an hour) waits, and has the family checked, outside it too. Back from a foreground upload's parts, the rows are brought up to date again before the completion, as patiently as a part is sent. A build counts the rows as behind only once it holds the turn, so one asked for during a write doesn't refuse it; and a write pulls whatever became of the last build. Every write enters through `inWriteTurn` (`writing`, Trash and Restore of many, own tags, own links and shares), which first reads the server's workspace and brings the rows to the head (`catchUpBeforeWriting`, leaving what it changed owed to the screens), and refuses the write before anything is prepared when it can't (`CatchingUp`). The final gate refuses an own-drive write that would still go out on such rows, or on the saved copy's workspace, with the same error: never one that may have landed, so ending a share or link puts its grant back in the ledger. The Files and Finder extensions build no catalogue, so they never hold such rows.
-    - Moves and restores to the top folder name the epoch of the key they wrap (`DriveAPI.Rewrapped`), which the server checks against the item's (`docs/fast-open-design.md`, rule 9). `Vault.rewrap` wraps a key only after it opened its own row's name record (`NodeView.opens(under:)`; the ledger does as much in a family folder), and `adopt` never files a write's answer under a key that doesn't open it. A `stale` move is listed again and wrapped once more; a restore is said, and the Trash read again. Tests: `MoveTests`.
+    - Moves and restores to the top folder name the epoch of the key they wrap (`DriveAPI.Rewrapped`), which the server checks against the item's (`docs/fast-open-design.md`, rule 9). `Vault.rewrap` wraps a key only after it opened its own row's name record (`NodeView.opens(under:)`; the ledger does as much in a family folder), and `adopt` never files a write's answer under a key that doesn't open it. A `stale` move is listed again and wrapped once more; a restore is said, and the Trash read again. Tests: `MoveTests`. They name the row's change number too ([Kept keys and names](#kept-keys-and-names)).
     - `Mirror.bodies` reads a batch by the key up to 4,096 rows and scans the table only past that: a scan per 2,000-row batch read the whole drive each time.
     - `openCatalogue` returns once the tree from the device is ready; `buildCatalogue` once the pull is done too (the tests' way). `Build catalogue` ends at ready, before the pull, which has its own `Pull feed` marks.
     - While the build opens, `catalogueChildren` answers a folder as soon as it and what it holds are open (`listingFeed`: built, whole, ready or building). Search, Recent's whole list, the Trash and Empty Trash still wait for `ready` and a whole tree.
@@ -481,11 +495,11 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - The new words are withheld only when the server answered a refusal (a 4xx in its own words): then, and only then, `notReset` or `notRotated` is said after the server's reason (`Reset.refusal`). Once the request has left without one they are always shown (`Reset.settle`): a look that found the account as it was is not proof, the commit can land a second later.
     - Whether they are shown as the account's or with "keep both" (`certain` false) is judged by the salt this change generated, never by whether the sign-in worked and never by version numbers: the session envelope's `wrappingSalt`, or the step's `phrase.wrappingSalt`, is this change's only if it was made. Another salt ends the probe's session unstored and leaves the step unanswered.
     - A rotation's look can sign in on the account as it was (the password is the same): that session is kept (`Reset.Proved.unconfirmed`), the person stays in the app, and the words are shown with "keep both". A reset's is ended.
-    - Nothing after the last request may throw but an answered refusal; what the phone remembers is written best effort (`Auth.rotated`).
+    - Nothing after the last request may throw but an answered refusal; what the phone remembers is written best effort (`Auth.rotated`), and only while that account is still the one signed in (`AccountWipe.ifHere`).
 - Rotate account key shows the new words before a sign-in only when no session came of the rotation's own (`RotatedKeys.user` nil). `CheckWordsView(records: false)` checks them without a session, and `AppModel.signIn(holding:)` answers a step that names them. Stopping the app while they are held loses them.
     - Words shown with no session (after a rotation or a reset) say what the web's panel does (`apps/web/src/components/account/new-phrase.tsx`), from `StepWords.newPhrase…`. Change the wording there and on the web together.
 - `OwnChange` (`AppModel.ownChange`) is what mutes "You’ve been signed out" for this phone's own rotation: raised before the request (`begin`), dropped on failure, held while the words are up and the sign-in after is out. `signedIn` clears it.
-    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one.
+    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one: judged by the session it is recorded under, never by whom the sign-in answered for, since Files can store another meanwhile.
 - After a reset that gave no session, the words are shown all the same and sign-in follows (`AppModel.recoveredSignedOut`): the app leaves the session it showed (another account's is signed out) and opens sign-in with the recovered address filled. A reset nothing could confirm says `resetUncertain`, and then `signInAfterUncertainReset`.
     - From the reset's request until its words are saved, a sign-up or reset link waits (`AppModel.resetHolds`), as one does while an account is being made.
 - Backup codes are shared through `CodesShare`, whose sheet has no Copy: Copy on the page (`copyBriefly`) is the only way they reach the clipboard.
@@ -580,6 +594,17 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - No plans, prices or codes anywhere on the way.
 - A sign-up link opened while signed in is not used: a notice says to sign out first.
 - An older TestFlight build that predates sign-up would catch `/register/complete` links and refuse them as web-only.
+
+### Forgot your password
+
+- `RecoveryView` (App/Account): email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (HushOSKit), which has the sentences too, the same as Android's.
+    - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
+    - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
+    - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
+- A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
+    - A kit file is known by its own marks (`Recovery.line(fromKit:)`), not by its words: one with a damaged word is still a kit. Another file is refused.
+- Reset password always answers: the reason is beside its box, scrolled to and announced.
 
 ### Words waiting
 
@@ -806,16 +831,59 @@ See `docs/identity-pq-design.md`.
     - Test: `RotationTests.aFolderAnotherDeviceReKeysFirstNeverLeavesWhatItHoldsUnderAKeyNobodyKept`.
 - A child that doesn't open under its folder's key at the label it names is tried with the folder's present key at that label: what an Android phone up to 1.15.1 wrote while its own key change had the folder's batch out. Counted only when its name and every version open, and wrapped again under its true label; nothing else gets that try.
     - Test: `RotationTests.aFileLeftUnderItsFoldersNewKeyWithTheOldLabelComesBack`, and `aFileWhoseVersionDoesntOpenIsNotRecovered`.
-    - When 1.15.1's batch for the folder was refused, the key such a file was sealed under was dropped: it is lost for good, and the change stays stuck at it until the broken-items work ships.
+    - When 1.15.1's batch for the folder was refused, the key such a file was sealed under was dropped: it is lost for good, and a key change sets it aside.
 - The ledger is read again when a node lists a share or link it doesn't hold (made between two batches): left out, the server would end it. Still not in it (another device saves its ledger after the grant; this one saves it inside the write turn), the node is left for a later page, and past the walk's rounds the change waits. Not for ever: nothing records a grant whose maker stopped before the ledger's save, so ten minutes after this device first met it (`unknownGrants`, in memory) the node goes without it and the server ends it, as before.
     - Tests: `ContactTrustTests.aShareMadeBetweenBatchesIsSealedAgainAndOpensForItsGrantee`, `aShareTheLedgerDoesntHoldYetKeepsItsNodeUnsent`.
 - Previous keys are kept for children wrapped under them.
 - It opens the item and the folders above it (`openFolderChain`), and nothing beside it: an editor's damaged row in the same folder once kept a file from getting new keys after its share ended.
 - Below it, a node that doesn't open is left out of the batch (`OpenedWork`) and the rest go on. The work lists it first for good, so a page nothing of which was applied is passed (`WorkCursor`), and the change ends as `RotationError.stuck` once only such are left. Family walks share the cursor.
+- Nothing is called broken before every key it and its folder have had was tried (`KeptSpares`, the core's `KeptKeys`). What the server kept is read once for a change, when the first thing in it doesn't open, between two of its turns, never inside one.
+    - An item's own page (asked for it alone) is judged with ten times the tries, so its keys are tried whenever it was read, on the item and on its links. The drive's pages stand for all there is only if each was read and judged to its end.
+    - At most 40 items are read by themselves between two batches, and a 429 is rested out (`Vault.keptRest`): the server answers 120 such questions a minute.
 - A row in a later format (`envelopeSuite`) waits too, in both kinds of walk, though its bytes may decode.
 - A change the app's end stopped goes on at the next start: the key before comes from the row (`prevKeyEnvelope`, `keepPreviousKey`), in this account's drive as in a share.
 - Shares are re-sealed only to keys the pins vouch for.
 - Password links without a kept password key are reported unsealable.
+
+### Kept keys and names
+
+What someone else's move or rename replaced, which the server keeps for the owner's device, or a family manager's (`Vault+Kept.swift`; docs/drive-design.md, "Envelopes kept after a move or a rename"). What to make of a page is the core's (`judge_kept`), by `crates/hushos-core/fixtures/kept-cases.md`.
+
+- The feed's `kept` says there is something (`keptSaid`). `DriveStore.finishOwed` looks after each sync that reached the server, last of all. The Files extension, Finder's and the Mac's window don't.
+- A page is read and judged with no turn held, away from the vault's actor. The server's bytes go to the core as they came: it refuses a page whose ids aren't lower-case, and `uuidString` is upper-case.
+- A pass reads at most 12 pages, puts 20 items right and reads 100 by themselves, those read alone counted with the rest (`KeptBudget`). Past any of those it stops, and the next goes on from the page it was at (`keptWalks`), after a 429 too.
+- An item is confirmed at the number on its page. Refused as `stale`, it is read again by itself, three times, then left for the next pass.
+- An item that is `alone` on a page the server left nothing out of is judged from that page (`keptItemPage`), with nothing more asked for.
+- **An error on one item is that item's** (`setAside`): it is left and the pass goes on. Only what every other item would meet too ends a pass (no answer, the session over, a 429, a folder that may not be written now), and the item is set aside for ten minutes even then, so no pass ends at the same one twice.
+- A confirm that gets no answer that says anything (no answer, a 408, a 429, a 5xx, not this device's to ask) ends the pass, and neither the drive nor an item read by itself is taken for dealt with. Any other refusal of a confirm looks again after the rest.
+- The judge's own refusal of a page (`keptPageRefusal`, a page no honest server sends) isn't asked for again until the drive changes. Anything else refused while judging, such as a family's keys changing, passes: asked for again after the rest (`KeptPassing`).
+- A repair is one write turn: the right key back by a move (its epoch, its row's number, never `sameKey`), then the name by a rename, signed by what its record was. Then new keys by the ordinary change, owed (`RotationsOwed`, `quiet`) from before the move goes: nobody is told of those.
+- Where no name opens, the lost key goes back and the ordinary change takes the name along (below). An item in a folder that is set aside is left as it is: the folder's own change takes it along.
+- An item set aside that opens after all gets its change begun as one (`frozen: true`, `RotationsOwed` `thaws`). **An ordinary change of such an item is taken by the server and ends at once with nothing done**, so it is never begun without.
+- Cut off anywhere, the server's rows say the same to the next pass, here or on another device. A key change left running is finished first (`RekeyRoot.running`).
+- An item out of a folder that never opens goes to the top folder, never to one it was in before: that may be shared with other people by now.
+- `KeptLooks` (`state/kept-looks.json`) keeps a busy drive from being read at every sync, since an item nothing opens keeps `kept` true for good:
+    - after a look that changed something, the next one is half a minute later at the earliest; after one that didn't, a quarter of an hour, and only once the drive's change number has moved;
+    - an item the server refused as it stands, or that the verdict says nothing can be done for, is kept by id and the newest change number of it and its folders (so a folder put right frees it at once), and not tried again as it was for six hours;
+    - an item read by itself that waits on its folder, on a key change, or whose own page the core refuses in passing is kept the same way for ten minutes: each such read counts to the pass's 100, and items under a folder nothing can put right would otherwise take them all at every pass;
+    - what passes by itself (`rotating`, or a refusal of the core's or the vault's own) is not remembered, and neither is the drive's number: the rest is the only brake.
+- **Every move, restore to the top folder and rename names the change number of the row its key came from** (`Vault.seen`), only when that row's own envelope opens to the key held. A swapped key has the epoch of the one it replaced, so a number read beside a key opened earlier could have the server drop the only copy of the right one. Not sure, it names none, and what it replaces is kept.
+    - A new version's name goes only under the key its file's row has when the completion is answered (`resignLanded`): after a lost answer that can be another one than the upload began with. The upload has landed then, and the name is sealed again under the row's key (`repairLanded`).
+- The person sees one thing: "Restored after Carol’s change" on the item's row and in Info (`RestoredMarks`, `state/restored.json`: ids and times), until the row that says so is opened or the Info that does is closed, for 30 days. A folder reached another way keeps it (`rowsOnScreen`). Not for new keys alone, nor inside a folder that says it. With no key put back, it is said once the key change has made the item whole. A family folder this phone no longer has takes its marks with it.
+- Tests: `KeptTests`, `KeptFamilyTests`, against `KeptShelf`, which keeps by the server's rules.
+
+### What doesn't open in a key change
+
+A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`; docs/drive-design.md, "Items that don't open in a key change"). What to ask, and what follows, is the core's (`WalkLooks`), for both phones and both kinds of walk.
+
+- What a walk couldn't open is looked at (`takeLooks`) once every key kept in the drive was tried, in no write turn. Then the work is read again from its top.
+- A name or version nothing opens goes along as it is, marked. An earlier name that opens goes back in its place. An item whose key nothing opens is set aside, and the change closes around it.
+- In a family folder, a folder given a key that opens for nobody gets another, at an epoch past the change's (`WalkLook.extra`), before anything in it, and before the work is asked for again: with none left, the server ends the change and drops the keys before.
+- Where a folder above the change's own item is why nothing goes on, that item is set aside while it still has its old key (`setOwnItemAside`).
+- Only the owner, or a family's manager, is served a look. Anyone else's walk goes past such items, and the change waits for theirs.
+- The row says "Doesn't open", with Try again. **Delete forever is there only once a look on this phone found, for certain, that nothing opens the item as it is now** (`shutHere`, by change number, in memory). The server's word is never enough. `deleteForever` puts it in the Trash, looks at it again there, and asks for it only as that look found it (`purgeFrozen`). One that opens by then goes back where it was, unless someone else put it in the Trash.
+- A walk needs its folders' keys, not their names: `openWalkChain`. A version is sealed again whatever its key holds, as the look says that it opens (`version_rekey`).
+- Tests: `LooksTests`, `KeptTests`, `KeptFamilyTests`, `FamilyWalkTests`.
 
 ## Transfers
 

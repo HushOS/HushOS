@@ -101,6 +101,7 @@ import {
     COPY_LEFT,
     COPY_UNKNOWN,
     CopyKept,
+    mayReplaceOriginal,
     type CleanMode,
 } from '@/lib/images/clean-plan';
 import type { Cleaned } from '@/lib/images/clean-copy';
@@ -203,6 +204,9 @@ type Over =
     | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' }
     | { kind: 'replace'; act: ReplaceAct };
 
+/* Counts the sheet's openings, each with its own answer on what may be replaced (ShareForm). */
+let openings = 0;
+
 function ShareForm({
     node,
     made: madeBefore,
@@ -252,6 +256,17 @@ function ShareForm({
         ? folderCapabilities({ kind: 'family', ...access, mayShare: area?.mayShare ?? false })
         : null;
     const offered = cleanPlan(node);
+    const [clean, setClean] = useState(false);
+    // Replacing deletes the original, so it is offered once the server says all of it is theirs to delete,
+    // in answer to this opening: what an earlier one was told may no longer hold (versions-dialog.tsx).
+    const [opening] = useState(() => ++openings);
+    const versions = useQuery({
+        queryKey: [...driveKeys.versions(node.id), 'mine', opening],
+        queryFn: () => clientFor(node.workspaceId).versionsNow(node),
+        enabled: inFamily && clean && offered?.replaceable === true,
+        staleTime: 0,
+        gcTime: 0,
+    });
     const plan =
         !offered || (inFamily && !may?.tools)
             ? null
@@ -259,10 +274,14 @@ function ShareForm({
               ? {
                     ...offered,
                     replaceable:
-                        offered.replaceable && !!may?.edit && !!may.change && !!may.versions,
+                        offered.replaceable &&
+                        !!may?.edit &&
+                        !!may.change &&
+                        !!may.versions &&
+                        versions.isSuccess &&
+                        mayReplaceOriginal(versions.data),
                 }
               : offered;
-    const [clean, setClean] = useState(false);
     // Stays in sight while it is on, so what Share will do is never hidden.
     const shownPlan =
         plan ?? (clean ? { format: offered?.format ?? null, replaceable: false } : null);
@@ -541,10 +560,6 @@ function ShareForm({
                 toast.add({
                     type: 'success',
                     title: `“${target.name}” shared with ${pin.name}`,
-                    description:
-                        as === 'editor'
-                            ? `${firstName(pin.name)} can open, add and change what’s inside.`
-                            : `${firstName(pin.name)} can open and download it.`,
                 });
             }
             unrecordedSaid(result.note);
@@ -751,9 +766,7 @@ function ShareForm({
             toast.add({
                 type: ended.listed ? 'success' : 'warning',
                 title: 'Link turned off',
-                description: ended.listed
-                    ? `Anyone who has it can’t open “${node.name}” any more.`
-                    : NOT_UNLISTED,
+                description: ended.listed ? undefined : NOT_UNLISTED,
             });
             // New keys either way; in a family folder through its own client, which carries the
             // family's other shares (family sharing, 4).
@@ -793,7 +806,7 @@ function ShareForm({
                 <DialogHeader>
                     <DialogTitle>Turn off this link?</DialogTitle>
                     <DialogDescription>
-                        Anyone who has it can’t open “{node.name}” any more.
+                        “{node.name}” stops opening for everyone who has this link.
                     </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -854,8 +867,8 @@ function ShareForm({
                         Stop sharing with {firstName(over.share.grantee.name)}?
                     </DialogTitle>
                     <DialogDescription>
-                        They can’t open “{node.name}” in HushOS any more, but copies they downloaded
-                        stay with them.
+                        {over.share.grantee.name} can’t open “{node.name}” any more. Copies they
+                        saved stay with them.
                     </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -917,7 +930,7 @@ function ShareForm({
                         shownPlan.format &&
                         (!shownPlan.replaceable || cleanMode === 'copy') && (
                             <p className="pl-7 text-[13px] text-muted-foreground wrap-anywhere">
-                                {`What you share is a copy, “${cleanedName(node.name, shownPlan.format)}”, beside the original.`}
+                                {`You share a copy, “${cleanedName(node.name, shownPlan.format)}”, saved beside the original.`}
                             </p>
                         )}
                     {cleaning && (
@@ -1376,8 +1389,8 @@ function PeopleField({
                                     : known
                                       ? 'They already have this.'
                                       : typed
-                                        ? 'No one by that name yet. Type their full email to add them.'
-                                        : 'Everyone in your contacts already has this.'}
+                                        ? 'Nobody by that name yet. Type their full email.'
+                                        : 'Everyone in Contacts already has this'}
                             </p>
                         )}
                     </CommandList>
@@ -1530,8 +1543,7 @@ function ReplaceQuestion({
                     Replace “{node.name}” and delete the original?
                 </DialogTitle>
                 <DialogDescription>
-                    The original, with its location and camera details, and its earlier versions are
-                    deleted for good.
+                    The original and its earlier versions are deleted for good.
                     {who ? ` ${who}` : ''}
                 </DialogDescription>
             </DialogHeader>
@@ -1624,8 +1636,7 @@ function LinksSection({
             {links.data && list.length === 0 && (
                 <div className="rounded-xl bg-muted p-4">
                     <p className="text-sm text-muted-foreground">
-                        No links. A link lets anyone who has it view “{node.name}”, with a password
-                        or an end date if you like.
+                        No links yet. Anyone with a link can view “{node.name}”.
                     </p>
                 </div>
             )}
@@ -1681,7 +1692,7 @@ function LinkCard({
         const value = await clientFor(node.workspaceId).linkUrl(node, link, window.location.origin);
         if (!value)
             throw new Error(
-                'This link was made before links could be shown again. Turn it off and make a new one.',
+                'This link is too old to show. Turn it off and make a new one to copy it.',
             );
         return value;
     }
@@ -1815,10 +1826,8 @@ function LinkCard({
                 <div className="flex flex-col items-center gap-2 rounded-xl bg-muted p-4">
                     <QrCode value={qr} kind="share" title={`Link to ${node.name}`} />
                     <p id={qrNote} className="text-center text-[13px] text-muted-foreground">
-                        Whoever scans it can open “{node.name}”
-                        {link.hasPassword ? ' with the password' : ''}. A downloaded copy works the
-                        same way until you turn the link off or it ends, and photo apps may back it
-                        up like any other picture.
+                        Whoever scans it, or a saved copy, can open “{node.name}”
+                        {link.hasPassword ? ' with the password' : ''} until the link ends.
                     </p>
                     <Button
                         variant="outline"

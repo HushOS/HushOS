@@ -132,7 +132,6 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
             toast.add({
                 type: 'success',
                 title: purged === 1 ? 'Earlier version removed' : 'Earlier versions removed',
-                description: 'Their space frees up in a moment.',
             });
             setAsking(false);
         } catch (cause) {

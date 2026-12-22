@@ -99,6 +99,8 @@ public struct FamilyCarryTotals: Sendable, Equatable {
     public var fromRemoved = 0
     /* A share or link ended because the folder's list didn't read or didn't match (CarryReason.listUnreadable, .listMismatch). */
     public var listUnreadable = false
+    /* The item itself was set aside: nothing opens it, and it has no new keys. */
+    var aside = false
     public init(carried: Int = 0, ended: Int = 0, fromRemoved: Int = 0, listUnreadable: Bool = false) {
         (self.carried, self.ended, self.fromRemoved, self.listUnreadable) = (carried, ended, fromRemoved, listUnreadable)
     }

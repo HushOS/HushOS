@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import sodium from 'libsodium-wrappers';
 import { encodeStatement, parseStatement } from '../src/primitives/canonical';
 import { deviceSessionStatement } from '../src/account/device-identity';
 import { CryptoError } from '../src/primitives/errors';
@@ -49,8 +50,19 @@ import {
     type ServedKeys,
     type SuccessionLink,
 } from '../src/account/identity';
+import { decryptKey, encryptKey } from '../src/primitives/aead';
 import { decode, encode } from '../src/primitives/keys';
+import { openRecovery } from '../src/account/recovery';
+import {
+    openPhoto,
+    PHOTO_BODY_BYTES,
+    refillPhoto,
+    sealPhoto,
+    UNKNOWN_PHOTO,
+} from '../src/drive/photo';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
+import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
+import { judgeLook, type LookInput } from '../src/drive/look';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
 import {
     keysStatement,
@@ -137,6 +149,7 @@ import {
     coreRosterCalls,
     groups,
     people,
+    photoCases,
     shareGrantee,
     signed,
     web,
@@ -173,6 +186,10 @@ export const TARGETS = [
     'record_integrity',
     'origin_open',
     'area_ledger',
+    'kept',
+    'recovery_phrase',
+    'photo',
+    'look',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2100,6 +2117,32 @@ async function originOpen(data: Uint8Array): Promise<Verdict> {
     );
 }
 
+/*
+ * Any text as a recovery phrase for core.json's recovery account: refused,
+ * that account's key, or a phrase that is another account's. The phones
+ * forgive what the web refuses (accents, commas, the kit's numbers), so only
+ * plain words are compared. The core's twin also holds its reader (which word
+ * is wrong, and whether the phrase is valid) to what opening takes.
+ */
+async function recoveryPhrase(data: Uint8Array): Promise<Verdict> {
+    let typed: string;
+    try {
+        typed = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+    } catch {
+        return skip;
+    }
+    const { userId, envelope } = core().recovery;
+    let out: Verdict;
+    try {
+        const { accountKey } = await openRecovery(typed, userId, envelope);
+        out = ok({ accountKey: encode(accountKey) });
+    } catch (error) {
+        if (!(error instanceof CryptoError)) throw error;
+        out = error.message.includes('does not match') ? ok({ accountKey: null }) : refused;
+    }
+    return /^[A-Za-z \t\n\r]*$/.test(typed) ? out : skip;
+}
+
 /* The verdict of `target` on `data`, with every invariant asserted. */
 export async function verdict(target: Target, data: Uint8Array): Promise<Verdict> {
     switch (target) {
@@ -2135,7 +2178,55 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return originOpen(data);
         case 'area_ledger':
             return withJson(data, areaLedger);
+        case 'kept':
+            return withJson(data, kept);
+        case 'recovery_phrase':
+            return recoveryPhrase(data);
+        case 'photo':
+            return photo(data);
+        case 'look':
+            return withJson(data, look);
     }
+}
+
+/*
+ * The sealed `photo` value (src/drive/photo.ts). Starting with a printable byte, or empty: the value's own
+ * text, a character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a
+ * writer would and opened. Nothing is skipped. Invariants: whatever the body says, it opens;
+ * what was read seals and reads the same again; filling in nothing leaves every byte.
+ */
+async function photo(data: Uint8Array): Promise<Verdict> {
+    const cases = photoCases();
+    const key = decode(cases.contentKey, 32);
+    const ctx = { workspaceId: cases.workspaceId, objectId: cases.objectId };
+    const owner = { userId: cases.userId, accountKey: decode(cases.accountKey, 32) };
+    if (!data.length || data[0]! >= 0x20) {
+        const text = Array.from(data, (byte) => String.fromCharCode(byte)).join('');
+        const read = await openPhoto(text, key, ctx, owner);
+        return ok(read.state === 'open' ? { details: read.details, own: read.own } : read.state);
+    }
+    await sodium.ready;
+    const body = new Uint8Array(PHOTO_BODY_BYTES);
+    body.set(data.subarray(0, PHOTO_BODY_BYTES));
+    const subkey = sodium.crypto_kdf_derive_from_key(32, 3, 'hushphot', key);
+    const context = new TextEncoder().encode(
+        JSON.stringify(['hushos/drive/photo', 1, ctx.workspaceId, ctx.objectId]),
+    );
+    const nonce = new Uint8Array(24);
+    const sealed = await encryptKey(body, subkey, nonce, context);
+    const value = `1.${encode(new Uint8Array([...nonce, ...sealed]))}`;
+    const opened = await openPhoto(value, key, ctx, owner);
+    if (opened.state === 'later') return ok('later');
+    invariant(opened.state === 'open', 'a sealed body opens');
+    const again = await openPhoto(await sealPhoto(opened.details, key, ctx, null), key, ctx, owner);
+    invariant(
+        isDeepStrictEqual(again, { ...opened, own: false }),
+        'what was read seals and reads the same again',
+    );
+    const refilled = decode((await refillPhoto(value, UNKNOWN_PHOTO, key, ctx, null))!.slice(2));
+    const kept = await decryptKey(refilled.subarray(24), subkey, refilled.subarray(0, 24), context);
+    invariant(sameBytes(kept, body), 'a refill with nothing known changes nothing');
+    return ok({ details: opened.details, own: opened.own });
 }
 
 /*
@@ -2156,6 +2247,208 @@ async function areaLedger(value: Doc): Promise<Verdict | undefined> {
                 'a key envelope the ledger made opens to its key',
             );
     return { ok: true, out: { outcomes } };
+}
+
+/* A page as the core reads one (kept.rs): every field the judge uses, of its kind; others are passed over. */
+const whole = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+/* What the core's reader takes for a number it makes no rule of: the judge's own checks come after. */
+const u64 = (value: unknown) =>
+    Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** 64;
+const isText = (value: unknown) => typeof value === 'string';
+const maybe = (is: (value: unknown) => boolean) => (value: unknown) => value == null || is(value);
+const every = (is: (value: unknown) => boolean) => (value: unknown) =>
+    Array.isArray(value) && value.every(is);
+const fields = (shape: Record<string, (value: unknown) => boolean>) => (value: unknown) =>
+    isObject(value) && Object.entries(shape).every(([name, is]) => is(value[name]));
+const isFlag = (value: unknown) => typeof value === 'boolean';
+/* A mark a server from before it leaves out, and none sends as null. */
+const isMark = (value: unknown) => value === undefined || isFlag(value);
+const isPerson = fields({ id: isText });
+const isKeptItem = fields({
+    node: fields({
+        id: isText,
+        parentId: (value) => value === null || isText(value),
+        keyEpoch: u64,
+        parentKeyEpoch: u64,
+        keyEnvelope: isText,
+        prevKeyEnvelope: maybe(isText),
+        prevKeyEpoch: maybe(u64),
+        prevParentKeyEpoch: maybe(u64),
+        metadataVersion: u64,
+        metadataEnvelope: isText,
+        metadataUnopened: isMark,
+        metadataSigner: maybe(isPerson),
+        trashedAt: maybe(isText),
+        changeSeq: u64,
+        envelopeSuite: (value) => whole(value) && (value as number) < 2 ** 32,
+    }),
+    needsNewKeys: isFlag,
+    keys: every(
+        fields({
+            keyEpoch: u64,
+            keyEnvelope: isText,
+            parentId: isText,
+            parentKeyEpoch: u64,
+            replacedBy: maybe(isPerson),
+        }),
+    ),
+    names: every(
+        fields({
+            keyEpoch: u64,
+            metadataVersion: u64,
+            metadataEnvelope: isText,
+            unopened: isMark,
+        }),
+    ),
+});
+const isKeptPage = fields({
+    items: every(isKeptItem),
+    above: every(isKeptItem),
+    steps: every(
+        fields({
+            nodeId: isText,
+            keyEpoch: u64,
+            keyEnvelope: isText,
+            parentId: (value) => value === null || isText(value),
+            parentKeyEpoch: u64,
+            previous: isFlag,
+        }),
+    ),
+    cut: isFlag,
+});
+
+const keyOf = (text: unknown) => {
+    try {
+        return typeof text === 'string' ? decode(text, 32) : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+/* What a judge has beside the page, or nothing when it isn't in the cases' shape at all. */
+function judgeInput(value: Doc): Omit<KeptInput, 'page'> | undefined {
+    if (!Array.isArray(value.workspaceKeys) || !isText(value.workspaceId)) return undefined;
+    const workspaceKeys: { version: number; key: Uint8Array }[] = [];
+    for (const held of value.workspaceKeys) {
+        const opened = isObject(held) ? keyOf(held.key) : undefined;
+        if (!opened || !whole(held.version)) return undefined;
+        workspaceKeys.push({ version: held.version, key: opened });
+    }
+    let family: KeptInput['family'] = null;
+    if (value.family != null) {
+        const topKey = isObject(value.family) ? keyOf(value.family.topKey) : undefined;
+        if (!topKey || !whole((value.family as Doc).version)) return undefined;
+        family = { version: (value.family as Doc).version as number, topKey };
+    }
+    if (value.tries != null && !(whole(value.tries) && (value.tries as number) < 2 ** 32))
+        return undefined;
+    return {
+        workspaceId: value.workspaceId as string,
+        workspaceKeys,
+        family,
+        ...(value.tries == null ? {} : { tries: value.tries as number }),
+    };
+}
+
+/*
+ * A page of kept keys and names (crates/hushos-core/fixtures/kept-cases.md), judged: the verdicts with
+ * every key each item had, and what a repair would write with. Invariants as the core's target states.
+ */
+async function kept(value: Doc): Promise<Verdict | undefined> {
+    const input = judgeInput(value);
+    if (!input) return undefined;
+    if (!isKeptPage(value.page)) return refused;
+    const page = value.page as KeptInput['page'];
+    return either(
+        () => judgeKept({ ...input, page }),
+        ({ verdicts, right, names, keys }) => {
+            // An item named twice is read at the later one's epoch, as the core's `keys_had`.
+            const epochs = new Map(page.items.map(({ node }) => [node.id, node.keyEpoch]));
+            return verdicts.map((verdict, at) => {
+                const had = (keys.get(keptRef(verdict.id, epochs.get(verdict.id)!)) ?? [])
+                    .map((held) => encode(held.key))
+                    .sort();
+                if (verdict.do === 'confirm')
+                    invariant(
+                        had.length === 1 && !page.cut && !page.items[at]!.needsNewKeys,
+                        'confirmed while another key may be needed',
+                    );
+                const put = right.get(verdict.id);
+                invariant(!put || had.includes(encode(put.key)), 'put back a key it never had');
+                return {
+                    ...verdict,
+                    keys: had,
+                    right: put ? encode(put.key) : null,
+                    named: names.get(verdict.id)?.name ?? null,
+                };
+            });
+        },
+    );
+}
+
+const isLookPage = (value: unknown) =>
+    isKeptPage(value) &&
+    fields({
+        items: every(
+            fields({
+                node: fields({ origin: maybe(isText) }),
+                versions: every(
+                    fields({
+                        id: isText,
+                        objectId: isText,
+                        contentSuite: (suite) => whole(suite) && (suite as number) < 2 ** 32,
+                        contentKeyEnvelope: isText,
+                        unopened: isMark,
+                        origin: maybe(isText),
+                    }),
+                ),
+                nameBefore: maybe(fields({ metadataVersion: u64, metadataEnvelope: isText })),
+            }),
+        ),
+    })(value);
+
+/*
+ * What a key change does with items that failed in it (crates/hushos-core/fixtures/look-cases.md), and what
+ * the next look may leave out. Invariants as the core's target states.
+ */
+async function look(value: Doc): Promise<Verdict | undefined> {
+    const input = judgeInput(value);
+    if (!input || !(value.known == null || Array.isArray(value.known))) return undefined;
+    const known: NonNullable<LookInput['known']>[number][] = [];
+    for (const folder of (value.known ?? []) as unknown[]) {
+        if (!isObject(folder) || !Array.isArray(folder.keys)) return undefined;
+        const keys = folder.keys.map(keyOf);
+        const { nodeId, keyEpoch } = folder;
+        if (!isText(nodeId) || !whole(keyEpoch) || !isFlag(folder.whole)) return undefined;
+        if (keys.some((key) => !key)) return undefined;
+        known.push({
+            nodeId: nodeId as string,
+            keyEpoch: keyEpoch as number,
+            keys: keys as Uint8Array[],
+            whole: folder.whole as boolean,
+        });
+    }
+    if (!isLookPage(value.page)) return refused;
+    const page = value.page as LookInput['page'];
+    return either(
+        () => judgeLook({ ...input, page, known }),
+        ({ looks, folders }) => {
+            for (const verdict of looks)
+                invariant(
+                    verdict.do !== 'freeze' || !verdict.sure || !page.cut,
+                    'certain of what a page that was cut short left out',
+                );
+            return {
+                looks,
+                folders: folders.map(({ nodeId, keyEpoch, keys, whole: all }) => ({
+                    nodeId,
+                    keyEpoch,
+                    whole: all,
+                    keys: keys.length,
+                })),
+            };
+        },
+    );
 }
 
 /*

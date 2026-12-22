@@ -89,6 +89,15 @@ class FamilyTrashTest {
         assertTrue(!list.unopened && list.unread.isEmpty())
     }
 
+    /* The server says which rows this person may delete; one from before the rule says nothing, and lets every member. */
+    @Test
+    fun eachRowSaysWhetherItIsTheirsToDelete() {
+        val phone = opened()
+        assertTrue(phone.trash().rows.all { it.mayDelete })
+        server.mayDelete = mapOf(family.fileId to false, beach to true)
+        assertEquals(listOf(family.fileId), phone.trash().rows.filterNot { it.mayDelete }.map { it.item.id })
+    }
+
     /* A row whose key doesn't open here is missing and said to be. Fails if it is left out in silence: an empty Trash. */
     @Test
     fun aRowThatDoesntOpenIsSaidToBeMissing() {

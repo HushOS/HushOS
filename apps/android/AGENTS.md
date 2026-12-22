@@ -159,6 +159,15 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - sheet and dialog targets, typed passwords and links, and upload questions are `retain`ed (Compose runtime-retain: kept in memory, never written to the saved-state bundle);
     - ids and choices without names are `rememberSaveable`.
 
+### Windows
+
+- The app switcher shows a blank page for HushOS (`RecentsPicture`, `ui/WindowPrivacy.kt`), whichever activity it is.
+    - From Android 13, `setRecentsScreenshotEnabled(false)`: no picture is kept, and screenshots inside the app work as always.
+    - Android 10 to 12 is best effort, from the pause on: only `FLAG_SECURE` does it there, held from the activity's pause until it is back, and the picture may be taken earlier. Not tried on a device or an image that old.
+    - Opened straight from HushOS, the switcher shows the app itself, still running; the blank page is what's kept once it is behind another app or the home screen.
+    - Claim no more than that anywhere: the app switcher is covered "on Android 13 and later".
+- `FLAG_SECURE` is held, never set: `SecureFlag.hold` and `release`, by name. It goes when nobody holds it, so a page of secrets and a pause don't take each other's away.
+
 ## What the app does
 
 The same four tabs as iOS: Home, Files, Shared and Account.
@@ -195,6 +204,11 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - A landed upload pulls the feed once and lists only the folders `landingFolders` names: a job's own folder, and for a family folder's new version every family folder drawn (another member may have moved the file, and the job doesn't say where it went). A job without the tag (a keep, a save from another app, one queued by an earlier version) still redraws every folder, and is waited for. Nothing of it lands in a session that replaced the one it began in.
 - New nodes' key epochs (`Vault.newEpoch`): 1 in this account's own drive, without a request (a personal drive answers 1 to n and takes any epoch to `LOW_EPOCH_MAX`); a family folder or a share still asks just before each node is made. No pool: an epoch held ahead could predate a key change another device has begun. Tests: `NewNodeEpochsTest`, `WritesShownTest`, `FamilyPendingRowsTest`.
 - `adb logcat -s HushOS.write` (`WriteMarks`): `create:submitted`, `create:row-shown`, `create:confirmed`; `upload:queued`, `upload:row-shown`, `upload:begin`, `upload:completed`, each with the time since the first. `row-shown` is said once per row, when the row is placed in view (`Modifier.pendingShown`: a lazy list composes and measures rows ahead of its viewport but places only those in view), and may be said again only for a new row (`rowRetired`). A span ends on every end: confirmed or failed, completed or failed (the worker), cancelled (`TransferQueue.cancel`, or the queue seen cancelled or failed).
+
+### A version no longer served
+
+- A 426 (this version is below the server's minimum) is `Problems.outdated`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). On Android 10, which newer versions don't support, the browser instead. Never the session's end.
+- An upload that stopped for it keeps its file and its Retry.
 
 ### Items that don't open
 
@@ -272,7 +286,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - After a held reset the app leaves the session it showed (another account's is signed out) and opens sign-in with the recovered address filled (`DriveState.signInEmail`).
     - After held words, `Auth.signInHolding` answers a step that names their recovery key with them; any other step is the person's.
 - `OwnChange` is what mutes "You’ve been signed out" for this phone's own rotation, password change or reset: raised before the request (`begin`), dropped on failure, held while the words are up and the sign-in after is out. `signedIn` clears it.
-    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one.
+    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one: judged by the session it is recorded under, never by whom the sign-in answered for, since a file picker can store another meanwhile.
 - `TwoStep.confirmAuthenticator` takes only the server's two answers (`TwoStep.confirmed`): `{ backupCodes }` turned the step on, `{ replaced: true }` replaced the app, or added one beside keys (`AppSetup`). Anything else with a 200, `{}` included, is a lost reply: the page says it can't tell whether the app was added, and the settings are read again.
 - A lost change says what is unknown, in the web's sentence (`StepWords.lost`).
 - The other replies are read the same way, by the web's readers: `Auth.done` (`{ success: true }`), `TwoStep.enrolment`, `TwoStep.removed`, `TwoStep.codes`. Turning the step on without codes in the reply is lost too.
@@ -452,6 +466,18 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Replace and delete is offered where an earlier version may be deleted here (`imageSharingIn`: `FolderCapabilities.change`, a writable family folder included); elsewhere the question has Save as a new file and Cancel. Not yet: pinch to zoom; the purge lists the file's versions again before each delete; a lossless WebP whose VP8L chunk sits past 1 MiB of metadata saves lossy.
 - Tests: `ImageMarkingTest` on the JVM (what a finger does to the list, what is typed and kept), `ui/ColourPickerTest` (colours to the picker's knobs and back), `ImageEditingTest` on the JVM (the save decision, the question's shared rows, the fixture's names, kinds, animation, Replace and delete against a stand-in that keeps versions and refuses a stale delete, stopped saves), `ui/viewers/ImageSharingTest` (where Replace and delete is offered), `foreign/ImageEditSaveTest` (the whole session over FakeDrive: a folder moved elsewhere, a close or an end while the server is asked, Save on top asking again), `FamilyCopyVersionsTest` (`whileCurrent` through the vault in a family folder) and `ImageEditDeviceTest` on a device (every `pixels` case of e2e/fixtures/images/edit/edit.json, a mark past a flip and the layers round one, photo.jpg and photo.heic keep only Display P3 when asked, every `details.json` photo keeps exactly its EXIF and no earlier picture, quadrants.jpg baked upright), and `ImageGestureDeviceTest` (`markGestures`: a gesture the screen is taken from, which Compose ends with every finger up and already consumed, leaves nothing): `ANDROID_SERIAL=<serial> ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hushos.app.ImageEditDeviceTest`. The device tests read `e2e/fixtures/images` as their assets (`convert/…`, `edit/…`).
 
+### Forgot your password
+
+- `ui/account/RecoverScreen.kt`, `DriveViewModel.RecoveryFlow`, `Auth.recover`: email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's.
+    - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
+    - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
+    - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
+- A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
+    - A kit file is known by its own marks (`RecoveryKitText.lineFromKit`), not by its words: one with a damaged word is still a kit. Another file is refused.
+- The word box offers paste and select all only (`staysHere`), and asks the keyboard not to learn (`NoKeyboardLearning`).
+- Reset password always answers: the reason is beside its box, scrolled to and announced. It hides the keyboard but never clears the focus: a second Enter on a real keyboard would then press Back and lose the words.
+
 ### Sign-up in the app
 
 - "Create an account" on the sign-in screen runs the web's /register in the app (`ui/account/SignupScreen.kt`, `DriveViewModel.SignupFlow`):
@@ -470,6 +496,18 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - A recovery's new words use the same marker, so an app stopped on them shows them again too.
 - A sign-up link opened while signed in is not used: a notice says to sign out first, and the link stays good.
     - It waits for the server to answer for the stored session (`sessionPending`): one that has ended uses the link. Test: `aSignUpLinkWaitsForTheSessionCheck`.
+
+### The recovery phrase on screen
+
+- Nothing shows the 24 words before `PhraseCheck` says so (`data/account/PhraseCheck.kt`; iPhone's `PhraseCheck.swift` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
+    - It asks the phone (`ScreenLock`: a face, a finger or the PIN), every time a page of words opens.
+    - No screen lock on the phone: the password of the account the words are of, through the vault that reads them, whoever a file picker has signed in since. Too many wrong tries is a no, never the way to the password.
+    - `Foreground` counts the times the app left the screen (`MainActivity`; a rotation is not leaving). The check and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
+    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen (Android 10 does).
+    - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
+    - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
+- A new page of words uses `PhraseGate` and `PhraseAsk`.
+- It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
 
 ## Data and sync
 
@@ -589,13 +627,15 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - Test: `StoppedAccessTest`.
 - **A key the server hasn't taken is the walk's alone** (`pending` in `rotateSubtree`), never the vault's cache: the walk holds `syncLock` and `openTurn`, writes take neither, and an upload, a new version, a rename, a share or a link sealed under it with the old label is lost if the batch is refused, and unreadable if it lands. Each key goes to the cache once the server applied its node, its row forgotten first.
     - Up to 1.15.1 it went to the cache at once. What that left (a child wrapped under the folder's new key with its old label) is tried in the walk with the folder's present key at that label, counted only when its name and every version open, and wrapped again under its true label (`recovered`; the iPhone's walk does the same). Nothing else gets that second try.
-    - **What this can't bring back:** when 1.15.1's batch for the folder was refused, the key the file was sealed under was dropped with it. That file is lost for good, and the key change stays stuck at it until the broken-items work ships.
+    - **What this can't bring back:** when 1.15.1's batch for the folder was refused, the key the file was sealed under was dropped with it. That file is lost for good, and a key change sets it aside.
 - A share or link a node lists that the ledger read at the walk's start doesn't hold (made during the walk) has the ledger read again: left out, the server would end it. Still not in it (its maker saves the ledger after the grant), the node is left for a later page, and past the walk's rounds the change waits. Not for ever: nothing records a grant whose maker stopped before the ledger's save, so ten minutes after this device first met it (`unknownGrants`, in memory) the node goes without it and the server ends it, as before.
     - Test: `WalkWritesTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).
     - Why: the server judges each node on its own. Another device can win the parent while this one wins the child, sealed under a key nobody kept.
 - A page of work that took no new keys is passed, as on the iPhone (`WorkCursor`): what doesn't open, or can't be tried yet, comes first in the work for good, and starting over there would hide everything after it. Four rounds of the whole work with nothing applied end the walk (`RotationStuck`).
     - Test: `DamagedItemTest`.
+    - The family's walk uses the same cursor: a page the server refuses whole hides nothing after it (`FamilyWalksTest`).
+- Nothing is called broken before every key it and its folder have had was tried (`KeptSpares`, the core's `KeptKeys`), in both walks. What the server kept is read once for a change, when the first thing in it doesn't open, outside its locks (`KeptWanted` leaves them). Which pages count as everything, and how many are asked for at once, is as on the iPhone (`KeptSpares`). What a change did before it left its locks is counted on (`KeptSpares.done`, `leftOut`).
 - A batch goes in parts of at most 4 MiB, each node whole (`rotationParts`), in both walks. Each part is settled as it lands.
     - Test: `RotationPartsTest`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
@@ -603,7 +643,30 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - `Vault.rewrap` wraps a key only after it opened its own row's name record (`opensUnder`; the ledger does as much in a family folder): a key change running on this phone holds new keys beside rows it hasn't sent. `adopt` never files a write's answer under a key that doesn't open it.
     - A `stale` move is listed again and wrapped once more; a restore is said, and the Trash read again.
     - Test: `MovesTest`.
+- **Every move, restore to the top folder and rename names the change number of the row its key came from** (`Vault.seen`), only when that row's own envelope opens to the key held. A swapped key has the epoch of the one it replaced, so a number read beside a key opened earlier could have the server drop the only copy of the right one. Not sure, it names none, and what it replaces is kept.
+    - A new version's name goes only under the key its file's row has when the completion is answered (`finishLanded`): after a lost answer that can be another one than the upload began with.
 - Test: `RotationRaceTest`. FakeDrive judges each node; `rekeyedElsewhere` and `beforeRotationSend` stand in for the other device.
+
+### Kept keys and names
+
+What someone else's move or rename replaced, which the server keeps for the owner's device, or a family manager's (`data/vault/Kept.kt`; docs/drive-design.md, "Envelopes kept after a move or a rename"). What to make of a page is the core's (`judge_kept`), by `crates/hushos-core/fixtures/kept-cases.md`. The rules are the iPhone's (apps/ios/AGENTS.md, "Kept keys and names").
+
+- The feed's `kept` says there is something (`keptSaid`). `DriveViewModel.settleKept` looks after each sync that reached the server, last of all. The Files provider doesn't.
+- A page is read and judged with no lock held. The server's text goes to the core as it came.
+- A repair's key change is owed (`PendingRotations`) from before the move goes.
+- An item set aside that opens after all gets its change begun as one (`RekeyTop.frozen`). An ordinary change of it would end at once with nothing done.
+- An error on one item is that item's (`setAside`), and the pass goes on. What was left, and when the next look may be, is in `KeptLooks`.
+- The budget of a pass, the confirm's errors, the judge's refusals and when the line is said are the iPhone's (apps/ios/AGENTS.md, "Kept keys and names"): `KeptBudget`, `KeptPassing`, `KeptPage.stamp`.
+- "Restored after Carol’s change" is on the item's row and in Info (`RestoredMarks`), until that row is opened or that Info closed, for 30 days.
+- A 409 `owner-first` is said in the server's words (`Problems`). Every other 409 has the app's own.
+- Tests: `KeptTest`, `KeptFamilyTest`, `RestoredMarksTest`, against `KeptShelf`, which keeps by the server's rules.
+
+### What doesn't open in a key change
+
+The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in `data/vault/Looks.kt`, with the core's `WalkLooks` deciding.
+
+- A walk that wants a look, or what is kept, ends its turn (`LookWanted`, `KeptWanted`), and `Vault.inTurns` gets them with no lock held. Whom it left out, and how far it got, stay in its `KeyChange`. A family's walk asks between its batches.
+- Tests: `LooksTest`, `KeptTest`, `KeptFamilyTest`, `FamilyWalksTest`.
 
 ## Identity and trust
 

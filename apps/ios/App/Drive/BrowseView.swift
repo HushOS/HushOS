@@ -153,6 +153,8 @@ struct FolderView: View {
     @State private var selecting = false
     @State private var selection: Set<String> = []
     @State private var movingMany = false
+    /* An item nothing opens, asked about before it is deleted for good. */
+    @State private var deletingForever: UnreadableItem?
 
     private var selectedItems: [Opened] { children.filter { selection.contains($0.id) } }
 
@@ -313,6 +315,15 @@ struct FolderView: View {
         }
         .onDisappear { NoticeCenter.shared.bars[folderId] = nil }
         .onAppear { if !selecting && store.clipboard != nil { NoticeCenter.shared.bars[folderId] = 72 } }
+        // The list it was opened from goes only after this: its row is still among those on screen.
+        .onAppear { store.sawRestored(folder: folderId) }
+        .alert("Delete this item forever?", isPresented: Binding(get: { deletingForever != nil }, set: { if !$0 { deletingForever = nil } })) {
+            Button("Cancel", role: .cancel) { deletingForever = nil }
+            Button("Delete forever", role: .destructive) {
+                if let item = deletingForever { Task { await store.deleteForever(item, in: folderId) } }
+                deletingForever = nil
+            }
+        } message: { Text("It and everything in it are deleted. This can’t be undone.") }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -451,7 +462,7 @@ struct FolderView: View {
         } else {
             ForEach(pending) { item in PendingItemRow(item: item).itemRow() }
             ForEach(children) { item in row(item) }
-            ForEach(unreadable) { item in UnreadableRow(item: item).contextMenu { unreadableItems(item).menuItems() }.itemRow() }
+            ForEach(unreadable) { item in UnreadableRow(item: item, told: store.mayPutRight(item)).contextMenu { unreadableItems(item).menuItems() }.itemRow() }
         }
     }
 
@@ -471,7 +482,7 @@ struct FolderView: View {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
                 ForEach(pending) { item in PendingItemTile(item: item) }
                 ForEach(children) { item in tile(item) }
-                ForEach(unreadable) { item in UnreadableTile(item: item).tilePreview().contextMenu { unreadableItems(item).menuItems() } }
+                ForEach(unreadable) { item in UnreadableTile(item: item, told: store.mayPutRight(item)).tilePreview().contextMenu { unreadableItems(item).menuItems() } }
             }
             .padding(.bottom, Alpine.Space.s4)
         }
@@ -518,7 +529,15 @@ struct FolderView: View {
     /* All that can be done with an item that doesn't open here, where this person may change what is in the folder. */
     @ViewBuilder private func unreadableItems(_ item: UnreadableItem) -> some View {
         if can.change && !selecting {
+            let aside = item.isAside && store.mayPutRight(item)
+            if aside {
+                Button("Try again", systemImage: "arrow.clockwise") { Task { await store.tryAgain(item, in: folderId) } }
+                    .disabled(store.tryingAgain.contains(item.id))
+            }
             Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item, in: folderId) } }
+            if aside, item.opensNowhere {
+                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deletingForever = item }
+            }
         }
     }
 
@@ -667,6 +686,7 @@ struct FolderView: View {
     }
 
     private func open(_ item: Opened) {
+        store.sawRestored(item)
         Opener.open(item, store: store) { viewing = $0 }
     }
 }

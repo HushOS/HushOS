@@ -76,7 +76,7 @@ export function yearsByMonth(catalogue: Pick<Catalogue, 'plans' | 'families'>, c
  * A yearly price as a card shows it: by the month ("₹325 a month", "Billed ₹3,900 yearly.")
  * when `byMonth` (yearsByMonth, decided once for the page) and the year splits into whole
  * months, otherwise by the year alone ("₹3,990 a year", "Billed yearly."), never a month with
- * cents in it. `line` is the planner's one sentence.
+ * cents in it. `line` is sign-up's one sentence.
  */
 export function yearlyPrice(amount: number, currency: string, byMonth: boolean) {
     const money = (minor: number) => formatMoney(minor, currency);
@@ -194,9 +194,9 @@ export function personalPlanEnding(
     if (standing === 'live')
         return `Your ${name} plan ends when ${when}, and the unused days are refunded.`;
     if (standing === 'payment-failed')
-        return `Your ${name} plan, whose payment didn’t go through, ends when ${when}. Nothing is refunded: no part of it is in use.`;
+        return `Your ${name} plan, unpaid, ends when ${when}. Nothing is refunded.`;
     if (standing === 'paused')
-        return `Your paused ${name} plan ends when ${when}. Nothing is refunded: no part of it is in use.`;
+        return `Your paused ${name} plan ends when ${when}. Nothing is refunded.`;
     return null;
 }
 
@@ -213,6 +213,8 @@ export function yearlyFamilies(families: readonly FamilyPlan[]) {
             return price?.currency === 'usd' ? [{ plan, price }] : [];
         });
 }
+
+export type YearlyFamily = ReturnType<typeof yearlyFamilies>[number];
 
 /* The pricing page's title: up to the largest space sold, or only what is free where nothing is. */
 export function pricingTitle({
@@ -303,7 +305,7 @@ export function familyOffers(
  * said the same way on the pricing page and on Plans. "Storage", never "pool", in what people read.
  */
 export const FAMILY_POOL_LINE =
-    'A family’s storage covers everyone’s own files and the family folders. Each person’s own files stay private to them.';
+    'A family’s storage covers everyone’s files. Each person’s own files stay private to them.';
 
 /*
  * The pricing page's lede. "Nothing else" holds only while no family plan is
@@ -314,6 +316,6 @@ export function pricingLede(family: readonly FamilyOffer[]) {
     const same = 'Every plan protects your files the same way.';
     const max = Math.max(0, ...family.map((offer) => offer.plan.maxMembers));
     return family.length
-        ? `${same} Paid plans add space; a family plan covers up to ${max} people, with folders you share.`
+        ? `${same} A family plan covers up to ${max} people, with folders you share.`
         : `${same} Paid plans add space, and nothing else.`;
 }

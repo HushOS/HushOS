@@ -233,7 +233,7 @@ test('the AES zip asks for its password, refuses a wrong one and opens with the 
 test('a central directory of 65 MiB is refused with its message', async () => {
     await open(page, 'directory-65m.zip');
     await expect(dialog(page)).toContainText(
-        'This archive’s list of contents is too large to open here. Download it to open it on your computer.',
+        'This archive is too large to open here. Download it instead.',
         { timeout: 60_000 },
     );
     await close(page);

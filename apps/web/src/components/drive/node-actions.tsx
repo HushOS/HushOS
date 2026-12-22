@@ -79,8 +79,7 @@ function unavailable(node: DriveNode) {
     return node.currentVersion?.objectStatus === 'missing';
 }
 
-const MISSING_HINT =
-    'The stored copy of this file is missing. Upload it again, or move it to Trash.';
+const MISSING_HINT = 'This file is missing. Upload it again, or move it to Trash.';
 
 /* What a row's or tile's size line says. */
 export function SizeText({ node, folderWord }: { node: DriveNode; folderWord: string }) {

@@ -165,14 +165,14 @@ public final class DriveAPI: Sendable {
 
     /*
      * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
-     * guard owed, since the write decided how to write). An abort writes nothing, and goes; the group
+     * guard owed, since the write decided how to write). An abort or a look writes nothing, and goes; the group
      * routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
         // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
         guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
-              url.lastPathComponent != "abort", let workspaceId = Self.workspace(of: request) else { return }
+              !["abort", "look"].contains(url.lastPathComponent), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
     }
 
@@ -231,6 +231,7 @@ public final class DriveAPI: Sendable {
                status == 501 || (status == 404 && body?["code"] as? String != "not-found") {
                 throw HeldDeleteUnsupported()
             }
+            if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
@@ -278,6 +279,7 @@ public final class DriveAPI: Sendable {
     /* Routes added by other files of this package. */
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
+    func performDataPublic(_ request: URLRequest) async throws -> Data { try await performData(request) }
     func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
         try await perform(request, as: type, kept: kept)
     }
@@ -347,6 +349,19 @@ public final class DriveAPI: Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
+    func kept(workspaceId: String, after: String? = nil, item: String? = nil) async throws -> Data {
+        let query = [after.map { URLQueryItem(name: "after", value: $0) }, item.map { URLQueryItem(name: "item", value: $0) }]
+        return try await performData(try request("/workspaces/\(workspaceId)/kept", query: query.compactMap { $0 }))
+    }
+
+    /* The device says so in as many words: every kept key that opens is the present one. The server drops what it kept. */
+    func confirmKept(workspaceId: String, items: [(id: String, changeSeq: UInt64)]) async throws -> [KeptConfirmed] {
+        struct Answer: Decodable { let results: [KeptConfirmed] }
+        let wire = items.map { ["id": $0.id, "changeSeq": $0.changeSeq, "everyKeptKeyIsThePresentOne": true] as [String: Any] }
+        return try await perform(try mutation("/workspaces/\(workspaceId)/kept/confirm", body: ["items": wire]), as: Answer.self).results
+    }
+
     public func changes(workspaceId: String, since: Int, limit: Int = 500) async throws -> ChangeFeed {
         try await perform(try request("/workspaces/\(workspaceId)/changes", query: [
             URLQueryItem(name: "since", value: String(since)),
@@ -410,11 +425,13 @@ public final class DriveAPI: Sendable {
     }
 
     /* `metadataSignature` is over `metadataVersion + 1`, the version the server stores. */
-    public func rename(nodeId: String, workspaceId: String, metadataVersion: UInt64, keyEpoch: UInt64, metadataEnvelope: String, metadataSignature: String) async throws -> NodeView {
-        try await perform(try mutation("/nodes/\(nodeId)/metadata", body: [
-            "workspaceId": workspaceId, "metadataVersion": metadataVersion, "keyEpoch": keyEpoch, "metadataEnvelope": metadataEnvelope,
-            "metadataSignature": metadataSignature,
-        ]), as: NodeResponse.self).node
+    /* `changeSeq`: as a move's (`Rewrapped`). */
+    public func rename(nodeId: String, workspaceId: String, metadataVersion: UInt64, keyEpoch: UInt64, metadataEnvelope: String, metadataSignature: String,
+                       changeSeq: Int? = nil) async throws -> NodeView {
+        var body: [String: Any] = ["workspaceId": workspaceId, "metadataVersion": metadataVersion, "keyEpoch": keyEpoch, "metadataEnvelope": metadataEnvelope,
+                                   "metadataSignature": metadataSignature]
+        if let changeSeq { body["changeSeq"] = changeSeq }
+        return try await perform(try mutation("/nodes/\(nodeId)/metadata", body: body), as: NodeResponse.self).node
     }
 
     /* A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current (409 `stale`). */
@@ -423,8 +440,22 @@ public final class DriveAPI: Sendable {
         public let keyEnvelope: String
         /* Of the key in `keyEnvelope`: without it the server can't tell an envelope of a key from before a key change. */
         public let keyEpoch: UInt64
+        /*
+         * The change number of the very row whose envelope opened to the key in `keyEnvelope` (`Vault.seen`), or, putting a kept
+         * key back, of the row the present one was found wrong in. It tells the server this device knows what it replaces, which
+         * it then doesn't keep: a number read beside a key opened earlier could throw away the only copy of the right one. Nil
+         * from a device that isn't sure, and what it replaces is kept (SeenChange, packages/drive/src/api.ts).
+         */
+        public var changeSeq: Int? = nil
+        /* The key is the item's present one, as in any move. Never said of a kept key put back: the item then needs new keys. */
+        public var sameKey = false
 
-        var wire: [String: Any] { ["parentKeyEpoch": parentKeyEpoch, "keyEnvelope": keyEnvelope, "keyEpoch": keyEpoch] }
+        var wire: [String: Any] {
+            var wire: [String: Any] = ["parentKeyEpoch": parentKeyEpoch, "keyEnvelope": keyEnvelope, "keyEpoch": keyEpoch]
+            if let changeSeq { wire["changeSeq"] = changeSeq }
+            if sameKey { wire["sameKey"] = true }
+            return wire
+        }
     }
 
     public func move(nodeId: String, workspaceId: String, parentId: String, wrapped: Rewrapped) async throws -> NodeView {
@@ -477,6 +508,17 @@ public final class DriveAPI: Sendable {
         let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag)
+    }
+
+    /*
+     * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
+     * Like `purgeMade`, refused by a server from before it.
+     */
+    func purgeFrozen(workspaceId: String, frozen: ItemAt) async throws -> TrashBatch.Answer? {
+        let item = ["id": frozen.id, "changeSeq": frozen.changeSeq] as [String: Any]
+        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["frozen": [item]]))
+        if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
+        return try TrashBatch.answers(status: status, data: data, session: session.tag).first
     }
 
     /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */

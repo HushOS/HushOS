@@ -232,38 +232,45 @@ async function grantOnce(
     return true;
 }
 
+type SignupBonus = { bonusBytes: bigint; signupCapBytes: bigint };
+
 /*
- * Storage for a user-to-user referral at sign-up: the new account always, the
- * referrer while the total they have earned from sign-ups stays under the cap.
- * Each side is granted at most once per referral.
+ * What a sign-up through this person's code gives each side: the new account the bonus always,
+ * the inviter while the total they have earned from sign-ups stays under the cap. The one rule
+ * both for granting it and for what sign-up says it will be.
  */
-export async function grantReferralRewards(input: {
-    referralId: string;
-    bonusBytes: bigint;
-    signupCapBytes: bigint;
-}) {
+async function signupRewards(
+    tx: Transaction | typeof db,
+    // Null once the inviter's account is gone: the friend keeps theirs.
+    inviterUserId: string | null,
+    { bonusBytes, signupCapBytes }: SignupBonus,
+) {
+    if (bonusBytes <= 0n) return { referred: 0n, referrer: 0n };
+    if (!inviterUserId) return { referred: bonusBytes, referrer: 0n };
+    const earned = totalOf(await heldRewards(tx, inviterUserId), 'referrer').bytes;
+    return {
+        referred: bonusBytes,
+        referrer: earned + bonusBytes <= signupCapBytes ? bonusBytes : 0n,
+    };
+}
+
+export const signupRewardsOf = (inviterUserId: string, bonus: SignupBonus) =>
+    signupRewards(db, inviterUserId, bonus);
+
+/* Storage for a user-to-user referral at sign-up, each side at most once per referral. */
+export async function grantReferralRewards(input: SignupBonus & { referralId: string }) {
     return db.transaction(async (tx) => {
         const referral = await lockReferral(tx, eq(referrals.id, input.referralId));
         if (!referral || referral.kind !== 'user') return { referrer: false, referred: false };
-        const referred = await grantOnce(
-            tx,
-            referral.id,
-            referral.referredUserId,
-            'referred',
-            input.bonusBytes,
-        );
-        // The inviter deleted their account since the sign-up was counted: the friend keeps theirs.
-        if (!referral.referrerUserId) return { referrer: false, referred };
-        const earned = totalOf(await heldRewards(tx, referral.referrerUserId), 'referrer').bytes;
+        const { id, referredUserId, referrerUserId } = referral;
+        const gives = await signupRewards(tx, referrerUserId, input);
+        const referred =
+            gives.referred > 0n &&
+            (await grantOnce(tx, id, referredUserId, 'referred', gives.referred));
         const referrer =
-            earned + input.bonusBytes <= input.signupCapBytes &&
-            (await grantOnce(
-                tx,
-                referral.id,
-                referral.referrerUserId,
-                'referrer',
-                input.bonusBytes,
-            ));
+            referrerUserId !== null &&
+            gives.referrer > 0n &&
+            (await grantOnce(tx, id, referrerUserId, 'referrer', gives.referrer));
         return { referrer, referred };
     });
 }
@@ -765,7 +772,8 @@ export async function findUserIdByEmail(normalizedEmail: string, executor: Execu
 /*
  * A signed-in person opened a creator's page: their next checkout should carry
  * that code. Kept as the account's pending intent, which checkout consumes;
- * a plan chosen earlier stays with it.
+ * a plan chosen earlier stays with it. A code already used is kept anew: a
+ * checkout uses it up on opening, so one closed without paying would lose it.
  */
 export async function rememberCoupon(userId: string, code: string) {
     await db

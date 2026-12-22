@@ -12,7 +12,7 @@ import { authClient } from '@/lib/auth/auth-client';
 import { authError } from '@/lib/platform/form';
 import { cue } from '@/lib/platform/sounds';
 
-const unlockFields = z.object({ password: z.string().min(1, 'Enter your password.').max(128) });
+const unlockFields = z.object({ password: z.string().min(1, 'Enter your password.') });
 
 /*
  * Unlocks HushOS on this browser without leaving the page. Signing in again
@@ -103,6 +103,7 @@ export function UnlockDevice({
                     </div>
                 ) : (
                     <form
+                        method="post"
                         onSubmit={(event) => {
                             event.preventDefault();
                             // Sign in, Unlock and Try again: always as this device.
@@ -128,7 +129,6 @@ export function UnlockDevice({
                                         errors={field.state.meta.errors}
                                         disabled={pending}
                                         required
-                                        maxLength={128}
                                     />
                                 )}
                             </form.Field>

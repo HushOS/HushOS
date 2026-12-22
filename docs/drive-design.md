@@ -304,6 +304,14 @@ Every client carries every attribute through unchanged whenever it seals a recor
 
 New plain data goes into `attributes`; a top-level field no client knows is still dropped on the next save.
 
+One attribute is sealed itself and belongs to the bytes, not to the node: `photo`, what the stored bytes say of when and where a picture was taken, with a fingerprint of the file (`packages/crypto/src/drive/photo.ts`, `docs/photos-design.md` 5.2).
+
+- It is under a key made from the version's content key, and bound to the workspace and the stored file. So it opens for whoever can open the file, a copy inside the space keeps a value that opens, and one left on a later version or another file doesn't open and counts as none.
+- The web seals one for every new file, a photo or not, always 230 characters long. A new version keeps the old value, which doesn't open, until the server can take new details together with a version. The phones don't write it yet; they carry it as any attribute.
+- Where the web saves or moves a file to another space it is encrypted again, so the old value isn't carried: a new one is sealed. What was read from the bytes always wins. Where they weren't read, the kind, the time, a video's length and the edited mark come from the old value, but only if this account sealed that value itself, wherever it lies. From anyone else's nothing is taken: their word would become the person's own. The place, the pair and the fingerprint never come from the old value.
+- A file over 64 MiB is sent without being read first, so its value says only what kind of file it is.
+- When a record would be over its limit with the value, it is saved without it.
+
 An attribute named like a field (`name`, `size`) is only an attribute: the record's own fields and their rules are the top-level ones.
 
 #### Signature and padding
@@ -768,7 +776,7 @@ An editor of a shared folder can send a move or a rename whose envelope opens fo
 
 In a family folder, anyone who manages the family counts as the owner here, in that family's folders only.
 
-**At 100 keys and names** left on one item by other people's writes, only the owner may move, rename or restore it to the top folder, until it is settled. Anyone else gets 409 `owner-first`: “This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.” The owner's own writes never count. It bounds what one item can make the owner's device do.
+**At 100 keys and names** left on one item by other people's writes, only the owner may move, rename or restore it to the top folder, until it is settled. Anyone else gets 409 `owner-first`: “Its owner or a family manager needs to open the latest HushOS before this can move.” The owner's own writes never count. It bounds what one item can make the owner's device do.
 
 **The owner's device** reads them page by page at `workspaces/:id/kept`; the change feed's `kept` says when there are any. Nobody else is served them: not a family member who doesn't manage it, and never through a share, a link or their feeds.
 
@@ -796,9 +804,17 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 - **Interrupted anywhere,** the next device finishes it: every step is told from what the server still keeps, and a running key change is resumed as any is.
 - **What people see:** nothing for a confirm, or for new keys alone. An item that got its key or name back says “Restored after Carol’s change” under its name and in its Info, “Restored after a change by someone else” when the keys name several people or nobody this person can name, and “Restored after a change” when it was an app of their own. Only the outermost says so. It goes once the item is opened from a row that says it, or its Info closes, or after 30 days. It stays on the device that did the repair, and goes with a family folder that device no longer has.
 
+**On the phones** (`Vault+Kept.swift`, `data/vault/Kept.kt`; the rules above, and the same words):
+
+- They look after a sync that reached the server, last of all. The Files extension and Android's provider don't, nor does the Mac app, which shares the iPhone's code and only names the change number in its writes.
+- One pass reads at most twelve pages and puts 20 items right. The next look is half a minute later, or a quarter of an hour after one that changed nothing.
+- An error on one item leaves that item, by id and change number, for some hours; the rest goes on. Each item gets one try from the first page to the last, over as many looks as that takes, so 20 that are refused each time never keep the ones behind them waiting.
+- **Before a key change ends a link, it reads what is kept of that link's item**, whatever the feed's `kept` said last: the server ends for good a link that is sent as one that can't be sealed again. What doesn't open otherwise is tried with the first 25 pages of the drive's kept items, and past those with the item's own page and its folder's. What wasn't read isn't taken for gone.
+- What a change carries, sets aside or gives its keys again is as on the web ("Items that don't open in a key change", below), decided by the core for both.
+
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
 
-**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them. That member can delete the item forever as well, so nothing is added against it.
+**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them.
 
 A confirm is also refused `rotating` while a key change has re-keyed the item and isn't finished.
 
@@ -897,6 +913,33 @@ Limits and the web client:
 - On Undo it puts folders back before what is in them.
 - It tries a `parent-trashed` item again once the other requests have landed.
 
+### Who may delete for good
+
+`packages/db/src/deletes.ts` (`mayDelete`), asked inside the transaction that deletes, under the workspace's lock.
+
+- **The owner** of a drive, and **a family's managers** in its folders, may delete anything in it for good.
+- **Any other family member** only what is theirs alone: they added the item, wrote every version it has, and the same holds for everything inside a folder. It is judged as it is now, so once someone else has saved over a file it is no longer theirs alone.
+- **An editor of a shared folder** may delete the earlier versions they wrote, and nothing else for good. They have no Trash there.
+- **Emptying a Trash and discarding every earlier version at once** are the owner's and the managers' alone.
+- **The 30-day sweep** and the other jobs ask nothing: they are not a person.
+
+What it asks about:
+
+- `nodes.created_by`: who added it.
+- `file_versions.written_by`: who uploaded that version. A key change signs versions again and leaves this alone, so the signer doesn't answer the question.
+- **When in doubt it is null, "not known", and then only a manager may delete it.** Every version from before the column is, since neither its signer (a key change signs again) nor anything else says for certain who wrote it. In a personal drive that costs the owner nothing.
+- **A file moved in from a place where the mover couldn't have deleted it** has no known writer either, so a move doesn't make someone else's file theirs to delete. That is asked as the move finishes, not as it starts. The move itself does take the original away.
+- **A folder is looked through** up to 25,000 items a request; past that, what isn't settled counts as not theirs.
+
+What people see:
+
+- Trash and versions lists carry `mayDelete` for each row, and the apps don't offer what would be refused. Restore is offered as before.
+- Empty Trash isn't offered while the Trash holds something that isn't theirs to delete. The line under the list says who can, and that it goes after 30 days.
+- "Replace and delete the original" is offered only when every version is theirs to delete. Otherwise the original would stay in the history after they were told it is gone.
+- The refusal is 403 `forbidden` with a sentence of its own. Apps from before this show that sentence.
+
+**What this doesn't do.** A file keeps one earlier version, so an editor who saves twice still pushes the owner's version out. That needs more than one kept version (`docs/version-history-design.md`).
+
 ### Purge
 
 **Purge** marks the one node `purged_at`, clears its envelopes, marks its versions purged, and releases each one's bytes from the counter that holds them:
@@ -919,7 +962,7 @@ A person does not have to wait.
 
 #### Delete forever for a selection
 
-**Delete forever for a selection** is `workspaces/:id/purge-batch`, for members only: anyone else is answered without the lock being taken.
+**Delete forever for a selection** is `workspaces/:id/purge-batch`, for members only: anyone else is answered without the lock being taken. Of a member's request, what isn't theirs to delete is refused `forbidden` and the rest goes on.
 
 It has the same limits and the same lock rules as `trash-batch`:
 
@@ -939,9 +982,17 @@ Each node in the batch:
 - `trashedAt` is when the caller's own trash moved it. One trashed at another time was put back by someone and trashed again: `changed`. One not in the Trash is `not-trashed`, as ever, and stays where it is.
 - Under the purge's own lock the server looks at what is there now, in one query however many nodes. Each item must be where it was made, at the metadata version it was made with, with its one version, no upload begun onto it, no live share or link, and not in the Trash on its own. A key change is nobody's change; a tag isn't seen, since it is kept in the workspace's sealed document, not with the item.
 - It looks through at most 25,000 items a request (`MAX_MADE_ITEMS`; 0.14 s on a laptop, of the 2 s the lock may be held). A node of more is `changed`, and what is past the request's share is `busy`.
-- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. `busy` ones are sent again with the same `made`.
+- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. So does one that isn't theirs alone to delete, refused `forbidden`. Either ends the run: it is not asked again. `busy` ones are sent again with the same `made`.
 - Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
 - A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
+
+**Deleting something that doesn't open** sends `{ frozen: [{ id, changeSeq }] }` in place of `nodeIds`: one item to a request, since a folder deleted takes along what is in it, refused or not.
+
+- The device puts it in the Trash first and then looks at it again there. Another device may have moved it with a key that opens since it was listed, and a move leaves it set aside. It asks only where that look too found, for certain, that nothing opens it, and at the change number it was looked at.
+- Under the purge's own lock, it goes only while it is still set aside by a key change and still at that number, and only for someone who may delete it. Otherwise it stays in the Trash: `changed`, or `forbidden`. After a `changed` the device looks once more.
+- Where a look finds that it opens, the device takes it out of the Trash again, if it is there since this device put it there. One that someone else put in the Trash, or put back, stays where they put it.
+- Where a look can't say, it stays in the Trash, and the app says that it couldn't be deleted.
+- A server from before refuses the body, as for `made`: the app says it couldn't be deleted, and the item stays in the Trash.
 
 A purge costs a dozen statements a node.
 
@@ -972,7 +1023,7 @@ Versions are created by every upload to an existing file, each with its own obje
 
 - When a new version completes, the current version becomes superseded. The version that was superseded before it is purged in the same transaction, bytes released.
 - The superseded version is kept 30 days and counts against quota.
-- `DELETE /api/drive/versions/:id` discards it early, which is what freeing space means for versions.
+- `DELETE /api/drive/versions/:id` discards it early, for those who may ("Who may delete for good"), which is what freeing space means for versions.
 - Restoring it is one statement: current and superseded swap, `superseded_at` cleared on the restored one and set on the displaced one.
 - The purge job never touches a current version, whatever its timestamps say.
 - A full history, and encrypted patches so that a small edit to a large file does not re-upload it, are later content suites and do not change this table.
@@ -1492,7 +1543,12 @@ Which shares and links a rotation seals again is not the server's to say.
 - A link the ledger holds is ended, not sealed again, when it can't be carried into the new epoch. Rotation work sends each link's `kdfVersion`, and every client (web, iOS, Android) reports such a link `unsealable` and the server revokes it:
     - its row names an older derivation;
     - it has no sealed secret;
-    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry;
+    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry. In the browser the owner's device, or a family manager's, first looks at the item for the keys kept for it: the item may be healthy and its link still be under a key someone swapped in and took out again;
+        - One of several items that stopped before the last of its keys is looked at again by itself. A look that isn't answered ends no link: the change waits.
+        - Such a look is for the link alone. The item opens, so nothing the look says of the item freezes it or keeps it from its new keys.
+        - The link still ends where the look is refused, as it is to a family member who isn't a manager. Kept back, the item would leave this change and every later one of the drive waiting for a manager.
+        - It still ends if the look by itself stopped at its own limit (20,000 rows or 200,000 tries) before the key was found.
+        - It still ends if the kept key is under an older family key this device doesn't have.
     - it is a password link sealed before the password key was kept, which can't be sealed again without the password.
 - A key change never ends a link of a kind the device doesn't know (`rotations.ts`, `knownLinkRoles`). A device may name the kinds it knows: `linkRoles` on the request for work (route 29 of the groups API too) and in each rotated node. One that names none, as no app does yet, is taken to know view links only.
     - Any other link is left out of its work, and its batch neither seals nor ends it.
@@ -1551,7 +1607,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 
 ### Items that don't open in a key change
 
-Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones follow. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
+Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones do the same since 2026-12-22 (`crates/hushos-core/src/drive/look.rs` and `walk_looks.rs`, `Vault+Looks.swift`, `data/vault/Looks.kt`). It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
 One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 
@@ -1601,6 +1657,9 @@ One item that doesn't open keeps its key change open for good: the next change i
     - **Sent by itself first,** before anything else in the work: what is further down is listed through that folder, and would find it shut.
     - **So does one made since the change began and then moved with noise,** at the target or above it with its key among the kept (families only). Wrapped again as it is, it would carry a key that may be known through a folder that lost its own; the server takes the batch where it holds a previous or a kept key of the item.
     - **The change still ends:** its work is what is below the target, by its own epoch or its folder's. The folder is above it, and its children are wrapped at its real epoch, above it too. The finish clears the previous envelopes as ever.
+    - **A batch refused** leaves the folder as it was, and no work names it: the walk keeps it in mind, looks at it again, and gives it another key only if it changed since the last look. It goes before the work is asked for. While such a folder is left, the walk asks for the first page as a page after one, which never ends the change.
+    - **With nothing else left,** each is looked at once more, and given another key if that can be done now. Otherwise it is set aside as that look had it, with the key, name and shares from before put back, and the change ends. A later look gives it new keys. Nothing of this says that it opens for nobody, so nothing offers to delete it. One that changed since the look is looked at once more. One a look can't judge, or the server doesn't set aside, stops the walk, and the change stays open.
+    - **A link of it that opens under no key tried yet** is looked for by itself first (above), and the folder is sent after that.
     - **Released apps** read the folder by the epoch its row names. They can't wrap its children, as they couldn't before, and go past them until a newer app has finished.
 
 `judgeKept` changes with this (rule 9 in `kept-cases.md`): where no name opens, the item gets new keys and the name is carried, instead of `newKeys` false or `stuck`, `name`. Where the present name is marked, every key is the same and no kept name opens, it is confirmed.
@@ -1624,12 +1683,12 @@ One this change gave a key already has its envelope from before put back first, 
 - **Sealed documents** aren't in it: tags and a family's share list are one row each per drive, under the drive's key, and the top folder can't be frozen. So a tag can still be put on something in a frozen folder: no key of the folder's seals it.
 - **Shares and links it has** stay as they are. A share that ends on something in it is still recorded as due in a family, but not listed, or older apps would start a change at every check.
 
-**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Its folder has usually had new keys since: the walk looks again at an item whose folder key at the epoch it names isn't on the device, and takes its key from the steps kept for it; the new key is wrapped under the folder's key as it is now. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
+**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. A kept name goes back in that change's own batch: before it, the server refuses every name for a frozen item. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Its folder has usually had new keys since: the walk looks again at an item whose folder key at the epoch it names isn't on the device, and takes its key from the steps kept for it; the new key is wrapped under the folder's key as it is now. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
 
 #### What people see
 
 - **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, under its name, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys. A look the server limits (429) waits and is asked again.
-    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look.
+    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look. The server deletes it only while it is still set aside (“Delete forever for a selection”).
     - The mark comes with the owner's listing and change feed only. A share, a link and their feeds never have it.
 - **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens HushOS on an updated app.”
 - **Anyone refused:** “Nothing can be changed or added here until its owner or a family manager fixes a problem.”
@@ -1688,6 +1747,15 @@ In a family the second takes no malice, by the same code: make a folder during a
 - Until it has new keys, a frozen item opens for whoever has its old key, if a server serves it to them. So does what a stopped person made during the change in a folder already re-keyed. The record of owed changes is for the second.
 - A carry can't be undone, but where the look was cut.
 - A leaving member's garbage batch on a file, or on a folder's name, loses it as the change finishes. They could have deleted it forever.
+
+#### Still to do: one walk for both phones
+
+A family folder's walk is mostly the core's: its ledger opens and seals each node, and the phones send what it gives them. A personal drive's walk is written twice, in Swift (`Vault+Rotation.swift`) and in Kotlin (`data/vault/Rotation.kt`), and asks the core only what a look came to. It should be the core's as well. The review of 2026-12-22 found four faults there, each in both copies or in one, that a family's walk doesn't have:
+
+- an item that a kept key opens was left out when a version of it had to go along as it was;
+- a folder whose name doesn't open counted as one whose key is unknown;
+- a change that a turn before had ended by setting its own item aside was said to have given it new keys (the iPhone's);
+- a version was opened by stricter rules than the look's before it was sealed again.
 
 ### Moves while a rotation runs
 
@@ -2104,7 +2172,7 @@ Its defects are each answered above, and they are the tests to write first:
 ## Decisions
 
 1. **Hosted store**: Cloudflare R2 with the EU jurisdiction restriction as the primary; Backblaze B2 in the EU as the replica.
-2. **Retention**: 30 days for trash and for a file's superseded version, both counting against quota. A person can empty the trash, delete one item forever, or discard a file's previous version and get the space back at once, the way an operating system works.
+2. **Retention**: 30 days for trash and for a file's superseded version, both counting against quota. A person can empty the trash, delete one item forever, or discard a file's previous version and get the space back at once, the way an operating system works. In a family folder that is for managers, and for others only what is theirs alone.
 3. **Per-file limit**: 32 GiB by default, `DRIVE_MAX_FILE_BYTES` to change it.
 4. **Download path**: presigned URLs with ranged reads and streaming decryption; a blob only as a last resort.
 5. **Versions**: a new version on every upload; a file keeps the current version and the one it displaced, nothing older. History and encrypted patches are later content suites.

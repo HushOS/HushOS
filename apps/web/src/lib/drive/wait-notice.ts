@@ -21,7 +21,7 @@ async function show(title: string) {
  */
 export function sayWaiting(why: string) {
     const title =
-        why === KEY_CHANGE_PENDING ? 'Finishing a key change' : 'Catching up with this folder';
+        why === KEY_CHANGE_PENDING ? 'Updating this folder' : 'Catching up with this folder';
     // A notice that can't be shown changes nothing for the write.
     const notice = said.get(title) ?? { waits: 0, shown: show(title).catch(() => () => {}) };
     notice.waits++;

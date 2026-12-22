@@ -3,7 +3,7 @@ import { transferHeadline, waitsForKeyChange } from './transfer-headline';
 
 const up = (status: string, waitingFor: string | null = null) =>
     ({ status, waitingFor }) as Parameters<typeof waitsForKeyChange>[0];
-const KEYS = 'Finishing a key change…';
+const KEYS = 'Updating this folder…';
 
 describe('the transfers headline', () => {
     test('an upload waiting for a key change is never said as uploading', () => {
@@ -17,7 +17,7 @@ describe('the transfers headline', () => {
                     offline: false,
                 }),
             ).toMatchObject({
-                title: '1 file waiting for a key change',
+                title: '1 file waiting for a folder update',
                 mode: 'waiting',
                 moving: 0,
             });
@@ -28,7 +28,7 @@ describe('the transfers headline', () => {
                 downloadsActive: 0,
                 offline: true,
             }).title,
-        ).toBe('2 files waiting for a key change');
+        ).toBe('2 files waiting for a folder update');
     });
 
     test('what moves beside a waiting upload leads, counted without it', () => {

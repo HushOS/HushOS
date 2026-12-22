@@ -9,10 +9,10 @@ import type { DriveApi } from './api';
  */
 
 /* What a refused write says. Asked again once the feed has caught up, it goes. */
-export const ROW_UNSETTLED = 'This folder changed on another device. Try again in a moment.';
+export const ROW_UNSETTLED = 'This folder changed on another device. Try again.';
 /* The same when no such change was heard of: the feed is out of reach, or the folder still opening. */
 export const NOT_CAUGHT_UP =
-    'HushOS hasn’t caught up with this folder yet. Check your connection and try again.';
+    'This folder isn’t up to date yet. Check your connection and try again.';
 
 /*
  * How long queued work waits out a key change before it fails and says so: one that has not finished
@@ -91,6 +91,7 @@ const NAMES_ITS_CHANGES: ReadonlySet<string> = new Set<keyof DriveApi>([
     'restoreBatch',
     'purgeBatch',
     'purgeMade',
+    'purgeFrozen',
     'copy',
     'restoreVersion',
     'completeUpload',
@@ -188,6 +189,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     restoreBatch: naming((_, nodeIds) => nodeIds),
     purgeBatch: naming((_, nodeIds) => nodeIds),
     purgeMade: naming((_, made) => made.map((item) => item.id)),
+    purgeFrozen: naming((_, frozen) => [frozen.id]),
     purge: naming((_, nodeId) => [nodeId]),
     emptyTrash: whole,
     discardSupersededVersions: whole,

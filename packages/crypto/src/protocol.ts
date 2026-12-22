@@ -172,8 +172,7 @@ export const GUARD_AHEAD =
  * acceptance until it is (groupGuardKept), reading goes on. The same words
  * as a guard write that failed.
  */
-export const GUARD_NOT_KEPT =
-    'HushOS couldn’t save this on this device. Free up some space, then try again.';
+export const GUARD_NOT_KEPT = 'This couldn’t be saved here. Free up some space, then try again.';
 
 /*
  * Every verdict a check may give (Integrity), for a page to hold an answer to: a pool helper's

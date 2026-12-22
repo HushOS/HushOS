@@ -189,6 +189,8 @@ const polar = {
     cutFailures: 0,
     /* Runs once as Polar takes the next cut: an admission landing mid-flight. */
     beforeCut: null as (() => Promise<void>) | null,
+    /* Discounts cannot be read (a token without discounts:read, an outage). */
+    discountsFail: false,
     /* Orders cannot be read (a token without orders:read, an outage). */
     ordersFail: false,
     /* Runs once as Polar takes the next product change: an admission landing mid-flight. */
@@ -796,6 +798,7 @@ const fakeClient = {
         // Polar's search matches name or code loosely; the caller must pick the exact code.
         async list(query: { query?: string | null }) {
             polar.calls.push(`discounts.list:${query.query}`);
+            if (polar.discountsFail) throw new Error('Polar is down');
             const needle = (query.query ?? '').toUpperCase();
             return {
                 items: polar.discounts
@@ -1237,6 +1240,7 @@ beforeEach(async () => {
     polar.customers.clear();
     polar.subscriptions.clear();
     polar.discounts = [];
+    polar.discountsFail = false;
     polar.checkouts = [];
     polar.sessions = [];
     polar.raiseRefusal = null;
@@ -2167,7 +2171,7 @@ describe('a personal plan whose payment failed, or that is paused', () => {
         polar.calls = [];
         await expect(billing.startCheckout(userOfId(userId), MAX)).rejects.toMatchObject({
             status: 409,
-            message: 'Your Pro plan is still being ended. Try again in a few minutes.',
+            message: 'Your old Pro plan is still ending. Try again in a few minutes.',
         });
         expect(callsTo('subscriptions.revoke')).toEqual([]);
         expect(polar.calls).not.toContain('checkouts.create');
@@ -2182,7 +2186,7 @@ describe('a personal plan whose payment failed, or that is paused', () => {
             await expect(billing.startCheckout(userOfId(userId), MAX)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'Polar shows a payment for your Pro plan that hasn’t taken effect yet, so it can’t be ended. Try again in a few minutes, or contact support.',
+                    'A payment for your Pro plan is still going through, so it can’t be ended yet. Try again later, or contact support.',
             });
         } finally {
             warn.mockRestore();
@@ -2274,7 +2278,7 @@ describe('a personal plan whose payment failed, or that is paused', () => {
             await expect(billing.startCheckout(userOfId(userId), MAX)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'Polar is still working on a change to your Pro plan, so it can’t be ended yet. Try again later, or contact support.',
+                    'Your Pro plan is still changing, so it can’t be ended yet. Try again later, or contact support.',
             });
             expect(error).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -2721,6 +2725,47 @@ describe('affiliates', () => {
             commissionBps: 1000,
             notes: 'Paid monthly',
         });
+    });
+
+    test('the name of a creator’s page, typed as the code at sign-up, credits the creator', async () => {
+        const affiliate = await creator();
+        const invite = await growth.getSignupInvite('Creator', '192.0.2.1');
+        expect(invite).toMatchObject({ kind: 'offer', name: 'Creator', code: 'CREATOR25' });
+        const joiner = await createTestAccount();
+        await growth.attributeNewAccount(joiner.userId, (invite as { code: string }).code);
+        const { rows } = await rawSql(
+            `select affiliate_id from referrals where referred_user_id = '${joiner.userId}'`,
+        );
+        expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
+    });
+
+    test('a creator without a discount at Polar has a page and credits, and no discount is promised', async () => {
+        const nia = await growthRepository.createAffiliate({
+            name: 'Nia',
+            slug: 'nia',
+            code: 'NIA10',
+            percentOff: 10,
+            duration: 'once',
+            durationMonths: null,
+            commissionBps: 2000,
+            userId: null,
+            pendingEmail: null,
+            notes: null,
+            providerDiscountId: null,
+        });
+        const plain = { name: 'Nia', code: 'NIA10', terms: null };
+        expect(await growth.getOfferLanding('nia', '192.0.2.1')).toMatchObject(plain);
+        expect(await growth.getAffiliateOffer('nia')).toEqual(plain);
+        expect(await growth.getSignupInvite('nia', '192.0.2.1')).toMatchObject(plain);
+        // What none of them promised, checkout doesn't give; the creator is credited all the same.
+        const joiner = await createTestAccount();
+        await growth.attributeNewAccount(joiner.userId, 'NIA10');
+        await billing.startCheckout({ id: joiner.userId, name: 'Jo', email: joiner.email }, PRO);
+        expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+        const { rows } = await rawSql(
+            `select affiliate_id from referrals where referred_user_id = '${joiner.userId}'`,
+        );
+        expect(rows).toEqual([{ affiliate_id: nia.id }]);
     });
 
     test('a handle another affiliate already uses, as slug or code, is refused', async () => {
@@ -3519,6 +3564,45 @@ describe('offers made at Polar', () => {
         expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: 'disc_solo10' });
     });
 
+    test('sign-up promises an offer only where the plan picked gets it at checkout', async () => {
+        polar.discounts.push({
+            code: 'SOLO10',
+            basis_points: 1000,
+            duration: 'once',
+            name: 'Solo',
+            products: [{ id: PRO }],
+        });
+        const terms = { type: 'percentage', percentOff: 10, duration: 'once' };
+        const said = (plan?: string) => growth.getSignupInvite('solo10', '192.0.2.1', plan);
+        expect(await said(PRO)).toMatchObject({ name: 'Solo', coversPlan: true, terms });
+        expect(await said()).toMatchObject({ name: 'Solo', coversPlan: true, terms });
+        // The code goes along all the same: it may be used for another plan later.
+        expect(await said(PRO_FAMILY)).toEqual({
+            kind: 'offer',
+            code: 'SOLO10',
+            name: 'Solo',
+            coversPlan: false,
+            terms: null,
+        });
+    });
+
+    test('while Polar doesn’t answer, a code at sign-up isn’t called unknown, and counts once it does', async () => {
+        polar.discounts.push({ code: 'LATE10', basis_points: 1000, duration: 'once' });
+        polar.discountsFail = true;
+        expect(await growth.getSignupInvite('LATE10', '192.0.2.1')).toBe('busy');
+        // The offer page and the checkout go without, as before.
+        expect(await growth.getOfferLanding('LATE10', '192.0.2.1')).toBeNull();
+        const fan = await createTestAccount();
+        await growthRepository.rememberCoupon(fan.userId, 'LATE10');
+        await billing.startCheckout({ id: fan.userId, name: 'Fan', email: fan.email }, PRO);
+        expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+        polar.discountsFail = false;
+        expect(await growth.getSignupInvite('LATE10', '192.0.2.1')).toMatchObject({
+            code: 'LATE10',
+        });
+        expect(await growth.getSignupInvite('NOSUCH10', '192.0.2.1')).toBe('unknown');
+    });
+
     test('a code the operator made at Polar has a page and rides to checkout without an affiliate', async () => {
         polar.discounts.push({
             code: 'LAUNCH20',
@@ -3749,6 +3833,29 @@ describe('referrals', () => {
         ).rows as { user_id: string | null; commission_amount: number }[];
         expect(earning).toEqual({ user_id: null, commission_amount: 400 });
         expect((await growth.getReferralSummary(inviterB.userId)).paid).toMatchObject({ count: 0 });
+    });
+
+    test('sign-up says “both” exactly while the inviter gets the bonus too', async () => {
+        const quotaOf = async (userId: string) =>
+            BigInt((await authRepository.getStorageAllowance(userId))!.quotaBytes);
+        const inviter = await createTestAccount();
+        const { code } = await growth.getReferralSummary(inviter.userId);
+        const said: boolean[] = [];
+        // 5 GB is the most sign-ups earn, a GB each: the sixth friend is the first past it.
+        for (let friend = 0; friend < 6; friend++) {
+            const invite = await growth.getSignupInvite(code, '192.0.2.1');
+            if (typeof invite === 'string' || invite.kind !== 'friend')
+                throw new Error('No invite.');
+            const joiner = await createTestAccount();
+            const before = await quotaOf(inviter.userId);
+            const own = await quotaOf(joiner.userId);
+            await growth.attributeNewAccount(joiner.userId, code);
+            const bonus = BigInt(invite.bonusBytes);
+            expect(await quotaOf(joiner.userId)).toBe(own + bonus);
+            expect(await quotaOf(inviter.userId)).toBe(before + (invite.both ? bonus : 0n));
+            said.push(invite.both);
+        }
+        expect(said).toEqual([true, true, true, true, true, false]);
     });
 
     test('an invite gives both people storage, and a code that resolves to nobody gives nothing', async () => {
@@ -4450,8 +4557,7 @@ describe('family places', () => {
         const { payer, groupId, subscription } = await familyOnPlan({ units: 6 });
         const moved = {
             status: 409,
-            message:
-                'Your family’s places changed a moment ago. Check the new total and try again.',
+            message: 'The number of places just changed. Check the new total and try again.',
         };
         // Another tab raised to seven; this one, still showing six, asks for eight.
         subscription.units = 7;
@@ -4484,8 +4590,7 @@ describe('family places', () => {
         polar.calls = [];
         await expect(billing.setGroupUnits(payer, groupId, 8, 6)).rejects.toMatchObject({
             status: 409,
-            message:
-                'Your family’s places changed a moment ago. Check the new total and try again.',
+            message: 'The number of places just changed. Check the new total and try again.',
         });
         // Nothing asked of Polar, no cut waiting for the renewal.
         expect(polar.calls.filter((call) => call.startsWith('subscriptions.update'))).toEqual([]);
@@ -4514,8 +4619,7 @@ describe('family places', () => {
         // Eight is below the nine members, but what A needs to hear is that the total moved.
         await expect(billing.setGroupUnits(payer, groupId, 8, 6)).rejects.toMatchObject({
             status: 409,
-            message:
-                'Your family’s places changed a moment ago. Check the new total and try again.',
+            message: 'The number of places just changed. Check the new total and try again.',
         });
         expect(polar.calls.filter((call) => call.startsWith('subscriptions.update'))).toEqual([]);
         expect(subscription.pending_update ?? null).toBeNull();
@@ -4921,7 +5025,7 @@ describe('unpaid places', () => {
             (error: Error) => error,
         );
         expect(refusal).toMatchObject({ status: 503 });
-        expect(refusal?.message).toMatch(/isn’t clear yet whether the places were added/);
+        expect(refusal?.message).toMatch(/couldn’t tell whether the places were added/);
         expect(refusal?.message).not.toMatch(/nothing was charged|try again/i);
         expect(subscription.units).toBe(7);
         expect(await seatLimit(groupId)).toBe(6);
@@ -5481,7 +5585,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
             status: 409,
             code: 'ends-lapsed',
             message:
-                'Choosing a plan ends the family’s Family Pro plan now, even if you don’t finish the checkout.',
+                'This ends the family’s Family Pro plan now, even if you don’t finish the checkout.',
         });
         // Read only: nothing written at Polar, nothing ended.
         expect(
@@ -5724,7 +5828,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
             await expect(billing.revokeForDeletion(payer.id)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'The family’s plan was just paid for again, so it runs, on your card. Cancel it under Billing on the family’s page at hushos.com first, or contact support. Your account was not deleted.',
+                    'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support. Your account wasn’t deleted.',
             });
         } finally {
             spy.mockRestore();
@@ -5741,7 +5845,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         await expect(billing.revokeForDeletion(payer.id)).rejects.toMatchObject({
             status: 409,
             message:
-                'The family’s plan was just paid for again, so it runs, on your card. Cancel it under Billing on the family’s page at hushos.com first, or contact support. Your account was not deleted.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support. Your account wasn’t deleted.',
         });
         expect(callsTo('subscriptions.revoke')).toEqual([]);
         expect(subscription.ended_at).toBeNull();
@@ -5834,7 +5938,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         ).rejects.toMatchObject({
             status: 409,
             message:
-                'A checkout for the family’s Family Pro plan is still waiting for the bank to confirm the payment. Finish it, or try again tomorrow if it was abandoned.',
+                'A checkout for the family’s Family Pro plan is waiting for the bank. Finish it, or try again tomorrow.',
         });
     });
 
@@ -5935,7 +6039,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         await expect(checkout(payer, groupId)).rejects.toMatchObject({
             status: 409,
             message:
-                'A checkout for the family’s Family Pro plan is still waiting for the bank to confirm the payment. Finish it, or try again tomorrow if it was abandoned.',
+                'A checkout for the family’s Family Pro plan is waiting for the bank. Finish it, or try again tomorrow.',
         });
         expect(callsTo('subscriptions.revoke')).toEqual([]);
         expect(callsTo('members.')).toEqual([]);
@@ -5971,7 +6075,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
             await expect(billing.revokeForDeletion(payer.id)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'Polar is still working on a change to the family’s Family Pro plan, so it can’t be ended yet. Try again later, or contact support. Your account was not deleted.',
+                    'The family’s Family Pro plan is still changing, so it can’t be ended yet. Try again later, or contact support. Your account wasn’t deleted.',
             });
         } finally {
             error.mockRestore();
@@ -6054,7 +6158,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
             await expect(checkout(payer, groupId)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'Polar shows a payment for the family’s Family Pro plan in this period, though the plan is marked unpaid, so it can’t be ended. Whoever pays for it can update the card in Card and invoices; or contact support.',
+                    'There’s a payment for the family’s Family Pro plan this period, so it can’t be ended. Whoever pays can update the card in Card and invoices, or contact support.',
             });
             expect(warn).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -6077,7 +6181,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
             await expect(checkout(payer, groupId)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'Polar is still working on a change to the family’s Family Pro plan, so it can’t be ended yet. Try again later, or contact support.',
+                    'The family’s Family Pro plan is still changing, so it can’t be ended yet. Try again later, or contact support.',
             });
             expect(error).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -6103,7 +6207,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         await expect(checkout(payer, groupId)).rejects.toMatchObject({
             status: 409,
             message:
-                'Polar wouldn’t end the family’s Family Pro plan, so no new plan was started. Contact support.',
+                'The family’s Family Pro plan couldn’t be ended, so no new plan was started. Contact support.',
         });
         expect(callsTo('checkouts.create')).toEqual([]);
         expect((await billingRepository.getPlanEnding(subscription.id))?.outcome).toBe('dropped');
@@ -6124,7 +6228,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         await expect(checkout(payer, groupId)).rejects.toMatchObject({
             status: 409,
             message:
-                'The family’s Family Pro plan is still being ended. Try again in a few minutes.',
+                'The family’s old Family Pro plan is still ending. Try again in a few minutes.',
         });
         expect(callsTo('subscriptions.revoke')).toEqual([]);
         expect(callsTo('checkouts.create')).toEqual([]);
@@ -7724,7 +7828,7 @@ describe('one plan per family', () => {
         ).rejects.toMatchObject({
             status: 409,
             message:
-                'Someone else in the family started a checkout 1 minute ago. If they finish it, the family has its plan. If not, you can choose a plan in about 24 hours.',
+                'Someone else in the family is at the checkout. You can choose a plan in about 24 hours.',
         });
         // Polar was asked whether that checkout is still open, and nothing changed there.
         expect(callsTo('checkouts.get')).toEqual(['checkouts.get:chk_1']);
@@ -7816,8 +7920,7 @@ describe('one plan per family', () => {
                 billing.startGroupCheckout(first, groupId, { productId: PRO_FAMILY, units: 5 }),
             ).rejects.toMatchObject({
                 status: 409,
-                message:
-                    'You chose another plan in another tab a moment ago. Try again in a moment.',
+                message: 'A checkout is already opening. Try again in a moment.',
             });
             release();
             await later;
@@ -7872,8 +7975,7 @@ describe('one plan per family', () => {
             billing.startGroupCheckout(first, groupId, { productId: PRO_FAMILY }),
         ).rejects.toMatchObject({
             status: 409,
-            message:
-                'This family’s plan was just paid for. Refresh to see it; it may take a minute.',
+            message: 'This plan was just paid for. Refresh in a minute.',
         });
         spy.mockRestore();
         expect((await billingRepository.getLiveGroupSubscription(groupId))?.id).toBe('sub_paid');
@@ -8924,7 +9026,7 @@ describe('one plan per family', () => {
         ).rejects.toMatchObject({
             status: 409,
             message:
-                'Someone else in the family started a checkout 1 minute ago. If they finish it, the family has its plan. If not, you can choose a plan in about 24 hours.',
+                'Someone else in the family is at the checkout. You can choose a plan in about 24 hours.',
         });
     });
 
@@ -8939,7 +9041,7 @@ describe('one plan per family', () => {
         ).rejects.toMatchObject({
             status: 409,
             message:
-                'Someone else in the family started a checkout 3 hours ago. If they finish it, the family has its plan. If not, you can choose a plan in about 21 hours.',
+                'Someone else in the family is at the checkout. You can choose a plan in about 21 hours.',
         });
     });
 
@@ -9007,7 +9109,7 @@ describe('one plan per family', () => {
             ).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'This took too long, and someone else in the family has opened a checkout since. If they finish, the family has its plan; if not, try again in a few minutes.',
+                    'Someone else in the family is at the checkout. Try again in a few minutes.',
             });
         } finally {
             spy.mockRestore();
@@ -9034,8 +9136,7 @@ describe('one plan per family', () => {
             billing.startGroupCheckout(second, groupId, { productId: PRO_FAMILY }),
         ).rejects.toMatchObject({
             status: 409,
-            message:
-                'This family’s plan was just paid for. Refresh to see it; it may take a minute.',
+            message: 'This plan was just paid for. Refresh in a minute.',
         });
         // Expired instead: the next holder may choose.
         polar.checkoutStatus.set('chk_1', 'expired');
@@ -9249,7 +9350,7 @@ describe('cancelling and resuming a family plan in HushOS', () => {
         expect(await ending(groupId)).toBe(true);
     });
 
-    const BUSY = 'Another change to this plan is in progress. Try again in a moment.';
+    const BUSY = 'This plan is already changing. Try again in a moment.';
 
     test('a cancel or resume while another change holds the plan is told to try again, and Polar isn’t asked', async () => {
         const { payer, groupId, subscription } = await familyOnPlan({ units: 7 });
@@ -9550,14 +9651,13 @@ describe('family tiers', () => {
         await setTestUsedBytes(areaIds[0]!, (12n * 1024n * GIB) / 10n);
         await expect(billing.changeGroupPlan(payer, groupId, PLUS)).rejects.toMatchObject({
             status: 409,
-            message:
-                'Your family stores 1.2 TB, more than Family Plus’s 800 GB. Free at least 429 GB, then change the plan.',
+            message: 'The family uses 1.2 TB, more than Family Plus holds. Free 429 GB first.',
         });
         // One byte over: refused, and the amount to free rounds up to a whole GB, never to nothing.
         await setTestUsedBytes(areaIds[0]!, PLUS_POOL + 1n);
         await expect(billing.changeGroupPlan(payer, groupId, PLUS)).rejects.toMatchObject({
             status: 409,
-            message: expect.stringContaining('Free at least 1 GB'),
+            message: expect.stringContaining('Free 1 GB first'),
         });
         expect(updates()).toEqual([]);
         expect((await live(groupId))?.intendedProductId).toBeNull();
@@ -9576,8 +9676,7 @@ describe('family tiers', () => {
         await setTestUsedBytes(others[0]!.workspaceId, 750n * GIB);
         await expect(billing.changeGroupPlan(payer, groupId, PLUS)).rejects.toMatchObject({
             status: 409,
-            message:
-                'Your family stores 850 GB, more than Family Plus’s 800 GB. Free at least 50 GB, then change the plan.',
+            message: 'The family uses 850 GB, more than Family Plus holds. Free 50 GB first.',
         });
         expect(updates()).toEqual([]);
         await setTestUsedBytes(others[0]!.workspaceId, 700n * GIB);
@@ -9632,7 +9731,7 @@ describe('family tiers', () => {
                 billing.changeGroupPlan(other.payer, other.groupId, MAX_FAMILY),
             ).rejects.toMatchObject({
                 status: 409,
-                message: 'Another change to this plan is in progress. Try again in a moment.',
+                message: 'This plan is already changing. Try again in a moment.',
             });
         };
         expect(await billing.ensureGroupSeat(other.groupId, other.payer.id)).toEqual({
@@ -9815,7 +9914,10 @@ describe('family tiers', () => {
         const monthly = await familyOnPlan({ product: PLUS });
         await expect(
             billing.changeGroupPlan(monthly.payer, monthly.groupId, PRO_YEARLY),
-        ).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/monthly plan/) });
+        ).rejects.toMatchObject({
+            status: 400,
+            message: expect.stringMatching(/between monthly and yearly/),
+        });
         expect(monthly.subscription.product_id).toBe(PLUS);
         const { payer, groupId, subscription } = await familyOnPlan({ product: PRO_FAMILY });
         await expect(billing.changeGroupPlan(payer, groupId, PRO_YEARLY)).rejects.toMatchObject({
@@ -10133,7 +10235,7 @@ describe('family tiers', () => {
         polar.sessions = [];
         await expect(billing.setGroupUnits(payer, groupId, 6)).rejects.toMatchObject({
             status: 409,
-            message: 'Confirm the plan change with your bank first, then add places.',
+            message: 'Confirm the plan change with your bank first.',
         });
         expect(raises()).toEqual([]);
         expect(polar.sessions).toEqual([]);
@@ -12015,8 +12117,7 @@ describe('a personal plan while pooled', () => {
         const refusal = {
             status: 409,
             code: 'in-family',
-            message:
-                'Your storage comes from the plan for The Family. Leave the family to choose a plan of your own.',
+            message: 'Your storage comes from The Family. Leave it to choose your own plan.',
         };
         // Before the job ends it (a plan still live) and after.
         await expect(billing.startCheckout(user, MAX)).rejects.toMatchObject(refusal);

@@ -94,7 +94,7 @@ export async function saveCopy(
         const node = source === 'drive' ? await fileNow(listed) : listed;
         const size = contentSize(node) ?? 0;
         if (size > SAVE_COPY_MAX_BYTES)
-            throw new Error(`“${node.name}” is too large to copy this way. Download it instead.`);
+            throw new Error(`“${node.name}” is too large to copy here. Download it instead.`);
         const reader = openReader(node, true);
         try {
             const { bytes } = await readAll(reader, SAVE_COPY_MAX_BYTES);
@@ -121,6 +121,7 @@ export async function saveCopy(
                 signAs: copySignatureForms(node, source),
                 // Its record's attributes come along, every key this client does not know included.
                 attributes: node.metadata?.attributes,
+                photo: (await driveClient.photoOf(node)) ?? undefined,
             });
         } finally {
             await reader.close();

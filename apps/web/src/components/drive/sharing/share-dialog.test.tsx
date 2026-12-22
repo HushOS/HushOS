@@ -54,6 +54,8 @@ const links = vi.fn(async (_node?: DriveNode): Promise<unknown[]> => []);
 const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
 /* A family folder's item, and what this device may do there. */
 const FAMILY_WS = 'w-family';
+/* What the server says of the photo's versions: whether each is this person's to delete. */
+const versionsNow = vi.fn(async () => [{ mayDelete: true }]);
 const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null => ({
     writable: true,
     waiting: false,
@@ -176,6 +178,7 @@ vi.mock('@/lib/drive/drive', () => {
         share: (...args: unknown[]) => share(...(args as [])),
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
+        versionsNow: async () => versionsNow(),
     };
     return {
         driveClient,
@@ -415,7 +418,9 @@ describe('Remove location and camera details', () => {
         );
         // A new file by default, named before anything is made.
         expect(screen.getByRole('radio', { name: 'Save as a new file' })).toBeChecked();
-        expect(screen.getByText(/“IMG_0001 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+        expect(
+            screen.getByText(/“IMG_0001 \(cleaned\)\.jpg”, saved beside the original/),
+        ).toBeVisible();
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
@@ -647,7 +652,7 @@ describe('Remove location and camera details', () => {
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'No network. “IMG_0001 (cleaned).jpg” is still in the folder. Delete it if you don’t need it.',
+            'No network. “IMG_0001 (cleaned).jpg” is still in the folder.',
         );
     });
 
@@ -757,7 +762,9 @@ describe('Remove location and camera details', () => {
             await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
         );
         expect(screen.queryByRole('radio')).toBeNull();
-        expect(screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+        expect(
+            screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, saved beside the original/),
+        ).toBeVisible();
     });
 });
 
@@ -795,10 +802,49 @@ describe('Remove location and camera details in a family folder', () => {
     async function askToReplace() {
         open(familyPhoto);
         fireEvent.click(await checkbox());
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pressShare();
         return screen.findByText(/deleted for good/);
     }
+
+    test('a photo somebody else had a part in is only copied: its original isn’t theirs to delete', async () => {
+        versionsNow.mockResolvedValueOnce([{ mayDelete: true }, { mayDelete: false }]);
+        open(familyPhoto);
+        fireEvent.click(await checkbox());
+        expect(await screen.findByText(/^You share a copy/)).toBeVisible();
+        await vi.waitFor(() => expect(versionsNow).toHaveBeenCalled());
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(screen.queryByRole('radio')).toBeNull();
+        await pressShare();
+        await vi.waitFor(() => expect(cleanForSharing).toHaveBeenCalledTimes(1));
+        expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'copy' });
+    });
+
+    test('what an earlier opening was told never offers Replace in this one', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const sheet = () =>
+            render(
+                <QueryClientProvider client={client}>
+                    <ShareDialog node={familyPhoto} open onOpenChange={vi.fn()} />
+                </QueryClientProvider>,
+            );
+        const first = sheet();
+        fireEvent.click(await checkbox());
+        await screen.findByRole('radio', { name: 'Replace and delete the original' });
+        first.unmount();
+
+        // Asked again, with no answer: not known, so not offered.
+        versionsNow.mockClear().mockRejectedValueOnce(new Error('No network.'));
+        sheet();
+        fireEvent.click(await checkbox());
+        expect(screen.queryByRole('radio')).toBeNull();
+        await vi.waitFor(() => expect(versionsNow).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(screen.queryByRole('radio')).toBeNull();
+        expect(await screen.findByText(/^You share a copy/)).toBeVisible();
+    });
 
     test('replacing names the family first, then who another member shared it or a folder above it with', async () => {
         // Shared by someone else in the family, on the folder the photo is in; a link at the top.
@@ -962,7 +1008,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                         ? [
                               {
                                   type: 'warning',
-                                  title: 'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+                                  title: '“IMG_0001 (cleaned).jpg” may have been shared, so it was kept. Check who can open it.',
                                   timeout: 0,
                               },
                           ]
@@ -993,7 +1039,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             expect(said.mock.calls.map(([notice]) => notice)).toEqual([
                 {
                     type: 'warning',
-                    title: 'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+                    title: '“IMG_0001 (cleaned).jpg” may have been shared, so it was kept. Check who can open it.',
                     timeout: 0,
                 },
             ]);
@@ -1017,11 +1063,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                 sending();
                 await settled();
                 expect(said.mock.calls.map(([notice]) => notice.title)).toEqual(
-                    left
-                        ? [
-                              '“IMG_0001 (cleaned).jpg” is still in the folder. Delete it if you don’t need it.',
-                          ]
-                        : [],
+                    left ? ['“IMG_0001 (cleaned).jpg” is still in the folder.'] : [],
                 );
             }
             said.mockRestore();
@@ -1055,7 +1097,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             </QueryClientProvider>,
         );
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const question = await screen.findByText(/deleted for good/);
@@ -1066,7 +1110,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         answer(() => Promise.reject(new TypeError('Failed to fetch')));
         await shareCleaned();
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+            '“IMG_0001 (cleaned).jpg” may have been shared, so it was kept. Check who can open it.',
         );
         expect(cleaned.remove).not.toHaveBeenCalled();
     });
@@ -1082,7 +1126,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         answer(refused);
         await shareCleaned();
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'Changed since. “IMG_0001 (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.',
+            'Changed since. “IMG_0001 (cleaned).jpg” was changed or shared meanwhile, so it was kept.',
         );
     });
 
@@ -1105,7 +1149,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'Location and camera details can’t be removed from “IMG_0001” now, so nothing was shared. Turn the option off to share it as it is.',
+            'Nothing was shared: “IMG_0001” can’t be cleaned now. Turn the option off to share it with its details.',
         );
         fireEvent.click(screen.getByRole('button', { name: /New link/ }));
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1128,7 +1172,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         // The same at the question before a replacement.
         open(familyPhoto);
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const replace = await screen.findByRole('button', { name: 'Replace and delete' });
@@ -1160,7 +1206,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             </QueryClientProvider>,
         );
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const question = await screen.findByText(/deleted for good/);

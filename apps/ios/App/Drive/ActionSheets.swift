@@ -411,7 +411,7 @@ struct VersionsSheet: View {
                                     // Restoring or deleting one is a change: only where this person may change the file.
                                     if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
                                     Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
-                                    if changes {
+                                    if changes && version.deletable {
                                         Divider()
                                         Button("Delete earlier version", systemImage: "trash", role: .destructive) { deleting = version }
                                     }
@@ -589,6 +589,11 @@ struct InfoSheet: View {
                         Text(saved.line).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.vertical, Alpine.Space.s2).alpineRow()
                     }
                 }
+                if let restored = store.restoredLine(for: item) {
+                    Section {
+                        Text(restored).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.vertical, Alpine.Space.s2).alpineRow()
+                    }
+                }
                 Section {
                     fact("Kind", kind)
                     if let size = item.size { fact("Size", formatBytes(Int64(size))) }
@@ -663,6 +668,7 @@ struct InfoSheet: View {
             // A mark's check started here stays up when the mark goes: Info hosts it, not the mark.
             .contactHost(.info, store: store)
             .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+            .onDisappear { store.sawRestored(item) }
             .task(id: "who-\(item.id)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = await store.familyWhoCanOpen(item) }
         }
     }

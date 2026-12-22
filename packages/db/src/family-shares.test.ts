@@ -632,7 +632,8 @@ describe('a cleaned copy in a family folder that wasn’t shared after all', () 
         if (made.status !== 'ok') throw new Error(made.status);
         expect(await remove(f.member.userId)).toEqual({ status: 'changed' });
         await drive.revokeShare(f.areaId, made.share.id, f.creator.userId);
-        expect(await remove(f.member.userId)).toEqual({ status: 'deleted' });
+        // Somebody else's, so it goes to the Trash.
+        expect(await remove(f.member.userId)).toEqual({ status: 'trashed' });
     });
 });
 

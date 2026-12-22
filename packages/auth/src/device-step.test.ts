@@ -197,6 +197,43 @@ describe('the device that asks', () => {
         expect(await asked.poll()).toEqual(one);
     });
 
+    test('refused while it was about to reveal, it says the other device refused, not that a reveal failed', async () => {
+        const server = relay();
+        const asked = await askAnotherDevice(server.api, {
+            stepToken: TOKEN,
+            purpose: 'login',
+            deviceSigningKey: (await deviceKey()).publicKey,
+        });
+        await openApproval(server.api, server.prompt());
+        // Deny lands between the look that said `opened` and the reveal, which the server refuses.
+        let reveals = 0;
+        server.api.approvalReveal = async () => {
+            reveals++;
+            await server.api.approvalDeny(server.id, 'denied');
+            throw Object.assign(new Error('This request can’t be revealed now.'), { status: 409 });
+        };
+        expect(await asked.poll()).toEqual({ state: 'ended', ended: 'refused' });
+        expect(reveals).toBe(1);
+    });
+
+    test('a reveal refused for any other reason stays the server’s refusal', async () => {
+        const server = relay();
+        const asked = await askAnotherDevice(server.api, {
+            stepToken: TOKEN,
+            purpose: 'login',
+            deviceSigningKey: (await deviceKey()).publicKey,
+        });
+        await openApproval(server.api, server.prompt());
+        const refuse = (status: number) => async () => {
+            throw Object.assign(new Error(`refused ${status}`), { status });
+        };
+        // Still open by the server's own word, so nothing was shown to the other device: no code.
+        server.api.approvalReveal = refuse(409);
+        await expect(asked.poll()).rejects.toThrow('refused 409');
+        server.api.approvalReveal = refuse(400);
+        await expect(asked.poll()).rejects.toThrow('refused 400');
+    });
+
     test('a status past waiting that carries no approving value is not an answer, and reveals nothing', async () => {
         const server = relay();
         const asked = await askAnotherDevice(server.api, {

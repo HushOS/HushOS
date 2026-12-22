@@ -47,6 +47,16 @@ export async function rowOf(id: string) {
     const [row] = await db.select().from(driveNodes).where(eq(driveNodes.id, id));
     return row!;
 }
+/* A name nothing opens, with nothing of the one before kept; `carried`: a key change has taken it along, marked. */
+export async function nameless(id: string, carried = false) {
+    const row = eq(driveNodes.id, id);
+    await db
+        .update(driveNodes)
+        .set({ metadataEnvelope: garbage(300) })
+        .where(row);
+    // By itself: writing the envelope clears the mark.
+    if (carried) await db.update(driveNodes).set({ metadataUnopened: true }).where(row);
+}
 
 /* One workspace and its key, as the devices of `owner` see it. */
 export function driveOf(workspaceId: string, owner: string) {
@@ -136,7 +146,10 @@ export function driveOf(workspaceId: string, owner: string) {
         return { id, key, epoch };
     }
     /* Begins an upload of a new file, or of a new version of `onto`, and returns how to finish it. */
-    async function upload(input: { into: Item; name?: string } | { onto: Item }, by = owner) {
+    async function upload(
+        input: { into: Item; name?: string; moveOf?: drive.MoveOf } | { onto: Item },
+        by = owner,
+    ) {
         const existing = 'onto' in input;
         const item: Item = existing
             ? input.onto
@@ -147,6 +160,7 @@ export function driveOf(workspaceId: string, owner: string) {
         const begun = await signed.beginUpload({
             workspaceId,
             userId: by,
+            ...(!existing && input.moveOf && { moveOf: input.moveOf }),
             node: existing
                 ? {
                       existing: true,
@@ -409,6 +423,7 @@ export function driveOf(workspaceId: string, owner: string) {
     }
     return {
         workspaceId,
+        workspaceKey: top,
         owner,
         /* The workspace's key. */
         top,

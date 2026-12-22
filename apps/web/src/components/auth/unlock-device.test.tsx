@@ -129,7 +129,7 @@ describe('unlocking an account that asks for a second step', () => {
         // A passkey first is asked as the step opens: here its sheet is closed, which says nothing.
         if ((challenge as { methods?: string[] }).methods?.[0] === 'webauthn')
             answerStep.mockRejectedValueOnce(
-                new StepFailure('wrong', 'Your passkey or security key wasn’t used.', {
+                new StepFailure('wrong', 'That didn’t work. Try again, or use another way.', {
                     // Closed on this device: nothing was sent.
                     unsent: true,
                 }),
@@ -256,9 +256,7 @@ describe('unlocking an account that asks for a second step', () => {
         );
         await user.type(code, '123456');
         await screen.findByText('Too many wrong codes. Try again in 15 minutes.');
-        await screen.findByText(
-            'There is no other way to answer this step from here right now. Start again in a while.',
-        );
+        await screen.findByText('No other way works from here right now. Try again later.');
         // No field is left that could only be refused, and nothing to send.
         await vi.waitFor(() =>
             expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull(),
@@ -380,7 +378,7 @@ describe('the step opens on the account’s usual way', () => {
         // A passkey first is asked as the step opens: here its sheet is closed, which says nothing.
         if ((challenge as { methods?: string[] }).methods?.[0] === 'webauthn')
             answerStep.mockRejectedValueOnce(
-                new StepFailure('wrong', 'Your passkey or security key wasn’t used.', {
+                new StepFailure('wrong', 'That didn’t work. Try again, or use another way.', {
                     // Closed on this device: nothing was sent.
                     unsent: true,
                 }),
@@ -462,7 +460,7 @@ describe('the step opens on the account’s usual way', () => {
         await vi.waitFor(() => expect(answerStep).toHaveBeenCalledTimes(1));
         expect(answerStep).toHaveBeenLastCalledWith({ kind: 'webauthn' });
         await vi.waitFor(() => expect(press).toBeEnabled());
-        expect(screen.queryByText(/wasn’t used/)).toBeNull();
+        expect(screen.queryByText(/That didn’t work/)).toBeNull();
         expect(onUnlocked).not.toHaveBeenCalled();
         // No code field, and no list of other ways until it is asked for.
         expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull();
@@ -471,13 +469,10 @@ describe('the step opens on the account’s usual way', () => {
 
         // A sheet closed after a press: said here, and the same step takes the press again.
         answerStep.mockRejectedValueOnce(
-            new StepFailure(
-                'wrong',
-                'Your passkey or security key wasn’t used. Try again, or use another way.',
-            ),
+            new StepFailure('wrong', 'That didn’t work. Try again, or use another way.'),
         );
         await user.click(press);
-        await screen.findByText(/wasn’t used/);
+        await screen.findByText(/That didn’t work/);
         expect(onUnlocked).not.toHaveBeenCalled();
         answerStep.mockResolvedValueOnce(undefined);
         await user.click(screen.getByRole('button', { name: 'Try again' }));

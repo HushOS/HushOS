@@ -90,6 +90,13 @@ export const accountKeys = pgTable(
             .references(() => users.id, { onDelete: 'cascade' }),
         keyVersion: integer('key_version').notNull().default(1),
         credentialVersion: integer('credential_version').notNull().default(1),
+        /*
+         * How the row is stored, not the client's envelope version, which is always 1
+         * (docs/opaque-auth-design.md, "The password envelope at rest"). 1: `encrypted_key` is
+         * the client's 48 bytes. 2: it may be sealed under the server's own key, 97 bytes. A
+         * release from before the seal refuses to serve a 2, and never sets the column, so what
+         * it writes over a sealed row is 2 with 48 bytes: plain. The length decides.
+         */
         envelopeVersion: smallint('envelope_version').notNull(),
         wrappingSalt: bytea('wrapping_salt').notNull(),
         wrappingNonce: bytea('wrapping_nonce').notNull(),
@@ -104,7 +111,7 @@ export const accountKeys = pgTable(
         ),
         check(
             'account_keys_envelope_supported',
-            sql`${table.envelopeVersion} = 1 and octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.wrappingNonce}) = 24 and octet_length(${table.encryptedKey}) = 48`,
+            sql`octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.wrappingNonce}) = 24 and ((${table.envelopeVersion} in (1, 2) and octet_length(${table.encryptedKey}) = 48) or (${table.envelopeVersion} = 2 and octet_length(${table.encryptedKey}) = 97))`,
         ),
     ],
 );
@@ -261,6 +268,9 @@ export const opaqueLoginAttempts = pgTable(
         credentialVersion: integer('credential_version'),
         profileVersion: smallint('profile_version').notNull(),
         serverState: text('server_state').notNull(),
+        // The id of the seal key of the server that started this (docs/opaque-auth-design.md,
+        // "The password envelope at rest"): a finish under another setup seals nothing.
+        sealKeyId: bytea('seal_key_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     },
@@ -291,7 +301,7 @@ export const accountEnrollments = pgTable(
         normalizedEmail: text('normalized_email').notNull(),
         verificationTokenHash: bytea('verification_token_hash').unique(),
         enrollmentTokenHash: bytea('enrollment_token_hash').unique(),
-        // The code beside the link, on a web sign-up only (docs/opaque-auth-design.md, "The
+        // The code beside the link, on a sign-up only (docs/opaque-auth-design.md, "The
         // sign-up code"): the asking tab's handle, and the code itself under a key the
         // database never holds. The handle stays once the code is used, to say it was.
         codeHandleHash: bytea('code_handle_hash').unique(),
@@ -299,6 +309,9 @@ export const accountEnrollments = pgTable(
         verifiedAt: timestamp('verified_at', { withTimezone: true }),
         // What the person came for (a plan, a referral), carried until the account exists.
         intent: jsonb().$type<SignupIntent>(),
+        // The seal key's id of the server that started the sign-up, as on a sign-in's attempt;
+        // empty once servers with two setups have.
+        sealKeyId: bytea('seal_key_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     },
@@ -376,6 +389,8 @@ export const accountRecoveryAttempts = pgTable(
             .notNull()
             .references(() => accountEnrollments.id, { onDelete: 'cascade' }),
         credentialVersion: integer('credential_version').notNull(),
+        // As on a sign-in's attempt.
+        sealKeyId: bytea('seal_key_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     },

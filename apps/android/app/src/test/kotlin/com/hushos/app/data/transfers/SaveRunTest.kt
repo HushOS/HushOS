@@ -2771,7 +2771,7 @@ class SaveResultTest {
         vault.listChildren(server.root)
         val epoch = SaveRunJournal.Epoch()
         val writer = VaultSaveWriter(vault, epoch) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-        for (since in listOf("nothing", "moved in", "saved over", "put back", "an older server", "an older server, past its cap")) {
+        for (since in listOf("nothing", "moved in", "saved over", "not theirs to delete", "put back", "an older server", "an older server, past its cap")) {
             server.extraRoutes = { method, segments, _, body ->
                 when {
                     method == "POST" && segments.lastOrNull() == "trash-batch" ->
@@ -2783,6 +2783,12 @@ class SaveResultTest {
                     // Its body had to have `nodeIds`.
                     since == "an older server" && segments.lastOrNull() == "purge-batch" -> 422 to JSONObject().put("type", "validation")
                     since == "an older server, past its cap" && segments.lastOrNull() == "purge-batch" -> 413 to JSONObject().put("code", "too-large")
+                    // A family folder's, for a member who doesn't manage it.
+                    since == "not theirs to delete" && segments.lastOrNull() == "purge-batch" ->
+                        200 to JSONObject().put("results", org.json.JSONArray((0 until body.getJSONArray("made").length()).map { i ->
+                            JSONObject().put("id", body.getJSONArray("made").getJSONObject(i).getString("id")).put("status", "refused").put("reason", "forbidden")
+                                .put("message", "Only a family manager can delete this for good.")
+                        }))
                     since == "put back" && segments.lastOrNull() == "purge-batch" -> {
                         val made = body.getJSONArray("made")
                         for (i in 0 until made.length()) server.node(made.getJSONObject(i).getString("id")).trashedAt = null

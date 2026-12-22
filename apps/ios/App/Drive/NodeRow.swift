@@ -60,6 +60,8 @@ struct NodeRow: View {
             }
         }
         .frame(minHeight: Theme.row)
+        .onAppear { if access { store.rowsOnScreen.insert(item.ref) } }
+        .onDisappear { store.rowsOnScreen.remove(item.ref) }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == true ? .isSelected : [])
@@ -104,6 +106,10 @@ struct NodeRow: View {
         } else if access, let line = store.accessLine(for: item) {
             lead = AccessText.line(line.link ?? line.text, link: line.link != nil)
         }
+        // Put right here after someone's move or rename: said first, in the words' own colour, until it is looked at.
+        if access, let restored = store.restoredLine(for: item) {
+            lead = Self.join([Text(restored).foregroundStyle(muted), lead].compactMap { $0 })
+        }
         var when: Text?
         if note == nil, !item.isFolder, store.keepFailure(item) != nil {
             // A file of a kept folder that couldn't be kept (it is tried again later; the menu has Retry).
@@ -136,13 +142,18 @@ struct NodeRow: View {
  */
 struct UnreadableRow: View {
     let item: UnreadableItem
+    /* Whether this person is told that a key change went by it: the drive's owner, or a manager of the family. */
+    var told = false
+
+    static func line(_ item: UnreadableItem, told: Bool) -> String? { told && item.isAside ? "Doesn’t open" : nil }
 
     var body: some View {
         HStack(spacing: Alpine.Space.s3) {
             UnreadableMark(isFolder: item.isFolder)
             VStack(alignment: .leading, spacing: 2) {
                 Text(UnreadableItem.name).font(Theme.Text.body).italic().foregroundStyle(Alpine.inkMuted).lineLimit(1)
-                if let changed = changedLabel(item.changed) { Text(changed).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                if let line = UnreadableRow.line(item, told: told) { Text(line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                else if let changed = changedLabel(item.changed) { Text(changed).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
             }
             Spacer(minLength: 0)
         }
@@ -154,6 +165,7 @@ struct UnreadableRow: View {
 /* The same as a tile of the grid. */
 struct UnreadableTile: View {
     let item: UnreadableItem
+    var told = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -162,7 +174,8 @@ struct UnreadableTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: NodeTile.radius, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(UnreadableItem.name).font(Theme.Text.body).italic().foregroundStyle(Alpine.inkMuted).lineLimit(1)
-                if item.isFolder { Text("Folder").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                if let line = UnreadableRow.line(item, told: told) { Text(line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                else if item.isFolder { Text("Folder").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
             }
         }
         .accessibilityElement(children: .combine)
@@ -252,7 +265,8 @@ struct NodeTile: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
                     HStack(spacing: 6) {
-                        line.font(Theme.Text.footnote).lineLimit(1)
+                        // What was restored is said whole, on as many lines as that takes.
+                        line.font(Theme.Text.footnote).lineLimit(store.restoredLine(for: item) == nil ? 1 : 4)
                         let tags = store.tagRegistry(of: item).tags(of: item.id)
                         if !tags.isEmpty {
                             HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
@@ -266,6 +280,8 @@ struct NodeTile: View {
                 }
             }
         }
+        .onAppear { store.rowsOnScreen.insert(item.ref) }
+        .onDisappear { store.rowsOnScreen.remove(item.ref) }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == true ? .isSelected : [])
@@ -319,6 +335,7 @@ struct NodeTile: View {
         var parts: [Text] = []
         // The tile has no room for a button of its own; its Info explains the mark.
         if let provenance = store.provenance(of: item) { parts.append(UnverifiedText.text(provenance)) }
+        if let restored = store.restoredLine(for: item) { parts.append(Text(restored).foregroundStyle(muted)) }
         if let access = store.accessLine(for: item) {
             parts.append(AccessText.line(access.link ?? access.text, link: access.link != nil))
         }

@@ -36,6 +36,10 @@ pub const TARGETS: &[&str] = &[
     "record_integrity",
     "origin_open",
     "area_ledger",
+    "kept",
+    "recovery_phrase",
+    "photo",
+    "look",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -57,6 +61,10 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "record_integrity" => with_json(data, record_integrity),
         "origin_open" => origin_open(data),
         "area_ledger" => with_json(data, area_ledger),
+        "kept" => with_json(data, kept),
+        "recovery_phrase" => recovery_phrase(data),
+        "photo" => photo(data),
+        "look" => with_json(data, look),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1553,6 +1561,96 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
     Some(ok(verdict))
 }
 
+/// The sealed `photo` value (photo.rs). Starting with a printable byte, or empty: the value's own text, a
+/// character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a writer
+/// would and opened. Nothing is skipped. Invariants: whatever the body says, it
+/// opens; what was read seals and reads the same again; filling in nothing leaves every byte.
+pub fn photo(data: &[u8]) -> Value {
+    let cases = fixtures::photo();
+    let key = shape::bytes(cases, "contentKey").unwrap();
+    let ctx = PhotoContext {
+        workspace_id: text(cases, "workspaceId").unwrap(),
+        object_id: text(cases, "objectId").unwrap(),
+    };
+    let owner = Some(PhotoOwner {
+        user_id: text(cases, "userId").unwrap(),
+        account_key: SecretBytes::new(shape::bytes(cases, "accountKey").unwrap()),
+    });
+    let open =
+        |value: String| photo_open(value, key.clone(), ctx.clone(), owner.clone()).expect("good arguments");
+    if data.first().is_none_or(|first| *first >= b' ') {
+        return ok(match open(data.iter().map(|byte| char::from(*byte)).collect()) {
+            OpenedPhoto::Open { details, own } => json!({ "details": photo_json(&details), "own": own }),
+            OpenedPhoto::Later => json!("later"),
+            OpenedPhoto::Unopened => json!("unopened"),
+        });
+    }
+    let mut body = data[..data.len().min(131)].to_vec();
+    body.resize(131, 0);
+    let value = fuzzing::photo_seal_body(&body, &key, &ctx).expect("a body seals");
+    let (details, own) = match open(value.clone()) {
+        OpenedPhoto::Open { details, own } => (details, own),
+        OpenedPhoto::Later => return ok(json!("later")),
+        OpenedPhoto::Unopened => panic!("a sealed body did not open"),
+    };
+    let again = photo_seal(details.clone(), key.clone(), ctx.clone(), None).expect("what was read seals");
+    assert_eq!(
+        open(again),
+        OpenedPhoto::Open { details: details.clone(), own: false },
+        "read the same again"
+    );
+    let nothing = PhotoDetails {
+        kind: PhotoKind::Unknown,
+        edited: false,
+        taken: PhotoTaken::Unknown,
+        place: PhotoSpot::Unknown,
+        length_ms: None,
+        pair: PhotoPair::Unknown,
+        fingerprint: None,
+    };
+    let refilled = photo_refill(value, nothing, key.clone(), ctx.clone(), None).expect("good arguments");
+    let kept = fuzzing::photo_open_body(&refilled.expect("it opened"), &key, &ctx);
+    assert_eq!(kept, Some(body), "a refill with nothing known changed the body");
+    ok(json!({ "details": photo_json(&details), "own": own }))
+}
+
+fn photo_json(details: &PhotoDetails) -> Value {
+    let paired = |state: &str, id: &str| json!({ "state": state, "id": id });
+    json!({
+        "kind": match details.kind {
+            PhotoKind::Unknown => "unknown",
+            PhotoKind::Other => "other",
+            PhotoKind::Picture => "picture",
+            PhotoKind::Video => "video",
+        },
+        "edited": details.edited,
+        "taken": match details.taken {
+            PhotoTaken::Unknown => json!({ "state": "unknown" }),
+            PhotoTaken::None => json!({ "state": "none" }),
+            PhotoTaken::Local { at, offset_minutes } =>
+                json!({ "state": "local", "at": at, "offsetMinutes": offset_minutes }),
+            PhotoTaken::LocalNoOffset { at } => json!({ "state": "local-no-offset", "at": at }),
+            PhotoTaken::Utc { at } => json!({ "state": "utc", "at": at }),
+        },
+        "place": match details.place {
+            PhotoSpot::Unknown => json!({ "state": "unknown" }),
+            PhotoSpot::None => json!({ "state": "none" }),
+            PhotoSpot::At { latitude_e6, longitude_e6 } =>
+                json!({ "state": "at", "latitudeE6": latitude_e6, "longitudeE6": longitude_e6 }),
+        },
+        "lengthMs": details.length_ms,
+        "pair": match &details.pair {
+            PhotoPair::Unknown => json!({ "state": "unknown" }),
+            PhotoPair::None => json!({ "state": "none" }),
+            PhotoPair::LiveStill { id } => paired("live-still", id),
+            PhotoPair::LiveVideo { id } => paired("live-video", id),
+            PhotoPair::Raw { id } => paired("raw", id),
+            PhotoPair::RawJpeg { id } => paired("raw-jpeg", id),
+        },
+        "fingerprint": details.fingerprint,
+    })
+}
+
 const KEY_ENVELOPE_BYTES: usize = 72;
 
 /*
@@ -1609,6 +1707,53 @@ pub fn origin_open(data: &[u8]) -> Value {
     }
 }
 
+/*
+ * Any text as a recovery phrase for core.json's recovery account: refused, that account's key, or a
+ * phrase that is another account's. The phones forgive what the web refuses (accents, commas, the
+ * kit's numbers), so only plain words are compared; the rest is held to the invariants: each place is
+ * a whole piece of the text, in order; what the reader calls valid is what opening takes, and nothing
+ * else is; and the words alone, which is what the phones send on, are the same phrase.
+ */
+pub fn recovery_phrase(data: &[u8]) -> Value {
+    let Ok(typed) = std::str::from_utf8(data) else {
+        return skip();
+    };
+    let fixture = &fixtures::core()["recovery"];
+    let envelope = shape::recovery_envelope(&fixture["envelope"]).expect("the fixture's envelope");
+    let open = |phrase: &str| {
+        recovery_open(text(fixture, "userId").unwrap(), phrase.into(), envelope.clone())
+            .map_err(|error| matches!(error, CoreError::Input(_)))
+    };
+    let read = recovery_phrase_read(typed.into());
+    let units: Vec<u16> = typed.encode_utf16().collect();
+    let mut at = 0;
+    let mut words = Vec::new();
+    for word in &read.words {
+        let (start, end) = (word.start as usize, word.end as usize);
+        assert!(at <= start && start < end && end <= units.len(), "a word out of place");
+        at = end;
+        let alone = String::from_utf16(&units[start..end]).expect("a word cut through a character");
+        if word.known {
+            let again = recovery_phrase_read(alone.clone()).words;
+            assert!(again.len() == 1 && again[0].known, "a recovery word that isn't one on its own");
+        }
+        words.push(alone);
+    }
+    let opened = open(typed);
+    assert_eq!(read.valid, opened != Err(true), "called valid and refused, or the other way round");
+    if read.valid {
+        assert_eq!(open(&words.join(" ")), opened, "the words alone are another phrase");
+    }
+    if !data.iter().all(|byte| byte.is_ascii_alphabetic() || b" \t\n\r".contains(byte)) {
+        return skip();
+    }
+    match opened {
+        Ok(key) => ok(json!({ "accountKey": encoded(&key) })),
+        Err(false) => ok(json!({ "accountKey": null })),
+        Err(true) => refused(),
+    }
+}
+
 /// The family write rules on any sequence of steps (`tests/common/area_ledger.rs`):
 /// every step's outcome, which the web's ledger must match. Invariant: every
 /// key envelope the ledger made opens, under the key its parent holds, to the
@@ -1626,6 +1771,56 @@ pub fn area_ledger(value: &Value) -> Option<Value> {
         }
     }
     Some(ok(json!({ "outcomes": run.outcomes })))
+}
+
+/// A page of kept keys and names (`fixtures/kept-cases.md`), judged: the
+/// verdicts with every key each item had, and what a repair would write with.
+/// Invariants: a confirmed item has one key, its page is whole and no key was
+/// put back; what a repair puts back is one of the item's keys.
+pub fn kept(value: &Value) -> Option<Value> {
+    let judged = match crate::kept::judged(value)? {
+        Ok(judged) => judged,
+        Err(_) => return Some(refused()),
+    };
+    let page = &value["page"];
+    let mut written = crate::kept::written(&judged);
+    for (verdict, item) in written.as_array_mut()?.iter_mut().zip(page["items"].as_array()?) {
+        let id = verdict["id"].as_str()?.to_owned();
+        let keys = verdict["keys"].as_array()?.clone();
+        if verdict["do"] == "confirm" {
+            assert!(
+                keys.len() == 1 && page["cut"] == false && item["needsNewKeys"] == false,
+                "confirmed while another key may be needed"
+            );
+        }
+        let right = judged.right_key(&id).map_or(Value::Null, |key| json!(encoded(&key)));
+        assert!(right.is_null() || keys.contains(&right), "put back a key it never had");
+        verdict["right"] = right;
+        verdict["named"] = judged.name_of(id).map_or(Value::Null, |name| json!(name.name));
+    }
+    Some(ok(written))
+}
+
+/// What a key change does with items that failed in it (`fixtures/look-cases.md`),
+/// and what the next look may leave out. Invariant: nothing is certain of a
+/// page that was cut short.
+pub fn look(value: &Value) -> Option<Value> {
+    let (look, folders) = match crate::look::judged(value)? {
+        Ok(judged) => judged,
+        Err(_) => return Some(refused()),
+    };
+    let looks = crate::look::written(&look);
+    for verdict in looks.as_array()? {
+        assert!(
+            verdict["sure"] != true || value["page"]["cut"] == false,
+            "certain of what a page that was cut short left out"
+        );
+    }
+    let folders: Vec<Value> = folders
+        .into_iter()
+        .map(|(id, epoch, whole, keys)| json!({ "nodeId": id, "keyEpoch": epoch, "whole": whole, "keys": keys }))
+        .collect();
+    Some(ok(json!({ "looks": looks, "folders": folders })))
 }
 
 /*
@@ -2511,6 +2706,35 @@ fn listed_archive(data: &[u8], tar: bool) -> Value {
 mod tests {
     use super::*;
 
+    /* Every shared kept-key case through the target and its invariants, its verdicts as stated by hand. */
+    #[test]
+    fn the_kept_verdict_holds_to_every_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/kept-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let verdict = kept(case).expect("a case is the target's shape");
+            if case["expected"].is_null() {
+                assert_eq!(verdict, refused(), "{}", case["name"]);
+                continue;
+            }
+            for wanted in case["expected"].as_array().unwrap() {
+                let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
+                assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
+            }
+        }
+    }
+
+    /* Every shared case of a look through the target and its invariants, its verdicts as stated by hand. */
+    #[test]
+    fn the_look_verdict_holds_to_every_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/look-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let verdict = look(case).expect("a case is the target's shape");
+            assert_eq!(verdict["out"]["looks"], case["expected"], "{}", case["name"]);
+        }
+    }
+
     /* Every row of the editor's location table through the location verdict. */
     #[test]
     fn the_location_verdict_holds_to_the_table() {
@@ -2534,6 +2758,22 @@ mod tests {
             let verdict = image_details(&std::fs::read(root.join(name)).unwrap());
             assert_eq!(verdict["out"]["exif"].is_null(), row["exif"].is_null(), "{name}");
         }
+    }
+
+    /* The fixture's own phrase, one with two words swapped, another account's, and what only the phones forgive. */
+    #[test]
+    fn the_phrase_verdict_opens_the_fixtures_account_and_no_other() {
+        let fixture = &fixtures::core()["recovery"];
+        let phrase = fixture["phrase"].as_str().unwrap();
+        let opens = json!({ "ok": true, "out": { "accountKey": fixture["accountKey"] } });
+        assert_eq!(recovery_phrase(phrase.as_bytes()), opens);
+        assert_eq!(recovery_phrase(phrase.to_uppercase().replace(' ', "\n ").as_bytes()), opens);
+        let words: Vec<_> = phrase.split(' ').collect();
+        assert_eq!(recovery_phrase(words[1..].join(" ").as_bytes()), refused());
+        let other = fixtures::core()["signup"]["phrase"].as_str().unwrap();
+        assert_eq!(recovery_phrase(other.as_bytes()), ok(json!({ "accountKey": null })));
+        // The web refuses commas: nothing to compare, and the invariants above still ran.
+        assert_eq!(recovery_phrase(words.join(",").as_bytes()), skip());
     }
 
     /* Every JPEG of One PDF's table through the cutter's verdict and its invariants. */

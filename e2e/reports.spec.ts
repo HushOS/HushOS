@@ -212,7 +212,9 @@ test('removing the content stops the link and the owner’s restore; suspending 
     const trashed = owner.locator('tr').filter({ hasText: 'Dropbox' });
     await expect(trashed).toBeVisible({ timeout: 60_000 });
     await trashed.getByRole('button', { name: /^Restore/ }).click();
-    await expect(owner.getByText(/removed by the operator/)).toBeVisible({ timeout: 60_000 });
+    await expect(owner.getByText(/Whoever runs this HushOS removed this item/)).toBeVisible({
+        timeout: 60_000,
+    });
 
     await operator.getByRole('button', { name: 'Suspend the uploader' }).click();
     await expect(operator.getByText('Uploader suspended').first()).toBeVisible({ timeout: 60_000 });

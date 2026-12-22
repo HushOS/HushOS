@@ -180,7 +180,7 @@ export const holdSpace = spaces.hold;
 export const onSpacesChanged = spaces.subscribe;
 
 /* Shown while a key change walks a family folder: adding to a folder it has not reached waits. */
-export const FINISHING_KEY_CHANGE = 'Finishing a key change…';
+export const FINISHING_KEY_CHANGE = 'Updating this folder…';
 
 export const driveKeys = {
     all: ['drive'] as const,
@@ -650,7 +650,7 @@ export function nodeSize(node: DriveNode) {
  * "Failed to fetch" (Chromium), "Load failed" (Safari), "NetworkError when
  * attempting to fetch resource." (Firefox). Said instead as what to do.
  */
-export const OFFLINE_WORDS = 'Couldn’t reach HushOS. Check your connection, then try again.';
+export const OFFLINE_WORDS = 'Couldn’t reach HushOS. Check your connection and try again.';
 export function isNetworkFailure(message: string | null | undefined) {
     return Boolean(message && /^(failed to fetch|load failed|networkerror\b)/i.test(message));
 }

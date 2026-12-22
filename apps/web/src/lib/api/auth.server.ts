@@ -115,7 +115,7 @@ export const authApi = new Elysia()
                 intent: t.Optional(intentSchema),
                 // The phone apps' own sign-up: its link carries ?app=1, which only the apps open.
                 app: t.Optional(t.Boolean()),
-                // The web's: a page that can take the emailed code. Without it, the link alone.
+                // The asker can take the emailed code, a page or an app. Without it, the link alone.
                 code: t.Optional(t.Boolean()),
             }),
             response: { 200: emailSentResponse },
@@ -129,7 +129,7 @@ export const authApi = new Elysia()
                 { app: body.app, code: body.code },
             ),
     )
-    // The code from that email, with the handle the asking tab was given: verifies as the link does.
+    // The code from that email, with the handle the asker was given: verifies as the link does.
     .post(
         '/auth/register/code',
         {

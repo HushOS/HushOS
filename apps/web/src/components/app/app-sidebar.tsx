@@ -145,7 +145,7 @@ function CatalogueStatus() {
     if (state.phase === 'idle' || state.phase === 'ready') return null;
     const line =
         state.phase === 'failed'
-            ? 'Search couldn’t get ready. It tries again next time you open HushOS.'
+            ? 'Search couldn’t get ready. Reload to try again.'
             : 'Getting search ready';
     return (
         <output className="flex items-center gap-2 px-3 text-xs text-muted-foreground rail:hidden">

@@ -15,8 +15,9 @@ import Testing
         return Opened(node: node, metadata: NodeMetadata(name: id, mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
     }
 
-    private func row(_ id: String, folder: Bool = false, in above: [Opened] = []) -> TrashRow {
-        TrashRow(item: opened(id, folder: folder), parentTrashed: above.contains { $0.node.trashedAt != nil }, above: above + [opened("top", folder: true, trashed: false)])
+    private func row(_ id: String, folder: Bool = false, in above: [Opened] = [], mayDelete: Bool = true) -> TrashRow {
+        TrashRow(item: opened(id, folder: folder), parentTrashed: above.contains { $0.node.trashedAt != nil }, above: above + [opened("top", folder: true, trashed: false)],
+                 mayDelete: mayDelete)
     }
 
     private var trips: TrashRow { row("Trips", folder: true) }
@@ -119,6 +120,24 @@ import Testing
         #expect(TrashWords.stays(plan) ==
             "Items in folders this phone can’t change stay until they’re deleted from a device that can, or after 30 days. If a folder’s keys changed, open it to check again.")
         #expect(TrashWords.emptied(plan, gone: ["loose", "Trips"]) == "1 item in folders this phone can’t change is still there.")
+    }
+
+    /*
+     * What others added or changed: restored by anyone, deleted by a manager alone. Fails if Empty Trash is offered over it, if
+     * it is among what is deleted, or if deleting several says nothing of what stays.
+     */
+    @Test func whatOthersAddedIsRestoredButNotDeleted() {
+        let theirs = row("theirs", mayDelete: false)
+        let plan = EmptyTrashPlan(TrashList(rows: [loose, theirs, row("kept", mayDelete: false)]), refused: { $0.id == "kept" ? .readOnly : nil })
+        #expect(plan.changeable.map(\.id) == ["loose", "theirs"] && plan.going.map(\.id) == ["loose"])
+        #expect(plan.stays == 1 && plan.others == 1)
+        #expect(!TrashWords.empties(plan, in: .family("g")))
+        #expect(TrashWords.stays(plan)?.hasSuffix("Only a family manager can delete what others added or changed.") == true)
+        #expect(TrashWords.delete(picked: [loose, theirs], in: .family("g")) ==
+            "It goes for everyone in the family. It can’t be restored after this. 1 item others added or changed stays.")
+        #expect(TrashWords.emptied(plan, gone: ["loose"]) != "Trash emptied")
+        // All of it theirs: emptied as before.
+        #expect(TrashWords.empties(EmptyTrashPlan(TrashList(rows: [loose]), refused: { _ in nil }), in: .family("g")))
     }
 
     /* A folder that didn't open: never "all", never "Trash emptied", and never an empty Trash. */

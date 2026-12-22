@@ -9,6 +9,8 @@ class HushOSApplication : Application() {
         super.onCreate()
         // Whether a HushOS screen is showing: finished transfers are notified only when none is.
         TransferNotices.watch(this)
+        // The app switcher shows a blank page, not the last screen's file names.
+        registerActivityLifecycleCallbacks(com.hushos.app.ui.RecentsPicture())
         // Phone notifications: Firebase set up from the build's own options (none in a build without them), before
         // FCM's service can run in this process.
         com.hushos.app.data.PushTokens.app(this)

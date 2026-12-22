@@ -14,3 +14,6 @@ doctest = false
 [dependencies]
 hushos-core = { path = "../hushos-core" }
 hushos-client = { path = "../hushos-client", features = ["uniffi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(chacha20_force_neon)'] }

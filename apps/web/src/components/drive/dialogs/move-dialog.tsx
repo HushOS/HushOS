@@ -34,7 +34,6 @@ import {
     familiesQueryOptions,
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
-import { storageQueryOptions } from '@/lib/billing/queries';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
@@ -120,7 +119,6 @@ function MovePicker({
         ...folderQueryOptions(at?.folderId ?? rootId, at?.workspaceId ?? sourceWorkspace),
         enabled: at !== null,
     });
-    const storage = useQuery({ ...storageQueryOptions, enabled: reachable !== null });
     const sharing = useQuery({ ...mySharingQueryOptions, enabled: reachable !== null });
     const moving = new Set(nodes.map((node) => node.id));
     const currentParent = nodes[0]?.parentId ?? null;
@@ -128,16 +126,6 @@ function MovePicker({
     const destination = at !== null ? listing.data?.folder : undefined;
     const across =
         mode === 'move' && destination !== undefined && destination.workspaceId !== sourceWorkspace;
-    const placeOf = (workspaceId: string | null | undefined) =>
-        reachable?.find((place) => place.workspaceId === workspaceId);
-    const family = placeOf(destination?.workspaceId)?.family ?? placeOf(sourceWorkspace)?.family;
-    // One pool: the person's own files draw from their family's, whose plan is live. Only what
-    // the dialog says rests on it; the server charges the move as it finds the pools.
-    const pooled =
-        across &&
-        family !== undefined &&
-        family !== null &&
-        storage.data?.pool?.groupId === family.groupId;
     // In someone else's drive, by this person's role in the folder picked, not in the one they came from.
     const toShare = destination !== undefined && inShare(destination);
     const shares = useQuery({ ...sharedQueryOptions, enabled: toShare });
@@ -224,7 +212,8 @@ function MovePicker({
         ];
         return `Moving revokes ${parts.join(' and ')}.`;
     })();
-    const outOfFamily = across && placeOf(sourceWorkspace)?.family != null;
+    const outOfFamily =
+        across && reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
 
     return (
         <>
@@ -365,28 +354,15 @@ function MovePicker({
                     className="flex flex-col gap-1.5 text-[13px] text-muted-foreground"
                 >
                     <p>
-                        Moving to another place copies each file on this device under that place’s
-                        keys, then removes the original. Only the current version of each file
-                        moves; earlier versions are deleted.
+                        Only the current version of each file moves. Earlier versions are deleted.
                     </p>
                     {revoked && <p>{revoked}</p>}
                     {outOfFamily && (
                         <>
-                            <p>
-                                It’s removed from the family folder for everyone in the family, and
-                                it doesn’t go to the family’s Trash.
-                            </p>
-                            <p>
-                                Each file is signed as yours from now on, in place of whoever added
-                                it.
-                            </p>
+                            <p>It’s removed for everyone in the family, and skips their Trash.</p>
+                            <p>Files will say you added them.</p>
                         </>
                     )}
-                    <p>
-                        {pooled
-                            ? 'It uses no more of the family’s storage.'
-                            : `It needs free space in ${placeName(destination!)} for the copy; the original is deleted as it lands.`}
-                    </p>
                 </div>
             )}
             {error && (
@@ -395,12 +371,6 @@ function MovePicker({
                 </p>
             )}
             <DialogFooter>
-                {/* In someone else's drive they count towards its owner's. */}
-                {mode === 'copy' && !toShare && (
-                    <p className="mr-auto text-[13px] text-muted-foreground max-sm:order-last">
-                        Copies count towards your storage.
-                    </p>
-                )}
                 <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
                     Cancel
                 </Button>

@@ -27,6 +27,7 @@ import {
 } from './family-shares';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
+import { mayDelete } from './deletes';
 import { dropKept, inFrozen, isFrozen, isHolder, keepKey, keepName, maySaveFrom } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { heldObjectCondition } from './reports';
@@ -813,6 +814,7 @@ export const PURGED_VERSION_ORIGIN = {
     ...NO_VERSION_ORIGIN,
     droppedSignerId: null,
     originDroppedBy: null,
+    writtenBy: null,
 } as const;
 /*
  * Who wrote a record: the account id alone. A client names a signer from its
@@ -1908,7 +1910,13 @@ export function parseTrashCursor(cursor: string): { micros: bigint; id: string }
 const trashedMicros = sql`(extract(epoch from ${driveNodes.trashedAt}) * 1000000)::bigint`;
 
 /* Every node with its own `trashed_at`, newest first (the id breaking ties), with its chain for context. */
-export async function listTrash(input: { workspaceId: string; after?: string; limit?: number }) {
+export async function listTrash(input: {
+    workspaceId: string;
+    /* Who asks: each item says whether they may delete it for good (deletes.ts); with nobody, no. */
+    asking?: string;
+    after?: string;
+    limit?: number;
+}) {
     const after = input.after === undefined ? null : parseTrashCursor(input.after);
     if (input.after !== undefined && !after) throw new TypeError('Malformed trash cursor');
     return db.transaction(async (tx) => {
@@ -1950,8 +1958,16 @@ export async function listTrash(input: { workspaceId: string; after?: string; li
             });
         }
         const last = ids[limit - 1];
+        const deletable = input.asking
+            ? await mayDelete(
+                  tx,
+                  input.workspaceId,
+                  input.asking,
+                  items.map((item) => item.node.id),
+              )
+            : new Set<string>();
         return {
-            items,
+            items: items.map((item) => ({ ...item, mayDelete: deletable.has(item.node.id) })),
             nextCursor: ids.length > limit && last ? `${last.micros}.${last.id}` : null,
         };
     });
@@ -2445,6 +2461,8 @@ async function beginUploadOnce(input: UploadBegin) {
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 signerId: input.userId,
                 signature: input.version.signature,
+                // A move's copy may lose it again as it lands (settleMove).
+                writtenBy: input.userId,
                 status: 'pending',
             })
             .onConflictDoNothing()
@@ -2829,8 +2847,17 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
 /*
  * A move's copy is published: its source is purged in the same transaction, and
  * the upload forgets where it came from, so no row links the two once it is done.
+ *
+ * Whoever moves a file sends it again, which must not make somebody else's work theirs to delete:
+ * unless they could delete the source for good (deletes.ts), the copy's writer isn't known. Asked
+ * here, under both workspaces' locks, and not at begin: a manager may have stopped being one since.
  */
-async function settleMove(tx: Tx, uploadId: string, move: MoveRecord) {
+async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: MoveRecord) {
+    if (!(await mayDelete(tx, move.workspaceId, move.by, [move.nodeId])).size)
+        await tx
+            .update(fileVersions)
+            .set({ writtenBy: null })
+            .where(eq(fileVersions.id, versionId));
     const sourceSeq = await nextChangeSeq(tx, move.workspaceId);
     await purgeOne(tx, move.workspaceId, move.nodeId, sourceSeq);
     await tx
@@ -2984,7 +3011,7 @@ async function settleCompletion(
     }
 
     const published = await publishUpload(tx, row, chain.ancestors, node.currentVersionId);
-    if (move) await settleMove(tx, uploadId, move);
+    if (move) await settleMove(tx, row, move);
     return published;
 }
 
@@ -3165,7 +3192,7 @@ async function attachUploadOnce(
         if (refused) return { status: refused };
         // A move's source goes with the copy's publish, in this transaction (finishCompleting).
         const settled = async <T extends object>(published: T) => {
-            if (move) await settleMove(tx, uploadId, move);
+            if (move) await settleMove(tx, row, move);
             return { ...published, shareId };
         };
         if (row.status === 'completed')
@@ -3633,6 +3660,7 @@ async function copyFileOnce(input: CopyFile) {
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 signerId: input.userId,
                 signature: input.version.signature,
+                writtenBy: input.userId,
                 status: 'ready',
                 readyAt: now,
             })
@@ -3661,10 +3689,15 @@ async function copyFileOnce(input: CopyFile) {
     });
 }
 
-export type VersionListRow = VersionRow & { supersededAt: Date | null; createdAt: Date };
+export type VersionListRow = VersionRow & {
+    supersededAt: Date | null;
+    createdAt: Date;
+    /* Whether the person asking may delete it (discardVersion); the current one, once it's replaced. */
+    mayDelete: boolean;
+};
 
 /* A file's current version and the one it displaced, newest first; purged ones are gone. */
-export async function listVersions(workspaceId: string, nodeId: string) {
+export async function listVersions(workspaceId: string, nodeId: string, asking?: string) {
     return db.transaction(async (tx) => {
         const chain = await walk(tx, nodeId);
         if (
@@ -3683,18 +3716,26 @@ export async function listVersions(workspaceId: string, nodeId: string) {
                 version: versionColumns,
                 supersededAt: fileVersions.supersededAt,
                 createdAt: fileVersions.createdAt,
+                writtenBy: fileVersions.writtenBy,
             })
             .from(fileVersions)
             .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
             .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready')))
             .orderBy(desc(fileVersions.readyAt));
+        const holder = asking !== undefined && (await isHolder(tx, workspaceId, asking));
+        const access = holder || !asking ? null : await accessFor(tx, asking, chain);
+        const writes = access !== null && atLeast(access.role, 'editor');
         return {
             currentVersionId: node?.currentVersionId ?? null,
-            versions: rows.map((row) => ({
-                ...withVersionSigner(row.version as RawVersionRow),
-                supersededAt: row.supersededAt,
-                createdAt: row.createdAt,
-            })),
+            versions: rows.map((row): VersionListRow => {
+                const version = withVersionSigner(row.version as RawVersionRow);
+                return {
+                    ...version,
+                    supersededAt: row.supersededAt,
+                    createdAt: row.createdAt,
+                    mayDelete: holder || (writes && row.writtenBy === asking),
+                };
+            }),
         };
     });
 }
@@ -3767,6 +3808,8 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
  * `whileCurrent`: only while that version is still the file's current one, decided under the node's
  * lock in the same transaction (the image editor's Replace and delete the original: once someone else
  * saved, the history under their version is never deleted on the strength of an older look).
+ * `forbidden`: another person's version, for anyone but the drive's owner or a family's manager
+ * (deletes.ts).
  */
 export async function discardVersion(
     workspaceId: string,
@@ -3784,6 +3827,7 @@ export async function discardVersion(
                 size: driveObjects.ciphertextSize,
                 nodeId: fileVersions.nodeId,
                 supersededAt: fileVersions.supersededAt,
+                writtenBy: fileVersions.writtenBy,
             })
             .from(fileVersions)
             .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
@@ -3791,6 +3835,7 @@ export async function discardVersion(
             .for('update', { of: fileVersions })) as (PurgedVersion & {
             nodeId: string;
             supersededAt: Date | null;
+            writtenBy: string | null;
         })[];
         if (!version || version.status !== 'ready') return { status: 'not-found' as const };
         const chain = await walk(tx, version.nodeId);
@@ -3805,6 +3850,9 @@ export async function discardVersion(
             return { status: 'moved' as const, currentVersionId: node?.currentVersionId ?? null };
         if (node?.currentVersionId === versionId || !version.supersededAt)
             return { status: 'current' as const };
+        // Someone who saved over a file must not be able to delete what they saved over.
+        if (writer && version.writtenBy !== writer && !(await isHolder(tx, workspaceId, writer)))
+            return { status: 'forbidden' as const, family: await isFamilys(tx, workspaceId) };
         await purgeVersion(tx, workspaceId, version);
         return { status: 'ok' as const };
     });
@@ -3931,9 +3979,16 @@ async function purgeOne(
 /*
  * Delete forever: a person's request for one trashed node, or the sweep's for a
  * trash root past retention. The node itself must carry `trashed_at`; anything
- * merely inside a trashed folder goes with that folder.
+ * merely inside a trashed folder goes with that folder. A person's (`writer`) only
+ * for what they may delete (deletes.ts), and as part of emptying the Trash (`emptying`) only
+ * while they hold the drive, their own items too; the sweep asks nobody.
  */
-export async function purgeNode(input: { workspaceId: string; nodeId: string; writer?: string }) {
+export async function purgeNode(input: {
+    workspaceId: string;
+    nodeId: string;
+    writer?: string;
+    emptying?: boolean;
+}) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         switch (purgeRefusal(await walk(tx, input.nodeId), input.workspaceId)) {
@@ -3944,6 +3999,13 @@ export async function purgeNode(input: { workspaceId: string; nodeId: string; wr
             case 'not-trashed':
                 return { status: 'not-trashed' as const };
         }
+        if (
+            input.writer &&
+            !(input.emptying
+                ? await isHolder(tx, input.workspaceId, input.writer)
+                : (await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size > 0)
+        )
+            return { status: 'forbidden' as const };
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
         return { status: 'ok' as const };
     });
@@ -4050,8 +4112,12 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
 /* What a clean-up says of an item: what it made of it, and when it put it in the Trash itself. */
 export type MadeAndTrashed = Made & { trashedAt: Date };
 
-/* `changed`: not what the request said was made and trashed there (`made`), so nothing of it went. */
-export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy' | 'changed';
+/*
+ * `forbidden`: not theirs alone, and they neither own the drive nor manage the family (deletes.ts).
+ * `changed`: not what the request said was made and trashed there (`made`), or not frozen as it said
+ * (`frozen`), so nothing of it went.
+ */
+export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'forbidden' | 'busy' | 'changed';
 export type PurgeOutcome =
     | { id: string; status: 'purged'; changeSeq: number }
     /* Inside `by`, a folder of the same request that was purged: the fan-out takes it with it. */
@@ -4068,7 +4134,9 @@ export type PurgeOutcome =
  * the folder, rather than this request purging it on its own.
  *
  * Purging is a member's (the route's requireMember): someone who is not one
- * is answered without the workspace's lock ever being taken. A member who is
+ * is answered without the workspace's lock ever being taken. A member who doesn't
+ * manage the family purges only what is theirs alone (deletes.ts), a clean-up
+ * (`made`) included: what they say they made is their word. A member who is
  * held or has left in a group area moves nothing (requireStillWriter, under
  * the lock). Each purged node takes its own change number, in the order
  * given, as for trashNodes.
@@ -4087,19 +4155,27 @@ export type PurgeOutcome =
  * caller's own: someone put it back, and it was trashed again since. One put back and still there is
  * `not-trashed`, as for any delete. One of more than MAX_MADE_ITEMS is never looked through, so never
  * deleted this way; a request of more altogether leaves the rest `busy`.
+ *
+ * With `frozen`, one item a device found nothing opens (kept.ts, isFrozen), and the change number it
+ * found that at: it goes only while it is still frozen and still at that number, checked under the
+ * same lock. Another device may have opened it since, and what opens is never deleted for not opening.
+ * One at a time: a folder named with something in it would take that along, refused or not.
  */
 export async function purgeNodes(input: {
     workspaceId: string;
     nodeIds: string[];
     writer: string;
     made?: ReadonlyMap<string, MadeAndTrashed>;
+    frozen?: number;
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
-    const { workspaceId, nodeIds, writer, made, budgetMs = PURGE_BUDGET_MS } = input;
+    const { workspaceId, nodeIds, writer, made, frozen, budgetMs = PURGE_BUDGET_MS } = input;
     if (nodeIds.length < 1 || nodeIds.length > MAX_NODE_BATCH)
         throw new RangeError(`Delete between 1 and ${MAX_NODE_BATCH} items at a time.`);
     if (new Set(nodeIds).size !== nodeIds.length) throw new RangeError('An item is named twice.');
+    if (frozen !== undefined && nodeIds.length > 1)
+        throw new RangeError('Delete a frozen item by itself.');
     if (!(await holdsWorkspace(db, writer, workspaceId)))
         return nodeIds.map((id): PurgeOutcome => ({ id, status: 'refused', reason: 'not-found' }));
     return inBatch(async (tx, holding) => {
@@ -4113,8 +4189,30 @@ export async function purgeNodes(input: {
             const chain = walks.get(id)!;
             return { id, chain, refusal: purgeRefusal(chain, workspaceId) as PurgeRefusal | null };
         });
+        const possible = checked.filter((entry) => !entry.refusal);
+        const allowed = await mayDelete(
+            tx,
+            workspaceId,
+            writer,
+            possible.map((entry) => entry.id),
+        );
+        inTime();
+        for (const entry of possible) if (!allowed.has(entry.id)) entry.refusal = 'forbidden';
+        const [one] = checked;
+        if (frozen !== undefined && !one!.refusal) {
+            const still = await tx
+                .select({ id: driveNodes.id })
+                .from(driveNodes)
+                .where(and(eq(driveNodes.id, one!.id), isFrozen('drive_nodes')));
+            inTime();
+            if (!still.length || Number(one!.chain!.node.change_seq) !== frozen)
+                one!.refusal = 'changed';
+        }
+        // What a person asks for goes even when the folder it is in, asked for too, isn't theirs to
+        // delete and stays. A clean-up nobody asked for keeps such a folder whole (below).
         const passed = new Set(checked.filter((entry) => !entry.refusal).map((entry) => entry.id));
         if (made) {
+            const named = new Set(possible.map((entry) => entry.id));
             // Put in the Trash by the caller and there since; small enough to look through at all; and
             // of those, as many as one request looks through, the rest waiting for the next.
             const looked = new Map<string, Made>();
@@ -4142,7 +4240,7 @@ export async function purgeNodes(input: {
                 if (
                     !entry.refusal &&
                     (!asMade.has(entry.id) ||
-                        entry.chain!.ancestors.some((ancestor) => passed.has(ancestor.id)))
+                        entry.chain!.ancestors.some((ancestor) => named.has(ancestor.id)))
                 )
                     entry.refusal = 'changed';
             // So none of what is left is inside another.
@@ -4193,7 +4291,7 @@ export async function purgeNodes(input: {
  * saved, so in a family folder or a shared one someone may have saved over it or shared it by now,
  * and deleting it by its id would take their work. Checked under the workspace's lock, which every
  * version, share and link takes too, and removed in the same transaction: deleted forever for who
- * holds the workspace, put in its owner's Trash for an editor, as their clean-up always was.
+ * may delete it (deletes.ts), put in its owner's Trash for an editor, as their clean-up always was.
  */
 export async function removeUnsharedCopy(input: {
     workspaceId: string;
@@ -4223,7 +4321,11 @@ export async function removeUnsharedCopy(input: {
         });
         if (!(await stillAsMade(tx, input.workspaceId, new Map([[input.nodeId, made]]))).size)
             return { status: 'changed' as const };
-        if (access.role === 'owner') {
+        // Its ids are no secret in a shared or family folder, so naming them doesn't make it theirs.
+        if (
+            access.role === 'owner' &&
+            (await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size
+        ) {
             const changeSeq = await nextChangeSeq(tx, input.workspaceId);
             await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
             return { status: 'deleted' as const };
@@ -4267,17 +4369,20 @@ async function liveTrashRoots(workspaceId: string, limit: number) {
  * Empty trash, in bounded steps: up to `limit` trash roots are purged in their
  * own transactions, and the caller learns how many remain, so a trash holding
  * a hundred thousand roots is drained by repeated requests rather than one.
+ * Somebody who stops holding the drive on the way empties no more: `forbidden`, with
+ * what went before it gone.
  */
 export async function emptyTrash(workspaceId: string, limit = 100, writer?: string) {
     const roots = await liveTrashRoots(workspaceId, limit);
     let purged = 0;
     for (const root of roots) {
-        const result = await purgeNode({ workspaceId, nodeId: root, writer });
+        const result = await purgeNode({ workspaceId, nodeId: root, writer, emptying: true });
+        if (result.status === 'forbidden') return { status: 'forbidden' as const, purged };
         if (result.status === 'ok') purged++;
     }
     // Bounded like the batch itself: the caller only needs zero or not.
     const remaining = (await liveTrashRoots(workspaceId, limit + 1)).length;
-    return { purged, remaining };
+    return { status: 'ok' as const, purged, remaining };
 }
 
 /*
@@ -4335,11 +4440,28 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
  * Superseded versions past retention. A current version is never touched,
  * whatever its timestamps say: the check is on the node's pointer, not the row.
  */
-export async function purgeExpiredSupersededVersions(
-    retentionDays: number,
-    limit = 500,
-    workspaceId?: string,
-) {
+export async function purgeExpiredSupersededVersions(retentionDays: number, limit = 500) {
+    return (await purgeSupersededVersions({ retentionDays, limit })).purged;
+}
+
+/*
+ * A person's: every earlier version in a drive now, a batch at a time, for who holds it (deletes.ts).
+ * Asked again under the lock of each one's own transaction, so somebody who stops managing the family
+ * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone.
+ */
+export async function discardSupersededVersions(workspaceId: string, deleter: string, limit = 200) {
+    return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
+}
+
+async function purgeSupersededVersions({
+    retentionDays,
+    limit,
+    person,
+}: {
+    retentionDays: number;
+    limit: number;
+    person?: { workspaceId: string; deleter: string };
+}) {
     const rows = await db.execute<{ id: string; workspace_id: string }>(sql`
         select v.id, v.workspace_id
         from file_versions v
@@ -4348,14 +4470,15 @@ export async function purgeExpiredSupersededVersions(
           and v.superseded_at is not null
           and v.superseded_at < now() - make_interval(days => ${retentionDays})
           and n.current_version_id is distinct from v.id
-          ${workspaceId ? sql`and v.workspace_id = ${workspaceId}` : sql``}
+          ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql``}
         order by v.superseded_at
         limit ${limit}
     `);
     let purged = 0;
     for (const row of rows.rows) {
-        await db.transaction(async (tx) => {
-            await lockWorkspace(tx, row.workspace_id);
+        const allowed = await db.transaction(async (tx) => {
+            await lockWorkspace(tx, row.workspace_id, person?.deleter);
+            if (person && !(await isHolder(tx, row.workspace_id, person.deleter))) return false;
             const [version] = (await tx
                 .select({
                     id: fileVersions.id,
@@ -4372,12 +4495,14 @@ export async function purgeExpiredSupersededVersions(
                 .from(driveNodes)
                 .innerJoin(fileVersions, eq(fileVersions.nodeId, driveNodes.id))
                 .where(eq(fileVersions.id, row.id));
-            if (!version || version.status !== 'ready' || node?.current === version.id) return;
+            if (!version || version.status !== 'ready' || node?.current === version.id) return true;
             await purgeVersion(tx, row.workspace_id, version);
             purged++;
+            return true;
         });
+        if (!allowed) return { status: 'forbidden' as const, purged };
     }
-    return purged;
+    return { status: 'ok' as const, purged };
 }
 
 /*
@@ -4769,6 +4894,20 @@ async function accessFor(tx: Tx, userId: string, chain: Walk): Promise<Access | 
         ids.indexOf(share.nodeId) < ids.indexOf(best.nodeId) ? share : best,
     );
     return { role: nearest.role, shareId: nearest.id, shareRootId: nearest.nodeId };
+}
+
+/* Whether a workspace is a family's folder, for the words a refusal carries. */
+async function isFamilys(tx: Tx, workspaceId: string) {
+    const [row] = await tx
+        .select({ groupId: workspaces.groupId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    return row?.groupId != null;
+}
+
+/* Whether they own the drive, or manage the family it is a folder of (kept.ts isHolder). */
+export async function holdsDrive(workspaceId: string, userId: string) {
+    return isHolder(db, workspaceId, userId);
 }
 
 export async function authorize(userId: string, workspaceId: string, nodeId: string) {

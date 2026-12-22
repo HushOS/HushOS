@@ -107,7 +107,7 @@ export class GroupError extends Error {
     }
 }
 
-const REFUSED = 'This change does not follow from the group as it is. Reload and try again.';
+const REFUSED = 'The family changed meanwhile. Reload and try again.';
 const invalid = (reason: string) => new GroupError('invalid', REFUSED, 400, { reason });
 const notMember = () => new GroupError('not-member', 'This group does not exist.', 404);
 const forbidden = (message = 'Only someone who manages the group can do that.') =>
@@ -133,7 +133,7 @@ const inYourFamily = (family: { groupId: string; name: string }, invitedTo?: str
 const waitingToJoin = (family: { groupId: string; name: string | null }) =>
     new GroupError(
         'in-family',
-        `You’re joining ${family.name || 'a family'} already. Decline that invitation first, then you can create your own.`,
+        `You’re joining ${family.name || 'a family'} already. Decline that invitation to create your own.`,
         409,
         { reason: 'waiting', family },
     );
@@ -153,7 +153,7 @@ const newcomerInFamily = () =>
 const poolFull = () =>
     new GroupError(
         'pool-full',
-        'Their files don’t fit in the family’s free space. Free up space or move to a bigger plan, then let them in.',
+        'Their files don’t fit in the family’s space. Make room, then let them in.',
         409,
     );
 
@@ -179,11 +179,7 @@ function bytes(value: string, length: number | null, reason: string) {
 
 async function limit(bucket: string, count: number, windowMs: number) {
     if (!(await authRepository.consumeRateLimit(hashBucket(bucket), count, windowMs)))
-        throw new GroupError(
-            'rate-limited',
-            'Too many changes to groups just now. Please try again shortly.',
-            429,
-        );
+        throw new GroupError('rate-limited', 'Too many tries. Try again later.', 429);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -861,11 +857,7 @@ function headView(head: groupsRepository.Head): Head {
  * claim (a resume, a raise, the dissolve job): billing's own "in progress" sentence.
  */
 function planBusy() {
-    return new GroupError(
-        'busy',
-        'Another change to this plan is in progress. Try again in a moment.',
-        409,
-    );
+    return new GroupError('busy', 'This plan is already changing. Try again in a moment.', 409);
 }
 
 /* A chain write's answer: the new head, or the refusal as the route's error. */
@@ -877,7 +869,7 @@ function chainAnswer(result: groupsRepository.ChainResult): Head & { replayed: b
         case 'stale':
             throw new GroupError(
                 'stale',
-                'Someone else changed the group first. Reload and try again.',
+                'The family changed meanwhile. Reload and try again.',
                 409,
                 {
                     head: headView(result.head),
@@ -894,14 +886,17 @@ function chainAnswer(result: groupsRepository.ChainResult): Head & { replayed: b
         case 'seats':
             throw new GroupError(
                 'seats',
-                'The group has no seats left. Free one, or add seats to the plan.',
+                // Without billing a family has a fixed number of places and nobody to buy more.
+                billingEnabled()
+                    ? 'Every place is taken. Ask whoever pays for the plan to add one.'
+                    : 'This family is full.',
                 402,
                 { used: result.used, limit: result.limit },
             );
         case 'left-due':
             throw new GroupError(
                 'left-due',
-                'Someone left the group: mark them as left before anything else.',
+                'A manager needs to finish an earlier change first. Try again later.',
                 409,
                 { userIds: result.userIds },
             );
@@ -927,32 +922,32 @@ function chainAnswer(result: groupsRepository.ChainResult): Head & { replayed: b
         case 'epoch-stale':
             throw new GroupError(
                 'epoch-stale',
-                'A file was added while the keys were being replaced. Try again.',
+                'This folder is being updated. Try again in a moment.',
                 409,
             );
         case 'root-moved':
             throw new GroupError(
                 'root-moved',
-                'A folder changed while the keys were being replaced. Try again.',
+                'This folder is being updated. Try again in a moment.',
                 409,
             );
         case 'root-mid-rotation':
             throw new GroupError(
                 'root-mid-rotation',
-                'A shared folder is in the middle of a key change this server cannot account for. Contact the server’s operator.',
+                'This folder is stuck in an update. Contact whoever runs this server.',
                 409,
             );
         case 'document-stale':
             throw new GroupError(
                 'document-stale',
-                'A shared folder’s settings changed while the keys were being replaced. Try again.',
+                'This folder is being updated. Try again in a moment.',
                 409,
                 { workspaceId: result.workspaceId, kind: result.kind, stale: result.stale },
             );
         case 'rotating':
             throw new GroupError(
                 'rotating',
-                'A key change is still running in a shared folder. Finish it, then try again.',
+                'A folder is still being updated. Try again in a moment.',
                 409,
                 {
                     workspaceId: result.workspaceId,
@@ -964,7 +959,7 @@ function chainAnswer(result: groupsRepository.ChainResult): Head & { replayed: b
         case 'area-limit':
             throw new GroupError(
                 'area-limit',
-                `A group can have at most ${result.limit} shared folders on this server.`,
+                `A family can have at most ${result.limit} folders here.`,
                 409,
                 { limit: result.limit },
             );
@@ -1192,11 +1187,7 @@ function rosterBudget(groupId: string) {
         async check() {
             for (const bucket of buckets)
                 if (!(await authRepository.rateLimitHasRoom(hashBucket(bucket.name), bucket.count)))
-                    throw new GroupError(
-                        'rate-limited',
-                        'This group has changed many times recently. Please try again later.',
-                        429,
-                    );
+                    throw new GroupError('rate-limited', 'Too many tries. Try again later.', 429);
         },
         async charge() {
             for (const bucket of buckets)
@@ -1867,7 +1858,7 @@ async function requirePlan(groupId: string, name?: string) {
     const family = name ?? (await groupsRepository.getGroupRow(groupId))?.name ?? 'this family';
     throw new GroupError(
         'no-plan',
-        `Choose a plan for ${family} first. Until it has one, nobody can be invited and no family folders can be made.`,
+        `Choose a plan for ${family} first, to invite people and make family folders.`,
         402,
     );
 }
@@ -2111,7 +2102,7 @@ export async function acceptInvitation(userId: string, token: string, address: s
     if (opened && !(await familyHasPlan(opened.group.id)))
         throw new GroupError(
             'no-plan',
-            `Nobody new can join ${opened.group.name} right now. Ask whoever invited you; this invitation works again once there’s a plan.`,
+            `Nobody can join ${opened.group.name} until it has a plan. Then this invitation works again.`,
             402,
             { invitee: true },
         );
@@ -2183,19 +2174,17 @@ function seatRefusal(result: Exclude<SeatResult, { status: 'ok' }>) {
     if (result.status === 'unavailable') return unavailable();
     const messages: Record<Exclude<SeatResult['status'], 'ok' | 'unavailable'>, string> = {
         'no-plan': 'Choose a family plan before letting anyone in.',
-        payer: 'The family is full. Ask the person who pays for it to add a place.',
+        payer: 'Every place is taken. Ask whoever pays for the plan to add one.',
         full: 'Every place in the family is taken.',
         cap: 'The family has as many members as its plan allows.',
-        canceling: 'The family plan is set to end. Resume it before letting anyone in.',
-        declined:
-            'Your bank declined the charge for another place. Nothing was charged and nobody was let in.',
-        confirm:
-            'Your bank wants you to confirm the charge for another place. Confirm it in Card and invoices, under Billing, then let them in again.',
-        payment: 'The payment for another place did not go through. Nobody was let in.',
+        canceling: 'The plan is set to end. Resume it first.',
+        declined: 'Your bank declined the charge. Nothing was charged and nobody was let in.',
+        confirm: 'Confirm the charge with your bank, in Card and invoices, then let them in again.',
+        payment: 'The payment didn’t go through. Nobody was let in.',
         unconfirmed:
-            'Polar didn’t answer in time, so it isn’t clear yet whether a place was bought. Nobody was let in. Check Billing in a moment before letting them in again.',
-        busy: 'Another change to this plan is in progress. Try again in a moment.',
-        'upgrade-waiting': 'Confirm the plan change with your bank first, then let them in.',
+            'Polar didn’t answer, so nobody was let in and a place may have been bought. Check your plan before trying again.',
+        busy: 'This plan is already changing. Try again in a moment.',
+        'upgrade-waiting': 'Confirm the plan change with your bank first.',
         changed:
             'The charge went through but the plan changed at the same time. Refresh to see your places.',
     };
@@ -2255,11 +2244,7 @@ export async function admit(
         (groupWrites ?? 0) < GROUP_WRITE_PROTOCOL &&
         (await groupsRepository.signedInvitationRoles(groupId, targetId)).length > 0
     )
-        throw new GroupError(
-            'unsupported',
-            'This version of HushOS is out of date. Update HushOS to let them in.',
-            426,
-        );
+        throw new GroupError('unsupported', 'Update HushOS to let them in.', 426);
     if (await groupsRepository.waitingButInFamily(groupId, targetId)) throw newcomerInFamily();
     if (!(await groupsRepository.admissionFitsNow(groupId, targetId))) throw poolFull();
     const answer = await writeChain(
@@ -2365,11 +2350,7 @@ export async function removalPreview(userId: string, groupId: string, targetId: 
 }
 
 const paysForPlan = () =>
-    new GroupError(
-        'payer',
-        'They pay for this family’s plan. They can cancel it in Billing on the family’s page; then you can remove them.',
-        409,
-    );
+    new GroupError('payer', 'They pay for the family’s plan. They need to cancel it first.', 409);
 
 /*
  * Reading a person's lapsed plans asks Polar for the family's subscriptions and each of them (the
@@ -2416,11 +2397,14 @@ async function endPayersLapsedPlan(
         const seen = new Set(confirmed ?? []);
         if (plans.some((plan) => !seen.has(plan.id))) {
             const names = plans.map((plan) => plan.name).join(' and ');
+            const paused = plans.filter((plan) => plan.status === 'paused').length;
+            // Paused by choice isn't unpaid: with some of each, neither is said.
+            const standing = paused === 0 ? 'unpaid ' : paused === plans.length ? 'paused ' : '';
             throw new GroupError(
                 'ends-lapsed',
                 who === 'You'
-                    ? `You pay for the family’s ${names} plan, which gives nothing now. It ends at once when you leave.`
-                    : `They pay for the family’s ${names} plan, which gives nothing now. It ends at once when they’re removed.`,
+                    ? `Your ${standing}${names} plan for the family ends at once when you leave.`
+                    : `Their ${standing}${names} plan for the family ends at once when they’re removed.`,
                 409,
                 lapsedAnswer(plans),
             );
@@ -2442,7 +2426,7 @@ async function endPayersLapsedPlan(
 const youPay = () =>
     new GroupError(
         'payer',
-        'You pay for this family’s plan. Cancel it in Billing on the family’s page before you leave; the family keeps it until the end of the period.',
+        'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first; the family keeps it until the period ends.',
         409,
     );
 
@@ -2496,7 +2480,7 @@ async function leaveAnswer(result: groupsRepository.LeaveResult, groupId?: strin
         case 'admitted':
             throw new GroupError(
                 'stale',
-                'Someone else changed the group first. Reload and try again.',
+                'The family changed meanwhile. Reload and try again.',
                 409,
                 {
                     reason: 'admitted',
@@ -2520,7 +2504,7 @@ async function leaveAnswer(result: groupsRepository.LeaveResult, groupId?: strin
         case 'not-last':
             throw new GroupError(
                 'payer',
-                'The family’s plan was just paid for again, so it runs, on your card. Cancel it under Billing on the family’s page at hushos.com first, or contact support.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.',
                 409,
             );
         case 'busy':
@@ -2552,11 +2536,7 @@ export async function hold(userId: string, groupId: string, targetId: string) {
         case 'placed':
             return { heldUntil: result.expiresAt.toISOString() };
         case 'held':
-            throw new GroupError(
-                'held',
-                'Another manager has paused your changes in this group for now.',
-                409,
-            );
+            throw new GroupError('held', 'Another manager paused your changes for now.', 409);
         case 'not-member':
             throw notMember();
         case 'forbidden':
@@ -2682,7 +2662,7 @@ export async function putSelfGrant(
         case 'stale':
             throw new GroupError(
                 'area-moved',
-                'This shared folder’s key changed. Reload and try again.',
+                'This folder was just updated. Reload and try again.',
                 409,
             );
         case 'unavailable':
@@ -2716,17 +2696,13 @@ export async function putPreviousRoot(
         case 'forbidden':
             throw forbidden();
         case 'held':
-            throw new GroupError(
-                'held',
-                'Another manager has paused your changes in this group for now.',
-                409,
-            );
+            throw new GroupError('held', 'Another manager paused your changes for now.', 409);
         case 'area':
             throw invalid('area');
         case 'not-rotating':
             throw new GroupError(
                 'not-rotating',
-                'This shared folder’s key change has finished or moved on. Reload and try again.',
+                'This folder was just updated. Reload and try again.',
                 409,
             );
         case 'unavailable':

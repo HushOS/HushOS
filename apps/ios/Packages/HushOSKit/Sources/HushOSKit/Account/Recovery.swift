@@ -13,12 +13,23 @@ import HushOSCore
 public enum Recovery {
     public static let words = 24
 
-    /* The phrase from a kit file the web or the apps saved: the line after "The same phrase on one line". */
+    /*
+     * The phrase's line in a kit file the web or the apps saved, as it is: a kit is known by its own marks (how it starts,
+     * and "The same phrase on one line"), so one with a damaged word is still a kit, and the word can be put right. Nil
+     * for any other file.
+     */
+    public static func line(fromKit text: String) -> String? {
+        // An editor may have put a byte-order mark before the first line.
+        guard text.drop(while: { $0.isWhitespace || $0 == "\u{feff}" }).hasPrefix("HushOS recovery kit") else { return nil }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let at = lines.firstIndex(where: { $0.hasPrefix("The same phrase on one line") }), at + 1 < lines.count, !lines[at + 1].isEmpty else { return nil }
+        return lines[at + 1]
+    }
+
+    /* The phrase from a kit whose line holds 24 plain words: what a camera's reading is taken for. */
     public static func phrase(fromKit text: String) -> [String]? {
-        guard text.drop(while: \.isWhitespace).hasPrefix("HushOS recovery kit") else { return nil }
-        let lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-        guard let at = lines.firstIndex(where: { $0.hasPrefix("The same phrase on one line") }), at + 1 < lines.count else { return nil }
-        let found = lines[at + 1].lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let line = line(fromKit: text) else { return nil }
+        let found = line.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard found.count == words, found.allSatisfy({ word in !word.isEmpty && word.allSatisfy { $0 >= "a" && $0 <= "z" } }) else { return nil }
         return found
     }
@@ -139,14 +150,9 @@ public enum Recovery {
         }
     }
 
-    /* Typed words, whatever the spacing or case. */
-    public static func typedWords(_ text: String) -> [String] {
-        text.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
-    }
-
     /* BIP-39 words that start with what is typed, for completion; nothing for an empty start. */
     public static func completions(_ prefix: String, limit: Int = 4) -> [String] {
-        let start = prefix.lowercased()
+        let start = prefix.folding(options: .diacriticInsensitive, locale: nil).lowercased()
         guard !start.isEmpty else { return [] }
         return Array(BIP39.words.lazy.filter { $0.hasPrefix(start) }.prefix(limit))
     }
@@ -174,6 +180,128 @@ public enum Recovery {
     }
 }
 
+/*
+ * The 24 words as someone types them, read by the core's own list (`recovery_phrase_read`), and what to say about them,
+ * in Android's words (TypedPhrase in RecoveryKitText.kt). Read on this phone; never sent, logged or saved. Places are in
+ * UTF-16 units, as a text view counts them.
+ */
+public struct TypedPhrase: Equatable, Sendable {
+    private let text: String
+    private let reading: PhraseReading
+
+    public init(_ text: String) {
+        self.text = text
+        reading = recoveryPhraseRead(typed: text)
+    }
+
+    /* How many recovery words there are so far: a misspelt one isn't one. */
+    public var known: Int { reading.words.count { $0.known } }
+
+    /* Whether these are 24 recovery words in an order that can be a phrase: only then are they called right. */
+    public var valid: Bool { reading.valid }
+
+    /* The words alone, for the reset: the kit's numbers and stray commas left out. */
+    public var words: [String] { reading.words.map { (text as NSString).substring(with: Self.range($0)) } }
+
+    /* Where the words that aren't recovery words are. `cursor`: where someone is typing, nil when nobody is. */
+    public func wrong(typingAt cursor: Int?) -> [NSRange] { wrongIndices(cursor).map { Self.range(reading.words[$0]) } }
+
+    /* What is wrong already, while typing; nil when nothing is. */
+    public func problem(typingAt cursor: Int?) -> String? {
+        let wrong = wrongIndices(cursor)
+        if wrong.count == 1 { return "Word \(wrong[0] + 1), “\(Self.short(words[wrong[0]]))”, isn’t a recovery word." }
+        if wrong.count > 1 { return "Words \(Self.numbers(wrong.map { $0 + 1 })) aren’t recovery words." }
+        if reading.words.count > Recovery.words { return Self.tooMany }
+        if reading.words.count < Recovery.words || valid || reading.words.contains(where: { unfinished($0, cursor) }) { return nil }
+        return Self.mixedUp
+    }
+
+    /* Why these can't be used, once Reset password is pressed; nil when they can. */
+    public var refusal: String? {
+        if let problem = problem(typingAt: nil) { return problem }
+        let missing = Recovery.words - reading.words.count
+        return missing > 0 ? "\(missing) \(missing == 1 ? "word" : "words") missing." : nil
+    }
+
+    /* Recovery words that start as the word at `cursor` does, when it isn't one yet. */
+    public func completions(at cursor: Int?) -> [String] {
+        guard let word = word(at: cursor) else { return [] }
+        let start = (text as NSString).substring(with: NSRange(location: Int(word.start), length: cursor! - Int(word.start)))
+        let whole = (text as NSString).substring(with: Self.range(word)).lowercased()
+        return Recovery.completions(start).filter { $0 != whole }
+    }
+
+    /* The text with the word at `cursor` made `word`, and where the cursor goes: after it, past one space. */
+    public func completed(with word: String, at cursor: Int?) -> (text: String, cursor: Int) {
+        guard let place = self.word(at: cursor) else { return (text, cursor ?? text.utf16.count) }
+        let whole = text as NSString
+        let rest = String(whole.substring(from: Int(place.end)).drop { $0 == " " })
+        let before = whole.substring(to: Int(place.start)) + word + " "
+        return (before + rest, before.utf16.count)
+    }
+
+    private func word(at cursor: Int?) -> PhraseWord? {
+        guard let cursor else { return nil }
+        return reading.words.first { Int($0.start) < cursor && cursor <= Int($0.end) }
+    }
+
+    /* Whether the word at `cursor` may be the start of a longer one: no verdict on it yet. */
+    private func unfinished(_ word: PhraseWord, _ cursor: Int?) -> Bool {
+        guard let cursor else { return false }
+        return word.begins && Int(word.start) <= cursor && cursor <= Int(word.end)
+    }
+
+    private func wrongIndices(_ cursor: Int?) -> [Int] {
+        reading.words.indices.filter { !reading.words[$0].known && !unfinished(reading.words[$0], cursor) }
+    }
+
+    private static func range(_ word: PhraseWord) -> NSRange { NSRange(location: Int(word.start), length: Int(word.end - word.start)) }
+
+    static let tooMany = "Too many words. A recovery phrase has \(Recovery.words)."
+    static let mixedUp = "One word is wrong or out of order. Check them against your kit."
+
+    /* A run of letters someone pasted is not a line of text to fill the screen with. */
+    private static func short(_ word: String) -> String { word.count > 20 ? word.prefix(20) + "…" : word }
+
+    /* "3 and 13", "3, 13 and 20", "1, 2, 3 and 9 more". */
+    private static func numbers(_ wrong: [Int]) -> String {
+        let shown = wrong.count <= 4 ? wrong.dropLast() : wrong.prefix(3)
+        return shown.map(String.init).joined(separator: ", ") + " and " + (wrong.count <= 4 ? "\(wrong[wrong.count - 1])" : "\(wrong.count - 3) more")
+    }
+}
+
+/*
+ * What a text view's own typing is told apart by when SwiftUI hands a value back to it. With an accessibility tool
+ * on, iOS announces each letter, and SwiftUI answers by updating the view with the text from before it; written back,
+ * the letter was lost ("old" became "od"). So a value the view itself reported is never written into it: only one
+ * that came from elsewhere.
+ */
+public struct TypedEcho {
+    private var reported: [String] = []
+    /* The value SwiftUI handed over last. */
+    private var last: String?
+
+    public init() {}
+
+    /* The view's text changed by typing, pasting or deleting, and its binding was told. */
+    public mutating func typed(_ text: String) { reported.append(text) }
+
+    /*
+     * Whether `given` should replace `shown`, what the view holds now. The value of the update before, handed over again,
+     * brings nothing new: what was typed since is still on its way. A value from elsewhere equal to an earlier one is told
+     * apart by the updates between the two. Only one that comes before any update saw what was typed since can't be; typing
+     * wins there, since a lost letter goes unseen and what comes from elsewhere (a word offered, Clear) is a later tap.
+     */
+    public mutating func writes(_ given: String, over shown: String) -> Bool {
+        defer { last = given }
+        if given == shown { reported = []; return false }
+        if given == last { return false }
+        if let at = reported.lastIndex(of: given) { reported.removeFirst(at); return false }
+        reported = []
+        return true
+    }
+}
+
 extension BIP39 {
     static let set = Set(words)
     /* No two words share their first four letters (the list's own rule), so four letters name one. */
@@ -190,6 +318,8 @@ public struct RecoveryEnrollment: Sendable, Equatable {
 
 /* What a finished recovery leaves: the account signed in under the new password, and the phrase to save. */
 public struct RecoveredAccount: Sendable {
+    /* The account that was reset, on the server it was asked at: whoever this phone is signed in to by now. */
+    public let owner: AccountOwner
     public let userId: String
     public let email: String
     /* Nil when the reset is done and the sign-in after it is not: the words are shown all the same, then sign-in. */
@@ -431,7 +561,7 @@ extension Auth {
             throw AuthError.message(Reset.refusal(said, notMade: StepWords.notReset))
         case .show(let user, let certain):
             let recovery = (try? JSONSerialization.data(withJSONObject: json(fresh.envelope))) ?? Data()
-            return RecoveredAccount(userId: userId, email: enrollment.email, user: user, phrase: fresh.phrase,
+            return RecoveredAccount(owner: AccountOwner(userId: userId, origin: origin), userId: userId, email: enrollment.email, user: user, phrase: fresh.phrase,
                                     recoveryVersion: fresh.envelope.recoveryVersion, recovery: recovery, certain: certain)
         }
     }

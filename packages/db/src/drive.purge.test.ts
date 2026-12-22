@@ -268,7 +268,11 @@ describe('delete forever', () => {
         // Until the fan-out reaches it the file is a trashed row under a purged folder:
         // gone to the person, never pending, never a reason to click again.
         expect((await drive.listTrash({ workspaceId: account.workspaceId })).items).toEqual([]);
-        expect(await drive.emptyTrash(account.workspaceId)).toEqual({ purged: 0, remaining: 0 });
+        expect(await drive.emptyTrash(account.workspaceId)).toEqual({
+            status: 'ok',
+            purged: 0,
+            remaining: 0,
+        });
         expect(await drive.purgeDescendants(1000)).toBe(1);
         expect(await storage()).toEqual({ used: 0n, reserved: 0n });
     });
@@ -279,9 +283,9 @@ describe('delete forever', () => {
         for (const entry of nodes)
             await drive.trashNode({ workspaceId: account.workspaceId, nodeId: entry.node.id });
         const first = await drive.emptyTrash(account.workspaceId, 2);
-        expect(first).toEqual({ purged: 2, remaining: 3 });
+        expect(first).toEqual({ status: 'ok', purged: 2, remaining: 3 });
         const second = await drive.emptyTrash(account.workspaceId, 10);
-        expect(second).toEqual({ purged: 3, remaining: 0 });
+        expect(second).toEqual({ status: 'ok', purged: 3, remaining: 0 });
         expect(await storage()).toEqual({ used: 0n, reserved: 0n });
     });
 });
@@ -483,7 +487,9 @@ describe('the sweeps', () => {
             expect(breakdown.supersededVersions).toBe(1);
 
             // Discarding earlier versions frees exactly that, in this workspace only, and keeps the current one.
-            expect(await drive.purgeExpiredSupersededVersions(0, 200, account.workspaceId)).toBe(1);
+            expect(
+                await drive.discardSupersededVersions(account.workspaceId, account.userId),
+            ).toEqual({ status: 'ok', purged: 1 });
             expect(await storage()).toEqual({
                 used: inTop.ciphertext + loose.ciphertext + size,
                 reserved: 0n,

@@ -176,20 +176,7 @@ export function TagsView({
             )}
             {loading && <SkeletonRows rows={count > 0 ? 2 : 4} />}
             {count === 0 && !loading && !failed && (
-                <EmptyState
-                    icon={TagIcon}
-                    title="No tags yet"
-                    body={
-                        // No T to press where there's only a finger.
-                        <>
-                            Make one
-                            <span className="pointer-coarse:hidden">
-                                , or select items in a folder and press T
-                            </span>
-                            .
-                        </>
-                    }
-                />
+                <EmptyState icon={TagIcon} title="No tags yet" />
             )}
             {creating && (
                 <NewTagDialog

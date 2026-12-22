@@ -58,6 +58,38 @@ Use the full decoded export key, not its Base64 text or a truncated prefix. The 
 
 OPAQUE's export key is client-only; its separate session key is shared with the server and must never encrypt the account root or content. Export-key stability applies to repeated logins of the same registration, not fresh registration or a password change. [Serenity interface](https://opaque-auth.com/docs), [HKDF specification](https://datatracker.ietf.org/doc/html/rfc5869#section-3), [XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction).
 
+## The password envelope at rest
+
+The server seals the 48 bytes of `encryptedKey` once more before storing them, and opens them before answering. Clients send and receive the envelope above, unchanged.
+
+```text
+sealKey = HKDF-SHA-256(opaqueServerSetup, "", UTF8("hushos/account-key/server-seal/v1"), 32)
+keyId = SHA-256(sealKey)[0..8]
+aad = UTF8(JSON.stringify([
+    "hushos/account-key/server-seal", 1, lowercase(userId), credentialVersion, base64url(keyId)
+]))
+stored = 0x01 || keyId || nonce(24) || XChaCha20-Poly1305-IETF(encryptedKey, sealKey, nonce, aad)
+```
+
+**What it adds.** Someone with a copy of the database who also learns a password (it was reused, or phished) can ask the running server for one sign-in reply, work out the export key from it, and open the account key from the copy, without passing two-step sign-in. With the seal they also need the OPAQUE server setup.
+
+**What it doesn't.** With the setup kept in the database, the copy holds the seal's key too, and the seal adds nothing. The same goes for a setup moved to the environment whose row was left in `server_secrets`, and for a backup from before the row was removed: the web service warns while the row is there. It adds nothing against someone who has both the database and the server's environment, or who controls the running server. The recovery envelope is not sealed: it is wrapped under 256 random bits. Copies of the database made before a row was sealed hold it unsealed.
+
+**The row's form.** `account_keys.envelope_version` says how the row is stored, not the client's envelope version. The length of `encrypted_key` decides: 48 bytes are plain, 97 are sealed, and only version 2 may hold 97. The release before the seal refuses to serve version 2 (a 503, not a wrong password), and it never sets the column when it writes, so what it writes over a sealed row is version 2 with 48 bytes, read as plain.
+
+**When a key is sealed.** Only beside a password record of the same account that this setup made or has just accepted:
+
+- at sign-up, a password change and a reset, as the new envelope is stored;
+- at a password sign-in, once OPAQUE has accepted the password, for a row that is still plain. It is written only if the row still holds the bytes and the credential version that were read.
+
+So a wrong setup pasted in can't take a key from anyone the right one would let in: it accepts none of their passwords, and no sign-in touches another account's row. An account nobody signs in to keeps its plain row until someone does.
+
+Each of these is a start and a finish, and behind a load balancer the finish can reach a process with another setup. OPAQUE doesn't notice: it checks the finish against the state the start saved. So the start keeps its seal key's id with the attempt (`seal_key_id`; on a sign-up, with the enrollment), and the finish seals only if that is its own key's id. Otherwise a new password's envelope is stored plain, and a sign-in leaves the row as it is. An enrollment started under two setups, or an attempt with no id, seals nothing.
+
+A process seals nothing until it has been up for 30 minutes, so a rolling update has ended by then and one taken back at once leaves nothing sealed. A password changed on it before that is stored plain, and sealed at the next sign-in.
+
+**A setup lost or wrong.** A row under another key, or one that doesn't open, is answered 503 before a session or a second step is made, and left as it is. At its first readiness check (`/api/ready`) each web process logs how many accounts are sealed under a setup it doesn't have. A process that finds no setup, in its environment or the database, in a database that has accounts, refuses to make one.
+
 ## Workspace key and grant
 
 The client generates the personal workspace's UUID and a random 32-byte workspace key at registration, because the grant is bound to the workspace id. The server inserts the workspace under that id and refuses a collision.
@@ -150,7 +182,7 @@ Signup progresses through `/register`, `/register/check-email` (the code), `/reg
 
 Email addresses must be a single bare mailbox, without display names, comments, or address lists. They are trimmed and lowercased consistently for lookup, rate limiting, and delivery, without provider-specific alias rules. Recovery email delivery and verified recovery attempts have separate rate-limit budgets. Display names use NFC and 1–100 Unicode code points. These are server-readable metadata, not encryption identifiers. The immutable account UUID is the OPAQUE identifier.
 
-Email enrollment lasts 30 minutes. A random 32-byte verification token is stored only as SHA-256 and sent in a URL fragment; it never enters an HTTP path. Verification atomically consumes it and issues a different random hashed enrollment token in an HttpOnly cookie. A web sign-up's email also carries a six-digit code, which verifies the tab that asked ("The sign-up code", below). One browser has one such cookie for all its tabs, so a web page names the enrollment it was opened for (`enrollmentId` in `register/start` and `register/finish`), and the server refuses with `enrollment-changed`, before it looks at anything else, when the cookie's is another: a second address verified in another tab never gets the account the first tab was making. A password reset names its own the same way, in `recover/start` and `recover/finish`. The phone apps name none; each sends the token its own link gave it. Registration inserts the user, credential, password/recovery/identity bundles, personal workspace, its workspace grant, and base quota in one transaction, then consumes enrollment. Existing users cannot be reinitialized by signup.
+Email enrollment lasts 30 minutes. A random 32-byte verification token is stored only as SHA-256 and sent in a URL fragment; it never enters an HTTP path. Verification atomically consumes it and issues a different random hashed enrollment token in an HttpOnly cookie. A sign-up's email also carries a six-digit code, for a tab or a phone app that asks for one, which verifies the one that asked ("The sign-up code", below). One browser has one such cookie for all its tabs, so a web page names the enrollment it was opened for (`enrollmentId` in `register/start` and `register/finish`), and the server refuses with `enrollment-changed`, before it looks at anything else, when the cookie's is another: a second address verified in another tab never gets the account the first tab was making. A password reset names its own the same way, in `recover/start` and `recover/finish`. The phone apps name none; each sends the token its own code or link gave it. Registration inserts the user, credential, password/recovery/identity bundles, personal workspace, its workspace grant, and base quota in one transaction, then consumes enrollment. Existing users cannot be reinitialized by signup.
 
 Login attempts last five minutes, use random 32-byte handles stored as hashes, and are consumed even for a bad finish. Unknown emails use OPAQUE decoy records. After OPAQUE verification, the server locks the user, checks the credential revision and matching envelope, and creates a session with a fresh independent 32-byte token. Sessions slide: the idle deadline moves to thirty days from the last request (updated at most every five minutes), and no session lives more than ninety days from sign-in; the cookie carries the ninety-day bound and the server enforces both. (Seven and thirty days until 2026-11-30: a week unused is short for a drive, and the phones, which share these sessions and cannot renew one, went back to the password every month however much they were used.) A public page's header reads the session without sliding it. Only its SHA-256 hash is stored in PostgreSQL. Reauthentication replaces the current browser session. Requests join the session to the current credential revision and to its device (`account_devices`, docs/devices-design.md): every session belongs to one device, at most one live session per device, and only a session on an approved, unrevoked device resolves. A device that holds its Ed25519 device key proves it in `login/finish` and comes back to its own row; anything else signs in as a new device. Signing out revokes the device; removing a device from another ends its sessions at once and records their token hashes for seven days, so `/api/auth/session` can answer `removed: true` and the device can clear what it kept. Revocation takes effect on subsequent requests.
 
@@ -158,7 +190,7 @@ Cookies use HttpOnly, SameSite=Lax, Path=/, no Domain, and Secure plus the `__Ho
 
 ### The sign-up code
 
-Sign-up on the web can prove an email address in the tab that asked. The email carries a six-digit code beside its link, and either one is enough. Recovery has no code, and the phone apps ask for a link alone, as before.
+Sign-up can prove an email address where it was asked for: in the browser tab, or in the phone app. The email carries a six-digit code beside its link, and either one is enough. Recovery has no code, and the phone apps up to 1.15.1 ask for a link alone, as before. Below, "the tab" is whichever asked, a tab or an app, unless the two differ.
 
 What passing this step gives is an account under that address. Someone who passed it for an address that isn't theirs would hold the account other people find there, and new shares to that address would be sealed to their keys. So a code is guarded as a way to take an address, not as a formality.
 
@@ -173,7 +205,7 @@ row.code_hash        = HMAC-SHA-256(K, JSON.stringify(
              ["hushos/signup-code/code", 1, Base64url(code_handle_hash), normalizedEmail, code]))
 ```
 
-`K` is the server hash key (`packages/db/src/hash-key.ts`): derived from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise random and kept in that process's memory. It is never in the database. The code goes only into the email; the handle goes only into the answer to the browser that asked, which keeps it in that tab's `sessionStorage` beside the address, never in a URL. A database check allows them only on a `register` row, 32 bytes each, and never a code hash without its handle's. The handle hash stays alone once the code is used, which is how a second use is told from a wrong code.
+`K` is the server hash key (`packages/db/src/hash-key.ts`): derived from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise random and kept in that process's memory. It is never in the database. The code goes only into the email; the handle goes only into the answer to the browser or app that asked. A browser keeps it in that tab's `sessionStorage` beside the address, never in a URL. A phone app is to keep it in memory only, never on disk: it goes when the code is used, when the person leaves sign-up, and when the app ends, and the link then still finishes the sign-up. A database check allows them only on a `register` row, 32 bytes each, and never a code hash without its handle's. The handle hash stays alone once the code is used, which is how a second use is told from a wrong code.
 
 **A copy of the database.** A plain or salted hash of six digits is undone in a moment, so the hash is keyed with a key the database does not hold. Even the code itself would not be enough: the handle is needed too, and only the hash of its 128 random bits is stored.
 
@@ -214,7 +246,7 @@ There is no account yet, so the email address stands for it. A spent budget stop
 
 **Who has an account.** A request for an address that has one sends the "You already have an account" email, with no code, and stores nothing, as before. It answers with a handle of the same form, made with the same steps. Codes tried against it pass the same checks and budgets, fail in the same words and do the same work at step 3, because the handle carries its own expiry and its tries are counted by its hash, not on a row. So neither the answers, the number of tries, nor the moment they run out tell the two apart. A tab whose address got an account by the link meanwhile hears `code-wrong`, not that an account was made.
 
-**Someone else's address.** Typing another person's address sends that person the code. The code is then one phone call away from the wrong hands, which a link was not: a link opened by its owner moves only the owner's browser. The email therefore says, above the button: "Type this code only on the HushOS page where you asked for it. Don't tell it to anyone, and we will never ask you for it. Whoever has it can create an account with your email address." The code is not in the subject or the preview line, which show on a locked screen. This is a warning, not a barrier, and nothing tells the address when an account is made under it.
+**Someone else's address.** Typing another person's address sends that person the code. The code is then one phone call away from the wrong hands, which a link was not: a link opened by its owner moves only the owner's browser. The email therefore says, above the button: "Type this code only on the HushOS page or app where you asked for it. Don't tell it to anyone, and we will never ask you for it. Whoever has it can create an account with your email address." The code is not in the subject or the preview line, which show on a locked screen. This is a warning, not a barrier, and nothing tells the address when an account is made under it.
 
 **Logs.** The action `register/code` and its outcome (success, rejected, unavailable). Never the code, the handle or the address. With `EMAIL_ADAPTER=log` the whole message is in the log, code and link, as the link is today.
 
@@ -222,7 +254,7 @@ There is no account yet, so the email address stands for it. A spent budget stop
 
 **Refusals a client acts on by code.** `code-wrong` (it can be tried again), `code-over` (used, out of time, or five wrong), `code-limited` (a shared budget is spent), `code-unavailable` (a handle this server did not make for this address). The last two point to the link.
 
-**Who asks for a link alone.** The phone apps (`app: true`) and any page that does not send `code: true` get the email with the link and no code, and an answer with no handle. That is not a step in a rollout: it stays.
+**Who asks for a code, and who for a link alone.** Whoever sends `code: true` gets a code and a handle, a page or an app: the same code, under the same four budgets, so asking as the other kind gives nobody more tries. `app: true` says only that the email's link is to carry `?app=1`, which the apps open. A request without `code: true`, which is every phone app up to 1.15.1 and any older page, gets the email with the link and no code, and an answer with no handle. That is not a step in a rollout: it stays, for the apps that people have installed.
 
 ## Remembered browser unlock and portability
 

@@ -1,7 +1,14 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { CLEAN_GONE, cleanedName, cleanPlan, COPY_CHANGED, COPY_LEFT } from './clean-plan';
+import {
+    CLEAN_GONE,
+    cleanedName,
+    cleanPlan,
+    COPY_CHANGED,
+    COPY_LEFT,
+    NOT_YOURS_TO_REPLACE,
+} from './clean-plan';
 import { convertedName } from './limits';
 
 /*
@@ -46,7 +53,7 @@ vi.mock('@/lib/tools/sources', () => ({ driveSource: (node: { id: string }) => n
 /* The server's view: the folder's children, and each file's versions. */
 const server = vi.hoisted(() => ({
     children: [] as unknown[],
-    versions: [] as { id: string; current: boolean }[],
+    versions: [] as { id: string; current: boolean; mayDelete: boolean }[],
     // Versions that refuse to go (the server answered an error for them).
     stuck: new Set<string>(),
     discarded: [] as string[],
@@ -72,6 +79,7 @@ vi.mock('@/lib/drive/drive', () => ({
         }),
     clientFor: () => ({
         versions: async () => server.versions,
+        versionsNow: async () => server.versions,
         removeUnsharedCopy: async (...asked: unknown[]) => {
             server.removed.push(asked);
             return server.removal;
@@ -203,7 +211,8 @@ const job = (node: DriveNode, mode: 'copy' | 'replace', signal = new AbortContro
     signal,
     allowed,
 });
-const versions = (...ids: string[]) => ids.map((id, i) => ({ id, current: i === 0 }));
+const versions = (...ids: string[]) =>
+    ids.map((id, i) => ({ id, current: i === 0, mayDelete: true }));
 
 beforeEach(() => {
     session.signedIn = true;
@@ -213,7 +222,7 @@ beforeEach(() => {
     run.version.mockImplementation(async () => {
         server.children = [photo('IMG.jpg', null, 'v-clean')];
         server.versions = [
-            { id: 'v-clean', current: true },
+            { id: 'v-clean', current: true, mayDelete: true },
             ...server.versions.map((v) => ({ ...v, current: false })),
         ];
         return { status: 'saved', node: null, versionId: 'v-clean' };
@@ -403,8 +412,7 @@ describe('a cleaned copy', () => {
     });
 
     test('stopped by a closed sheet as it lands, with a clean-up that couldn’t finish, is said', async () => {
-        const left =
-            'Cancelled. Some of what was made may still be there. You’ll be asked about it next time.';
+        const left = 'Cancelled. Some of it may still be there. HushOS will ask again.';
         for (const cleanup of ['left', 'deleted']) {
             const stop = new AbortController();
             run.file.mockImplementationOnce(async () => {
@@ -506,6 +514,17 @@ describe('replace and delete the original', () => {
         expect(server.versions).toHaveLength(3);
     });
 
+    test('an original this person can’t delete is never replaced: nothing is read or saved', async () => {
+        // Theirs now, over a version somebody else wrote, which would keep the location.
+        server.versions = versions('v-original', 'v-older');
+        server.versions[1]!.mayDelete = false;
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow(NOT_YOURS_TO_REPLACE('IMG.jpg'));
+        expect(workers).toHaveLength(0);
+        expect(run.version).not.toHaveBeenCalled();
+    });
+
     test('saves the cleaned version on the one the sheet opened, then deletes every earlier one', async () => {
         const source = photo('IMG.jpg');
         server.versions = versions('v-original', 'v-older');
@@ -520,7 +539,7 @@ describe('replace and delete the original', () => {
             sources: [{ node: source, source: 'drive' }],
         });
         expect(server.discarded.sort()).toEqual(['v-older', 'v-original']);
-        expect(server.versions).toEqual([{ id: 'v-clean', current: true }]);
+        expect(server.versions).toMatchObject([{ id: 'v-clean', current: true }]);
         expect(cleaned.node.id).toBe(source.id);
         expect(cleaned.versionId).toBe('v-clean');
     });
@@ -587,7 +606,7 @@ describe('replace and delete the original', () => {
         server.onDiscard = () => {
             if (++deletions === 2)
                 server.versions = [
-                    { id: 'v-theirs', current: true },
+                    { id: 'v-theirs', current: true, mayDelete: true },
                     ...server.versions.map((version) => ({ ...version, current: false })),
                 ];
         };

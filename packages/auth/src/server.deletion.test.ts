@@ -313,7 +313,7 @@ describe('deleting an account', () => {
                 },
             ),
         ).rejects.toMatchObject({
-            message: 'Could not delete your account. Check your password and try again.',
+            message: 'Your account wasn’t deleted. Check your password and try again.',
         });
         expect(billing).not.toHaveBeenCalled();
         expect(await db.select().from(users)).toHaveLength(1);
@@ -414,7 +414,7 @@ describe('deleting an account', () => {
             status: 403,
             code: 'step-expired',
             message:
-                'Your plan was stopped, but your account was not deleted: it needs your second step first. Try again.',
+                'Your plan was stopped, but your account wasn’t deleted. It needs your second step.',
         });
         expect(slow).toHaveBeenCalledOnce();
         expect(await db.select().from(users)).toHaveLength(1);

@@ -1,3 +1,4 @@
+import { splitsIntoMonths } from '@/lib/billing/plans';
 import { formatMoney } from '@/lib/platform/format';
 
 /*
@@ -112,18 +113,25 @@ export function familyCost(
     return price.base + Math.max(0, people - price.includedMembers) * price.perMember;
 }
 
+/* What a plan costs one billing period, in minor units of `currency`. */
+export type Cost = { amount: number; currency: string; interval: 'month' | 'year' };
+
 /*
- * The planner's note beside a family plan's button: "$26 a month for 8 people: 4 included, then
- * $1.50 a month each.", or "$20 a month, 4 included." when nobody is past those included. A yearly
- * plan says its yearly total ("$207 a year …"), as the cards say what a year is billed.
+ * The planner's price: "$48 a year. That’s $4 a month.", and for a family the whole and each
+ * person's part, "$156 a year for 8 people. That’s about $1.63 a month each." A part that isn't a
+ * whole cent says "about"; one person's year that doesn't split into whole months says the year
+ * alone, as the cards do (yearsByMonth).
  */
-export function familyNote(price: FamilyPrice, people: number) {
-    const money = (minor: number) => formatMoney(minor, price.currency);
-    const per = price.interval === 'year' ? 'a year' : 'a month';
-    const included = price.includedMembers;
-    return people > included
-        ? `${money(familyCost(price, people))} ${per} for ${people} people: ${included} included, then ${money(price.perMember)} ${per} each.`
-        : `${money(price.base)} ${per}, ${included} included.`;
+export function costLine({ amount, currency, interval }: Cost, people: number) {
+    const money = (minor: number) => formatMoney(minor, currency);
+    const months = interval === 'year' ? 12 : 1;
+    const whole = `${money(amount)} ${interval === 'year' ? 'a year' : 'a month'}`;
+    if (people === 1)
+        return months === 12 && splitsIntoMonths(amount)
+            ? `${whole}. That’s ${money(amount / 12)} a month.`
+            : `${whole}.`;
+    const each = amount / months / people;
+    return `${whole} for ${people} people. That’s ${Number.isInteger(each) ? '' : 'about '}${money(Math.round(each))} a month each.`;
 }
 
 /*

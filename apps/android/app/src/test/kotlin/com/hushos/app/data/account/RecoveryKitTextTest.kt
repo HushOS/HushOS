@@ -37,6 +37,23 @@ class RecoveryKitTextTest {
         assertNull(RecoveryKitText.phraseFromKit("HushOS recovery kit\nno phrase line here"))
     }
 
+    /* Someone locked out has one kit: a damaged word in it is theirs to put right, not a reason to call it no kit. */
+    @Test
+    fun aDamagedKitStillGivesItsLineAndAnotherFileDoesNot() {
+        val damaged = phrase.replaceFirst("abandon", "aband0n")
+        assertEquals(damaged, RecoveryKitText.lineFromKit(kit(damaged)))
+        assertEquals("Word 1, “aband0n”, isn’t a recovery word.", TypedPhrase(damaged).refusal())
+        val short = words.dropLast(1).joinToString(" ")
+        assertEquals(short, RecoveryKitText.lineFromKit(kit(short)))
+        // Saved by an editor on Windows, which marks the file's start.
+        assertEquals(damaged, RecoveryKitText.lineFromKit("\uFEFF" + kit(damaged, "\r\n")))
+        assertNull(RecoveryKitText.lineFromKit(phrase))
+        assertNull(RecoveryKitText.lineFromKit("Shopping list\nThe same phrase on one line, for pasting:\n$phrase"))
+        assertNull(RecoveryKitText.lineFromKit("HushOS recovery kit\nno phrase line here"))
+        assertNull(RecoveryKitText.lineFromKit(kit("")))
+        assertNull(RecoveryKitText.lineFromKit("HushOS recovery kit\nThe same phrase on one line, for pasting:"))
+    }
+
     @Test
     fun aScannedCodeMayHoldTheKitOrJustTheWords() {
         assertEquals(words, RecoveryKitText.phraseFromScan(kit()))
@@ -53,6 +70,93 @@ class RecoveryKitTextTest {
         assertEquals(listOf("abandon", "ability", "able", "about"), RecoveryKitText.complete("ab", list))
         assertEquals(listOf("zoo"), RecoveryKitText.complete("ZOO", list))
         assertEquals(emptyList<String>(), RecoveryKitText.complete(" ", list))
+    }
+}
+
+/*
+ * What the word box says, with the core's own list and checksum. A word called right that isn't sends someone who is
+ * locked out to look for another kit; a right one called wrong keeps them out.
+ */
+class TypedPhraseTest {
+    // The BIP-39 reference phrase for 32 bytes of 0x7f: a real one, so its checksum holds.
+    private val real = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+
+    @Test
+    fun aWrongWordIsNamedByItsPlaceAndNothingIsCalledRight() {
+        val typed = real.replaceFirst("sausage", "sausge")
+        val phrase = TypedPhrase(typed)
+        assertEquals("Word 6, “sausge”, isn’t a recovery word.", phrase.problem(null))
+        assertEquals(phrase.problem(null), phrase.refusal())
+        assertEquals(23, phrase.known)
+        assertEquals(false, phrase.valid)
+        assertEquals(listOf("sausge"), phrase.wrong(null).map(typed::substring))
+        assertEquals("Words 1 and 6 aren’t recovery words.", TypedPhrase(typed.replaceFirst("legal", "legl")).problem(null))
+        assertEquals("Words 1, 2, 3 and 21 more aren’t recovery words.", TypedPhrase(List(24) { "zz" }.joinToString(" ")).problem(null))
+    }
+
+    @Test
+    fun theRightWordsInTheWrongOrderAreRefusedBeforeAnythingIsSent() {
+        val phrase = TypedPhrase(real.replaceFirst("winner thank", "thank winner"))
+        assertEquals(24, phrase.known)
+        assertEquals(false, phrase.valid)
+        assertEquals(TypedPhrase.MIXED_UP, phrase.problem(null))
+        assertEquals(TypedPhrase.MIXED_UP, phrase.refusal())
+    }
+
+    @Test
+    fun spacesCapitalsAccentsAndTheKitsNumbersAreForgiven() {
+        val words = real.split(" ")
+        for (typed in listOf(
+            "  " + real.replace(" ", "  \n ") + " ", real.uppercase(), real.replace("e", "é"),
+            words.mapIndexed { i, word -> "${i + 1}. $word" }.joinToString("   "), words.joinToString(","),
+        )) {
+            val phrase = TypedPhrase(typed)
+            assertNull(typed, phrase.refusal())
+            assertTrue(typed, phrase.valid)
+            // What goes to the reset is the 24 words, and the core still reads them as the same phrase.
+            assertEquals(24, phrase.words.size)
+            assertTrue(typed, TypedPhrase(phrase.words.joinToString(" ")).valid)
+        }
+    }
+
+    @Test
+    fun aWordIsNotCalledWrongWhileItMayStillBecomeOne() {
+        assertNull(TypedPhrase("legal winn").problem(10))
+        // Left there, or with the cursor in another word, it is finished, and wrong.
+        assertEquals("Word 2, “winn”, isn’t a recovery word.", TypedPhrase("legal winn").problem(null))
+        assertEquals("Word 2, “winn”, isn’t a recovery word.", TypedPhrase("legal winn").problem(2))
+        // No word starts like this one: wrong at once.
+        assertEquals("Word 2, “wimn”, isn’t a recovery word.", TypedPhrase("legal wimn").problem(10))
+        // 24 real words whose last, "act", may be on its way to "action": no verdict on the whole yet.
+        val almost = real.substringBeforeLast(" ") + " act"
+        assertNull(TypedPhrase(almost).problem(almost.length))
+        assertEquals(TypedPhrase.MIXED_UP, TypedPhrase(almost).problem(null))
+    }
+
+    @Test
+    fun aWordOfferedReplacesTheOneAtTheCursorAndNoOther() {
+        val list = File("src/main/res/raw/bip39_english.txt").readLines().filter { it.isNotBlank() }
+        val phrase = TypedPhrase("legal  wint thank")
+        assertEquals(listOf("winter"), phrase.completions(11, list))
+        assertEquals("legal  winter thank" to 14, phrase.completed("winter", 11))
+        // A whole word, before a word, and a selection: nothing to offer.
+        assertEquals(emptyList<String>(), phrase.completions(5, list))
+        assertEquals(emptyList<String>(), phrase.completions(6, list))
+        assertEquals(emptyList<String>(), phrase.completions(null, list))
+        // Between commas too: the words round it stay.
+        val commas = TypedPhrase("winn,thank,year")
+        assertEquals(listOf("winner"), commas.completions(4, list))
+        assertEquals("winner ,thank,year", commas.completed("winner", 4).first)
+        assertEquals(listOf("winner", "thank", "year"), TypedPhrase(commas.completed("winner", 4).first).words)
+    }
+
+    @Test
+    fun missingWordsAreCountedOnResetAndTooManyAtOnce() {
+        val short = TypedPhrase(real.substringBeforeLast(" "))
+        assertNull(short.problem(null))
+        assertEquals("1 word missing.", short.refusal())
+        assertEquals("24 words missing.", TypedPhrase(" ").refusal())
+        assertEquals("Too many words. A recovery phrase has 24.", TypedPhrase("$real zoo").problem(null))
     }
 }
 
