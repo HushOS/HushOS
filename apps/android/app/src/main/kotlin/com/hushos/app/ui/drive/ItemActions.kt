@@ -688,8 +688,10 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     val current = model.itemIn(item.node.workspaceId, item.id) ?: item
     // Restore and Delete change the file: only where it may be changed here (a read-only family folder lists and sends).
     val changes = capabilitiesOf(model, state, item).change
-    LaunchedEffect(item.id, reload) {
-        versions = model.versions(current)
+    // Again when the file is replaced elsewhere. The old list stays until the new one is read: a file always has a version.
+    LaunchedEffect(item.id, current.node.currentVersion?.id, reload) {
+        val read = model.versions(current)
+        if (read.isNotEmpty() || versions == null) versions = read
         // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
         sizes = model.versionSizes(current, versions.orEmpty())
     }

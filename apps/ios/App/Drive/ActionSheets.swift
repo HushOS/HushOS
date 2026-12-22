@@ -381,6 +381,9 @@ struct VersionsSheet: View {
 
     private var current: VersionListView? { versions.first(where: \.current) }
 
+    /* The item as the drive has it now: the file can be replaced elsewhere while this is open. */
+    private var live: Opened { store.known(shown.id, in: shown.node.workspaceId) ?? store.known(shown.id) ?? shown }
+
     /* Restore and Delete earlier version: changes to the file (FolderCapabilities.change). */
     private var changes: Bool { store.capabilities(of: shown).change }
     private var earlier: [VersionListView] { versions.filter { !$0.current && $0.status == "ready" } }
@@ -461,7 +464,11 @@ struct VersionsSheet: View {
                 } : nil)
                 .environment(store)
             }
-            .task(id: store.sessionKey) { await load() }
+            // Again when the current version changes; what is listed, previewed or asked stays meanwhile.
+            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "")") {
+                shown = live
+                await load()
+            }
         }
     }
 
@@ -531,6 +538,8 @@ struct VersionsSheet: View {
         } catch {
             if let words = ErrorWords.say(error) { failure = words }
         }
+        // The next load is already on its way.
+        guard !Task.isCancelled else { return }
         loaded = true
         // A family folder's versions are judged by the family's member list, as its rows are.
         await store.judgeFamilyVersions(versions, of: shown)
