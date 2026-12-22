@@ -31,7 +31,7 @@ import { createMemoryGroupStore } from '@/lib/groups/store';
 import { syncGroup } from '@/lib/groups/sync';
 import { account, pinOf } from '@/lib/groups/worker-testkit';
 import { groupWriters } from '@/lib/groups/writers';
-import { mergeMarks, movedMark } from '@/lib/families/family-sharing';
+import { liveOf, mergeMarks, movedMark } from '@/lib/families/family-sharing';
 import { createMemoryFamilyGuard } from '@/lib/trust/contact-guard';
 
 /*
@@ -181,23 +181,7 @@ async function deviceOf(who: Person, pins: Person[]) {
         readPending: (ws) => pending.get(ws) ?? [],
         writePending: (ws, pairs) => void pending.set(ws, pairs),
         onCarried: (report) => void carried.push(report),
-        live: async (ws) => {
-            const { shares, links } = await groupsApi.familyShares(groupId);
-            return [
-                ...shares.map((at) => ({ ...at, to: at.grantee?.id ?? '' })),
-                ...links.map((at) => ({ ...at, to: `link:${at.id}` })),
-            ].flatMap((at) =>
-                at.workspaceId === ws
-                    ? [
-                          {
-                              nodeId: at.nodeId,
-                              grantee: at.to,
-                              statement: at.record?.statement ?? null,
-                          },
-                      ]
-                    : [],
-            );
-        },
+        live: async (ws) => liveOf(await groupsApi.familyShares(groupId), ws),
         onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
     const writers = () => groupWriters(ctx, groupId, {});
@@ -475,6 +459,30 @@ describe('a list of shares that doesn’t follow the one a device saw', () => {
         expect(await a.client.rekeyItem(ws, two.id)).toBe('rekeyed');
         expect(f.a.ending).toEqual([]);
         expect(await sharesOf(f.a, ws, two.id)).toBe(1);
+    });
+
+    test('a share made as the list is repaired is on it, and isn’t said to end', async () => {
+        const { f, three, ws } = await shared();
+        const { entries, listVersion } = await listOf(f.m, ws);
+        await writeOwnList(f.m, ws, [...Array.from({ length: listVersion }, () => []), entries]);
+        const a = await f.a.open(f.groupId);
+        // Live before the list is read, so the repair meets it as one the list doesn't hold.
+        expect(
+            (await a.client.share(await nodeOn(a, three.id), contact(f.dave), 'viewer')).listed,
+        ).toBe(true);
+        expect((await listOf(f.a, ws)).entries.some((at) => at.nodeId === three.id)).toBe(true);
+        expect(f.a.ending).toEqual([]);
+    });
+
+    test('a device that took a list at a version no list could have finishes the key change', async () => {
+        const { f, two, ws } = await shared();
+        // As an earlier release left it: that list the newest it saw, with what it held.
+        const [version, , digest, records] = f.a.marks.get(ws)!.seen.at(-1)!;
+        f.a.marks.set(ws, { seen: [[version, 2 ** 52 - 1, digest, records]] });
+        const a = await f.a.open(f.groupId);
+        expect(await a.client.rekeyItem(ws, two.id)).toBe('rekeyed');
+        expect(await sharesOf(f.a, ws, two.id)).toBe(1);
+        expect(f.a.ending).toEqual([]);
     });
 
     test('a share stopped since the device last looked doesn’t come back, though a member lists it again', async () => {

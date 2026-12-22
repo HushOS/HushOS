@@ -143,6 +143,11 @@ const tookAtLimit = markAfterRead(
     atLimit.verified,
 );
 const aheadOlder = await signed(member, 5, 2, [kept, stopped, added]);
+// The one list seen at two roster versions, its records kept with the newer row only.
+const sawTwice: FamilySharesMark = {
+    ...sawSecond,
+    seen: [[2, 2, v2.verified.digest, null], ...sawSecond.seen],
+};
 const unnumbered = (mark: FamilySharesMark): FamilySharesMark => ({ seen: mark.seen });
 const tookPlanted = {
     seen: [[3, 2 ** 52 - 1, planted.verified.digest, [kept.digest]]],
@@ -398,11 +403,33 @@ const cases: RepairCase[] = [
         expected: { entries: [kept.digest], listVersion: 4, previous: 'served' },
     },
     {
+        name: 'by the records a second row holds for the very list the newest names',
+        kind: 'repair',
+        writer: 1,
+        document: rival.document,
+        documentVersion: 3,
+        mark: sawTwice,
+        live,
+        ended: [],
+        expected: {
+            entries: [kept.digest, stopped.digest].sort(),
+            listVersion: 4,
+            previous: 'served',
+        },
+    },
+    {
         name: 'a server gone back to a backup: a list in place of one that didn’t read stays in reach',
         kind: 'replace',
         servedVersion: 5,
         mark: sawEighth,
-        expected: { listVersion: 9, previous: 'newest' },
+        expected: { listVersion: 9, previous: 'newest', marked: 9 },
+    },
+    {
+        name: 'in place of one that didn’t read, by a device that took a planted list',
+        kind: 'replace',
+        servedVersion: 4,
+        mark: tookPlanted,
+        expected: { listVersion: 5, previous: 'other', marked: 5 },
     },
     {
         name: 'and one written out of turn after it is repaired in reach',

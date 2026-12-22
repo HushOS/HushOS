@@ -287,8 +287,20 @@ export function onSharesEnding(listener: (shares: EndingShares) => void) {
  * A folder's live shares and links as the family's managers see them, with the record each was made
  * with. Anyone else is refused, and their device leaves a list that needs repair to a manager's.
  */
-async function liveShares(groupId: string, workspaceId: string): Promise<FamilyLive[]> {
-    const { shares, links } = await groupsApi.familyShares(groupId);
+async function liveShares(groupId: string, workspaceId: string) {
+    return liveOf(await groupsApi.familyShares(groupId), workspaceId);
+}
+/*
+ * The managers' list as a repair goes by it. An answer with anything missing is no answer: read as
+ * "none shared", or "no record", it would take live shares off the list.
+ */
+export function liveOf(
+    { shares, links }: Awaited<ReturnType<typeof groupsApi.familyShares>>,
+    workspaceId: string,
+): FamilyLive[] {
+    for (const at of [...shares, ...links])
+        if (!at.id || !at.workspaceId || !at.nodeId || at.record === undefined)
+            throw new Error('The server’s answer was incomplete. Try again.');
     return [
         ...shares.map((share) => ({ ...share, to: share.grantee?.id ?? '' })),
         ...links.map((link) => ({ ...link, to: `link:${link.id}` })),

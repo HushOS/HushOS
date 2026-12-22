@@ -655,7 +655,8 @@ export function servedEnvelopeBytes(envelope: string) {
  * it as following on); otherwise the SHA-256 of the served envelope's bytes,
  * naming what it replaced, and every other device reads it across versions it
  * never saw (its writer active at the head, so it is taken). Version 1, after
- * none at all, when there is neither a mark nor a served document.
+ * none at all, when there is neither a mark nor a served document. `mark` is
+ * this device's once it is stored.
  */
 export async function replaceFamilyShares(input: {
     chain: AcceptedRosters;
@@ -692,7 +693,7 @@ export async function replaceFamilyShares(input: {
                   digest: previousDigest,
                   documentVersion: input.served?.version ?? 0,
               };
-    return writeFamilyShares({
+    const written = await writeFamilyShares({
         chain: input.chain,
         workspaceId: input.workspaceId,
         current: before,
@@ -701,6 +702,8 @@ export async function replaceFamilyShares(input: {
         signer: input.signer,
         signerMlDsaPublicKey: input.signerMlDsaPublicKey,
     });
+    const reached = markInReach(input.mark, input.served?.version);
+    return { ...written, mark: markAfterRead(reached, input.chain.roster, written.verified) };
 }
 
 /* The device's mark (design 3) ---------------------------------------------- */
@@ -828,6 +831,24 @@ export function rowsInReach(mark: FamilySharesMark | null, documentVersion: numb
 function newestSeen(mark: FamilySharesMark | null, documentVersion: number | undefined) {
     return highest(rowsInReach(mark, documentVersion));
 }
+/*
+ * The mark a list written over the document at `documentVersion` is taken by: its rows in reach.
+ * Those beyond would refuse every list this device could write, so they go with the write.
+ */
+function markInReach(mark: FamilySharesMark | null, documentVersion: number | undefined) {
+    return mark && { ...mark, seen: rowsInReach(mark, documentVersion) };
+}
+/*
+ * The records of the list `row` names: its own, or those of another row for that very list. One list
+ * seen at two roster versions has two rows, and only the newer one's fit a full mark.
+ */
+function recordsOf(mark: FamilySharesMark | null, row: SeenRow) {
+    return (
+        row[3] ??
+        mark?.seen.find((at) => at[1] === row[1] && at[2] === row[2] && at[3])?.[3] ??
+        null
+    );
+}
 
 /*
  * The mark after a read of `verified` with the chain's head at `head`
@@ -922,7 +943,7 @@ function freshness(
     }
     if (rosterEntry(head, verified.list.writerUserId)?.status !== 'active')
         throw new CryptoError(GAP_WRITER_LEFT);
-    return { gap: true, seen: new Set(newest[3] ?? []) };
+    return { gap: true, seen: new Set(recordsOf(mark, newest) ?? []) };
 }
 
 /* The repair ----------------------------------------------------------------- */
@@ -976,8 +997,9 @@ export async function repairFamilyShares(input: {
     // The newest row, one out of reach included: what a device that took a planted list saw then.
     // It can hold nothing the live check doesn't also let through.
     const seen = highest(mark?.seen ?? []);
-    if (seen && !seen[3]) return null;
-    const held = seen && new Set(seen[3]);
+    const records = seen && recordsOf(mark, seen);
+    if (seen && !records) return null;
+    const held = records && new Set(records);
     const entries = served.list.entries.filter(
         (at) =>
             (!held || held.has(at.digest)) &&
@@ -1005,8 +1027,7 @@ export async function repairFamilyShares(input: {
         signerMlDsaPublicKey: input.signerMlDsaPublicKey,
     });
     // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
-    const reached = mark && { ...mark, seen: rowsInReach(mark, at) };
-    return { document, verified, mark: markAfterRead(reached, head, verified) };
+    return { document, verified, mark: markAfterRead(markInReach(mark, at), head, verified) };
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */

@@ -1150,3 +1150,13 @@ export type EvidenceRequestView = {
     error: string | null;
     createdAt: string;
 };
+
+/*
+ * The document an answer holds: null when the server says there is none yet. An answer without the
+ * field (a body cut short, an empty one) says nothing, and is never taken for that.
+ */
+export function servedDocument<T>(answer: { document: T | null } | null | undefined): T | null {
+    const document = answer?.document;
+    if (document === undefined) throw new Error('The server’s answer was incomplete. Try again.');
+    return document;
+}

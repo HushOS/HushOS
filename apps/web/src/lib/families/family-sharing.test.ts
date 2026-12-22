@@ -26,6 +26,7 @@ const {
     endingWords,
     mergeMarks,
     familySharing,
+    liveOf,
     LIST_UNCHECKED_WORDS,
     readMark,
     readPending,
@@ -271,6 +272,34 @@ describe('what a key change tells the manager who ran it', () => {
         expect(carriedWords({ carried: 1, ended: 1, fromRemoved: 0 })).toBe(
             '1 share kept. 1 share ended.',
         );
+    });
+});
+
+describe('the managers’ list a repair goes by', () => {
+    const record = { statement: 's', signature: 's', granterMlDsaPublicKey: 'k' };
+    const share = { id: 's1', workspaceId: WS, nodeId: 'n1', grantee: { id: 'grace' }, record };
+    const link = { id: 'l1', workspaceId: WS, nodeId: 'n1', record: null };
+    const of = (listing: unknown) => liveOf(listing as Parameters<typeof liveOf>[0], WS);
+    test('is each live share and link of the folder, one without a record included', () => {
+        expect(of({ shares: [share, { ...share, workspaceId: 'w2' }], links: [link] })).toEqual([
+            { nodeId: 'n1', grantee: 'grace', statement: 's' },
+            { nodeId: 'n1', grantee: 'link:l1', statement: null },
+        ]);
+    });
+
+    test('with anything missing is no answer: never “nothing shared”, which would take live shares off', () => {
+        const { record: _record, ...noRecord } = share;
+        const { nodeId: _nodeId, ...noItem } = share;
+        const { workspaceId: _workspaceId, ...noFolder } = share;
+        for (const listing of [
+            {},
+            { shares: [share] },
+            { links: [link] },
+            { shares: [noRecord], links: [] },
+            { shares: [noItem], links: [] },
+            { shares: [noFolder], links: [] },
+        ])
+            expect(() => of(listing)).toThrow();
     });
 });
 
