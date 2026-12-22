@@ -1922,7 +1922,7 @@ class SaveRunTest {
         // One that says itself that nothing was saved says it once, and not beside a version that was.
         val said = SaveRuns.reason(SaveUnchecked())
         assertEquals("Nothing was saved. Check your connection and try again.", SaveRuns.words(SaveRunStopped.Reason.FAILED, false, said, 0))
-        assertEquals("This couldn’t be saved. Check your connection and try again. The new version saved before that was kept.",
+        assertEquals("This couldn’t be saved. Check your connection and try again. The new version saved before that was kept. Nothing else was saved.",
             SaveRuns.words(SaveRunStopped.Reason.FAILED, false, said, 1))
     }
 
