@@ -164,11 +164,12 @@ public enum Offline {
      * any more although their workspace still shares something (Vault.endedShareFiles). A family's
      * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, from a newer
      * share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
-     * files not counted apart.
+     * files not counted apart. `session`: the one the shares were asked for in; nothing goes once it has ended.
      */
     @discardableResult
-    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = [], among: Set<KeptID>? = nil) -> [Unshared] {
-        changing { () -> [Unshared] in
+    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = [], among: Set<KeptID>? = nil, session: CopySession? = nil) -> [Unshared] {
+        if let session { return session.whileOpen { forgetUnshared(own: own, shared: shared, ended: ended, among: among) } ?? [] }
+        return changing { () -> [Unshared] in
             let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) && among?.contains($0.keptID) != false }
             for folder in folders { forget(folder: folder) }
             let files = entries().filter { entry in

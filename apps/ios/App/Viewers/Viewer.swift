@@ -508,26 +508,36 @@ struct QuickLookView: UIViewControllerRepresentable {
  */
 @MainActor
 enum Opener {
-    static func open(_ item: Opened, store: DriveStore, show: @escaping (Opened) -> Void) {
-        guard store.opening[item.ref] == nil else { return }
-        // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.
-        if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
-            // One kept and replaced since: whether the server answers says which copy there is to read.
-            guard Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil else { return show(item) }
-            Task {
-                guard let error = await store.unanswered(item), openOlder(item, after: error, store: store, show: show) else { return show(item) }
-            }
-            return
-        }
+    static func open(_ tapped: Opened, store: DriveStore, show: @escaping (Opened) -> Void) {
+        // Taken at the tap: an answer that comes once that session ended opens nothing.
+        guard store.opening[tapped.ref] == nil, let session = store.beginSession() else { return }
         Task {
+            let item = await store.newest(tapped)
+            guard store.current(session) else { return }
+            // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.
+            if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
+                // One kept and replaced since: whether the server answers says which copy there is to read.
+                if Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil {
+                    let error = await store.unanswered(item)
+                    guard store.current(session) else { return }
+                    if let error, openOlder(item, after: error, in: session, store: store, show: show) { return }
+                }
+                return show(item)
+            }
             do {
                 _ = try await store.fetch(item)
+                guard store.current(session) else { return }
                 show(item)
             } catch {
-                // A download can fail though the server answered (the file's store is another machine): only no answer about
-                // the file itself opens an older copy.
-                if Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil, let silence = await store.unanswered(item),
-                   openOlder(item, after: silence, store: store, show: show) { return }
+                // Signed out while it came down: its name isn't said to whoever is here now.
+                guard store.current(session) else { return }
+                // An answer is final: only a download nobody answered may open an older copy. And it can fail that way though
+                // the server answers (the file's store is another machine), so the server is asked about the file itself.
+                if Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) != nil {
+                    let silence = await store.unanswered(item)
+                    guard store.current(session) else { return }
+                    if let silence, openOlder(item, after: silence, in: session, store: store, show: show) { return }
+                }
                 refused(item, error, store: store)
             }
         }
@@ -548,18 +558,22 @@ enum Opener {
      * older version. Nothing is edited from it, so nothing made from it is saved over the version this phone hasn't got.
      * Back online that version takes its place.
      */
-    private static func openOlder(_ item: Opened, after error: Error, store: DriveStore, show: @escaping (Opened) -> Void) -> Bool {
+    private static func openOlder(_ item: Opened, after error: Error, in session: DriveStore.Session, store: DriveStore, show: @escaping (Opened) -> Void) -> Bool {
         guard let entry = Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) else { return false }
-        return KeptOpener.open(entry, store: store) { close in
-            if let error = await store.unanswered(item) {
+        return KeptOpener.open(entry, store: store, session: session) { close in
+            let error = await store.unanswered(item)
+            guard store.current(session) else { return }
+            if let error {
                 // Still not reached: the older copy stays, and so does its line. Any answer ends it.
                 if Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) == nil { close { refused(item, error, store: store) } }
                 return
             }
             do {
                 if !ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) { _ = try await store.fetch(item) }
+                guard store.current(session) else { return }
                 close { show(item) }
             } catch {
+                guard store.current(session) else { return }
                 close { refused(item, error, store: store) }
             }
         }
@@ -572,11 +586,14 @@ enum KeptOpener {
     /* Closes the page a kept copy is on, then runs what is handed to it; neither when the person closed it already. */
     typealias Close = @MainActor (@escaping @MainActor () -> Void) -> Void
 
-    /* `newest`: given for an older copy, and run once the phone is back online. False when its copy isn't on this phone. */
+    /*
+     * `newest`: given for an older copy, and run once the phone is back online. `session`: the one the tap was in, when the
+     * server was asked since. False when its copy isn't on this phone, or that session ended.
+     */
     @discardableResult
-    static func open(_ entry: Offline.Entry, store: DriveStore, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
+    static func open(_ entry: Offline.Entry, store: DriveStore, session begun: DriveStore.Session? = nil, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
         guard FileManager.default.fileExists(atPath: Offline.file(for: entry).path), let top = TextPrompt.topController(),
-              let session = store.beginSession() else { return false }
+              let session = begun ?? store.beginSession(), store.current(session) else { return false }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         let close: Close = { [weak host] then in
             guard let host, host.presentingViewController != nil, !host.isBeingDismissed else { return }

@@ -1936,12 +1936,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun refreshKeptFolders(withShares: Boolean = false) {
         val folders = Offline.folders(context)
         val own = vault?.ownWorkspaceId
-        val files = own != null && Offline.entries(context).any(::keptFromShare)
+        val entries = Offline.entries(context)
+        val files = own != null && entries.any(::keptFromShare)
         if (folders.isEmpty() && !(withShares && files)) return
+        val from = vault
         viewModelScope.launch {
             val shared = folders.filter { it.shareRoot != null }
             if (withShares && (shared.isNotEmpty() || files)) quietly { it.mountShares() }?.let { mounts ->
-                dropUnshared(mounts)
+                // Shared shows them too: a row left at an older version would open what is kept of that one as if it were current.
+                _state.update { it.copy(shares = mounts) }
+                dropUnshared(mounts, folders, entries, from)
                 // Replaced by its owner: the shares just listed hold a file's new row, which this drive's feed never names.
                 if (files) refreshLoose(Offline.entries(context).filter(::keptFromShare))
             }
@@ -1952,19 +1956,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* Folders and files kept out of shares that stopped: their copies leave the phone, and the app says so. */
-    private suspend fun dropUnshared(mounts: List<Vault.ShareMount>) {
-        val from = vault
+    /*
+     * Folders and files kept out of shares that stopped: their copies leave the phone, and the app says so. `keptFolders`,
+     * `kept` and `from`: what was kept here, and by whom, before the shares were asked for. What was kept since, or kept
+     * anew, isn't what that answer is about.
+     */
+    private suspend fun dropUnshared(mounts: List<Vault.ShareMount>, keptFolders: List<Offline.Folder>, kept: List<Offline.Entry>, from: Vault?) {
         val received = mounts.associate { it.share.node.id to it.share.workspaceId }
-        val folders = com.hushos.app.data.drive.KeepRules.unshared(Offline.folders(context), received.keys)
-        val files = quietly { vault -> vault.ownWorkspaceId?.let { own -> com.hushos.app.data.drive.KeepRules.unsharedFiles(Offline.entries(context), own, received, vault::sharedFileGone) } }.orEmpty()
-        val gone = folders.map { it.name } + files.map { it.name }
-        // Asked of the last session, whose files went with it: the one signed in since loses nothing by its answers.
-        if (gone.isEmpty() || vault !== from) return
-        withContext(Dispatchers.IO) {
-            folders.forEach { Offline.forgetFolder(context, it.key) }
-            files.forEach { Offline.forget(context, it.key) }
+        val folders = com.hushos.app.data.drive.KeepRules.unshared(keptFolders, received.keys)
+        val files = quietly { vault -> vault.ownWorkspaceId?.let { own -> com.hushos.app.data.drive.KeepRules.unsharedFiles(kept, own, received, vault::sharedFileGone) } }.orEmpty()
+        if (folders.isEmpty() && files.isEmpty()) return
+        val gone = withContext(Dispatchers.IO) {
+            synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) {
+                // Asked of the last session, whose files went with it: the one signed in since loses nothing by its answers.
+                if (vault !== from) return@withContext emptyList()
+                val foldersNow = Offline.folders(context).toSet()
+                val now = Offline.entries(context).toSet()
+                val left = folders.filter { it in foldersNow }.onEach { Offline.forgetFolder(context, it.key) }.map { it.name }
+                left + files.filter { it in now }.onEach { Offline.forget(context, it.key) }.map { it.name }
+            }
         }
+        // Signed out while they were removed: the next person isn't told what the last one had.
+        if (gone.isEmpty() || vault !== from) return
         refreshOffline()
         closeRemovedReading()
         notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
@@ -1999,9 +2012,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     private val saidRemoved = HashSet<String>()
 
-    /* A kept Markdown file open in the viewer whose copy just left the phone closes with it. */
-    private fun closeRemovedReading() = _state.update { s ->
-        s.copy(reading = s.reading?.takeUnless { r -> r.uri.pathSegments.firstOrNull() == "offline" && state.value.offline.none { it.id == r.node && it.workspaceId.equals(r.workspace, ignoreCase = true) } })
+    /* A kept file open here whose copy just left the phone closes with it: a Markdown file, a picture or a PDF, a zip. */
+    private fun closeRemovedReading() {
+        fun left(id: String?, workspace: String?) = state.value.offline.none { it.id == id && it.workspaceId.orEmpty().equals(workspace.orEmpty(), ignoreCase = true) }
+        if (state.value.archive?.let { it.kept != null && left(it.id, it.workspace) } == true) closeArchive()
+        _state.update { s ->
+            s.copy(
+                reading = s.reading?.takeUnless { r -> r.uri.pathSegments.firstOrNull() == "offline" && left(r.node, r.workspace) },
+                viewing = s.viewing?.takeUnless { v -> v.pages.any { com.hushos.app.ui.viewers.ViewerPages.key(it) in v.kept && left(it.id, it.node.workspaceId) } },
+            )
+        }
     }
 
     /* What a redraw didn't bring up to date: the folders whose listing failed (not one the server said is gone), and Recent. */
@@ -2707,10 +2727,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { it.copy(loading = it.loading + "shares", sharesFailed = false) }
         var failed = false
         val from = vault
+        val keptFolders = Offline.folders(context)
+        val kept = Offline.entries(context)
         val mounts = io({ failed = true }) { it.mountShares() }
         // Signed out meanwhile: that account's shares are neither shown to the next one nor what its kept folders are judged by.
         if (vault !== from) return@launch
-        mounts?.let { shares -> _state.update { it.copy(shares = shares) }; dropUnshared(shares) }
+        mounts?.let { shares -> _state.update { it.copy(shares = shares) }; dropUnshared(shares, keptFolders, kept, from) }
         _state.update { it.copy(loading = it.loading - "shares", sharesFailed = failed && it.shares == null) }
         // Opening shares may have followed a granter's succession: their new keys count from now.
         refreshTrust()
@@ -3699,11 +3721,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * An image or a PDF opens in the app's own viewer (ImageViewer), paging through the files of `among` it can show, in
      * that order; false for anything else, which opens as before.
      */
-    fun showViewer(item: Opened, among: List<Opened>): Boolean {
-        val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, among) ?: return false
+    fun showViewer(tapped: Opened, among: List<Opened>): Boolean {
+        val item = newest(tapped)
+        val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, among.map(::newest)) ?: return false
         if (!opensOlder(item) { _state.update { it.copy(viewing = viewing) } }) _state.update { it.copy(viewing = viewing) }
         return true
     }
+
+    /*
+     * The row to open for one a list shows: the vault's, when that is newer. A list can be behind (a tag's page, a family
+     * folder), and what is kept of the version it shows would open as if it were the current one.
+     */
+    private fun newest(item: Opened): Opened = freshest(item, vault?.item(item.node.workspaceId, item.id))
+
     fun closeViewer() {
         viewerMarks.clear()
         _state.update { it.copy(viewing = null) }
@@ -3892,7 +3922,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A zip opens as its list in the app (ArchiveScreen); false for anything else, which opens as before. */
-    fun showArchive(item: Opened): Boolean {
+    fun showArchive(tapped: Opened): Boolean {
+        val item = newest(tapped)
         if (item.isFolder || !com.hushos.app.data.transfers.ArchiveTree.isArchive(item.name, item.metadata.mime)) return false
         return opensOlder(item) { openCurrentArchive(item) } || openCurrentArchive(item)
     }
@@ -5391,7 +5422,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null): Pair<Uri, Opened>? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
-        val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(tapped) } ?: run {
+        val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(newest(tapped)) } ?: run {
             if (!quiet && currentVault != null) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null
         }

@@ -1167,19 +1167,35 @@ final class DriveStore {
         return latest.first(where: matches) ?? recents.first(where: matches)
     }
 
-    func refreshMounts() async {
+    @discardableResult
+    func refreshMounts() async -> SharesLook? {
+        guard let session = beginSession() else { return nil }
+        // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
+        let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
+        var look: SharesLook?
         do {
-            mounts = try await vault.mountShares()
+            let found = try await session.owner.mountShares()
+            guard current(session) else { return nil }
+            mounts = found
             mountsError = nil
+            look = SharesLook(session: session, mounts: found, kept: kept)
         } catch {
             // Left before it answered (Shared's task ends with the tab): what was shown stays.
-            guard let words = ErrorWords.say(error) else { return }
+            guard current(session), let words = ErrorWords.say(error) else { return nil }
             mountsError = words
         }
         mountsLoaded = true
         // Opening shares may have moved a granter's pin along their succession: whose signatures count changed with it.
         // Not tied to the screen that asked: cancelled with Shared's task, it marked every file "Couldn't check".
         Task { await refreshSigners() }
+        return look
+    }
+
+    /* The shares as the server listed them, the session they were asked for in, and what this phone kept before that. */
+    struct SharesLook {
+        let session: Session
+        let mounts: [ShareMount]
+        let kept: Set<Offline.KeptID>
     }
 
     /*
@@ -2320,14 +2336,14 @@ final class DriveStore {
         sayFamilyRemovals()
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
-        await refreshMounts()
-        await settleKeptShares()
+        if let look = await refreshMounts() { await settleKeptShares(look) }
         refreshKeptFolders(includingShares: true)
     }
 
     /* The shares were listed, by Shared or the tick: what an ended one left on this phone goes, and a replaced file is fetched. */
-    func settleKeptShares() async {
-        await dropUnshared()
+    func settleKeptShares(_ look: SharesLook) async {
+        await dropUnshared(look)
+        guard current(look.session) else { return }
         await refreshKeptShareFiles()
     }
 
@@ -2349,14 +2365,13 @@ final class DriveStore {
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
-    private func dropUnshared() async {
-        guard mountsLoaded, mountsError == nil, let own = myWorkspace, let session = beginSession() else { return }
-        let shared = Set(mounts.map(\.share.workspaceId))
-        // Taken before the server is asked file by file: what is kept meanwhile isn't what those answers are about.
-        let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
-        let ended = await session.owner.endedShareFiles(roots: Set(mounts.map(\.share.node.id)), shared: shared)
+    private func dropUnshared(_ look: SharesLook) async {
+        let session = look.session
+        guard current(session), let own = myWorkspace else { return }
+        let shared = Set(look.mounts.map(\.share.workspaceId))
+        let ended = await session.owner.endedShareFiles(roots: Set(look.mounts.map(\.share.node.id)), shared: shared)
         guard current(session) else { return }
-        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared, ended: ended, among: kept) }
+        let removed = await Offline.apart { [kept = look.kept, copies = session.owner.copySession] in Offline.forgetUnshared(own: own, shared: shared, ended: ended, among: kept, session: copies) }
         guard !removed.isEmpty, current(session) else { return }
         offlineVersion += 1
         notify(removed.count == 1
@@ -3179,7 +3194,9 @@ final class DriveStore {
      * instead, once, and `adopted` hears of the row it is of, so the viewer shows the newer content
      * rather than a refusal on every Try again.
      */
-    func fetch(_ item: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
+    func fetch(_ asked: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
+        let item = version == nil ? await newest(asked) : asked
+        if item.node != asked.node { adopted?(item) }
         if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
@@ -3218,6 +3235,15 @@ final class DriveStore {
             throw error
         }
         return file
+    }
+
+    /*
+     * The row to open for one a list shows: the vault's, when that is newer. A list can be behind (a tag's page, a family
+     * folder), and what is kept of the version it shows would open as if it were the current one.
+     */
+    func newest(_ item: Opened) async -> Opened {
+        guard let held = await vault.item(item.ref), item.node.isOlder(than: held.node) else { return item }
+        return held
     }
 
     /* What asking the server for `item`'s current version came to, when that is an error; it says whether it was reached. */
