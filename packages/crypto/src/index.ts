@@ -59,6 +59,8 @@ export type {
 export type { WorkspaceKeyEnvelope } from './drive/workspace';
 export type { KeptVerdict } from './drive/kept';
 export type { LookVerdict } from './drive/look';
+export type { ReplacedVerdict } from './drive/replaced';
+export type { JudgeReplaced, ReplacedLook } from './groups/replaced-session';
 export type { NodeAttributes, NodeMetadata } from './drive/drive';
 export type { OpenedPhoto, PhotoDetails } from './drive/photo';
 export type { Integrity, NodeKind, SignatureForm } from './primitives/signatures';

@@ -1,10 +1,12 @@
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encryptKey } from '../primitives/aead';
-import { encode } from '../primitives/keys';
+import { decode, encode } from '../primitives/keys';
 import {
     CONTENT_SUITE,
+    contentKeyContext,
     metadataContext,
+    rekeyEnvelope,
     sealMetadata,
     sealVersion,
     wrapNodeKey,
@@ -12,6 +14,7 @@ import {
 } from './drive';
 import type { KeptInput, KeptItem } from './kept';
 import type { LookInput, LookItem, LookVersion } from './look';
+import type { ReplacedInput, ReplacedItem, ReplacedPart } from './replaced';
 
 /*
  * A drive whose server keeps what moves and renames replace, by the rules of packages/db/src/kept.ts,
@@ -62,6 +65,11 @@ type Held = {
     unopened?: boolean;
     origin?: string;
     versions: LookVersion[];
+    /* What the batches of members who don't manage the family replaced. */
+    replaced: {
+        keys: Omit<Key, 'replacedBy'>[];
+        parts: (ReplacedPart & { replacedBy: string[] })[];
+    };
 };
 
 export async function keptDrive(label: string, options: { family?: boolean } = {}) {
@@ -69,6 +77,7 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
     const workspaceKeys = [{ version: 1, key: keyOf(`${label} drive 1`) }];
     const nodes = new Map<string, Held>();
     const steps = new Map<string, Step>();
+    const replacedSteps = new Map<string, Step>();
     let seq = 0;
     let epoch = 0;
 
@@ -142,12 +151,13 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
             keys: [],
             names: [],
             versions: [],
+            replaced: { keys: [], parts: [] },
         };
         nodes.set(id, node);
         return node;
     }
-    const keepStep = (step: Step) =>
-        steps.set(
+    const keepStep = (step: Step, into: typeof steps) =>
+        into.set(
             [
                 step.nodeId,
                 step.keyEpoch,
@@ -158,45 +168,54 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
             step,
         );
     /* keepSteps: every wrap above a kept key, at the epochs its child names. */
-    function keepPath(node: Held) {
+    function keepPath(node: Held, into = steps) {
         let epochs = new Set([node.parentKeyEpoch]);
         for (let folder = parentOf(node); folder; folder = parentOf(folder)) {
             const { id: nodeId, parentId } = folder;
             const next = new Set<number>();
             if (epochs.has(folder.keyEpoch)) {
                 const { keyEpoch, keyEnvelope, parentKeyEpoch } = folder;
-                keepStep({
-                    nodeId,
-                    keyEpoch,
-                    keyEnvelope,
-                    parentId,
-                    parentKeyEpoch,
-                    previous: false,
-                });
+                keepStep(
+                    {
+                        nodeId,
+                        keyEpoch,
+                        keyEnvelope,
+                        parentId,
+                        parentKeyEpoch,
+                        previous: false,
+                    },
+                    into,
+                );
                 next.add(parentKeyEpoch);
             }
             if (folder.prev && epochs.has(folder.prev.epoch)) {
                 const { envelope: keyEnvelope, epoch: keyEpoch, parentEpoch } = folder.prev;
-                keepStep({
-                    nodeId,
-                    keyEpoch,
-                    keyEnvelope,
-                    parentId,
-                    parentKeyEpoch: parentEpoch,
-                    previous: true,
-                });
+                keepStep(
+                    {
+                        nodeId,
+                        keyEpoch,
+                        keyEnvelope,
+                        parentId,
+                        parentKeyEpoch: parentEpoch,
+                        previous: true,
+                    },
+                    into,
+                );
                 next.add(parentEpoch);
             }
             for (const key of folder.keys)
                 if (epochs.has(key.keyEpoch))
-                    keepStep({
-                        nodeId,
-                        keyEpoch: key.keyEpoch,
-                        keyEnvelope: key.keyEnvelope,
-                        parentId: key.parentId,
-                        parentKeyEpoch: key.parentKeyEpoch,
-                        previous: false,
-                    });
+                    keepStep(
+                        {
+                            nodeId,
+                            keyEpoch: key.keyEpoch,
+                            keyEnvelope: key.keyEnvelope,
+                            parentId: key.parentId,
+                            parentKeyEpoch: key.parentKeyEpoch,
+                            previous: false,
+                        },
+                        into,
+                    );
             epochs = next;
         }
     }
@@ -333,6 +352,152 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
         node.versions.push(made);
         return made;
     }
+    /*
+     * A key change's batch for one item from someone who doesn't manage the family, once the change
+     * has finished: what it replaced is kept (keepReplaced in packages/db/src/kept.ts). Every record is
+     * sealed again as it was, but for those `sent` gives other bytes, and `key` its wrapped key.
+     */
+    async function batch(
+        node: Held,
+        sent: {
+            by?: string;
+            key?: string;
+            name?: string;
+            versions?: Record<string, string>;
+            /* A manager's own: nothing is kept. */
+            manager?: boolean;
+        } = {},
+    ) {
+        const { parts, keys } = node.replaced;
+        const before = parts.length;
+        const keep = (part: Omit<ReplacedPart, 'replacedBy'>, by: string[]) => {
+            const there = parts.find(
+                (each) =>
+                    each.metadataVersion === part.metadataVersion &&
+                    each.versionId === part.versionId,
+            );
+            if (!there) parts.push({ ...part, replacedBy: by });
+            else for (const id of by) if (!there.replacedBy.includes(id)) there.replacedBy.push(id);
+        };
+        const by = [sent.by ?? CAROL];
+        const { keyEpoch } = node;
+        if (!sent.manager) {
+            keep(
+                {
+                    metadataVersion: node.metadataVersion,
+                    versionId: null,
+                    keyEpoch,
+                    envelope: node.metadataEnvelope,
+                },
+                by,
+            );
+            for (const name of node.names)
+                keep(
+                    {
+                        metadataVersion: name.metadataVersion,
+                        versionId: null,
+                        keyEpoch,
+                        envelope: name.metadataEnvelope,
+                    },
+                    [],
+                );
+            for (const version of node.versions)
+                keep(
+                    {
+                        metadataVersion: null,
+                        versionId: version.id,
+                        keyEpoch,
+                        envelope: version.contentKeyEnvelope,
+                    },
+                    by,
+                );
+            if (parts.length > before) {
+                keepPath(node, replacedSteps);
+                const { keyEnvelope, parentId, parentKeyEpoch } = node;
+                keys.push({ keyEpoch, keyEnvelope, parentId: parentId!, parentKeyEpoch });
+                keys.push(
+                    ...node.keys.map(({ keyEpoch, keyEnvelope, parentId, parentKeyEpoch }) => ({
+                        keyEpoch,
+                        keyEnvelope,
+                        parentId,
+                        parentKeyEpoch,
+                    })),
+                );
+            }
+        }
+        const old = node.nowKey;
+        node.keyEpoch = ++epoch;
+        node.key = node.nowKey = keyOf(`${label} ${node.id} ${epoch}`);
+        const parent = parentOf(node);
+        node.parentKeyEpoch = parent!.keyEpoch;
+        node.keyEnvelope = sent.key ?? (await wrap(node, node.key, parent));
+        const at = { workspaceId, nodeId: node.id };
+        const again = async (envelope: string, aad: Uint8Array) =>
+            encode(await rekeyEnvelope(decode(envelope), old, node.key, aad));
+        node.metadataEnvelope =
+            sent.name ??
+            (await again(
+                node.metadataEnvelope,
+                metadataContext({ ...at, metadataVersion: node.metadataVersion }),
+            ));
+        for (const version of node.versions)
+            version.contentKeyEnvelope =
+                sent.versions?.[version.id] ??
+                (await again(
+                    version.contentKeyEnvelope,
+                    contentKeyContext({
+                        ...at,
+                        versionId: version.id,
+                        objectId: version.objectId,
+                        suite: version.contentSuite,
+                    }),
+                ));
+        Object.assign(node, { prev: null, keys: [], names: [], changeSeq: ++seq });
+    }
+    /* The item's key as it is, wrapped under its folder's present one. */
+    async function rewrap(node: Held) {
+        node.parentKeyEpoch = parentOf(node)!.keyEpoch;
+        node.keyEnvelope = await wrap(node, node.nowKey, parentOf(node));
+        node.changeSeq = ++seq;
+    }
+    /* A version's record with another content key, as good as any to whoever opens it. */
+    async function record(node: Held, version: LookVersion, contentKey: Uint8Array) {
+        const { id: versionId, objectId, contentSuite: suite } = version;
+        return encode(
+            await sealVersion({ contentKey, plaintextSize: 5, thumbnailBytes: 0 }, node.nowKey, {
+                workspaceId,
+                nodeId: node.id,
+                versionId,
+                objectId,
+                suite,
+            }),
+        );
+    }
+    /* What those left, as one page (listReplaced), for the device of someone with every key. */
+    function replaced(...items: Held[]): ReplacedInput {
+        const all = items.length
+            ? items
+            : [...nodes.values()].filter((node) => node.replaced.parts.length);
+        const { page, ...at } = pageOf(all);
+        const up = new Set(
+            all.flatMap((item) =>
+                item.replaced.keys.map((key) => `${key.parentId}:${key.parentKeyEpoch}`),
+            ),
+        );
+        const lead: Step[] = [];
+        for (const ref of up)
+            for (const step of replacedSteps.values()) {
+                if (`${step.nodeId}:${step.keyEpoch}` !== ref) continue;
+                lead.push(step);
+                if (step.parentId !== null) up.add(`${step.parentId}:${step.parentKeyEpoch}`);
+            }
+        const whole = (item: Held): ReplacedItem => ({
+            ...itemOf(item),
+            versions: item.versions,
+            replaced: item.replaced,
+        });
+        return { ...at, page: { ...page, items: all.map(whole), replacedSteps: lead } };
+    }
     /* Nothing opened the item as a key change went by: its envelope kept, with the path above. */
     function freeze(node: Held) {
         keepPath(node);
@@ -457,6 +622,10 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
         rekey,
         rekeyFamily,
         change,
+        batch,
+        rewrap,
+        record,
+        replaced,
         confirm,
         freeze,
         version,

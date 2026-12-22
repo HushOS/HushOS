@@ -52,6 +52,14 @@ import {
     type KeptOpened,
     type KeptVerdict,
 } from './drive/kept';
+import {
+    createReplacedSession,
+    type JudgeReplaced,
+    type ReplacedLook,
+    type ReplacedReach,
+    type SettleReplaced,
+} from './groups/replaced-session';
+import type { ReplacedVerdict } from './drive/replaced';
 import { judgeLook, type Looked, type LookInput, type LookVerdict } from './drive/look';
 import {
     chunkCheck,
@@ -90,6 +98,7 @@ import {
     openVersionUnder,
     rekeyNode as rekeyNodeRecords,
     type CarriedParts,
+    type PutBackRecords,
     type RotateNodeInput,
     type RotatedNode,
     type ServedRekey,
@@ -696,6 +705,15 @@ type BaseRequests = {
         forLinks?: boolean;
     };
     /*
+     * What a member's batch replaced in a family folder, for the device of someone who manages it
+     * (judgeReplaced). Each item comes back settled, or with the files to ask first, whose addresses
+     * go to driveSettleReplaced, one item at a time. What is to go back stays here, for
+     * driveRotateNodes while the item has the same change number.
+     */
+    driveJudgeReplaced: JudgeReplaced;
+    driveSettleReplaced: SettleReplaced;
+    driveReplacedReach: ReplacedReach;
+    /*
      * Uploads. Prepare mints the content key and nonce for one object and wraps the
      * key under the file's node key (opened or created earlier); the key stays here.
      * Each part is read from the File, encrypted and PUT from this worker, with
@@ -1201,6 +1219,9 @@ type BaseResults = {
         /* Those a key was left out for, or not tried: what one of them doesn't open may open yet. */
         cut: string[];
     };
+    driveJudgeReplaced: ReplacedLook[];
+    driveSettleReplaced: ReplacedVerdict;
+    driveReplacedReach: { reach: string };
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
     driveOwnSigner: DriveOwnSigner;
@@ -1915,6 +1936,7 @@ export function createCryptoSession() {
         stashKey = undefined;
         keptRights.clear();
         looked.clear();
+        replaced.forget();
         for (const workspaceId of paths.keys()) dropPaths(workspaceId);
         groups.forget();
         ledger.clear();
@@ -1999,6 +2021,7 @@ export function createCryptoSession() {
         old: Uint8Array;
         others?: readonly Uint8Array[];
         parts?: CarriedParts | null;
+        replaced?: PutBackRecords | null;
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
@@ -2137,6 +2160,10 @@ export function createCryptoSession() {
             opened.contentKey.fill(0);
         }
     }
+    /* What goes back in this change of what a member's batch replaced, with a key of its own to go under. */
+    function putBackOf(workspaceId: string, node: RotateNodeInput, targetEpoch: number) {
+        return node.keyEpoch < targetEpoch ? replaced.of(workspaceId, node) : null;
+    }
     async function rotateOne(
         workspaceId: string,
         targetEpoch: number,
@@ -2151,6 +2178,7 @@ export function createCryptoSession() {
         const nodeId = node.id;
         // Another than the target's, for one the change gave a dead key already.
         const epoch = node.againAt ?? targetEpoch;
+        const due = putBackOf(workspaceId, node, epoch);
         const rotated = await ledger.rotateKey(
             workspaceId,
             node,
@@ -2176,6 +2204,13 @@ export function createCryptoSession() {
                     return correctedPrev ? { ...rotated, prevKeyEnvelope: correctedPrev } : rotated;
                 }
                 keyed.opened = true;
+                // Whatever else of it doesn't open was looked at with the rest, and goes along as it is.
+                const looks = partsOf(workspaceId, node);
+                const rest: CarriedParts = {
+                    name: looks?.name ?? 'carried',
+                    versions: new Set(node.versions.map(({ id }) => id)),
+                    hold: looks?.hold === true || due?.unsettled === true,
+                };
                 return rekeyNode({
                     workspaceId,
                     targetEpoch: epoch,
@@ -2184,13 +2219,15 @@ export function createCryptoSession() {
                     judge,
                     old,
                     others,
-                    parts: partsOf(workspaceId, node),
+                    parts: due ? rest : looks,
+                    replaced: due,
                     fresh,
                     parentKey,
                     ...(carried ? { carried } : {}),
                 });
             },
-            relabel,
+            relabel && !due,
+            due?.key ?? null,
         );
         if (!rotated.rewrap) return rotated.result;
         // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped. One
@@ -2213,6 +2250,14 @@ export function createCryptoSession() {
             rewrap: true,
         };
     }
+    const replaced = createReplacedSession({
+        pageKeys(workspaceId) {
+            const { workspaceKeys, family } = pageKeys(workspaceId);
+            return { workspaceKeys, family };
+        },
+        earlierKeys: (...input) => groups.earlierKeys(...input),
+        writers: (...input) => groups.writersOf(...input),
+    });
     const groups = createGroupSession({
         unlocked() {
             if (!accountKey || !unlockedUserId) throw new CryptoError('Unlock your account first.');
@@ -3784,6 +3829,15 @@ export function createCryptoSession() {
                     })),
                 };
             }
+            case 'driveJudgeReplaced':
+                return replaced.judge(message.input, () => checkGeneration(expected));
+            case 'driveReplacedReach': {
+                const { workspaceId, group } = message.input;
+                const { roster } = groups.walkChainOf(workspaceId, group);
+                return { reach: `${roster.rosterVersion}.${identityKey?.keyVersion ?? 0}` };
+            }
+            case 'driveSettleReplaced':
+                return replaced.settleFiles(message.input, () => checkGeneration(expected));
             case 'driveUploadPrepare': {
                 const { workspaceId, nodeId, versionId, objectId, plaintextSize } = message.input;
                 requireWritable(workspaceId);

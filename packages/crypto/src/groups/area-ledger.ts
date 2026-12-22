@@ -1121,8 +1121,14 @@ export function createAreaLedger() {
      * under an older area key and wrap that key, or cache it, as the root's
      * current one.
      */
-    async function rotationOldKey(workspaceId: string, node: RotatingNodeKey, relabel = false) {
+    async function rotationOldKey(
+        workspaceId: string,
+        node: RotatingNodeKey,
+        relabel = false,
+        had: Uint8Array | null = null,
+    ): ReturnType<typeof openedKeyOf> {
         if (node.parentId === workspaceId && isArea(workspaceId)) throw new CryptoError(AREA_ROOT);
+        if (had) return { key: had.slice() as Uint8Array<ArrayBuffer>, kept: true };
         return openedKeyOf(workspaceId, node, relabel);
     }
     /*
@@ -1243,6 +1249,8 @@ export function createAreaLedger() {
             correctedPrev: string | null;
         }) => Promise<T>,
         relabel = false,
+        /* A key it had before the one it has, which goes back in this change (replaced-session.ts). */
+        had: Uint8Array | null = null,
     ): Promise<
         | {
               rewrap: true;
@@ -1253,7 +1261,7 @@ export function createAreaLedger() {
         | { rewrap: false; result: T }
     > {
         requireWritable(workspaceId);
-        const opened = await rotationOldKey(workspaceId, node, relabel);
+        const opened = await rotationOldKey(workspaceId, node, relabel, had);
         const { key: old, kept } = opened;
         const relabeled = opened.relabeled === true;
         // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
