@@ -8,11 +8,18 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { basename, dirname, join } from 'node:path';
 import { S3Client } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Request } from '@playwright/test';
-import { CANARY, FIXTURE_DIR, PASSWORD, writeFixture, writeZip } from './fixtures/archives/make';
+import {
+    CANARY,
+    crc32,
+    FIXTURE_DIR,
+    PASSWORD,
+    writeFixture,
+    writeZip,
+} from './fixtures/archives/make';
 import { grip, newPersistentContext, registerAccount, sha256 } from './helpers';
 
 /*
@@ -22,7 +29,9 @@ import { grip, newPersistentContext, registerAccount, sha256 } from './helpers';
  * ZIP64 fixture lists and asks before a download; the AES zip asks
  * for its password, refuses a wrong one and opens with the right one; a central directory of
  * 65 MiB is refused with its message; a 20 MiB compressible entry downloads whole (WebKit's
- * DecompressionStream hands back a write's whole output at once, which once broke the session);
+ * DecompressionStream hands back a write's whole output at once, which once broke the session), and
+ * 200 MiB of zeros with it; an entry cut short and one of the wrong size are refused while the entry
+ * beside them opens, as is one with bytes after its end;
  * three 8 MiB stored entries of a 24 MiB archive (read by range, not whole) download side by
  * side, each through a reader of its own, byte for byte.
  * A 48 MiB entry of the canary is downloaded and stopped part way. After all of it, the fixtures'
@@ -90,6 +99,31 @@ function range40(dir: string) {
     return path;
 }
 
+/* 200 MiB of zeros in about 200 KB: the most deflate packs, so one write of it makes the most a browser's decoder can hand back. */
+const ZEROS = 200 * 1024 * 1024;
+function zeros200(dir: string) {
+    const path = join(dir, 'zeros-200m.zip');
+    writeFileSync(path, writeZip([{ name: 'zeros.bin', data: new Uint8Array(ZEROS) }]));
+    return path;
+}
+
+/* Damaged entries beside a sound one: a stream cut short, a declared size one too many. */
+function damaged(dir: string) {
+    const path = join(dir, 'damaged-items.zip');
+    const text = new TextEncoder().encode('A line of the item. Another line of it.\n'.repeat(40));
+    const packed = new Uint8Array(deflateRawSync(text));
+    const kept = { size: text.length, crc: crc32(text), method: 8 };
+    writeFileSync(
+        path,
+        writeZip([
+            { name: 'cut.txt', packed: packed.slice(0, -6), ...kept },
+            { name: 'size.txt', packed, ...kept, size: text.length + 1 },
+            { name: 'sound.txt', data: new TextEncoder().encode('This one is whole.\n') },
+        ]),
+    );
+    return path;
+}
+
 async function open(p: Page, name: string) {
     await row(p, name).locator('button').first().dblclick(grip);
     await expect(dialog(p)).toContainText(name);
@@ -127,9 +161,12 @@ test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
         sideBySide(dir),
         range40(dir),
         canary48(dir),
+        zeros200(dir),
+        damaged(dir),
+        join(FIXTURE_DIR, 'trailing.zip'),
     ];
     await page.locator('input[type=file]').first().setInputFiles(files);
-    await expect(page.locator('[data-node-id]')).toHaveCount(9, { timeout: 240_000 });
+    await expect(page.locator('[data-node-id]')).toHaveCount(12, { timeout: 240_000 });
     for (const name of [
         'basic.zip',
         'aes.zip',
@@ -252,6 +289,65 @@ test('a 20 MiB compressible entry downloads whole, byte for byte', async () => {
     const path = await download.path();
     expect(sha256(readFileSync(path!))).toBe(sha256(new Uint8Array(expected)));
     expect(readFileSync(path!).length).toBe(20 * 1024 * 1024);
+    await close(page);
+});
+
+test('200 MiB of zeros download whole, and no write of a piece makes more than about 16 MiB', async () => {
+    // The browser's decoder, fed as the reader feeds it (ZIP_JS_CHUNK_BYTES): what one write can
+    // bring into memory before the reader counts it.
+    const zip = readFileSync(join(large!, 'zeros-200m.zip'));
+    const start = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28);
+    const packed = zip.subarray(start, start + zip.readUInt32LE(18)).toString('base64');
+    const most = await page.evaluate(async (data) => {
+        const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+        const stream = new DecompressionStream('deflate-raw');
+        const writer = stream.writable.getWriter();
+        const feeding = (async () => {
+            for (let at = 0; at < bytes.length; at += 16 * 1024)
+                await writer.write(bytes.subarray(at, at + 16 * 1024));
+            await writer.close();
+        })();
+        let largest = 0;
+        const reader = stream.readable.getReader();
+        for (let next = await reader.read(); !next.done; next = await reader.read())
+            largest = Math.max(largest, next.value.length);
+        await feeding;
+        return largest;
+    }, packed);
+    expect(most).toBeLessThan(17 * 1024 * 1024);
+
+    await open(page, 'zeros-200m.zip');
+    const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 120_000 }),
+        items(page).getByRole('button', { name: 'Download zeros.bin' }).click(),
+    ]);
+    const bytes = readFileSync((await download.path())!);
+    expect(bytes.length).toBe(ZEROS);
+    expect(sha256(bytes)).toBe(sha256(new Uint8Array(ZEROS)));
+    await close(page);
+});
+
+test('a damaged item is refused in its own words, and the item beside it still opens', async () => {
+    const refused = 'This item is damaged, or isn’t something HushOS can read.';
+    await open(page, 'damaged-items.zip');
+    for (const name of ['cut.txt', 'size.txt']) {
+        await items(page)
+            .getByRole('button', { name: new RegExp(`^${name}\\b`) })
+            .click({ timeout: 60_000 });
+        await expect(dialog(page)).toContainText(refused, { timeout: 15_000 });
+        await crumbs(page).getByRole('button', { name: 'damaged-items.zip' }).click();
+    }
+    await items(page)
+        .getByRole('button', { name: /^sound\.txt\b/ })
+        .click();
+    await expect(dialog(page)).toContainText('This one is whole.', { timeout: 15_000 });
+    await close(page);
+    // Bytes after the stream's end: refused, as the core refuses them on the phones and the Mac.
+    await open(page, 'trailing.zip');
+    await items(page)
+        .getByRole('button', { name: /^trailing\.txt\b/ })
+        .click({ timeout: 60_000 });
+    await expect(dialog(page)).toContainText(refused, { timeout: 15_000 });
     await close(page);
 });
 
