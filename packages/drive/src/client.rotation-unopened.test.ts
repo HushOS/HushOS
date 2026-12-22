@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
-import { openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
+import { generateKey, openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import { db } from '../../db/src/client';
 import { metadataStatement } from '../../db/src/signatures';
@@ -673,46 +673,93 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect((await row()).trashedAt).toBeNull();
     });
 
-    test('deletes one forever only while the server still has it frozen', async () => {
-        const [gone, thawed, left, late, moved] = await plant(shared, 5);
+    test('deletes one forever only as a look in the trash finds it', async () => {
+        const planted = await plant(shared, 8);
+        const [gone, moved, late, theirs, touched, unread, left, back] = planted as [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+        ];
         const { client, hooks } = await looking();
         expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
         const listed = async () => (await client.listFolder(shared.id)).children;
         const rows = new Map((await listed()).map((node) => [node.id, node]));
         const inTrash = async () => (await client.listTrash()).map(({ node }) => node);
-        // Not frozen: as another device's key change leaves one it could open.
-        const mark = (id: string, frozen: boolean) =>
-            db.$client.query('update drive_kept_keys set frozen = $2 where node_id = $1', [
-                id,
-                frozen,
-            ]);
-        await mark(thawed!, false);
-        expect(await client.deleteShut(rows.get(gone!)!)).toBe('deleted');
-        expect(await client.deleteShut(rows.get(thawed!)!)).toBe('opens');
-        // As late as between its going to the trash and the delete.
-        hooks.beforePurge = (id) => mark(id, false).then(() => undefined);
-        expect(await client.deleteShut(rows.get(late!)!)).toBe('opens');
-        // Changed by then, and still frozen: not said to open, and not deleted either.
-        hooks.beforePurge = async (id) => {
-            await server.restoreNodes(owner.userId, owner.workspaceId, [id]);
-            await server.trashNode(owner.userId, owner.workspaceId, id);
+        const { workspaceId } = owner;
+        const again = async (id: string) => {
+            await server.restoreNodes(owner.userId, workspaceId, [id]);
+            await server.trashNode(owner.userId, workspaceId, id);
         };
-        await expect(client.deleteShut(rows.get(moved!)!)).rejects.toMatchObject({ code: 'stale' });
+        /* Its key wrapped so that it opens, as whoever made it can. */
+        const opening = async (id: string) => {
+            const { key_epoch: keyEpoch } = await rowNow(id);
+            const { key_epoch: parentKeyEpoch } = await rowNow(shared.id);
+            const at = { parentId: shared.id, parentKeyEpoch, keyEpoch };
+            const place = { workspaceId, nodeId: id, ...at };
+            const parent = await keyNow(shared.id);
+            return { ...at, keyEnvelope: b64(await wrapNodeKey(generateKey(), parent, place)) };
+        };
+        const set = (id: string, envelope: Buffer, parentKeyEpoch: number) =>
+            db.$client.query(
+                'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
+                [id, envelope, parentKeyEpoch],
+            );
+        const opens = async (id: string) => {
+            const { keyEnvelope, parentKeyEpoch } = await opening(id);
+            await set(id, bytes(keyEnvelope), parentKeyEpoch);
+        };
+        const deleting = (id: string) => client.deleteShut(rows.get(id)!);
+
+        expect(await deleting(gone)).toBe('deleted');
+        // Moved by another device since it was listed: it opens, though the server has it frozen still.
+        await server.moveNode(owner.userId, workspaceId, moved, await opening(moved));
+        expect((await rowNow(moved)).key_epoch).toBe(1);
+        expect(await deleting(moved)).toBe('opens');
+        expect(await frozenIn(shared.id)).toContain(moved);
+        // As late as between that look and the delete.
+        hooks.beforePurge = async (id) => {
+            await opens(id);
+            await db.$client.query('update drive_kept_keys set frozen = false where node_id = $1', [
+                id,
+            ]);
+        };
+        expect(await deleting(late)).toBe('opens');
+        // And put in the trash by someone else by then, who meant it to be there.
+        hooks.beforePurge = async (id) => {
+            await opens(id);
+            await again(id);
+        };
+        expect(await deleting(theirs)).toBe('in-trash');
+        // Changed each time, and opening for nobody: neither deleted nor said to open.
+        hooks.beforePurge = again;
+        await expect(deleting(touched)).rejects.toMatchObject({ message: 'It’s in the Trash.' });
         hooks.beforePurge = async () => {};
-        expect((await inTrash()).map((node) => node.id)).toEqual([moved]);
-        await server.purgeNode(owner.userId, owner.workspaceId, moved!);
-        // Listed in the trash, and looked at there: it is asked after again too.
-        await server.trashNode(owner.userId, owner.workspaceId, left!);
-        const row = (await inTrash()).find((node) => node.id === left)!;
-        expect(await client.tryAgain(row)).toBe('shut');
-        await mark(left!, false);
-        expect(await client.deleteShut(row)).toBe('in-trash');
-        expect((await inTrash()).map((node) => node.id)).toEqual([left]);
-        expect(new Set((await listed()).map((node) => node.id))).toEqual(new Set([thawed, late]));
-        // Frozen still, it goes from the trash too.
-        await mark(left!, true);
-        expect(await client.deleteShut(row)).toBe('deleted');
-        expect(await inTrash()).toEqual([]);
+        // Not this app's to read: no look says that nothing opens it.
+        await db.$client.query('update drive_nodes set envelope_suite = 9 where id = $1', [unread]);
+        await expect(deleting(unread)).rejects.toMatchObject({ message: 'It’s in the Trash.' });
+        const stay = async () => new Set((await inTrash()).map(({ id }) => id));
+        expect(await stay()).toEqual(new Set([theirs, touched, unread]));
+        expect((await listed()).map(({ id }) => id).sort()).toEqual(
+            [moved, late, left, back].sort(),
+        );
+
+        // Listed in the trash: put back by someone since, or opening there, and then opening no more.
+        for (const id of [left, back]) await server.trashNode(owner.userId, workspaceId, id);
+        const there = new Map((await inTrash()).map((node) => [node.id, node]));
+        for (const id of [left, back]) expect(await client.tryAgain(there.get(id)!)).toBe('shut');
+        await opens(back);
+        await server.restoreNodes(owner.userId, workspaceId, [back]);
+        expect(await client.deleteShut(there.get(back)!)).toBe('opens');
+        await opens(left);
+        expect(await client.deleteShut(there.get(left)!)).toBe('in-trash');
+        await set(left, randomBytes(72), (await rowNow(left)).parent_key_epoch);
+        expect(await client.deleteShut(there.get(left)!)).toBe('deleted');
+        expect(await stay()).toEqual(new Set([theirs, touched, unread]));
     });
 
     test('freezes 250 planted items, re-keys everything else, and finishes', async () => {

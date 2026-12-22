@@ -206,32 +206,76 @@ extension Vault {
 
     private func opensNowhere(_ ref: NodeRef, at changeSeq: Int?) -> Bool { changeSeq.map { shutHere[ref] == UInt64($0) } ?? false }
 
+    /* What one look at one item said: its row as the server has it, in the Trash too, and at which change number that was judged. */
+    private struct LookedAtOne {
+        let row: NodeView
+        let changeSeq: UInt64
+        let opens: Bool
+        /* Nothing opens it, for certain. */
+        let shut: Bool
+    }
+
+    /* One item set aside, looked at with everything kept for it. None when the server has it no more. */
+    private func lookAtOne(_ item: NodeRef) async throws -> LookedAtOne? {
+        let (ws, id) = (item.workspaceId.lowercased(), item.nodeId.lowercased())
+        _ = try familyTarget(ws)
+        let key = try await lookKey(ws)
+        let ask = LookAsk(items: [id], had: [])
+        let body: Data
+        do { body = try await api.lookAt(workspaceId: ws, ask) } catch DriveAPIError.server(429, _) {
+            // Too many looks in a minute: a rest, and once more.
+            try await Task.sleep(for: lookRest)
+            body = try await api.lookAt(workspaceId: ws, ask)
+        }
+        if let ended = sessionEnded() { throw ended }
+        let (row, verdict) = try await Task.detached(priority: .userInitiated) { [areaLedger] in
+            let page = String(decoding: body, as: UTF8.self)
+            let look = try Self.judging {
+                try key.map { try judgeLook(workspaceId: ws, workspaceKeys: [$0], page: page, paths: LookPaths(), tries: nil) }
+                    ?? areaLedger.judgeLook(workspaceId: ws, page: page)
+            }
+            return (try Self.lookRows(body).items.first?.node, look.looks().first)
+        }.value
+        guard let row, let verdict else { return nil }
+        let (opens, shut) = switch verdict.answer {
+        case .wait: (false, false)
+        case .freeze(let sure): (false, sure)
+        case .rekey: (true, false)
+        }
+        if shut { opensNowhere([ItemAt(id: verdict.id, changeSeq: verdict.changeSeq)], in: ws) }
+        return LookedAtOne(row: row, changeSeq: verdict.changeSeq, opens: opens, shut: shut)
+    }
+
     /*
-     * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed, and only while
-     * the server still has it set aside as it goes. Another device may have given it its keys back since.
+     * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. Another device
+     * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
      */
     public func deleteForever(_ item: UnreadableItem) async throws -> DeletedForever {
         func changed() -> DriveAPIError { .stale(Self.changedSinceOpened) }
         guard item.isAside, opensNowhere(item.id, at: item.changeSeq) else { throw changed() }
-        /* The row as the server has it, in the Trash too. */
-        func served() async throws -> NodeView {
-            struct Looked: Decodable { struct Item: Decodable { let node: NodeView }; let items: [Item] }
-            let body = try await api.lookAt(workspaceId: item.id.workspaceId, LookAsk(items: [item.id.nodeId], had: []))
-            guard let row = try JSONDecoder().decode(Looked.self, from: body).items.first?.node else { throw changed() }
-            return row
-        }
-        var moved = false
-        var now: NodeView
-        do {
-            now = try await trash(item)
-            moved = true
-        } catch where TrashBatch.failure(of: error) == .alreadyTrashed {
-            // Trashed elsewhere: read again, since that answer says nothing of the item.
-            now = try await served()
-        }
-        if now.frozen == true {
-            // Only while it is still set aside: a change since that answer is the server's to refuse.
-            let aside = ItemAt(id: item.id.nodeId, changeSeq: UInt64(now.changeSeq ?? 0))
+        // When this put it in the Trash; none where it was there already.
+        var trashedAt: String?
+        do { trashedAt = try await trash(item).trashedAt } catch where TrashBatch.failure(of: error) == .alreadyTrashed {}
+        // Changed as it goes, it is looked at once more.
+        for _ in 0 ..< 2 {
+            guard let now = try await lookAtOne(item.id) else { throw changed() }
+            if now.opens {
+                guard let there = now.row.trashedAt else {
+                    removedRows.remove(item.id)
+                    unhideWrite(item.id)
+                    return .opens
+                }
+                // Put in the Trash by someone else since: theirs to take out.
+                guard there == trashedAt else { return .inTrash }
+                do {
+                    try await restore(item)
+                    return .opens
+                } catch {
+                    return .inTrash
+                }
+            }
+            guard now.shut else { break }
+            let aside = ItemAt(id: item.id.nodeId, changeSeq: now.changeSeq)
             let answer = try await writing {
                 _ = try familyTarget(item.id.workspaceId)
                 try sendingIntoFamily(item.id.workspaceId)
@@ -243,19 +287,12 @@ extension Vault {
             case .purged:
                 shutHere[item.id] = nil
                 return .gone
-            case .refused(_, "changed", _): now = try await served()
+            case .refused(_, "changed", _): continue
             case .refused(_, _, let message): throw DriveAPIError.server(409, message)
             default: throw changed()
             }
-            if now.frozen == true { throw changed() }
         }
-        guard moved else { return .inTrash }
-        do {
-            try await restore(item)
-            return .opens
-        } catch {
-            return .inTrash
-        }
+        throw changed()
     }
 
     /*
@@ -264,33 +301,9 @@ extension Vault {
      */
     public func tryAgain(_ item: UnreadableItem, rekey: @Sendable (RekeyRoot) async -> KeyChange) async throws -> TriedAgain {
         let (ws, id) = (item.id.workspaceId.lowercased(), item.id.nodeId.lowercased())
-        let family = isFamilyWorkspace(ws)
-        _ = try familyTarget(ws)
-        let key = try await lookKey(ws)
-        let ask = LookAsk(items: [id], had: [])
-        let body: Data
-        do { body = try await api.lookAt(workspaceId: ws, ask) } catch DriveAPIError.server(429, _) {
-            // Too many looks in a minute: a rest, and once more.
-            try await Task.sleep(for: lookRest)
-            body = try await api.lookAt(workspaceId: ws, ask)
-        }
-        if let ended = sessionEnded() { throw ended }
-        let verdict = try await Task.detached(priority: .userInitiated) { [areaLedger] in
-            let page = String(decoding: body, as: UTF8.self)
-            return try Self.judging {
-                try key.map { try judgeLook(workspaceId: ws, workspaceKeys: [$0], page: page, paths: LookPaths(), tries: nil) }
-                    ?? areaLedger.judgeLook(workspaceId: ws, page: page)
-            }.looks().first
-        }.value
-        guard let verdict else { return .unsure }
-        switch verdict.answer {
-        case .wait: return .unsure
-        case .freeze(let sure):
-            if sure { opensNowhere([ItemAt(id: verdict.id, changeSeq: verdict.changeSeq)], in: ws) }
-            return sure ? .shut : .unsure
-        case .rekey: break
-        }
-        if family {
+        guard let now = try await lookAtOne(item.id) else { return .unsure }
+        guard now.opens else { return now.shut ? .shut : .unsure }
+        if isFamilyWorkspace(ws) {
             switch try await rekeyFamilyItem(id, in: ws, thawing: true) {
             case .rekeyed(let totals): return totals.aside ? .unsure : .opened
             case .busy: return .busy

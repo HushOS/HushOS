@@ -865,7 +865,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 - In a family folder, a folder given a key that opens for nobody gets another, at an epoch past the change's (`WalkLook.extra`), before anything in it.
 - Where a folder above the change's own item is why nothing goes on, that item is set aside while it still has its old key (`setOwnItemAside`).
 - Only the owner, or a family's manager, is served a look. Anyone else's walk goes past such items, and the change waits for theirs.
-- The row says "Doesn't open", with Try again. **Delete forever is there only once a look on this phone found, for certain, that nothing opens the item as it is now** (`shutHere`, by change number, in memory). The server's word is never enough. `deleteForever` puts it in the Trash and then asks for it only while it is still set aside there (`purgeFrozen`): one that changed in between stays, or goes back where it was.
+- The row says "Doesn't open", with Try again. **Delete forever is there only once a look on this phone found, for certain, that nothing opens the item as it is now** (`shutHere`, by change number, in memory). The server's word is never enough. `deleteForever` puts it in the Trash, looks at it again there, and asks for it only as that look found it (`purgeFrozen`). One that opens by then goes back where it was, unless someone else put it in the Trash.
 - A walk needs its folders' keys, not their names: `openWalkChain`. A version is sealed again whatever its key holds, as the look says that it opens (`version_rekey`).
 - Tests: `LooksTests`, `KeptTests`, `KeptFamilyTests`, `FamilyWalkTests`.
 

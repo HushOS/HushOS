@@ -428,18 +428,54 @@ class LooksTest {
     }
 
     /*
+     * By then another device put it back, or in the Trash itself: it stays there, as they meant it to. Fails if it is taken out of
+     * the Trash whoever put it there.
+     */
+    @Test
+    fun oneSomeoneElseMovedMeanwhileStaysThere() {
+        val envelope = server.node(f).keyEnvelope
+        setAside(keyKept = false)
+        for (theirs in listOf(null, "2026-12-01T00:00:00.000Z")) {
+            val dead = server.node(f).keyEnvelope.takeIf { it != envelope } ?: noise(72)
+            server.node(f).keyEnvelope = dead
+            server.node(f).frozen = true
+            server.touch(f)
+            for (folder in listOf(server.root, a)) vault.listChildren(folder)
+            assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+            server.extraRoutes = { _, path, _, _ ->
+                if (path.last() == "purge-batch") {
+                    server.node(f).keyEnvelope = envelope
+                    server.node(f).trashedAt = theirs
+                    server.touch(f)
+                }
+                null
+            }
+            assertEquals(if (theirs == null) DeletedForever.OPENS else DeletedForever.IN_TRASH, vault.deleteForever(row(f)))
+            assertEquals(theirs, server.node(f).trashedAt)
+            assertFalse(server.requests.any { it.endsWith("/restore") })
+            server.extraRoutes = { _, _, _, _ -> null }
+        }
+    }
+
+    /*
      * Another device gave the item its keys back after this phone listed it: it is never deleted. It stays where it was, or in
      * the Trash if it was put there elsewhere. Fails if the listed row is taken for the server's.
      */
     @Test
-    fun oneThatOpensAgainSinceItWasListedIsNeverDeleted() {
+    fun oneThatOpensAgainSinceItWasListedIsNeverDeleted() = opensSinceListed(frozen = false)
+
+    /* The same by moving it, which leaves it set aside. Fails if the server's word that it is set aside is taken for a look. */
+    @Test
+    fun oneMovedWithAKeyThatOpensIsNeverDeleted() = opensSinceListed(frozen = true)
+
+    private fun opensSinceListed(frozen: Boolean) {
         val envelope = server.node(f).keyEnvelope
         setAside(keyKept = false)
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         val listed = row(f)
         server.node(f).keyEnvelope = envelope
-        server.node(f).frozen = false
+        server.node(f).frozen = frozen
         server.touch(f)
         assertEquals(DeletedForever.OPENS, vault.deleteForever(listed))
         assertEquals(null, server.node(f).trashedAt)

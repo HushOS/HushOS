@@ -986,10 +986,12 @@ Each node in the batch:
 - Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
 - A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
 
-**Deleting something that doesn't open** sends `{ frozen: [{ id, changeSeq }] }` in place of `nodeIds`, the change number being the one the caller's own trash answered with.
+**Deleting something that doesn't open** sends `{ frozen: [{ id, changeSeq }] }` in place of `nodeIds`: one item to a request, since a folder deleted takes along what is in it, refused or not.
 
-- Under the purge's own lock, one goes only while it is still set aside by a key change and still at that number. Otherwise it is `changed` and stays in the Trash. Another device may have found the key since, and what opens is never deleted for not opening.
-- The device then reads the item again. Where it is no longer set aside, it goes back to where it was.
+- The device puts it in the Trash first and then looks at it again there. Another device may have moved it with a key that opens since it was listed, and a move leaves it set aside. It asks only where that look too found, for certain, that nothing opens it, and at the change number it was looked at.
+- Under the purge's own lock, it goes only while it is still set aside by a key change and still at that number, and only for someone who may delete it. Otherwise it stays in the Trash: `changed`, or `forbidden`. After a `changed` the device looks once more.
+- Where a look finds that it opens, the device takes it out of the Trash again, if it is there since this device put it there. One that someone else put in the Trash, or put back, stays where they put it.
+- Where a look can't say, it stays in the Trash, and the app says that it couldn't be deleted.
 - A server from before refuses the body, as for `made`: the app says it couldn't be deleted, and the item stays in the Trash.
 
 A purge costs a dozen statements a node.

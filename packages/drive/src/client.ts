@@ -3722,34 +3722,64 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     const opensNowhere = (node: Pick<NodeView, 'id' | 'changeSeq' | 'frozen'>) =>
         node.frozen === true && node.changeSeq !== null && shutHere.get(node.id) === node.changeSeq;
     /*
-     * Delete forever, for a frozen item a look here found nothing opens. By the server's row as it is when
-     * it goes, not the one listed: another device may have given it its keys back since. `opens`: it
-     * did, nothing was deleted, and it is where it was; `in-trash`: the same, but it is in the trash.
+     * One frozen item, looked at with everything kept for it: the row as the server has it, in the Trash
+     * too, and what was found. Null when the server has it no more.
+     */
+    async function lookAtOne({ workspaceId: ws, id }: NodeView) {
+        const look = () => api.lookAt(ws, { items: [id], had: [] });
+        // Too many looks in a minute: a rest, and once more.
+        const page = await look().catch(async (error: unknown) => {
+            if (!(error instanceof DriveApiError) || error.status !== 429) throw error;
+            await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+            return look();
+        });
+        const { looks } = await rpc('driveLookNodes', {
+            workspaceId: ws,
+            page: lookInput(page),
+            fresh: true,
+        });
+        const [verdict] = looks;
+        const row = page.items[0]?.node;
+        if (!verdict || !row) return null;
+        const shut = verdict.do === 'freeze' && verdict.sure;
+        if (shut) shutHere.set(id, verdict.changeSeq);
+        return { row, changeSeq: verdict.changeSeq, opens: verdict.do === 'rekey', shut };
+    }
+    /*
+     * Delete forever, for a frozen item a look here found nothing opens. Another device may have given it
+     * a key that opens since it was listed, so it is looked at again in the Trash, and goes only as that
+     * look found it. `opens`: nothing was deleted, and it is where it was; `in-trash`: the same, but it
+     * is in the Trash.
      */
     async function deleteShut(node: DriveNode): Promise<'deleted' | 'opens' | 'in-trash'> {
         const ws = node.workspaceId;
         const changed = () =>
             new DriveApiError('This item changed since you last saw it.', 'stale', 409);
         if (!opensNowhere(node)) throw changed();
-        const served = async () => {
-            const page = await api.lookAt(ws, { items: [node.id], had: [] });
-            if (!page.items[0]) throw changed();
-            return page.items[0].node;
-        };
-        let trashed: DriveNode | null = null;
-        let now: NodeView;
-        if (node.trashedAt) now = await served();
-        else {
-            now = (await api.trash(ws, node.id)).node;
-            trashed = withPlace(node, now);
-        }
-        if (now.frozen) {
-            // Only while it is still set aside: a change since that answer is the server's to refuse.
-            const frozen = { id: node.id, changeSeq: now.changeSeq! };
+        const trashedAt = node.trashedAt ? null : (await api.trash(ws, node.id)).node.trashedAt;
+        let trashed = true;
+        // Changed as it goes, it is looked at once more.
+        for (let tries = 0; tries < 2; tries++) {
+            const now = await lookAtOne(node);
+            if (!now) throw changed();
+            trashed = now.row.trashedAt !== null;
+            if (now.opens) {
+                if (!trashed) return 'opens';
+                // Put in the Trash by someone else since: theirs to take out.
+                if (now.row.trashedAt !== trashedAt) return 'in-trash';
+                return restore(withPlace(node, now.row)).then(
+                    () => 'opens' as const,
+                    () => 'in-trash' as const,
+                );
+            }
+            if (!now.shut) break;
             const [answer] = (
-                await sendAdmitted(ws, undefined, () => server.purgeFrozen(ws, frozen), {
-                    waits: true,
-                })
+                await sendAdmitted(
+                    ws,
+                    undefined,
+                    () => server.purgeFrozen(ws, { id: node.id, changeSeq: now.changeSeq }),
+                    { waits: true },
+                )
             ).results;
             if (answer?.status === 'purged') {
                 shutHere.delete(node.id);
@@ -3758,16 +3788,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (answer?.status !== 'refused') throw changed();
             if (answer.reason !== 'changed')
                 throw new DriveApiError(answer.message, 'conflict', 409);
-            now = await served();
-            if (now.frozen) throw changed();
         }
-        if (!trashed) return 'in-trash';
-        try {
-            await restore(trashed);
-            return 'opens';
-        } catch {
-            return 'in-trash';
-        }
+        throw trashed ? new DriveApiError('It’s in the Trash.', 'stale', 409) : changed();
     }
     /* How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. */
     async function putBackForm(item: LookPage['items'][number], version: number) {
@@ -3793,25 +3815,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function tryAgain(node: NodeView): Promise<'opened' | 'shut' | 'unsure' | 'busy'> {
         const ws = node.workspaceId;
         await ready(ws);
-        const look = () => api.lookAt(ws, { items: [node.id], had: [] });
-        // Too many looks in a minute: a rest, and once more.
-        const page = await look().catch(async (error: unknown) => {
-            if (!(error instanceof DriveApiError) || error.status !== 429) throw error;
-            await new Promise((done) => setTimeout(done, LOOK_REST_MS));
-            return look();
-        });
-        const { looks } = await rpc('driveLookNodes', {
-            workspaceId: ws,
-            page: lookInput(page),
-            fresh: true,
-        });
-        const [verdict] = looks;
-        const item = page.items[0];
-        if (!verdict || !item) return 'unsure';
-        if (verdict.do === 'freeze' && verdict.sure) shutHere.set(node.id, verdict.changeSeq);
-        if (verdict.do !== 'rekey')
-            return verdict.do === 'freeze' && verdict.sure ? 'shut' : 'unsure';
-        const outcome = await changeKeptKeys(item.node);
+        const now = await lookAtOne(node);
+        if (!now?.opens) return now?.shut ? 'shut' : 'unsure';
+        const outcome = await changeKeptKeys(now.row);
         return outcome === 'rekeyed' ? 'opened' : outcome === 'busy' ? 'busy' : 'unsure';
     }
     /*

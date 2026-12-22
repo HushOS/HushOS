@@ -174,56 +174,13 @@ fun Vault.opensNowhere(node: NodeView): Boolean =
 enum class DeletedForever { GONE, OPENS, IN_TRASH }
 
 /*
- * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed, and only while
- * the server still has it set aside as it goes. Another device may have given it its keys back since.
+ * What one look at one item said: its row as the server has it, in the Trash too, and at which change number that was judged.
+ * `shut`: nothing opens it, for certain.
  */
-fun Vault.deleteForever(node: NodeView): DeletedForever {
-    fun changed() = ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
-    if (!opensNowhere(node)) throw changed()
-    /* The row as the server has it, in the Trash too. */
-    fun served() = JSONObject(api.lookAt(node.workspaceId, LookAsk(listOf(node.id), emptyList()))).getJSONArray("items").optJSONObject(0)
-        ?.let { NodeView.from(it.getJSONObject("node")) } ?: throw ApiError(404, "This item no longer exists.", "not-found")
-    var moved = false
-    var now = try {
-        trashUnread(node).also { moved = true }
-    } catch (error: ApiError) {
-        // Trashed elsewhere: read again, since that answer says nothing of the item.
-        if (error.code != "trashed") throw error
-        served()
-    }
-    if (now?.frozen == true) {
-        // Only while it is still set aside: a change since that answer is the server's to refuse.
-        val aside = ItemAt(node.id, (now.changeSeq ?: 0).toULong())
-        val answer = writing {
-            val family = familyTarget(node.workspaceId)
-            sendingIntoFamily(node.workspaceId)
-            api.purgeFrozen(node.workspaceId, aside).also {
-                if (it is Purged) {
-                    if (!family) cataloguePurged.add(node.id)
-                    remove(node.workspaceId, node.id)
-                }
-            }
-        }
-        when {
-            answer is Purged -> {
-                shutHere.remove("${node.workspaceId.lowercase()}/${node.id.lowercase()}")
-                return DeletedForever.GONE
-            }
-            answer is BatchRefusal && answer.reason == "changed" -> now = served()
-            answer is BatchRefusal -> throw ApiError(409, answer.message, answer.reason)
-            else -> throw changed()
-        }
-        if (now.frozen) throw changed()
-    }
-    if (!moved) return DeletedForever.IN_TRASH
-    return try { restoreUnread(node); DeletedForever.OPENS } catch (_: ApiError) { DeletedForever.IN_TRASH } catch (_: Unreachable) { DeletedForever.IN_TRASH }
-}
+private class LookedAtOne(val row: NodeView, val changeSeq: ULong, val opens: Boolean, val shut: Boolean)
 
-/* What a set-aside item's Try again came to: it opens, and has new keys; nothing opens it, for certain; something was out of reach, or isn't this app's to read; or another key change is in the way. */
-enum class TriedAgain { OPENED, SHUT, UNSURE, BUSY }
-
-/* Try again, for an item set aside: a look first, and new keys only if it opens now. */
-fun Vault.tryAgain(node: NodeView): TriedAgain {
+/* One item set aside, looked at with everything kept for it. Null when the server has it no more. */
+private fun Vault.lookAtOne(node: NodeView): LookedAtOne? {
     val ws = node.workspaceId.lowercase()
     if (closed) throw SessionEnded()
     val key = lookKey(ws)
@@ -237,15 +194,67 @@ fun Vault.tryAgain(node: NodeView): TriedAgain {
     if (closed) throw SessionEnded()
     val verdict = LookPaths().use { paths ->
         judging { if (key != null) judgeLook(ws, listOf(key), body, paths, null) else areaLedger.judgeLook(ws, body) }.use { it.looks().firstOrNull() }
-    } ?: return TriedAgain.UNSURE
-    when (val answer = verdict.answer) {
-        is LookAnswer.Wait -> return TriedAgain.UNSURE
-        is LookAnswer.Freeze -> {
-            if (answer.sure) opensNowhere(listOf(ItemAt(verdict.id, verdict.changeSeq)), ws)
-            return if (answer.sure) TriedAgain.SHUT else TriedAgain.UNSURE
+    } ?: return null
+    val row = JSONObject(body).getJSONArray("items").optJSONObject(0)?.let { NodeView.from(it.getJSONObject("node")) } ?: return null
+    val shut = (verdict.answer as? LookAnswer.Freeze)?.sure == true
+    if (shut) opensNowhere(listOf(ItemAt(verdict.id, verdict.changeSeq)), ws)
+    return LookedAtOne(row, verdict.changeSeq, verdict.answer is LookAnswer.Rekey, shut)
+}
+
+/*
+ * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. Another device
+ * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
+ */
+fun Vault.deleteForever(node: NodeView): DeletedForever {
+    fun changed() = ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+    if (!opensNowhere(node)) throw changed()
+    // When this put it in the Trash; null where it was there already.
+    val trashedAt = try { trashUnread(node)?.trashedAt } catch (error: ApiError) { if (error.code != "trashed") throw error else null }
+    // Changed as it goes, it is looked at once more.
+    repeat(2) {
+        val now = lookAtOne(node) ?: throw changed()
+        if (now.opens) {
+            if (now.row.trashedAt == null) {
+                nodes.putUnread(now.row)
+                foldersChanged(listOf(node.parentId, now.row.parentId))
+                return DeletedForever.OPENS
+            }
+            // Put in the Trash by someone else since: theirs to take out.
+            if (now.row.trashedAt != trashedAt) return DeletedForever.IN_TRASH
+            return try { restoreUnread(node); DeletedForever.OPENS } catch (_: ApiError) { DeletedForever.IN_TRASH } catch (_: Unreachable) { DeletedForever.IN_TRASH }
         }
-        is LookAnswer.Rekey -> {}
+        if (!now.shut) throw changed()
+        val answer = writing {
+            val family = familyTarget(node.workspaceId)
+            sendingIntoFamily(node.workspaceId)
+            api.purgeFrozen(node.workspaceId, ItemAt(node.id, now.changeSeq)).also {
+                if (it is Purged) {
+                    if (!family) cataloguePurged.add(node.id)
+                    remove(node.workspaceId, node.id)
+                }
+            }
+        }
+        when {
+            answer is Purged -> {
+                shutHere.remove("${node.workspaceId.lowercase()}/${node.id.lowercase()}")
+                return DeletedForever.GONE
+            }
+            answer is BatchRefusal && answer.reason == "changed" -> {}
+            answer is BatchRefusal -> throw ApiError(409, answer.message, answer.reason)
+            else -> throw changed()
+        }
     }
+    throw changed()
+}
+
+/* What a set-aside item's Try again came to: it opens, and has new keys; nothing opens it, for certain; something was out of reach, or isn't this app's to read; or another key change is in the way. */
+enum class TriedAgain { OPENED, SHUT, UNSURE, BUSY }
+
+/* Try again, for an item set aside: a look first, and new keys only if it opens now. */
+fun Vault.tryAgain(node: NodeView): TriedAgain {
+    val ws = node.workspaceId.lowercase()
+    val now = lookAtOne(node) ?: return TriedAgain.UNSURE
+    if (!now.opens) return if (now.shut) TriedAgain.SHUT else TriedAgain.UNSURE
     return try {
         val aside = if (isFamilyWorkspace(ws)) when (rekeyFamilyItem(ws, node.id, thawing = true)) {
             Rekey.BUSY, Rekey.WAITS -> return TriedAgain.BUSY

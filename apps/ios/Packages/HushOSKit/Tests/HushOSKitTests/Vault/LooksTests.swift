@@ -440,10 +440,35 @@ extension OnFakeDrive {
         private final class Raced: @unchecked Sendable { var value = false }
 
         /*
-         * Another device gave the item its keys back after this phone listed it: it is never deleted. It stays where it was, or in
-         * the Trash if it was put there elsewhere. Fails if the listed row is taken for the server's.
+         * By then another device put it back, or in the Trash itself: it stays there, as they meant it to. Fails if it is taken out
+         * of the Trash whoever put it there.
          */
-        @Test func oneThatOpensAgainSinceItWasListedIsNeverDeleted() async throws {
+        @Test(arguments: [nil, "2026-12-02T10:00:00.000Z"]) func oneSomeoneElseMovedMeanwhileStaysThere(trashedAt: String?) async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let envelope = try #require(server.nodes[server.f]?.keyEnvelope)
+            let item = try await aside(b, keyKept: false)
+            #expect(try await tryAgain(b, item) == .shut)
+            let restores = KeptTests.Sent()
+            server.intercept = { _, path, body in
+                if path.last == "restore" { restores.add(path, body) }
+                guard path.last == "purge-batch" else { return nil }
+                try server.mark(server.f) {
+                    $0 = $0.at(epoch: $0.keyEpoch, parentKeyEpoch: $0.parentKeyEpoch, keyEnvelope: envelope).with(trashedAt: .some(trashedAt))
+                }
+                return nil
+            }
+            #expect(try await b.vault.deleteForever(try await row(b, server.f)) == (trashedAt == nil ? .opens : .inTrash))
+            #expect(server.nodes[server.f] != nil && server.nodes[server.f]?.trashedAt == trashedAt)
+            #expect(restores.all.isEmpty)
+        }
+
+        /*
+         * Another device gave the item a key that opens after this phone listed it, by a key change or by moving it, which leaves it
+         * set aside: it is never deleted. It stays where it was, or in the Trash if it was put there elsewhere. Fails if the listed
+         * row, or the server's word that it is set aside, is taken for a look.
+         */
+        @Test(arguments: [true, false]) func oneThatOpensAgainSinceItWasListedIsNeverDeleted(moved: Bool) async throws {
             let b = try await kept.bench()
             let server = b.server
             let envelope = try #require(server.nodes[server.f]?.keyEnvelope)
@@ -452,7 +477,7 @@ extension OnFakeDrive {
             let listed = try await row(b, server.f)
             try server.mark(server.f) {
                 $0 = $0.at(epoch: $0.keyEpoch, parentKeyEpoch: $0.parentKeyEpoch, keyEnvelope: envelope)
-                $0.frozen = nil
+                $0.frozen = moved ? true : nil
             }
             let deletes = KeptTests.Sent()
             server.intercept = { method, path, body in
