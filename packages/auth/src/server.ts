@@ -2034,14 +2034,17 @@ export async function finishAccountDeletion(
      * Anything billed to the account stops before the account goes; an outage there leaves the
      * account in place rather than a subscription without an owner. A stopped plan can't be
      * brought back, so the whole deletion is rehearsed first: whatever would refuse or fail it
-     * does so with the plan as it was. The step's answer was right and is not spent yet: its
-     * budget goes back if either stops the deletion.
+     * does so with the plan as it was. That can take a while (a large account, a lock), and the
+     * step, the session or their family may have changed since it was checked, so the checks are
+     * made once more right before the plan is stopped. The step's answer was right and is not
+     * spent yet: its budget goes back if any of these stops the deletion.
      */
     if (beforeDelete) {
-        const rehearsed = await beforeSpending(step, () =>
-            authRepository.deleteAccount({ ...deletion, rehearse: true }),
-        );
-        if (rehearsed !== true) {
+        for (const rehearse of ['all', 'checks'] as const) {
+            const rehearsed = await beforeSpending(step, () =>
+                authRepository.deleteAccount({ ...deletion, rehearse }),
+            );
+            if (rehearsed === true) continue;
             await settleChangeStep(step, rehearsed, false);
             throw notDeleted(rehearsed, 'Your') ?? failure();
         }

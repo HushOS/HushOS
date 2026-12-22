@@ -242,6 +242,83 @@ describe('deleting an account', () => {
         expect(await db.select().from(users)).toHaveLength(0);
     }, 60_000);
 
+    /*
+     * `during` happens while the rehearsal is held at the account's workspace, past its checks:
+     * another transaction has the row until then.
+     */
+    async function whileRehearsing(
+        userId: string,
+        remove: () => Promise<unknown>,
+        during: () => Promise<void>,
+    ) {
+        const waiters = async () => {
+            const { rows } = await db.execute<{ pid: number }>(
+                `select pid from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+            );
+            return rows.length;
+        };
+        let removal!: Promise<unknown>;
+        await db.transaction(async (tx) => {
+            await tx.execute(
+                `select 1 from workspaces where id = (select workspace_id from personal_workspaces where user_id = '${userId}') for update`,
+            );
+            removal = remove();
+            // Its outcome is the caller's to assert, after the lock is let go.
+            removal.catch(() => undefined);
+            await expect.poll(waiters, { timeout: 10_000 }).toBe(1);
+            await during();
+        });
+        return removal;
+    }
+
+    test('a second step that runs out during the rehearsal leaves the plan as it was, uncharged', async () => {
+        const maya = await account();
+        const secret = await turnOnWithApp(maya.userId, maya.sessionToken);
+        const [device] = await db.select().from(accountDevices);
+        const budget = sha256(`auth:two-step:codes:device:${device!.id}`);
+        for (let used = 0; used < 9; used++)
+            expect(await authRepository.consumeRateLimit(budget, 10, 15 * 60_000)).toBe(true);
+
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        const billing = vi.fn(async () => undefined);
+        const remove = async () => {
+            const step = await auth.startStepChallenge(maya.sessionToken, 'delete');
+            return deleteWithPassword(maya.sessionToken, billing, {
+                token: step.token,
+                proof: { kind: 'totp', code: await totpCode(secret, totpStep()) },
+            });
+        };
+        await expect(
+            whileRehearsing(maya.userId, remove, async () => {
+                vi.setSystemTime(Date.now() + 6 * 60_000);
+            }),
+        ).rejects.toMatchObject({ status: 403, code: 'step-expired' });
+        expect(billing).not.toHaveBeenCalled();
+        expect(await db.select().from(users)).toHaveLength(1);
+        // Nothing was guessed: the tenth place is still there for the retry.
+        expect((await db.select().from(accountDevices))[0]!.twoStepFailures).toBe(0);
+        expect(await remove()).toEqual({ success: true });
+        expect(billing).toHaveBeenCalledExactlyOnceWith(maya.userId);
+    }, 60_000);
+
+    test('a session signed out during the rehearsal leaves the plan as it was', async () => {
+        const sam = await account();
+        const billing = vi.fn(async () => undefined);
+        await expect(
+            whileRehearsing(
+                sam.userId,
+                () => deleteWithPassword(sam.sessionToken, billing),
+                async () => {
+                    await db.execute(`delete from sessions where user_id = '${sam.userId}'`);
+                },
+            ),
+        ).rejects.toMatchObject({
+            message: 'Could not delete your account. Check your password and try again.',
+        });
+        expect(billing).not.toHaveBeenCalled();
+        expect(await db.select().from(users)).toHaveLength(1);
+    }, 60_000);
+
     test('a code already used to sign in does not delete the account, and billing is never asked to stop', async () => {
         const maya = await account();
         const secret = await turnOnWithApp(maya.userId, maya.sessionToken);
