@@ -140,6 +140,7 @@ export function EmailStep({
                 <ChosenPlan id={intent.plan} currency={intent.currency} people={intent.people} />
             )}
             <form
+                method="post"
                 onSubmit={(event) => {
                     event.preventDefault();
                     void form.handleSubmit();

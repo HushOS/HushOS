@@ -238,6 +238,7 @@ export function SignInStep({
     );
     return (
         <form
+            method="post"
             noValidate
             aria-busy={pending}
             data-step-form
