@@ -230,11 +230,10 @@ public enum Offline {
 
     // MARK: The lists in clear, of earlier versions
 
-    /* For the sealed list to begin with; nil when there are none. One that can't be read is left out here and left where it is (`dropClearLists`), never taken for empty. */
-    static func clearLists() -> KeptList? {
-        let entries = load([Entry].self, entriesFile), folders = load([KeptFolder].self, foldersFile), failures = load([String: KeepFailure].self, failuresFile)
-        guard entries != nil || folders != nil || failures != nil else { return nil }
-        return KeptList(entries: entries ?? [], folders: folders ?? [], failures: failures ?? [:])
+    /* For the sealed list to begin with. One that can't be read is left where it is (`dropClearLists`) and never taken for empty: without the files' own, they are found by where they are. */
+    static func clearLists() -> KeptList {
+        KeptList(entries: load([Entry].self, entriesFile) ?? found(), folders: load([KeptFolder].self, foldersFile) ?? [],
+                 failures: load([String: KeepFailure].self, failuresFile) ?? [:])
     }
 
     /*
@@ -242,7 +241,7 @@ public enum Offline {
      * the list again, so that it is shown, can be removed and goes with its family. Of a file in the folder by id alone its
      * drive isn't known, as of any kept before that was recorded, nor of any the folder it came with. Of two versions the newer one.
      */
-    static func found() -> KeptList {
+    static func found() -> [Entry] {
         let files = FileManager.default
         func ids(_ folder: URL) -> [String] { ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).filter { UUID(uuidString: $0) != nil } }
         func entries(_ folder: URL, workspace: String?, family: String?) -> [Entry] {
@@ -261,12 +260,12 @@ public enum Offline {
             }
         }
         let drives = root().appendingPathComponent("drives", isDirectory: true), families = root().appendingPathComponent("family", isDirectory: true)
-        return KeptList(entries: entries(root(), workspace: nil, family: nil)
+        return entries(root(), workspace: nil, family: nil)
             + ids(drives).flatMap { entries(drives.appendingPathComponent($0, isDirectory: true), workspace: $0, family: nil) }
             + ids(families).flatMap { group in
                 let family = families.appendingPathComponent(group, isDirectory: true)
                 return ids(family).flatMap { entries(family.appendingPathComponent($0, isDirectory: true), workspace: $0, family: group) }
-            }, folders: [], failures: [:])
+            }
     }
 
     static func dropClearLists() {
@@ -341,6 +340,18 @@ public enum Offline {
         return true
     }
 
+    /*
+     * Whether a file that no entry names is known not to be kept: the sealed list is open, or the one in clear is here. With neither
+     * it can't be told: that list doesn't open, or it was lost, and the next start finds the files again. Nothing goes for it then.
+     */
+    static func isListed() -> Bool {
+        switch KeptLists.of() {
+        case .sealed: true
+        case .unsure: false
+        case .clear: load([Entry].self, entriesFile) != nil
+        }
+    }
+
     public static func entry(_ at: KeptID) -> Entry? { entries().first { $0.keptID.isSame(at) } }
 
     public static func isKept(_ at: KeptID) -> Bool { entry(at) != nil }
@@ -365,12 +376,17 @@ public enum Offline {
     /* The same of exactly this version of `item`, sealed, under any name. */
     static func isSealed(_ item: Opened, family groupId: String? = nil) -> Bool { hasSealed(KeptPlace(item, family: groupId)) }
 
-    /* The sealed ones of `entries` off the phone, with whatever other version of them is here. False when they couldn't be. */
+    /*
+     * Whatever is sealed of `entries` off the phone, in every version that is here: also of one that is still readable, since the
+     * next start would take a version that a stop left unnamed for the kept one, and the file would be back. False when it couldn't be.
+     */
     static func removeSealed(_ entries: [Entry]) -> Bool {
-        let places = entries.filter { $0.sealed == true }.compactMap(KeptPlace.init)
-        if places.isEmpty { return true }
-        guard let kept = KeptLists.sealed else { return false }
-        return (try? kept.store.remove(places, kept.key)) != nil
+        guard let kept = KeptLists.sealed else { return isKnown() && !entries.contains { $0.sealed == true } }
+        do {
+            let places = try entries.filter { $0.sealed == true }.compactMap(KeptPlace.init) + entries.filter { $0.sealed != true }.flatMap { try kept.store.pairs(of: $0.keptID) }
+            if !places.isEmpty { try kept.store.remove(places, kept.key) }
+            return true
+        } catch { return false }
     }
 
     /*
@@ -380,8 +396,8 @@ public enum Offline {
      */
     static func dropReadable(of entries: [Entry], superseded: Bool = false) {
         let files = FileManager.default
-        guard (try? files.contentsOfDirectory(atPath: root().path))?.isEmpty == false else { return }
-        let taken = Set(allEntries().filter { $0.sealed != true }.map { folder(for: $0).path })
+        guard (try? files.contentsOfDirectory(atPath: root().path))?.isEmpty == false, let kept = KeptLists.sealed else { return }
+        let taken = Set(kept.entries.filter { $0.sealed != true }.map { folder(for: $0).path })
         for entry in entries where entry.sealed == true {
             for byDrive in entry.groupId == nil && entry.workspaceId != nil ? [true, false] : [false] {
                 let place = folder(entry.id, workspace: entry.workspaceId ?? "", family: entry.groupId, byDrive: byDrive)
@@ -632,10 +648,9 @@ public enum Offline {
     /* Exactly this copy: its bytes first, so an entry always names any there are. */
     static func forget(_ entry: Entry) {
         _ = changing { () -> Void in
-            if entry.sealed == true {
-                _ = removeSealed([entry])
-                return dropReadable(of: [entry])
-            }
+            let gone = removeSealed([entry])
+            if entry.sealed == true { return dropReadable(of: [entry]) }
+            guard gone else { return }
             let others = allEntries().filter { $0 != entry }
             let place = folder(for: entry)
             // This account's own and a share's are found by their node's folder alone: one of the same id still kept keeps it.
@@ -651,6 +666,7 @@ public enum Offline {
     public static func dropUnfinished(_ at: KeptID) {
         _ = changing { () -> Void in
             dropUnfinishedSealed(at)
+            guard isListed() else { return }
             for byDrive in at.groupId == nil && at.workspaceId != nil ? [true, false] : [false] {
                 let place = folder(at.id, workspace: at.workspaceId ?? "", family: at.groupId, byDrive: byDrive)
                 if !allEntries().contains(where: { folder(for: $0) == place }) { try? FileManager.default.removeItem(at: place) }

@@ -205,6 +205,11 @@ private fun Vault.purgeShareCopies(workspaceId: String, held: Set<String>, group
     return ids
 }
 
+/* The list of what is kept can be told now, and maybe couldn't when a folder was proven a family's: what was kept of it as a share's goes. */
+internal fun Vault.purgeKeptShares() = synchronized(familyCopiesLock) {
+    for ((workspaceId, groupId) in familyAreas) familyPurged.addAll(purgeShareCopies(workspaceId, emptySet(), groupId))
+}
+
 /* The ids a family's proof purged since the last call: their rows, thumbnails and kept entries leave the screens. */
 fun Vault.drainFamilyPurged(): Set<String> {
     val out = familyPurged.toSet()

@@ -502,6 +502,15 @@ struct KeptStore {
         }
     }
 
+    /*
+     * Every version here of an item, whatever the list says: a stop may have left one before the list named it, and the entry still
+     * names a readable file. Without a drive, as for one kept before that was recorded, those of every drive.
+     */
+    func pairs(of item: Offline.KeptID) throws -> [KeptPlace] {
+        let drives = try item.workspaceId.map { [$0] } ?? (item.groupId == nil ? Self.ids(in: root.appendingPathComponent("drives", isDirectory: true)) : [])
+        return try drives.compactMap { KeptPlace(workspace: $0, node: item.id, version: item.id, family: item.groupId) }.flatMap(versions).filter(hasCard)
+    }
+
     /* One version that was put in its place and is not to be kept after all: another of the same file stays. */
     func drop(_ place: KeptPlace, _ key: KeptFileKey) throws {
         try locked {

@@ -2289,7 +2289,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // No answer: the keep waits for a connection, as for the file itself.
             throw Unreachable()
         }
-    })
+    })?.also { purgeKeptShares() }
 
     /*
      * Where a copy of `item` opened for the viewer, another app or Send a copy goes: a family file's under its family

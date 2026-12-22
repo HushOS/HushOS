@@ -133,6 +133,16 @@ object Offline {
     /* Whether anything can be said of what is kept (KeptLists.State.Unsure). */
     fun isKnown(context: Context): Boolean = KeptLists.of(context) !is KeptLists.State.Unsure
 
+    /*
+     * Whether a file that no entry names is known not to be kept: the sealed list is open, or the one in clear is here. With neither
+     * it can't be told: that list doesn't open, or it was lost, and the next start finds the files again. Nothing goes for it then.
+     */
+    private fun isListed(context: Context): Boolean = when (KeptLists.of(context)) {
+        is KeptLists.State.Sealed -> true
+        is KeptLists.State.Unsure -> false
+        KeptLists.State.Clear -> whole(prefs(context).getString(KEY, null), ::entry) != null
+    }
+
     private fun inClear(context: Context): List<Entry> {
         val json = prefs(context).getString(KEY, null) ?: return emptyList()
         read?.let { if (it.first === json) return it.second }
@@ -209,13 +219,12 @@ object Offline {
     }
 
     /*
-     * The lists in clear for the sealed one to begin with; null when there are none. One that can't be read is left out here and
-     * left where it is (`dropClearLists`), never taken for empty.
+     * The lists in clear for the sealed one to begin with. One that can't be read is left where it is (`dropClearLists`) and never
+     * taken for empty: without the files' own, they are found by where they are.
      */
-    internal fun clearLists(context: Context): KeptList? {
+    internal fun clearLists(context: Context): KeptList {
         val (entries, folders, failures) = clearTexts(context)
-        if (entries == null && folders == null && failures == null) return null
-        return KeptList(whole(entries, ::entry).orEmpty(), whole(folders, ::folder).orEmpty(), whole(failures, ::failure).orEmpty())
+        return KeptList(whole(entries, ::entry) ?: found(context), whole(folders, ::folder).orEmpty(), whole(failures, ::failure).orEmpty())
     }
 
     /*
@@ -223,7 +232,7 @@ object Offline {
      * the list again, so that it is shown, can be removed and goes with its family. Of a file of no family its drive isn't
      * known, as of any kept before that was recorded, nor of any the folder it came with. Of two versions the newer one.
      */
-    internal fun found(context: Context): KeptList {
+    private fun found(context: Context): List<Entry> {
         fun entries(folder: File, workspaceId: String?, family: Family?) = names(folder).mapNotNull { id ->
             val versions = File(folder, id).let { item -> names(item).mapNotNull { version -> whole(File(item, version), "")?.let { version to it } } }
             versions.maxByOrNull { it.second.lastModified() }?.let { (version, file) ->
@@ -231,8 +240,8 @@ object Offline {
             }
         }
         val families = File(root(context), FAMILY)
-        return KeptList(entries(root(context), null, null) +
-            names(families).flatMap { group -> names(File(families, group)).flatMap { entries(File(File(families, group), it), it, Family(group, null)) } })
+        return entries(root(context), null, null) +
+            names(families).flatMap { group -> names(File(families, group)).flatMap { entries(File(File(families, group), it), it, Family(group, null)) } }
     }
 
     /* Null for a list that isn't read whole: part of a list is not the list. */
@@ -383,6 +392,8 @@ object Offline {
 
     /* A kept file off the phone: its record, and every version of it here, recorded or not. */
     fun forget(context: Context, key: Key) = synchronized(LOCK) {
+        // Its entry couldn't go with it, and would bring it back.
+        if (!isKnown(context)) return@synchronized
         removeSealed(context, recorded(context).filter(key::names))
         val list = recorded(context)
         if (list.any(key::names)) write(context, list.filterNot(key::names))
@@ -390,9 +401,13 @@ object Offline {
         Unit
     }
 
-    /* The sealed ones of `entries` off the phone, with whatever other version of them is here. */
+    /*
+     * Whatever is sealed of `entries` off the phone, in every version that is here: also of one that is still readable, since the
+     * next start would take a version that a stop left unnamed for the kept one, and the file would be back.
+     */
     private fun removeSealed(context: Context, entries: List<Entry>) {
-        val places = entries.filter { it.sealed }.mapNotNull(KeptPlace::of)
+        val kept = KeptLists.sealed(context)?.store
+        val places = entries.flatMap { if (it.sealed) listOfNotNull(KeptPlace.of(it)) else kept?.pairs(it.key).orEmpty() }
         if (places.isNotEmpty()) KeptLists.with(context) { store.remove(places, key) }
     }
 
@@ -415,8 +430,9 @@ object Offline {
      * Never a folder that a readable entry is still in.
      */
     internal fun dropReadable(context: Context, entries: List<Entry>, superseded: Boolean = false) = synchronized(LOCK) {
-        if (root(context).list().isNullOrEmpty()) return@synchronized
-        val taken = recorded(context).filter { !it.sealed }.mapNotNull { folderOf(context, it.key) }.toSet()
+        val kept = KeptLists.sealed(context)
+        if (kept == null || root(context).list().isNullOrEmpty()) return@synchronized
+        val taken = kept.entries.filter { !it.sealed }.mapNotNull { folderOf(context, it.key) }.toSet()
         for (entry in entries) {
             val place = folderOf(context, entry.key)?.takeIf { entry.sealed && it !in taken } ?: continue
             for (version in place.listFiles() ?: continue) if (!superseded || !version.name.equals(entry.versionId, ignoreCase = true)) version.deleteRecursively()
@@ -426,8 +442,7 @@ object Offline {
 
     /* What came down of `key` that nothing records: gone, whole when nothing of it is kept, else only this version. */
     internal fun dropUnrecorded(context: Context, key: Key, versionId: String) = synchronized(LOCK) {
-        // Not named is not proof while nothing can be said of what is kept.
-        if (!isKnown(context)) return@synchronized
+        if (!isListed(context)) return@synchronized
         val entry = recorded(context).firstOrNull(key::names)
         // What was put in its place sealed and never got as far as the list: a newer version of one that is kept, or all there is.
         key.workspaceId?.let { KeptPlace.of(it, key.id, versionId, key.groupId) }?.takeIf { it.versionId != entry?.versionId?.lowercase() && hasSealed(context, it) }

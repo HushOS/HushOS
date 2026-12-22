@@ -67,6 +67,8 @@ enum KeptLists {
         return turn.withLock {
             // Looked at before it is read: one written meanwhile is read again by the next to ask.
             let key = Stamp(root.appendingPathComponent(KeptStore.key)), list = Stamp(root.appendingPathComponent(KeptStore.list))
+            // Signed out by another process, which can't clear this one's memory: a key whose file is gone goes too.
+            if opened[root.path]?.file != key { opened[root.path] = nil }
             if let held = held[root.path], held.key == key, held.list == list { return held.state }
             let state = read(root.path, key)
             // A disk or a keychain that didn't answer is asked again.
@@ -181,11 +183,10 @@ extension Vault {
         // Thousands of kept files take seconds.
         try await KeptLists.apart {
             let store = KeptStore(userId: userId, within: { body in try session.whileOpen { try body(); return true } ?? false })
-            let old = { Offline.clearLists() ?? Offline.found() }
-            try store.begin(key, old: old, drop: Offline.dropClearLists)
+            try store.begin(key, old: Offline.clearLists, drop: Offline.dropClearLists)
             let going = Offline.families().going
             _ = try store.recover(key, leaving: { group, workspace in going.contains { $0.takes(Offline.KeptID(id: "", workspaceId: workspace, family: group)) } },
-                                  old: old)
+                                  old: Offline.clearLists)
             // A list that was lost has the lists in clear in it now, if they were still here.
             try store.begin(key, old: { nil }, drop: Offline.dropClearLists)
             session.whileOpen { Offline.dropReadable(of: Offline.allEntries(), superseded: true) }

@@ -449,6 +449,15 @@ internal class KeptStore(private val root: File, private val userId: String, pri
 
     fun remove(item: KeptPlace, key: KeptFileKey?) = remove(listOf(item), key)
 
+    /*
+     * Every version here of an item, whatever the list says: a stop may have left one before the list named it, and the entry still
+     * names a readable file. Without a drive, as for one kept before that was recorded, those of every drive.
+     */
+    fun pairs(item: Offline.Key): List<KeptPlace> {
+        val drives = item.workspaceId?.let(::listOf) ?: if (item.groupId == null) ids(File(root, "drives")) else emptyList()
+        return drives.mapNotNull { KeptPlace.of(it, item.id, item.id, item.groupId) }.flatMap(::versions).filter(::hasCard)
+    }
+
     /* One version that was put in its place and is not to be kept after all: another of the same file stays. */
     fun drop(place: KeptPlace, key: KeptFileKey) = locked {
         send(listOf(place))

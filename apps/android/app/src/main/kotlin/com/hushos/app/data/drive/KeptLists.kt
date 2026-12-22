@@ -120,9 +120,13 @@ internal object KeptLists {
             KeptPresence.None -> store.makeKey(accountKey, served())
             is KeptPresence.CannotTell -> if (answer.doubt == KeptDoubt.NEEDS_SETTINGS_KEY) store.renewKey(accountKey, served()) else throw KeptUnsure(answer.doubt)
         }
-        val old = { Offline.clearLists(context) ?: Offline.found(context) }
-        store.begin(key, old, drop = { Offline.dropClearLists(context) })
-        synchronized(lock) { held = null }
+        val old = { Offline.clearLists(context) }
+        // In one hold: a removal in between would be written to the lists in clear, which nobody reads any more.
+        synchronized(lock) {
+            store.begin(key, old, drop = { Offline.dropClearLists(context) })
+            begun()
+            held = null
+        }
         val found = store.recover(key, coming = ::isComing, leaving = { group, workspace -> KeptRemovals.covers(context, group, workspace) }, old = old)
         // A list that was lost has the lists in clear in it now, if they were still here.
         store.begin(key, old = { null }, drop = { Offline.dropClearLists(context) })
@@ -136,4 +140,7 @@ internal object KeptLists {
         found
     }
     private val starting = Any()
+
+    /* Tests: called when the lists in clear have just gone into the sealed one. */
+    internal var begun: () -> Unit = {}
 }

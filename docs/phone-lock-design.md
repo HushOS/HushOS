@@ -263,7 +263,7 @@ While HushOS is open the lock key is in memory, so a changed password or a repla
 
 At once, or after 1, 5 or 15 minutes. It counts from when HushOS leaves the screen (`background` on the iPhone, not the moment Control Center or Face ID covers it).
 
-- **When it locks,** HushOS shows the lock screen, puts unsaved work away sealed, then drops the account key and everything opened with it and deletes the short-lived copies.
+- **When it locks,** HushOS shows the lock screen, puts unsaved work away sealed, then drops the account key and everything opened with it, the kept key and the kept list among them (`KeptLists` on both phones holds both until sign-out today; PR 6 clears them at the lock), and deletes the short-lived copies.
 - **The 1, 5 and 15 minutes are ours to enforce.** The key stays in HushOS's memory meanwhile. A stopped app can't run a timer, so it checks the clock before showing anything when it comes back. The clock used is the one that keeps running in sleep and that changing the phone's time doesn't move.
 - **It can ask sooner than set,** never later: if the system ends HushOS, the key is gone with it.
 - **Memory.** Swift and Kotlin can't promise that every copy of a key in memory is overwritten. We drop them; someone who can read a running phone's memory is outside what this stops.
