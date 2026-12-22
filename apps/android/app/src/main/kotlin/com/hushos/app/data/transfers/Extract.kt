@@ -64,24 +64,25 @@ object Extract {
     }
 
     private const val DAMAGED = "This archive is damaged, or isn’t something HushOS can read."
+    private const val ON_COMPUTER = "Download it to extract it on your computer."
 
     /* The words for a refusal, as the web's extractRefusals (lib/extract/words.ts) and iOS's Extract.words. */
     fun words(code: String): String = when (code) {
-        "too-many-entries" -> "This archive has over 10,000 items, too many to extract here."
-        "too-large" -> "This archive expands to over 4 GB, too much to extract here."
-        "ratio" -> "This may be a zip bomb, so HushOS won’t open it."
-        "method" -> "HushOS can’t open this archive. Download it instead."
-        "encryption" -> "HushOS can’t open this archive. Download it instead."
-        "too-many-folders" -> "This archive has over 10,000 folders, too many to extract here."
+        "too-many-entries" -> "This archive has more than 10,000 items, too many to extract here. $ON_COMPUTER"
+        "too-large" -> "This archive expands to more than 4 GB, too much to extract here. $ON_COMPUTER"
+        "ratio" -> "An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it."
+        "method" -> "This archive uses a kind of compression HushOS can’t open. $ON_COMPUTER"
+        "encryption" -> "This archive uses a kind of encryption HushOS can’t open. $ON_COMPUTER"
+        "too-many-folders" -> "This archive makes more than 10,000 folders, too many to extract here. $ON_COMPUTER"
         "empty" -> "Nothing in this archive can be extracted."
         "password" -> "This archive needs its password."
         "wrong-password" -> "That password doesn’t open this archive."
-        "password-unproven" -> "That password didn’t open an item. Check it and try again."
-        "too-deep-here" -> "This folder is too deep. Extract it nearer the top."
-        "directory-too-large" -> "This archive is too large to open here. Download it instead."
-        "encrypted-directory" -> "This archive is encrypted. HushOS can’t open it."
-        "split" -> "This is one part of a split archive. HushOS can’t open it."
-        "overlap" -> "This may be a zip bomb, so HushOS won’t open it."
+        "password-unproven" -> "An item didn’t open with that password. It may be wrong: try again."
+        "too-deep-here" -> "This folder is too deep to extract this archive into. Extract it into a folder nearer the top."
+        "directory-too-large" -> "This archive’s list of contents is too large to open here. Download it to open it on your computer."
+        "encrypted-directory" -> "This archive’s list of contents is encrypted. HushOS can’t open it."
+        "split" -> "This is one part of an archive split into several. HushOS can’t open it."
+        "overlap" -> "This archive’s items overlap each other, which is how some zip bombs work. HushOS won’t open it."
         else -> DAMAGED
     }
 

@@ -46,7 +46,7 @@ struct CompressSheet: View {
                         }
                         Text(holds(walked.plan)).foregroundStyle(.secondary)
                         if large {
-                            Text("Compressing \(bytes(walked.plan.total)) takes a while.")
+                            Text("These files come to \(bytes(walked.plan.total)). Compressing them takes a while.")
                         }
                     }
                 } else if problem == nil {

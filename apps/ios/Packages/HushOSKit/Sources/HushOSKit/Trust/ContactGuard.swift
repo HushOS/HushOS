@@ -29,7 +29,7 @@ import HushOSCore
  */
 public enum GuardWords {
     public static let unreadable = "HushOS couldn’t check this right now."
-    public static let unsaved = "This couldn’t be saved here. Free up some space, then try again."
+    public static let unsaved = "HushOS couldn’t save this on this device. Free up some space, then try again."
     /* Another process moved an entry between an act's read and its write (the web's TrustMovedError words). */
     public static let moved = "Your contacts changed on another device. Try again."
 }

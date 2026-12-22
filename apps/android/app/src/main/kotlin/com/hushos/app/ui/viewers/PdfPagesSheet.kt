@@ -168,10 +168,10 @@ fun PdfPagesSheet(model: DriveViewModel, state: DriveState, files: List<Opened>,
             verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             item { Text("Edit pages", style = MaterialTheme.typography.titleLarge) }
             if (stage == PdfPages.Stage.CEILING) item {
-                Text("At most ${limits.maxFiles} files and ${formatBytes(limits.maxInputBytes.toLong())} can be edited at once.",
+                Text("These PDFs are too many or too large to edit on this phone: at most ${limits.maxFiles} files and ${formatBytes(limits.maxInputBytes.toLong())}.",
                     color = alpine.danger)
             } else if (!asked) item {
-                Text("Editing ${formatBytes(total)} may be slow here.")
+                Text("${if (one) "This PDF is" else "These PDFs are"} ${formatBytes(total)}. Editing ${if (one) "it" else "them"} uses a lot of memory and may be slow on this phone.")
             }
             if (run.reading) item {
                 Text("Reading the pages")
@@ -251,7 +251,7 @@ fun PdfPagesSheet(model: DriveViewModel, state: DriveState, files: List<Opened>,
                             }
                         }
                         if (renderers?.any { it == null } == true) Text(PdfPages.NO_RENDERER, color = alpine.danger)
-                        if (imagesAre == PdfPages.Stage.OFFER) Text("Saving ${items.size} pages as images may be slow.")
+                        if (imagesAre == PdfPages.Stage.OFFER) Text("Saving ${items.size} pages as images takes a while and uses a lot of memory.")
                         if (imagesAre == PdfPages.Stage.CEILING) Text("Save at most ${limits.imagesMaxPages} pages as images at a time.", color = alpine.danger)
                     }
                     else -> {}

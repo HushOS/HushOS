@@ -121,7 +121,7 @@ import Testing
         #expect(Extract.words("crc") == "This archive is damaged, or isn’t something HushOS can read.")
         #expect(Extract.words("size") == Extract.words("crc"))
         #expect(Extract.words("empty") == "Nothing in this archive can be extracted.")
-        #expect(Extract.words("ratio") == "This may be a zip bomb, so HushOS won’t open it.")
+        #expect(Extract.words("ratio") == "An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it.")
         #expect(Extract.words("too-many-folders").hasPrefix("This archive makes more than 10,000 folders"))
     }
 

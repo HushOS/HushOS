@@ -96,7 +96,7 @@ class ImageConvertTest {
 
     @Test
     fun wordsNameTheImage() {
-        assertEquals("“a.jpg” is too large to convert here.", ImageConvert.words("too-many-pixels", "a.jpg"))
+        assertEquals("“a.jpg” is too large to convert on this phone.", ImageConvert.words("too-many-pixels", "a.jpg"))
         assertEquals("“a.jpg” is damaged, or isn’t an image HushOS can convert.", ImageConvert.words("damaged", "a.jpg"))
     }
 }

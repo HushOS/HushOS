@@ -132,7 +132,7 @@ public enum Auth {
     private static func post(_ origin: String, _ path: String, _ body: [String: Any], cookie: String? = nil) async throws -> Reply {
         let reply = try await send(origin, path, body, cookie: cookie)
         guard (200 ..< 300).contains(reply.status) else {
-            throw AuthError.message(reply.body["message"] as? String ?? "Something went wrong. Try again in a moment.")
+            throw AuthError.message(reply.body["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
         }
         return Reply(body: reply.body, cookie: reply.cookie, text: reply.text)
     }

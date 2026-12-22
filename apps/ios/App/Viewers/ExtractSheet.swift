@@ -44,11 +44,11 @@ struct ExtractSheet: View {
                         Text(holds(look)).foregroundStyle(.secondary)
                         if look.left > 0 {
                             Text(look.left == 1
-                                ? "1 item won’t be extracted: a link, a special file or an unsafe path."
-                                : "\(look.left) items won’t be extracted: links, special files or unsafe paths.")
+                                ? "1 item won’t be extracted: a link, a special file or a path outside the folder."
+                                : "\(look.left) items won’t be extracted: links, special files or paths outside the folder.")
                         }
                         if large && ready {
-                            Text("Extracting takes a while and uses \(bytes(look.total)) of your storage.")
+                            Text("This archive expands to \(bytes(look.total)). Extracting it takes a while and uses that much of your storage.")
                         }
                     }
                     if asks {

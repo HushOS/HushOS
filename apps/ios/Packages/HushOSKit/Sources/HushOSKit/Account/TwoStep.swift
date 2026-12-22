@@ -168,20 +168,20 @@ public enum StepWords {
     /* A rotation whose reply was lost, and the session then said it had not happened. */
     public static let notRotated = "Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again."
     /* A rotation whose reply was lost, and nothing could say whether it happened: the words are shown, and the old ones kept. */
-    public static let rotationUncertain = "We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both."
+    public static let rotationUncertain = "We couldn’t confirm that your recovery phrase was replaced. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you know which one your account uses."
     /* A phrase reset whose reply was lost, and the account still shows its old versions: nothing changed, and the new words are not handed over. */
     public static let notReset = "Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again."
     /* A phrase reset whose reply was lost, and nothing could say whether it happened. */
-    public static let resetUncertain = "We couldn’t confirm the change. If your new password works, these words are your phrase; if not, your old ones are. Keep both until you’ve signed in."
+    public static let resetUncertain = "We couldn’t confirm that your password was changed. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you have signed in."
     /*
      * The panel that shows new words to someone the change did not sign in again here, in the web's
      * words (apps/web/src/components/account/new-phrase.tsx): its title, what it says after each change, the
      * line under the words, and its way on.
      */
     public static let newPhraseTitle = "Save your new recovery phrase"
-    public static let newPhraseAfterReset = "Your password is changed, and your old phrase no longer works. Save these 24 words."
-    public static let newPhraseAfterRotation = "Your old phrase no longer works. Save these 24 words."
-    public static let newPhraseOnce = "They’re shown only once."
+    public static let newPhraseAfterReset = "Your password is changed, and your old recovery phrase no longer works. These 24 words replace it."
+    public static let newPhraseAfterRotation = "Your old recovery phrase no longer works. These 24 words replace it."
+    public static let newPhraseOnce = "They are shown here once. If your account asks for a second step when you sign in, these words answer it."
     public static let newPhraseSaved = "I’ve saved these words"
     /* After a reset nothing confirmed: the password is not said to have changed. */
     public static let signInAfterUncertainReset = "Sign in with your new password. If it doesn’t work, your old one still does."

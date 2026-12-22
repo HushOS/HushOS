@@ -150,7 +150,7 @@ fun cleanIn(place: FolderPlace, plan: com.hushos.app.data.transfers.ImageClean.P
 }
 
 /* The paste bar's words for a copy that would cross between a family folder and anywhere else. */
-const val COPY_STAYS = "Use Move to take it to or from a family folder."
+const val COPY_STAYS = "A copy stays where it came from. Only Move goes between your files and a family folder."
 
 /*
  * Where `item` is: a family folder's (as its family stands on this device), this account's own, or someone's share.

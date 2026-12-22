@@ -1393,11 +1393,11 @@ extension OnFakeDrive {
             #expect((try server.document(root: root)["removedContacts"] as? [String: Any])?[maya] != nil)
             #expect(try storedPin(server) == nil)
             // Listing what she shared never adds her back on its own, on this phone or one with no guard for her.
-            await #expect(throws: GranterTrust.waiting("You removed Maya. Open this to add them again.")) {
+            await #expect(throws: GranterTrust.waiting("You removed Maya from your contacts. Open this to add them again.")) {
                 _ = try await phone.vault.trustGranter(try granter(server), explicit: false)
             }
             let fresh = await self.phone(server)
-            await #expect(throws: GranterTrust.waiting("You removed Maya. Open this to add them again.")) {
+            await #expect(throws: GranterTrust.waiting("You removed Maya from your contacts. Open this to add them again.")) {
                 _ = try await fresh.vault.trustGranter(try granter(server), explicit: false)
             }
             #expect(try storedPin(server) == nil)

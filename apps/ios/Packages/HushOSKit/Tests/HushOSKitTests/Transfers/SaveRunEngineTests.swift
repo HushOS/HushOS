@@ -326,8 +326,8 @@ extension OnFakeDrive {
             func inTrash(_ id: String) -> Bool { lineage(s, id).contains { s.world.trashed[$0] != nil } }
             func said(_ id: String) -> Bool { excused || (inTrashSaid && inTrash(id)) }
             if case .stopped(let stopped) = outcome, !dead {
-                excused = stopped.message.contains("can’t change that folder any more") || (signedOut && stopped.message.contains("may still be there"))
-                inTrashSaid = forgets && stopped.message.contains("in the Trash, not deleted")
+                excused = stopped.message.contains("can no longer remove it") || (signedOut && stopped.message.contains("may still be there"))
+                inTrashSaid = forgets && stopped.message.contains("is in the Trash")
                 if stopped.message.contains("Nothing was saved"), !out.isEmpty || versions(s) > 0 {
                     found.append("says nothing was saved: \(out.count) there, \(versions(s)) versions")
                 }

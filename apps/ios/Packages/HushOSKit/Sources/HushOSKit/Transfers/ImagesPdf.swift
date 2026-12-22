@@ -41,7 +41,7 @@ public enum ImagesPdf {
     }
 
     /* Images from more than one folder (search results can hold them): refused, never converted in part. */
-    public static let mixedFolders = "Choose items from one folder at a time."
+    public static let mixedFolders = "These images are in different folders. Make a PDF from one folder at a time."
 
     /* Whether every image is in one folder of one workspace, where the PDF goes. */
     public static func oneFolder(_ images: [Opened]) -> Bool {
@@ -79,9 +79,9 @@ public enum ImagesPdf {
     /* The person's words for a refusal the work met, naming the image it met it at. */
     public static func words(code: String, name: String) -> String {
         switch code {
-        case "unsupported": "HushOS can’t put “\(name)” in a PDF."
-        case "too-many-pixels": "“\(name)” is too large to put in a PDF here."
-        case "too-large": "The PDF would be too large. Choose fewer images."
+        case "unsupported": "“\(name)” is a kind of JPEG HushOS can’t put in a PDF."
+        case "too-many-pixels": "“\(name)” is too large to put in a PDF on this device."
+        case "too-large": "The PDF would be larger than 256 MB. Choose fewer images."
         default: "“\(name)” is damaged, or isn’t an image HushOS can put in a PDF."
         }
     }

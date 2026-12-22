@@ -79,7 +79,7 @@ fun ConvertImagesSheet(model: DriveViewModel, images: List<Opened>, dismiss: () 
             verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             Text(if (images.size == 1) "Convert “${images[0].name}”" else "Convert ${images.size} images", style = MaterialTheme.typography.titleLarge)
             if (refused) {
-                Text("At most 200 images, each up to 64 MB.", color = alpine.danger)
+                Text("Convert at most 200 images at a time, each up to 64 MB.", color = alpine.danger)
             } else {
                 Text("Format", style = MaterialTheme.typography.titleSmall)
                 val formats = listOf(ImageFormat.JPEG to "JPEG", ImageFormat.PNG to "PNG", ImageFormat.WEBP to "WebP")
@@ -101,7 +101,7 @@ fun ConvertImagesSheet(model: DriveViewModel, images: List<Opened>, dismiss: () 
                     label = { Text("Pixels") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     isError = custom.isNotEmpty() && customProblem,
                     supportingText = if (custom.isNotEmpty() && customProblem) {
-                        { Text("Enter 16 to 65,500 pixels.") }
+                        { Text("Enter a whole number of pixels from 16 to 65,500.") }
                     } else null)
                 Row(Modifier.fillMaxWidth().toggleable(strip, enabled = !busy, role = Role.Checkbox) { strip = it },
                     verticalAlignment = Alignment.CenterVertically) {

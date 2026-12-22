@@ -356,7 +356,7 @@ struct TrashView: View {
                     }
                     .bareRow(top: Alpine.Space.s12)
                 } else if state.loaded && state.list.isEmpty {
-                    EmptyStateView(title: "Trash is empty", message: TrashWords.empty).bareRow(top: Alpine.Space.s12)
+                    EmptyStateView(title: "Trash is empty", message: TrashWords.empty(place)).bareRow(top: Alpine.Space.s12)
                 } else if !state.loaded {
                     ProgressView().frame(maxWidth: .infinity).bareRow(top: Alpine.Space.s12)
                 }
@@ -466,7 +466,7 @@ struct TrashView: View {
                 .padding(.horizontal, Alpine.Space.s1)
                 .accessibilityElement(children: .combine)
             } else if !state.list.rows.isEmpty {
-                Text(TrashWords.kept).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                Text(TrashWords.kept(place)).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                     .padding(.horizontal, Alpine.Space.s1)
             }
             if let problem = state.restoreProblem {

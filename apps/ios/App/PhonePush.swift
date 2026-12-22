@@ -81,13 +81,13 @@ final class PhonePush {
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
         }
         guard await Self.authorized else {
-            throw PushNotifications.PushError.refused("Turn on notifications for HushOS in Settings, then try again.")
+            throw PushNotifications.PushError.refused("Notifications are off for HushOS. Turn them on in Settings, then try again.")
         }
         let token: Data
         do {
             token = try await self.token()
         } catch {
-            throw PushNotifications.PushError.refused("This phone couldn’t sign up for notifications. Try again later.")
+            throw PushNotifications.PushError.refused("This iPhone couldn’t sign up for notifications. Try again later.")
         }
         try await PushNotifications.register(token: token, relay: relay)
         // The names a notice may give a sharer, kept for the extension from the settings read afresh.

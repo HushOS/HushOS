@@ -11,10 +11,10 @@ class StopWordsTest {
     @Test
     fun nothingIsPromisedThatIsNotKept() {
         val said = listOf(
-            StopWords.keysWait("Sam", "Lisbon", Unreachable(), kept = true), StopWords.unanswered(null, "Lisbon"),
-            StopWords.keysWait("Sam", "Lisbon", RotationStuck(), kept = true), StopWords.keysWait(null, "Lisbon", Unreachable(), kept = false), StopWords.unanswered("Sam", "Lisbon"),
+            StopWords.keysWait("Sam", "Lisbon", Unreachable(), kept = true), StopWords.unanswered(null, "Lisbon", kept = true),
+            StopWords.keysWait("Sam", "Lisbon", RotationStuck(), kept = true), StopWords.keysWait(null, "Lisbon", Unreachable(), kept = false), StopWords.unanswered("Sam", "Lisbon", kept = false),
         )
-        assertTrue(said.first(), "next time you open" in said.first())
-        said.drop(1).forEach { assertFalse(it, "next time" in it) }
+        said.take(2).forEach { assertTrue(it, "next time you open" in it) }
+        said.drop(2).forEach { assertFalse(it, "next time" in it) }
     }
 }

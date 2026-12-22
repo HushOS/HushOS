@@ -92,7 +92,7 @@ class ImagesPdfDeviceTest {
             build("big.png" to png, maxPixels = 64L * 47)
             fail("decoded past the limit")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("“big.png” is too large to put in a PDF here.", refused.message)
+            assertEquals("“big.png” is too large to put in a PDF on this device.", refused.message)
         }
         try {
             build("broken.webp" to "not an image".toByteArray())

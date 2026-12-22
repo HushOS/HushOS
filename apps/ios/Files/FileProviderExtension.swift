@@ -296,9 +296,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
      * wants one regular file back for it, which HushOS has no form for. It stays where it was put, and Finder and the app say why.
      */
     private static let folderDocument = NSFileProviderError(.cannotSynchronize, userInfo: [NSLocalizedDescriptionKey:
-        "This is a folder of files, which HushOS can’t save yet. It stays on this Mac. Compress it first."])
+        "This document is really a folder of files, which HushOS can’t save yet. It stays on this Mac. Compress it, or save it in another format, to add it."])
 
-    private static let familyReadOnly = "It stays on this Mac. Add it to the family on the web."
+    private static let familyReadOnly = "HushOS can’t add to a family from Finder yet. It stays on this Mac. Add it on the web."
 
     /*
      * The app is told what can't be saved and why (nil: it is saved). Not what goes by itself once there is a connection or a

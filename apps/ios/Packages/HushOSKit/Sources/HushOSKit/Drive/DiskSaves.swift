@@ -169,7 +169,7 @@ struct DiskSaver<Drive: DiskDrive> {
             }
         }
         // A file that changes at every try: the system asks again.
-        throw DriveAPIError.conflicted("This file is changing in HushOS. It saves in a moment.")
+        throw DriveAPIError.conflicted("This file is changing in HushOS. It will be saved in a moment.")
     }
 
     /* A file put in the folder. `key` is the system's name for it, the same each time it asks. */

@@ -640,8 +640,8 @@ class SaveRunTest {
             assertEquals(case.what, case.purged, writer.purged)
             assertEquals(case.what, when (case.cleanup) {
                 SaveCleanup.DELETED -> SaveRuns.CANCELLED
-                SaveCleanup.KEPT_IN_TRASH -> "Cancelled. It may have changed, so it’s in the Trash, not deleted."
-                else -> "Cancelled. HushOS couldn’t check it, so it’s in the Trash, not deleted."
+                SaveCleanup.KEPT_IN_TRASH -> "Cancelled. What was made is in the Trash, not deleted, since it may have changed."
+                else -> "Cancelled. What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
             }, stopped.message)
             assertTrue(case.what, rows.list().isEmpty())
         }
@@ -696,7 +696,7 @@ class SaveRunTest {
         writer.beforePurge = { writer.putBack(made.id) }
         val stopped = run.cancel()
         assertEquals(SaveCleanup.PUT_BACK, stopped.cleanup)
-        assertEquals("Cancelled. Some of it was put back from the Trash.", stopped.message)
+        assertEquals("Cancelled. Some of what was made was put back from the Trash, so it’s still there.", stopped.message)
         assertTrue(made.id in writer.live)
     }
 
@@ -754,7 +754,7 @@ class SaveRunTest {
             remains = SaveCleanup.KEPT_IN_TRASH), SaveCleanup.KEPT_IN_TRASH)
         for (said in listOf(PdfPages.afterStop(ImagesPdfRefused("Too large."), kept), ImageConvert.stoppedWith(ImageConvertRefused("Too large."), kept))) {
             assertTrue(said.message.orEmpty().startsWith("Too large."))
-            assertTrue(said.message.orEmpty().contains("in the Trash, not deleted"))
+            assertTrue(said.message.orEmpty().contains("is in the Trash"))
         }
     }
 
@@ -1413,7 +1413,7 @@ class SaveRunTest {
         writer.held = true
         val stopped = run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Changes are paused in this family, so what was made is still there.", stopped.message)
+        assertEquals("Cancelled. Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again.", stopped.message)
         assertTrue("node-1" in writer.live)
         val row = rows.list().single()
         assertEquals(SaveCleanup.LEFT, SaveRuns.cleanUp(row, writer, rows))
@@ -1576,7 +1576,7 @@ class SaveRunTest {
         writer.refuse += "node-1"
         val stopped = run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Some of it may be left, here or in the Trash. Delete it if you don’t need it.", stopped.message)
+        assertEquals("Cancelled. Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it.", stopped.message)
     }
 
     /* The network went while a version's parts went up: its completion was never sent, so it isn't said to maybe be saved. */

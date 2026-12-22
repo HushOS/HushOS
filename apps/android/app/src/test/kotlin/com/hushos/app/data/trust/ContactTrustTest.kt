@@ -152,7 +152,7 @@ class ContactTrustTest {
         val waiting = vault.mountShares().single()
         assertNull(waiting.root)
         assertTrue(waiting.trust is GranterTrust.Waiting)
-        assertEquals("You removed Grace. Open this to add them again.", waiting.trust!!.message)
+        assertEquals("You removed Grace from your contacts. Open this to add them again.", waiting.trust!!.message)
         assertNull(stored())
         // Open, the person's own act, adds them back and forgets the removal.
         vault.openWaiting(vault.api.sharedWithMe().single())

@@ -117,11 +117,11 @@ import UniformTypeIdentifiers
         #expect(throws: ImagesPdfRefused("“b.jpg” is damaged, or isn’t an image HushOS can put in a PDF.")) {
             try Self.build([("a.jpg", try Self.fixture("plain.jpg")), ("b.jpg", try Self.fixture("truncated-segment.jpg"))])
         }
-        #expect(throws: ImagesPdfRefused("HushOS can’t put “c.jpg” in a PDF.")) {
+        #expect(throws: ImagesPdfRefused("“c.jpg” is a kind of JPEG HushOS can’t put in a PDF.")) {
             try Self.build([("c.jpg", try Self.fixture("arithmetic.jpg"))])
         }
         // Past the device's pixels: refused from the header, before anything is decoded.
-        #expect(throws: ImagesPdfRefused("“d.png” is too large to put in a PDF here.")) {
+        #expect(throws: ImagesPdfRefused("“d.png” is too large to put in a PDF on this device.")) {
             try Self.build([("d.png", try Self.fixture("alpha.png"))], maxPixels: 64 * 47)
         }
         #expect(throws: ImagesPdfRefused("“e.webp” is damaged, or isn’t an image HushOS can put in a PDF.")) {

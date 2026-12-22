@@ -438,7 +438,7 @@ private fun EntryPane(
                 kind == "other" -> Notice(ArchiveWords.NO_PREVIEW, name) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
                 kind == "pdf" && Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> Notice(ArchiveWords.NO_PREVIEW, ArchiveWords.PDF_NEEDS_ANDROID_11) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
                 // The large-file card: past the ceiling only Download; past the threshold, what opening costs and Continue.
-                size.toULong() > limits.ceiling -> Notice(ArchiveWords.tooLarge(size)) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
+                size.toULong() > limits.ceiling -> Notice(ArchiveWords.tooLarge(size), ArchiveWords.ELSEWHERE) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
                 limits.threshold?.let { size.toULong() > it } == true && !continued -> Notice(ArchiveWords.large(size), ArchiveWords.COSTLY) {
                     Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                         OutlinedButton(onClick = { continued = true }) { Text(ArchiveWords.CONTINUE) }
@@ -496,7 +496,7 @@ private fun EntryPreview(archive: OpenArchive, entry: ArchiveEntry, kind: String
                 }
             }
         }
-        is Shown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
+        is Shown.Undecodable -> Notice(ArchiveWords.CANT_SHOW, ArchiveWords.ELSEWHERE) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
     }
 }
 
@@ -645,7 +645,7 @@ internal class PdfDocumentHolder private constructor(private val renderer: PdfRe
 @Composable
 internal fun PdfView(document: PdfDocumentHolder, onDownload: () -> Unit) {
     DisposableEffect(document) { onDispose { document.close() } }
-    if (document.pages == 0) { Notice(ArchiveWords.CANT_SHOW) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }; return }
+    if (document.pages == 0) { Notice(ArchiveWords.CANT_SHOW, ArchiveWords.ELSEWHERE) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }; return }
     val width = with(androidx.compose.ui.platform.LocalDensity.current) { (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 32.dp).roundToPx() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         items(document.pages) { index ->

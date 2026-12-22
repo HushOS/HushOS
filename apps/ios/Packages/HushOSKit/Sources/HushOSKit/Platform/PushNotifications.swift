@@ -238,7 +238,7 @@ final class PushRegistrar: @unchecked Sendable {
     }
 
     static func refusal(_ json: [String: Any]) -> PushNotifications.PushError {
-        .refused(json["message"] as? String ?? "Something went wrong. Try again in a moment.")
+        .refused(json["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
     }
 
     private func putHandle(_ handle: String, _ session: SharedKeychain.Session) async throws {
@@ -259,12 +259,12 @@ final class PushRegistrar: @unchecked Sendable {
             (data, response) = try await URLSession(configuration: transport).data(for: request, delegate: RefuseRedirects())
         } catch {
             if ErrorWords.isCancellation(error) { throw CancellationError() }
-            throw PushNotifications.PushError.refused("This phone couldn’t sign up for notifications. Try again later.")
+            throw PushNotifications.PushError.refused("HushOS couldn’t reach its push relay. Check your connection, then try again.")
         }
         let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard (response as? HTTPURLResponse)?.statusCode == 200, let handle = json["handle"] as? String, let secret = json["deleteSecret"] as? String,
               (try? base64urlDecode(value: handle))?.count == 32, (try? base64urlDecode(value: secret))?.count == 32
-        else { throw PushNotifications.PushError.refused("This phone couldn’t sign up for notifications. Try again later.") }
+        else { throw PushNotifications.PushError.refused("The push relay didn’t take this iPhone. Try again later.") }
         return (handle, secret)
     }
 
