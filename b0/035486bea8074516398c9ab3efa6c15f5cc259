@@ -1,0 +1,61 @@
+apps/web/src/lib/account/web-push.ts
+  s_4677cab5ae2f49::t_1fe48fdc82f761 333-345
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_718265cd34c2d5 46,62,98,422-456
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_1cecebe2236304 2,10,31,66-82,133-134,171-176
+apps/web/src/lib/api/notifications-responses.server.ts
+  s_4677cab5ae2f49::t_986815120d0650 70-80
+docs/devices-design.md
+  s_4677cab5ae2f49::t_0bb0f9b9955302 390,456
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_60dbe91ffb6c5b 277,442,606-612
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_c8f834860cde6d 2611-2616
+packages/auth/src/notifications.ts
+  s_4677cab5ae2f49::t_e64ffc6f16ffd2 1,53-57,143-152
+packages/db/drizzle/20261222223601_link_notices/migration.sql
+  s_4677cab5ae2f49::t_128933ee56cb6b 1-36
+packages/db/drizzle/20261222223601_link_notices/snapshot.json
+  s_4677cab5ae2f49::t_54324daf75d545 1-199
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_5c4fa36a185040 206-212
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_f6ce7a5a00749e 20-26,32,43,1243,1245-1248,1250-1251,1256,1258-1261,1430-1447
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_e7f3ea1aed5340 7
+packages/db/src/link-notices.test.ts
+  s_4677cab5ae2f49::t_c27b0461e24cf4 1-169
+packages/db/src/link-notices.ts
+  s_4677cab5ae2f49::t_eb7916e8f65615 1-126
+packages/db/src/notifications.ts
+  s_4677cab5ae2f49::t_6435ecbd591670 3,111-112,135-141,184,186,191-201,209-210,212,369-370
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_f9874944f3d82b 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_03fd1e56f4f45d 23,711-713,746-748,760-762,772
+packages/db/src/schema/notifications.ts
+  s_4677cab5ae2f49::t_30a5273c6447a1 54-58,64-67,98-103,111-112,126-129,270-271
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_229c5385df06df 437
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_cfacafccfe5344 7,99,110,126,161-164,167-168,170,260-261,263,280
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_83472470122e28 556-558
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b0035486bea8074516398c9ab3efa6c15f5cc259",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
