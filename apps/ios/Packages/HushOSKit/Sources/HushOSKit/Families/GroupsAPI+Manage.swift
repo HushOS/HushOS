@@ -137,7 +137,7 @@ extension GroupsAPI {
     func head(_ groupId: String) async throws -> GroupHead {
         struct Reply: Decodable { let head: GroupHead? }
         guard let head = try await call("GET", try groupPath(groupId), body: nil, as: Reply.self).head else {
-            throw GroupsAPIError(status: 502, code: nil, message: "HushOS couldn’t do that just now. Try again in a moment.")
+            throw GroupsAPIError(status: 502, code: nil, message: "Something went wrong. Try again in a moment.")
         }
         return head
     }

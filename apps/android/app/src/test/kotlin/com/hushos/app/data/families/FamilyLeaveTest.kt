@@ -160,7 +160,7 @@ class FamilyLeaveTest {
         val asked = phone.sync.leave(family.groupId)
         assertEquals(FamilySync.Leaving.EndsLapsed(listOf(FamilyLapsedPlan("sub_1", "Family Pro (monthly)", true))), asked)
         assertEquals(
-            "The Family Pro plan for Lindqvist family, which you pay for and which is paused, ends at once when you leave. Nothing of it is refunded: no part of it is in use.",
+            "The Family Pro plan for Lindqvist family, which you pay for and which is paused, ends at once when you leave. Nothing is refunded.",
             FamilyLapsedPlan.endsWhenYouLeave("Lindqvist family", (asked as FamilySync.Leaving.EndsLapsed).plans),
         )
         assertTrue(phone.vault.areaLedger.isArea(family.workspaceId))

@@ -197,7 +197,7 @@ class TextEditingTest {
         assertEquals(TextEditing.Open.ReadOnly(TextReadOnly.BINARY, null), TextEditing.open(byteArrayOf(0x61, 0, 0x62)))
         assertEquals(TextEditing.Open.ReadOnly(TextReadOnly.ENCODING, "caf\uFFFD"), TextEditing.open(byteArrayOf(0x63, 0x61, 0x66, -0x17)))
         assertEquals(TextEditing.Open.ReadOnly(TextReadOnly.LINE_ENDINGS, "a\rb"), TextEditing.open("a\rb".encodeToByteArray()))
-        assertEquals("This file uses an encoding HushOS can’t edit without changing it.", TextEditing.words(TextReadOnly.ENCODING))
+        assertEquals("HushOS can’t edit this file without changing it.", TextEditing.words(TextReadOnly.ENCODING))
         assertEquals(8L * 1024 * 1024, TextEditing.LIMIT)
         // Nothing is written for a file the editor can't keep exactly.
         assertNull(saved("cafe", byteArrayOf(0x63, 0x61, 0x66, -0x17)))

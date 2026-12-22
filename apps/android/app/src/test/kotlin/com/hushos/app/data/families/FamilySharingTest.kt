@@ -1964,7 +1964,7 @@ class FamilySharingTest {
         server.newVersion(cleaned.item.id, "their edit".toByteArray())
         server.requests.clear()
         val said = runCatching { grant(phone, cleaned, grace) }.exceptionOrNull() as com.hushos.app.data.transfers.ImageClean.NotShared
-        assertEquals("“Beach (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.", said.copy)
+        assertEquals("“Beach (cleaned).jpg” was changed or shared meanwhile, so it was kept.", said.copy)
         assertTrue("theirs stays", server.node(cleaned.item.id).trashedAt == null)
         assertEquals("asked by its version, and nothing else asked to delete it", listOf("DELETE /api/drive/nodes/${cleaned.item.id}/while-only/${cleaned.versionId}"),
             server.requests.filter { it.startsWith("DELETE ") || it.contains("trash") })
@@ -1988,7 +1988,7 @@ class FamilySharingTest {
             val cleaned = clean(phone, original)
             change(cleaned.item.id)
             val said = runCatching { grant(phone, cleaned, grace) }.exceptionOrNull() as com.hushos.app.data.transfers.ImageClean.NotShared
-            assertEquals("“${cleaned.item.name}” was changed or shared by someone else meanwhile, so it was kept.", said.copy)
+            assertEquals("“${cleaned.item.name}” was changed or shared meanwhile, so it was kept.", said.copy)
             assertTrue(server.node(cleaned.item.id).trashedAt == null)
         }
     }

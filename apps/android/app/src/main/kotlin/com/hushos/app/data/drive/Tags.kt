@@ -131,7 +131,7 @@ private const val TAGS_KIND = "tags"
 class TagKeysMoved(title: String, words: String) : Refused(title, words)
 
 /* The server refused a list sealed under a key version other than the folder's current one (409 `key-changed`). */
-private const val KEY_CHANGED_WORDS = "HushOS is finishing a key change for this folder. Try again in a moment."
+private const val KEY_CHANGED_WORDS = "This folder is being updated. Try again in a moment."
 
 /* The core's words for a family folder whose keys moved on (area_ledger.rs), and its document's (DOCUMENT_NOT_CURRENT). */
 internal val KEYS_MOVED = setOf(
@@ -146,7 +146,7 @@ internal val KEYS_MOVED = setOf(
  */
 internal fun familyTagRefusal(title: String, error: Exception): Exception {
     val raw = (error as? com.hushos.app.data.families.FamilyFailure)?.raw ?: error.message.orEmpty()
-    val words = if (raw == "This document is not sealed under the folder’s current key.") "This folder’s tags couldn’t be opened with its current keys. Try again in a moment."
+    val words = if (raw == "This document is not sealed under the folder’s current key.") "This folder’s tags didn’t open. Try again in a moment."
         else com.hushos.app.data.families.FamilyWords.keyChangeWords(raw)
     return if (raw in KEYS_MOVED) TagKeysMoved(title, words) else Refused(title, words)
 }

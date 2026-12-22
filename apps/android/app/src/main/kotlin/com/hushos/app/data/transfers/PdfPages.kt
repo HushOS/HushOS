@@ -82,13 +82,13 @@ object PdfPages {
         return item.name.substringAfterLast('.', "").lowercase() == "pdf"
     }
 
-    const val MIXED_FOLDERS = "These PDFs are in different folders. Edit pages from one folder at a time."
+    const val MIXED_FOLDERS = "Choose items from one folder at a time."
     /* More pages than a run takes, only with the PDFs together: the web's words. */
-    const val TOO_MANY_TOGETHER = "These PDFs have more than 2,000 pages together, too many to edit here."
+    const val TOO_MANY_TOGETHER = "These PDFs have over 2,000 pages, too many to edit here."
     const val SIGNED = "Its digital signature won’t be valid in the new file."
     const val FORMS = "Bookmarks and form fields may not carry over."
     /* Before Android 11 PdfRenderer would need a file, and a PDF is never written to one. */
-    const val NO_RENDERER = "Pages can be drawn here from Android 11 on."
+    const val NO_RENDERER = "This needs Android 11. Download it to open it in another app."
 
     fun oneFolder(files: List<Opened>): Boolean {
         val first = files.firstOrNull() ?: return false
@@ -138,17 +138,17 @@ object PdfPages {
 
     /* The person's words for a refused PDF, one alone or one of several by its name. */
     fun words(code: String, name: String?): String = when (code) {
-        "encrypted" -> name?.let { "“$it” has a password. Remove it in another app, then try again." }
-            ?: "This PDF has a password. Remove it in another app, then try again."
+        "encrypted" -> name?.let { "“$it” has a password. Remove it in another app first." }
+            ?: "This PDF has a password. Remove it in another app first."
         "too-many-pages" -> "${name?.let { "“$it”" } ?: "This PDF"} has more than 2,000 pages, too many to edit here."
         "too-many-pages-together" -> TOO_MANY_TOGETHER
         "too-complex" -> "${name?.let { "“$it”" } ?: "This PDF"} is too complex to edit here."
-        "too-large" -> "“${name ?: "The PDF"}” would be too large to make on this phone. Split it into smaller files."
+        "too-large" -> "“${name ?: "The PDF"}” would be too large. Split it into smaller files."
         else -> name?.let { "“$it” is damaged, or isn’t something HushOS can read." }
             ?: "This PDF is damaged, or isn’t something HushOS can read."
     }
 
-    fun stale(name: String) = "Someone saved a newer version of “$name” first, so nothing was saved. Edit its pages again."
+    fun stale(name: String) = "Someone saved a newer “$name”, so nothing was saved. Edit its pages again."
 
     class Read(val data: List<ByteArray>, val inspections: List<PdfInspection>)
 
@@ -223,7 +223,7 @@ object PdfPages {
             val (w, h) = pdfImageSize(info.width, info.height, page.rotate, dpi).let { it[0].toLong() to it[1].toLong() }
             // Each side alone first: two sides of 2^32 multiply past a Long's range.
             if (w > maxPixels || h > maxPixels || w * h > maxPixels) throw ImagesPdfRefused(
-                "Page ${index + 1} is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.",
+                "Page ${index + 1} is too large. Choose 150 dpi or fewer pages.",
             )
             w.toInt() to h.toInt()
         }

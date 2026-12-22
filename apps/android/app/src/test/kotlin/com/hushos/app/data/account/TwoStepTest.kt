@@ -341,8 +341,8 @@ class TwoStepTest {
             assertEquals(Reset.Settled.Refused("This link has expired."), Reset.settle(Reset.Sent.Refused("This link has expired."), proved))
         assertEquals("This link has expired. ${StepWords.NOT_RESET}", Reset.refusal("This link has expired.", StepWords.NOT_RESET))
         assertEquals(StepWords.NOT_ROTATED, Reset.refusal(" ", StepWords.NOT_ROTATED))
-        assertEquals("Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.", StepWords.NOT_RESET)
-        assertEquals("Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.", StepWords.NOT_ROTATED)
+        assertEquals("Your password and recovery phrase weren’t changed. Try again.", StepWords.NOT_RESET)
+        assertEquals("Your account key and recovery phrase weren’t changed. Try again.", StepWords.NOT_ROTATED)
     }
 
     @Test
@@ -1085,7 +1085,7 @@ class TwoStepTest {
         for (body in notAnswers) {
             session = serving(200, body)
             val lost = assertThrows(body, LostReply::class.java) { TwoStep.confirmAuthenticator(session, "factor", "123456") }
-            assertEquals("The server’s answer didn’t arrive, so HushOS can’t tell whether your authenticator app was added. Check before you try again.", lost.message)
+            assertEquals("The answer didn’t arrive. Check whether your authenticator app was added before you try again.", lost.message)
         }
         session = serving(400, refusal("That code didn’t work. Codes change every 30 seconds.", "step-wrong"))
         assertEquals(StepRefusal.WRONG, assertThrows(StepRefused::class.java) { TwoStep.confirmAuthenticator(session, "factor", "000000") }.refusal)

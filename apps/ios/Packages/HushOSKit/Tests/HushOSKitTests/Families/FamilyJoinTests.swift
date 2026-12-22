@@ -427,7 +427,7 @@ extension OnFakeDrive {
             let invitation = try await api.openInvitation(token)
             #expect(invitation.inFamily?.name == "Ortega family" && invitation.name == "Lindqvist family")
             #expect(JoinWords.inFamily("Ortega family", invitedTo: invitation.name, expiresAt: invitation.expiresAt)
-                == "You’re in Ortega family. To join Lindqvist family, leave yours first, from its page. This invitation stays open until 26 October.")
+                == "You’re in Ortega family. Leave it first to join Lindqvist family. This invitation stays open until 26 October.")
             // Accept is off, with the leave-first words, whether opening found the family or accepting did.
             let opened = InvitationNotice.of(invitation, refusal: nil, email: nil)
             #expect(!opened.canAccept)

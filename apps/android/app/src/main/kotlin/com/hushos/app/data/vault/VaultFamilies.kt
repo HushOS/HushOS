@@ -140,7 +140,7 @@ internal fun Vault.identityEnvelope(version: ULong): IdentityEnvelope {
     val current = Auth.identity(context, api.session)
     if (current.keyVersion == version) return current
     return Auth.identityHistory(context, api.session).firstOrNull { it.keyVersion == version }
-        ?: throw FamilyFailure("This family folder was shared with keys this account no longer has.")
+        ?: throw FamilyFailure("This folder was shared with keys you no longer have.")
 }
 
 /* The account key's version, as the personal workspace's grant names it: what a self-grant names. */
@@ -309,7 +309,7 @@ internal fun Vault.writableKey(item: Opened): ByteArray {
     } catch (refused: com.hushos.core.CoreException) {
         throw FamilyFailure(FamilyWords.keyChangeWords(refused.message.orEmpty()))
     } ?: throw ApiError(500, "Open the containing folder first.")
-    if (held.epoch != item.node.keyEpoch) throw Refused("Nothing was changed", "This item changed since it was opened. Refresh and retry.")
+    if (held.epoch != item.node.keyEpoch) throw Refused("Nothing was changed", "This item changed. Refresh and try again.")
     return held.key
 }
 
@@ -345,7 +345,7 @@ internal fun Vault.familyPrior(record: ServedRecord, workspaceId: String): Integ
     (familyJudge ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)).prior(record, workspaceId)
 } catch (error: Exception) {
     if (error is Unreachable || error is NotAuthenticated) throw error
-    throw Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so it wasn’t changed. Try again later.")
+    throw Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
 }
 
 /*

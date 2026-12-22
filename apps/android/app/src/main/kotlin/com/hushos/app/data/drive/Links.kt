@@ -66,7 +66,7 @@ data class LinkView(
     }
 }
 
-class OldLink : Refused("Ask for a new link", "This link was made by an older version of HushOS. Ask for a new link.")
+class OldLink : Refused("Ask for a new link", "This link is too old. Ask for a new one.")
 
 /*
  * A link's key derivation, as the server records it. A link made with an older one (argon2id

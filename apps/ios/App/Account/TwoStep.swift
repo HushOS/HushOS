@@ -34,16 +34,6 @@ private extension StepMethod {
         case .device: "Use another device"
         }
     }
-
-    var hint: String {
-        switch self {
-        // The label and the field say what to type: nothing beneath but what was wrong with it.
-        case .totp, .backup, .phrase: ""
-        case .webauthn: "Your phone asks for it when you continue."
-        // Nothing is typed: the request's own panel says what to do (DeviceAskView).
-        case .device: ""
-        }
-    }
 }
 
 /* The other ways to answer a step, behind one control: the system's menu, in the server's order. */
@@ -121,8 +111,8 @@ private struct StepNote: View {
                 let count = StepDraft.words(draft.phrase).count
                 Text("\(count) of 24 words").monospacedDigit().foregroundStyle(count == 24 ? Alpine.success : Alpine.inkMuted)
             }
-            let said = problem.isEmpty ? method.hint : problem
-            if !said.isEmpty { Text(said).foregroundStyle(problem.isEmpty ? Alpine.inkMuted : Alpine.danger) }
+            // The label and the field say what to type: nothing beneath but what was wrong with it.
+            if !problem.isEmpty { Text(problem).foregroundStyle(Alpine.danger) }
         }
         .font(Theme.Text.footnote)
     }
@@ -139,7 +129,7 @@ struct StepUpSections: View {
                 Section {
                     if method == .webauthn {
                         // No field: the form's own button asks the key when it is pressed.
-                        StepNote(method: method, draft: step.step.draft, problem: step.step.problem).alpineRow()
+                        if !step.step.problem.isEmpty { StepNote(method: method, draft: step.step.draft, problem: step.step.problem).alpineRow() }
                     } else if method == .device {
                         // No field either: the other device is asked on a press, and the form's own button sends the change once it approved.
                         if step.asking.idle && !step.step.deviceApproved {
@@ -155,7 +145,7 @@ struct StepUpSections: View {
                         .disabled(disabled).alpineRow()
                 } header: {
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                        Text("Two-step sign-in is on, so this needs your second step too.")
+                        Text("This needs your second step too.")
                             .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).textCase(nil)
                         // The usual way is not on offer, or a newer HushOS has more: one line, never why.
                         if !step.step.note.isEmpty {
@@ -863,7 +853,7 @@ private struct BackupCodesList: View {
     var body: some View {
         Section {
             if capture.active {
-                Label("Hidden while your screen is recorded or shared. Stop that to see the codes.", systemImage: "eye.slash")
+                Label("Hidden while your screen is recorded or shared.", systemImage: "eye.slash")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Alpine.Space.s2), count: 2), alignment: .leading, spacing: Alpine.Space.s2) {
@@ -966,7 +956,7 @@ struct AuthenticatorSheet: View {
                         if let link = app.link {
                             Button("Open in authenticator app") {
                                 openURL(link) { opened in
-                                    if !opened { error = "No authenticator app on this iPhone opened it. Type the key into your app instead." }
+                                    if !opened { error = "No app here opened it. Type the key into your authenticator app." }
                                 }
                             }
                             .foregroundStyle(Alpine.primary).alpineRow()
@@ -1137,7 +1127,7 @@ struct RemoveMethodSheet: View {
     }
 
     private var intro: String {
-        if last { return "Your password alone will sign you in, and your backup codes will stop working." }
+        if last { return "Your password alone will sign you in. Your backup codes stop working." }
         // The title says it all.
         if device { return "" }
         if app { return "Its codes will stop working for sign-in." }

@@ -26,7 +26,7 @@ object FamilyUploads {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE, iOS's KeyChangeWait.finishing). */
     const val FINISHING = "Finishing a key change…"
     /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp); and one into this person's own drive. */
-    const val GAVE_UP = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    const val GAVE_UP = "This folder is being updated, so this wasn’t uploaded. Retry later."
     const val GAVE_UP_OWN = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     const val GIVE_UP_MS = 30 * 60 * 1000L
     /* A replacement whose file someone gave a newer version meanwhile (the web's VERSION_MOVED, iOS's KeyChangeWait.versionMoved). */

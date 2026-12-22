@@ -33,7 +33,7 @@ public struct SaveStale: Error, Equatable, WordedError {
         self.currentVersionId = currentVersionId
         self.unreleased = unreleased
     }
-    public var errorDescription: String? { "Someone else saved a newer version of this file, so this one wasn’t saved." }
+    public var errorDescription: String? { "Someone saved a newer version, so this one wasn’t saved." }
 }
 
 /*
@@ -464,7 +464,7 @@ struct SaveJournalUnreadable: Error {}
 /* A finished run (or kept results) whose record this device would not update: not retired, and asking again may. */
 public struct SaveRecordNotUpdated: Error, Equatable, WordedError {
     public init() {}
-    public var errorDescription: String? { "This was saved, but this device couldn’t update its record of it. Try again." }
+    public var errorDescription: String? { "Saved, but this device’s record didn’t update. Try again." }
 }
 
 /* finish() refused while a folder, file or version is still on its way (waiting()): ask again once it is in. The web's RunBusy. */
@@ -640,13 +640,13 @@ public final class MintedVersion: @unchecked Sendable {
 public enum SaveRuns {
     public static let noRoom = "There isn’t enough room for this. Nothing was saved."
     /* A 402 in someone else's shared folder: the room is its owner's, so there is nothing here to free. */
-    public static let sharedFull = "There isn’t enough room in this shared folder for this."
+    public static let sharedFull = "There isn’t enough room in this shared folder."
     public static let noRoomShared = "\(sharedFull) Nothing was saved."
     public static let cancelled = "Cancelled. Nothing was saved."
     public static let failed = "This couldn’t be saved, so nothing was kept."
     public static let unrecorded = "This device couldn’t keep a record of this save."
     /* A re-look (after a key change) or a begin that named another folder or workspace than the run's (the web's DESTINATION_CHANGED). */
-    public static let destinationChanged = "HushOS answered with a different folder than the one this was going to. Nothing was uploaded there."
+    public static let destinationChanged = "This was going to a different folder than HushOS answered with, so nothing was uploaded."
     /*
      * A failure's reason as the person reads it (ErrorWords): the app's own words, never a raw description that may carry a
      * path or a framework's wording; nil (the run's own words) for anything else.
@@ -656,7 +656,7 @@ public enum SaveRuns {
         return ErrorWords.say(error)
     }
     /* A result asked into a folder of another workspace than the run's: refused, nothing made (the web's OUTSIDE_RUN). */
-    public static let outsideRun = "This is saved in another Drive than the rest. Save it on its own."
+    public static let outsideRun = "Save this one on its own."
 
     /* This process: a row another launch left is interrupted, one of this launch's is a live run's. */
     static let launch = UUID().uuidString.lowercased()
@@ -681,6 +681,14 @@ public enum SaveRuns {
         }
     }
 
+    /* What a stopped run says of what it left. The fault tests read these to tell whether a leftover was admitted to the person. */
+    static let heldRemains = "Changes are paused in this family, so what was made is still there."
+    static let mayBeLeft = "Some of it may be left, here or in the Trash. Delete it if you don’t need it."
+    static let outOfReach = "Some of it may still be there, and you can’t change that folder any more."
+    static let mayRemain = "Some of what was made may still be there."
+    static let changedInTrash = "It may have changed, so it’s in the Trash, not deleted."
+    static let uncheckedInTrash = "HushOS couldn’t check it, so it’s in the Trash, not deleted."
+
     /* What a stopped run says: never "nothing was saved" once a new version landed, or while one may (the web's stoppedWords). */
     static func words(_ reason: SaveRunStopped.Reason, shared: Bool, failure: String?, kept: Int, uncertain: Int = 0,
                       remains: SaveCleanup? = nil, held: Bool = false) -> String {
@@ -688,17 +696,17 @@ public enum SaveRuns {
         // asks about it yet (interrupted): what was made stays until the person deletes it, and that is what is said.
         // `.nothing` here: after a sign-out, what may stay with nothing more to ask. A family manager's pause kept the
         // clean-up from them: said as such.
-        let left = held && remains == .left ? " Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again."
-            : remains == .left ? " Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it."
-            : remains == .noAccess ? " Some of what was made may still be there, and you can no longer remove it."
-            : remains == .nothing ? " Some of what was made may still be there."
-            : remains == .keptInTrash ? " What was made is in the Trash, not deleted, since it may have changed."
-            : remains == .uncheckedInTrash ? " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
-            : remains == .putBack ? " Some of what was made was put back from the Trash, so it’s still there." : ""
+        let left = held && remains == .left ? " \(heldRemains)"
+            : remains == .left ? " \(mayBeLeft)"
+            : remains == .noAccess ? " \(outOfReach)"
+            : remains == .nothing ? " \(mayRemain)"
+            : remains == .keptInTrash ? " \(changedInTrash)"
+            : remains == .uncheckedInTrash ? " \(uncheckedInTrash)"
+            : remains == .putBack ? " Some of it was put back from the Trash." : ""
         let opening: String
         switch reason {
         case .cancelled: opening = "Cancelled."
-        case .noRoom: opening = shared ? "There isn’t enough room in this shared folder for this." : "There isn’t enough room for this."
+        case .noRoom: opening = shared ? sharedFull : "There isn’t enough room for this."
         case .signedOut: opening = "You signed out before this was saved."
         case .failed: opening = sentence(failure ?? "This couldn’t be saved.")
         }

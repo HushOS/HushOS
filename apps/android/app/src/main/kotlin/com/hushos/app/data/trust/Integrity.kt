@@ -496,6 +496,6 @@ fun copyVersionSignature(seed: ByteArray, statement: VersionStatement, envelope:
 
 /* Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). */
 class TrustUnavailable(cause: Throwable? = null) :
-    Refused("Nothing was changed", "HushOS couldn’t load the people you trust, so nothing was locked again. It’s tried again later.") {
+    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later.") {
     init { cause?.let { initCause(it) } }
 }

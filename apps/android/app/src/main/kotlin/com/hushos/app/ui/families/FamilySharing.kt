@@ -117,7 +117,7 @@ internal fun SharedOutside(model: DriveViewModel, groupId: String, rosterDigest:
         AlertDialog(
             onDismissRequest = { families.dismissEnd() },
             title = { Text("End this share?") },
-            text = { Text("They can no longer open it. Copies they already saved stay with them.") },
+            text = { Text("They can’t open it any more. Copies they saved stay with them.") },
             confirmButton = { TextButton(onClick = { families.confirmEnd() }, enabled = !ask.busy) { Text("End", color = if (ask.busy) alpine.inkMuted else alpine.danger) } },
             dismissButton = { TextButton(onClick = { families.dismissEnd() }, enabled = !ask.busy) { Text("Cancel") } },
         )

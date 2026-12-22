@@ -109,10 +109,8 @@ public struct ForeignNotice: Sendable, Equatable {
         let what = owner.map { "\(count == 1 ? "one" : String(count)) of \(familyOf($0) ?? "another family")’s folders" } ?? "your own files, in My files"
         return [
             "It names \(what).",
-            "HushOS ignored that, so nothing in \(them) was shared or changed.",
-            "Someone who manages, or managed, \(family) signed it, and the server accepted it.",
-            "A member list keeps everything it names, so this notice stays.",
-            "Tell the other members of \(family).",
+            "HushOS ignored that, so nothing in \(them) changed.",
+            "Someone who manages, or managed, \(family) signed it. Tell its other members.",
         ].joined(separator: " ")
     }
 }
@@ -1287,7 +1285,7 @@ public actor FamilySync: FamilyJudge {
                 throw FamilyFailure(message: "This device’s saved check of the family could not be opened.")
             }
         }
-        throw FamilyFailure(message: "Your settings keep changing on another device. Try again.")
+        throw FamilyFailure(message: "This is changing somewhere else. Try again.")
     }
 
     // MARK: Not a member

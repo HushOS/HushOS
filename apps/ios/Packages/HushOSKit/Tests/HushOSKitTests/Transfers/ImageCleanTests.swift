@@ -250,12 +250,12 @@ import Testing
         #expect((unlisted != nil) == (outcome == .unlisted))
         switch outcome {
         case .refusedGone: #expect(said == "They can’t be shared with.")
-        case .refusedChanged: #expect(said == "They can’t be shared with. “\(name)” was changed or shared by someone else meanwhile, so it was kept.")
-        case .refusedLeft: #expect(said == "They can’t be shared with. “\(name)” is still in the folder. Delete it if you don’t need it.")
-        case .unknown: #expect(said == "HushOS couldn’t tell whether “\(name)” was shared, so it was kept. Check who can open it.")
+        case .refusedChanged: #expect(said == "They can’t be shared with. “\(name)” was changed or shared meanwhile, so it was kept.")
+        case .refusedLeft: #expect(said == "They can’t be shared with. “\(name)” is still in the folder.")
+        case .unknown: #expect(said == "“\(name)” may have been shared, so it was kept. Check who can open it.")
         case .unrecorded: #expect(said != nil)
         case .unlisted, .stopped: #expect(said == nil)
-        case .stoppedLeft: #expect(said == "“\(name)” is still in the folder. Delete it if you don’t need it.")
+        case .stoppedLeft: #expect(said == "“\(name)” is still in the folder.")
         }
         let goes = [.refusedGone, .refusedChanged, .refusedLeft, .stopped, .stoppedLeft].contains(outcome)
         #expect(drive.removalsAsked == (goes ? ["\(cleaned.item.id)/\(cleaned.versionId)"] : []))
@@ -281,8 +281,8 @@ import Testing
             Issue.record("shared")
         } catch {
             let name = try #require(await drive.writer.uploads.first?.name)
-            let left = [CopyRemoval.changed: " “\(name)” was changed or shared by someone else meanwhile, so it was kept.",
-                        .left: " “\(name)” is still in the folder. Delete it if you don’t need it."][removal] ?? ""
+            let left = [CopyRemoval.changed: " “\(name)” was changed or shared meanwhile, so it was kept.",
+                        .left: " “\(name)” is still in the folder."][removal] ?? ""
             #expect(ErrorWords.say(error) == toolFailedMessage() + left)
         }
         #expect(!granted)
@@ -318,7 +318,7 @@ import Testing
                 _ = try await ImageClean.act(drive, item: open, mode: mode, before: { lookedUp = kind == "share" }) { _, _, _ in granted = true }
                 Issue.record("not stopped")
             } catch {
-                #expect(ErrorWords.say(error) == "Location and camera details can’t be removed from “\(now.name)” now, so nothing was shared. Turn the option off to share it as it is.")
+                #expect(ErrorWords.say(error) == "Nothing was shared: “\(now.name)” can’t be cleaned now. Turn the option off to share it with its details.")
                 #expect((error as? ImageClean.Changed)?.now.name == now.name)
             }
             #expect(!lookedUp && !granted && !drive.read)

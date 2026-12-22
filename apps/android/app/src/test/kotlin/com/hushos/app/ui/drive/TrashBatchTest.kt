@@ -208,7 +208,7 @@ class TrashBatchTest {
         assertEquals("11 of 13 are back. The rest are still in Trash.", undoProblem(11, 13))
         assertEquals("Couldn’t bring them back. They’re still in Trash.", undoProblem(0, 13))
         // A whole Undo request turned away says why, as the web does.
-        assertEquals("Couldn’t bring them back. Too many changes are being made here at once. Please try again. The rest are still in Trash.",
+        assertEquals("Couldn’t bring them back. Too many tries. Wait a minute, then try again. The rest are still in Trash.",
             undoProblem(0, 13, listOf(BatchRefused(BatchRefused.Kind.BUSY))))
         assertEquals("200 of 251 are back. Too many requests. Please try again shortly. The rest are still in Trash.",
             undoProblem(200, 251, listOf(BatchRefused(BatchRefused.Kind.TOO_MANY))))
@@ -257,7 +257,7 @@ class TrashBatchTest {
     @Test
     fun aBusyOrRateLimitedRequestSaysSoInTheWebsWords() = runBlocking {
         val busy = trashMany(thirteen, Recorder().steps { if (it.id == "f13") throw BatchRefused(BatchRefused.Kind.BUSY) })
-        assertEquals("12 of 13 moved to Trash. Too many changes are being made here at once. Please try again.", busy.notice())
+        assertEquals("12 of 13 moved to Trash. Too many tries. Wait a minute, then try again.", busy.notice())
         val none = trashMany(thirteen.take(3), Recorder().steps { throw BatchRefused(BatchRefused.Kind.TOO_MANY) })
         assertEquals("Couldn’t move to Trash. Too many requests. Please try again shortly.", none.notice())
         val large = trashMany(thirteen.take(3), Recorder().steps { throw BatchRefused(BatchRefused.Kind.TOO_LARGE) })

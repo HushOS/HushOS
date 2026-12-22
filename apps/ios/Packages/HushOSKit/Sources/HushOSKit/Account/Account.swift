@@ -131,10 +131,8 @@ public struct LapsedPlan: Sendable, Equatable {
 
     /* The card's line: "Pro’s payment didn’t go through", "Pro is paused". */
     public var line: String { paused ? "\(name) is paused" : "\(name)’s payment didn’t go through" }
-    /* Why the room is Free's, for Plan and storage and Not enough room. */
-    public var room: String {
-        paused ? "\(name) is paused, so you have Free’s storage until it resumes." : "\(name)’s payment didn’t go through, so you have Free’s storage for now."
-    }
+    /* Whose room it is, for Plan and storage and Not enough room. */
+    public var room: String { "You have Free’s storage for now." }
 }
 
 public struct BillingSummary: Codable, Sendable {
@@ -273,7 +271,7 @@ extension Auth {
         if whole, read == .lost, reply.status >= 500 { return StepError.lost(lost) }
         if reply.status == 401 { return AuthError.sessionEnded(session: reply.session.tag) }
         if reply.status == 409 { return AuthError.conflict(reply.body["message"] as? String ?? "This changed on another device. Try again.") }
-        return AuthError.message(reply.body["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
+        return AuthError.message(reply.body["message"] as? String ?? "Something went wrong. Try again in a moment.")
     }
 
     struct SessionReply {

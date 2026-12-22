@@ -40,7 +40,7 @@ class ProblemsTest {
     /* Fails if a write refused before it was sent, the server in trouble, says to sign out and back in rather than that nothing changed. */
     @Test
     fun aWriteRefusedWhileCatchingUpSaysNothingChanged() {
-        assertEquals("HushOS couldn’t check this drive was up to date, so nothing was changed. Try again.",
+        assertEquals("HushOS is catching up with your files. Try again in a moment.",
             Problems.say(com.hushos.app.data.drive.NotCaughtUp(ApiError(503, "Service unavailable")), "This didn’t finish."))
     }
 
@@ -131,8 +131,8 @@ class ProblemsTest {
     @Test
     fun signInKeepsTheServersSentenceAndOtherwiseSaysWhatHappened() {
         assertEquals("This account is locked.", Problems.signIn(403, "This account is locked."))
-        assertEquals("Too many tries. Wait a moment, then try again.", Problems.signIn(429, ""))
+        assertEquals("Too many tries. Wait a minute, then try again.", Problems.signIn(429, ""))
         assertEquals(Problems.SERVER, Problems.signIn(503, null))
-        assertEquals("HushOS didn’t answer as expected. Try again in a moment.", Problems.signIn(400, ""))
+        assertEquals("Something went wrong. Try again in a moment.", Problems.signIn(400, ""))
     }
 }

@@ -89,7 +89,7 @@ class ImagesPdfTest {
         }
         assertEquals("“b.jpg” is damaged, or isn’t an image HushOS can put in a PDF.",
             refusal("a.jpg" to fixture("plain.jpg"), "b.jpg" to fixture("truncated-segment.jpg")))
-        assertEquals("“c.jpg” is a kind of JPEG HushOS can’t put in a PDF.", refusal("c.jpg" to fixture("arithmetic.jpg")))
+        assertEquals("HushOS can’t put “c.jpg” in a PDF.", refusal("c.jpg" to fixture("arithmetic.jpg")))
     }
 
     @Test
@@ -191,7 +191,7 @@ class ImagesPdfTest {
             })
             fail("read an image past the heap")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("“large.jpg” is too large to put in a PDF on this device.", refused.message)
+            assertEquals("“large.jpg” is too large to put in a PDF here.", refused.message)
         }
         assertEquals("refused before a byte was read", 0, reads)
         // Two images whose PDF would pass what the heap takes: refused before the second is written.
@@ -199,7 +199,7 @@ class ImagesPdfTest {
             build("a.jpg" to fixture("plain.jpg"), "b.jpg" to fixture("plain.jpg"), maxOutput = heap / 3)
             fail("made a PDF past the heap")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("The PDF would be too large to make on this phone. Choose fewer images.", refused.message)
+            assertEquals("The PDF would be too large. Choose fewer images.", refused.message)
         }
     }
 

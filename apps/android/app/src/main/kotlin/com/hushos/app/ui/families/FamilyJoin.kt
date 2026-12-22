@@ -105,12 +105,12 @@ fun InvitationSheet(model: DriveViewModel, state: DriveState, token: String, don
                 }
                 InviteStep.Incomplete -> {
                     title("This invitation link is incomplete")
-                    Text("Open the link from the invitation email again. If it still doesn’t work, ask for a new invitation.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Open the link in the email again, or ask for a new invitation.", style = MaterialTheme.typography.bodyMedium)
                     Button(onClick = done, modifier = buttons) { Text("Done") }
                 }
                 is InviteStep.Failed -> {
                     title(if (shown.gone) "This invitation is no longer open" else "This invitation didn’t open")
-                    Text(if (shown.gone) "It was used, cancelled, or it ran out. Ask the person who invited you for a new one." else shown.words, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (shown.gone) "Ask for a new invitation." else shown.words, style = MaterialTheme.typography.bodyMedium)
                     signedInAs()
                     if (!shown.gone) Button(onClick = { step = InviteStep.Opening; attempt++ }, modifier = buttons) { Text("Try again") }
                     TextButton(onClick = done) { Text("Done") }
@@ -266,8 +266,8 @@ fun JoinContent(model: DriveViewModel, groupId: String, family: String, title: (
             }
             is JoinStep.Waiting -> Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                 CircularProgressIndicator(Modifier.padding(top = 2.dp).size(18.dp), strokeWidth = 2.dp)
-                Text(only?.let { "$it lets you in from the family’s page. This page updates when you’re in." }
-                    ?: "Someone who manages $family lets you in from the family’s page. This page updates when you’re in.", style = MaterialTheme.typography.bodyMedium)
+                Text(only?.let { "This page updates when $it lets you in." }
+                    ?: "This page updates when a manager lets you in.", style = MaterialTheme.typography.bodyMedium)
             }
             is JoinStep.Fork -> ForkAlert(family, shown.fork, null)
         }

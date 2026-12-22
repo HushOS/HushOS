@@ -381,27 +381,27 @@ object ImageEditing {
     // The editor's words (the contract's, the web's and iOS's).
     const val TOO_LARGE = "This image is too large to edit here."
     const val FAILED = "This image couldn’t be opened for editing."
-    const val ANIMATED = "This image is animated, so HushOS can’t edit it without losing its frames."
+    const val ANIMATED = "This image is animated, so it can’t be edited."
     const val REMOVE_DETAILS = "Remove location and camera details"
-    const val TOO_MANY = "This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on."
+    const val TOO_MANY = "An edit holds 1,000 changes. Save it, then open the image again to go on."
     const val HEIC_NOTE = "Saved as a new JPEG beside the original."
-    const val MOTION_NOTE = "Saved as a new picture beside the original, which keeps its video."
+    const val MOTION_NOTE = "Saved as a new picture. The original keeps its video."
     const val REDACTED_TITLE = "Save the redacted image"
-    const val REDACTED_TEXT = "A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it."
+    const val REDACTED_TEXT = "A new version keeps the original in Versions, where anyone who can open the file sees it."
     const val LOCATION_TITLE = "Save without the location"
-    const val LOCATION_TEXT = "A new version would keep the original, with its location, in this file’s history, where anyone who can open the file can see it."
+    const val LOCATION_TEXT = "A new version keeps the original in Versions, where anyone who can open the file sees it."
     const val SAVE_NEW_FILE = "Save as a new file"
     const val REPLACE = "Replace and delete the original"
     const val CONFIRM_TITLE = "Delete the original for good?"
-    const val CONFIRM_REDACTED = "The unredacted original and its earlier versions are deleted for good."
-    const val CONFIRM_LOCATION = "The original, with its location and camera details, and its earlier versions are deleted for good."
+    const val CONFIRM_REDACTED = "The original and its earlier versions are deleted for good."
+    const val CONFIRM_LOCATION = "The original and its earlier versions are deleted for good."
     /* A sentence of its own after the confirmation's text: "Anyone with the link could …" when a link is all there is. */
     fun alreadyOpened(who: String) = "${who.replaceFirstChar { it.uppercaseChar() }} could already have opened or kept it."
     const val REPLACE_CONFIRM = "Replace and delete"
     const val PURGED = "Saved. Earlier versions deleted."
-    const val PURGE_LEFT = "Saved. An earlier version couldn’t be deleted: delete it from Versions."
+    const val PURGE_LEFT = "Saved, but earlier versions are still there. Delete them in Versions."
     const val PURGE_UNSUPPORTED =
-        "Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS."
+        "Saved, but earlier versions are still there. Delete them in Versions."
 
     fun title(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TITLE else REDACTED_TITLE
     fun text(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TEXT else REDACTED_TEXT
@@ -450,7 +450,7 @@ interface ImageVersions {
 }
 
 /* A purge's delete refused because another version became current (someone saved): nothing more is deleted. */
-class VersionMovedOn : Exception("Someone saved a newer version, so the earlier versions were kept.")
+class VersionMovedOn : Exception("Someone saved a newer version, so the earlier ones were kept.")
 
 /* How Replace and delete's deletion went. */
 enum class Purged {

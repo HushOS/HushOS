@@ -114,8 +114,8 @@ import Testing
     }
 
     @Test func refusalsAndNamesAreTheWebs() {
-        #expect(Compress.words("too-many-files") == "These items hold more than 10,000 files, too many to compress here. Download them to make a zip on your computer.")
-        #expect(Compress.words("too-large") == "These items come to more than 1 GB, too much to compress here. Download them to make a zip on your computer.")
+        #expect(Compress.words("too-many-files") == "Over 10,000 files is too many to compress here.")
+        #expect(Compress.words("too-large") == "Over 1 GB is too much to compress here.")
         #expect(Compress.words("changed") == toolFailedMessage())
         for case let each as [String: Any] in Self.table["names"] as! [Any] {
             #expect(compressZipName(items: each["items"] as! [String], folder: each["folder"] as? String) == each["zip"] as! String)

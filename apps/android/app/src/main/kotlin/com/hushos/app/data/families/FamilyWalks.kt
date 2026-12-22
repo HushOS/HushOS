@@ -105,7 +105,7 @@ data class CarryTally(val carried: Int = 0, val ended: Int = 0, val fromRemoved:
 }
 
 /* The report's line when the folder's list of shares didn't read or check (CarryReason LIST_UNREADABLE, LIST_MISMATCH). */
-const val LIST_UNREADABLE_WORDS = "This folder’s list of shares couldn’t be checked, so its shares ended."
+const val LIST_UNREADABLE_WORDS = "This folder’s sharing couldn’t be checked, so some shares ended."
 
 /* A walk that stopped short of its end, in the web's words for why. */
 open class WalkStopped(message: String) : Exception(message)

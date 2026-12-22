@@ -587,7 +587,7 @@ fun endingWords(folder: String?, names: List<String?>): String? {
 
 /* A key change whose items with a share or link wait for the folder's list of shares (the web's RotationWaitsError words). */
 const val LIST_WAITS = "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device."
-const val LIST_WAITS_HERE = "HushOS finishes it on this device the next time it checks the family."
+const val LIST_WAITS_HERE = "HushOS tries again by itself."
 
 /*
  * The family folder's list brought up to date after this account made (`add`) or ended (`remove`) a share or link here,

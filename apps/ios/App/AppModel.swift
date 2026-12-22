@@ -644,7 +644,7 @@ final class AppModel {
             if state == .checking { deferredSignup = url; return }
             if state == .signedIn {
                 let who = user.map { $0.email.isEmpty ? "" : " as \($0.email)" } ?? ""
-                NoticeCenter.shared.show("You’re signed in\(who). To create another account, sign out, then open the link again.")
+                NoticeCenter.shared.show("You’re signed in\(who). Sign out to create another account.")
                 return
             }
             recovering = false
