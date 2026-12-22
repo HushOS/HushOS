@@ -221,10 +221,13 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         queryKey: familiesSyncKey(userId),
     });
     if (pass?.state.fetchStatus !== 'fetching') return null;
-    const answer = await pass.promise?.catch(() => null);
-    const result = answer?.results.get(summary.id);
+    return answerFor((await pass.promise?.catch(() => null)) ?? undefined, summary);
+}
+/* What a pass found of the family, if it stands: accepted at that member list, and no check of it since. */
+function answerFor(pass: FamiliesSync | undefined, summary: GroupSummary) {
+    const result = pass?.results.get(summary.id);
     const since =
-        (checksAnnounced().get(summary.id) ?? 0) - (answer?.checksBefore.get(summary.id) ?? 0);
+        (checksAnnounced().get(summary.id) ?? 0) - (pass?.checksBefore.get(summary.id) ?? 0);
     return result?.status === 'accepted' &&
         since === 1 &&
         summary.state === 'active' &&
@@ -232,6 +235,8 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         ? result
         : null;
 }
+/* How long a finished pass's answer is what a page opened after it starts from: as long as a page's own is kept. */
+const PASS_KEPT_MS = 5 * 60_000;
 
 /*
  * One family synced (after the outbox), keyed by its state and member list
@@ -304,6 +309,16 @@ export function useFamilySync(
                 ...(!passed && 'notices' in result ? result.notices : []),
             ];
             return { result, notices };
+        },
+        // Opened after the pass has answered, the page starts from that and checks for itself behind
+        // it, as it does when it is come back to; so a folder opened from Home draws at once.
+        initialData: () => {
+            const pass = queryClient.getQueryState<FamiliesSync>(familiesSyncKey(userId));
+            if (!unlocked || !summary || !pass || Date.now() - pass.dataUpdatedAt > PASS_KEPT_MS)
+                return undefined;
+            const result = answerFor(pass.data, summary);
+            // The pass shows its own notices.
+            return result ? { result, notices: [] } : undefined;
         },
         enabled: unlocked && signature !== null,
         // A new member list version is a new key: until its sync answers, the page goes on
