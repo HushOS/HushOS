@@ -460,6 +460,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
     - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
 - A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
+    - A kit file is known by its own marks (`RecoveryKitText.lineFromKit`), not by its words: one with a damaged word is still a kit. Another file is refused.
 - The word box offers paste and select all only (`staysHere`), and asks the keyboard not to learn (`NoKeyboardLearning`).
 - Reset password always answers: the reason is beside its box, scrolled to and announced. It hides the keyboard but never clears the focus: a second Enter on a real keyboard would then press Back and lose the words.
 

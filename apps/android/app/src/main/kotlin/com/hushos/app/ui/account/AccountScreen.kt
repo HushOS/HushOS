@@ -94,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
 import com.hushos.app.data.account.PlanDisplay
+import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
@@ -552,12 +553,13 @@ private fun PasswordScreen(model: DriveViewModel, onBack: () -> Unit) {
     AccountPage("Change password", onBack = if (pending) null else onBack) {
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             PasswordField(current, { current = it; error = null }, "Current password", error = error, enabled = !pending)
-            PasswordField(new, { new = it }, "New password", hint = "At least 12 characters. A few unrelated words work well.", enabled = !pending)
+            PasswordField(new, { new = it }, "New password", hint = "At least 12 characters. A few unrelated words work well.",
+                error = if (new.length > SignupRules.PASSWORD_MAX) SignupRules.password(new) else null, enabled = !pending)
             PasswordField(repeat, { repeat = it }, "Repeat new password", error = if (mismatch) "The new passwords don’t match." else null, enabled = !pending)
             StepUpFields(step, enabled = !pending)
             Text("Your other devices will be signed out.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             Button(
-                enabled = !pending && !step.asking && current.isNotEmpty() && new.length >= 12 && new == repeat,
+                enabled = !pending && !step.asking && current.isNotEmpty() && SignupRules.password(new) == null && new == repeat,
                 onClick = {
                     // A passkey or security key, when it is the step's way, is asked by this press; the change goes once it answered.
                     scope.withStep(step, sheet) { twoStep ->

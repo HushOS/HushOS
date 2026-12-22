@@ -236,11 +236,11 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
     val wordlist = remember { context.resources.openRawResource(com.hushos.app.R.raw.bip39_english).bufferedReader().readLines().filter { it.isNotBlank() } }
     // Words read from a kit: used as they are when they can be a phrase. A kit changed by hand or damaged opens in the
     // word box instead, where the word that is wrong is named and can be put right.
-    val use = { name: String, found: List<String> ->
+    val use = { name: String, text: String ->
         notKit = false
         cameraRefused = false
-        val text = found.joinToString(" ")
-        if (TypedPhrase(text).valid) { kit = name to found; mode = KitMode.CHOOSE }
+        val read = TypedPhrase(text)
+        if (read.valid) { kit = name to read.words.map(String::lowercase); mode = KitMode.CHOOSE }
         else { kit = null; field = TextFieldValue(text, TextRange(text.length)); mode = KitMode.TYPING }
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -249,11 +249,11 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
         val text = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input -> java.io.ByteArrayOutputStream().also { out -> input.copyTo(BoundedStream(out, 64 * 1024 + 1)) }.toByteArray() }?.takeIf { it.size <= 64 * 1024 }?.decodeToString()
         }.getOrNull()
-        val found = text?.let(RecoveryKitText::phraseFromKit)
+        val line = text?.let(RecoveryKitText::lineFromKit)
         val name = runCatching {
             context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: "your kit"
-        if (found == null) { notKit = true; kit = null } else use(name, found)
+        if (line == null) { notKit = true; kit = null } else use(name, line)
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> cameraRefused = !granted; if (granted) mode = KitMode.SCAN }
     SideEffect { inner.value = if (mode != KitMode.CHOOSE || kit != null) ({ mode = KitMode.CHOOSE; kit = null }) else null }
@@ -297,7 +297,7 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
     when {
         mode == KitMode.SCAN -> {
             Text("Hold your kit’s code inside the frame.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-            KitScanner { found -> use("your kit’s code", found) }
+            KitScanner { found -> use("your kit’s code", found.joinToString(" ")) }
             TextButton(onClick = { mode = KitMode.CHOOSE }) { Text("Cancel") }
         }
         choosing -> {
@@ -330,16 +330,12 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
                 }
             }
             // The word at the cursor, completed from the BIP-39 list; the cursor lands after it.
-            val at = field.selection.end
-            val start = typed.lastIndexOfAny(charArrayOf(' ', '\n', '\t', '\r'), (at - 1).coerceAtLeast(0)).let { if (at == 0) 0 else it + 1 }
-            val end = typed.indexOfAny(charArrayOf(' ', '\n', '\t', '\r'), at).let { if (it < 0) typed.length else it }
-            val partial = if (field.selection.collapsed) typed.substring(start, at) else ""
-            val suggestions = RecoveryKitText.complete(partial, wordlist).filter { it != typed.substring(start, end).lowercase() }
+            val at = field.selection.end.takeIf { field.selection.collapsed }
+            val suggestions = phrase.completions(at, wordlist)
             if (suggestions.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 for (word in suggestions) AlpineChip(word, selected = false, onClick = {
-                    val after = typed.substring(end).trimStart(' ')
-                    val text = typed.substring(0, start) + word + " " + after
-                    field = TextFieldValue(text, TextRange(start + word.length + 1))
+                    val (text, place) = phrase.completed(word, at)
+                    field = TextFieldValue(text, TextRange(place))
                 })
             }
             TextButton(onClick = { mode = KitMode.CHOOSE }) { Text("Use your recovery kit instead") }

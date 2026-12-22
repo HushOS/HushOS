@@ -45,6 +45,7 @@ data class PasswordStrength(val score: Int, val label: String, val hint: String)
             if (password.isEmpty()) return PasswordStrength(0, "", "At least ${SignupRules.PASSWORD_MIN} characters. A few unrelated words work well.")
             val left = SignupRules.PASSWORD_MIN - password.length
             if (left > 0) return PasswordStrength(0, "Too short", "$left more ${if (left == 1) "character" else "characters"} to go.")
+            if (password.length > SignupRules.PASSWORD_MAX) return PasswordStrength(0, "Too long", "Use no more than ${SignupRules.PASSWORD_MAX} characters.")
             val kinds = listOf<(Char) -> Boolean>(
                 Char::isLowerCase, Char::isUpperCase, Char::isDigit, Char::isWhitespace, { c: Char -> !c.isLetterOrDigit() && !c.isWhitespace() },
             ).count(password::any)

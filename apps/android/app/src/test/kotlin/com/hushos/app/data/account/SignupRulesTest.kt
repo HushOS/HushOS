@@ -23,6 +23,13 @@ class SignupRulesTest {
         assertNotNull(SignupRules.password("🔑".repeat(5) + "a"))
     }
 
+    /* The hint beside the box never praises a password the rule refuses. */
+    @Test
+    fun aPasswordTooLongToUseIsNotCalledStrong() {
+        assertEquals("Strong", PasswordStrength.of("a".repeat(128)).label)
+        assertEquals(SignupRules.password("a".repeat(129)), PasswordStrength.of("a".repeat(129)).hint)
+    }
+
     @Test
     fun theConfirmationMustMatchExactly() {
         assertNull(SignupRules.confirm("correct horse battery", "correct horse battery"))

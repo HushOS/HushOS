@@ -16,14 +16,20 @@ object RecoveryKitText {
 
     private fun valid(words: List<String>) = words.size == WORDS && words.all { it.matches(Regex("^[a-z]+$")) }
 
-    /* The phrase from a kit file: refused unless it starts as a kit does and the phrase line holds 24 plain words. */
-    fun phraseFromKit(text: String): List<String>? {
-        if (!text.trimStart().startsWith("HushOS recovery kit")) return null
-        val lines = text.split(Regex("\\r?\\n"))
+    /*
+     * The phrase's line in a kit file, as it is: a kit is known by its own marks (how it starts, and "The same phrase on
+     * one line"), so one with a damaged word is still a kit, and the word can be put right. Null for any other file.
+     */
+    fun lineFromKit(text: String): String? {
+        // An editor may have put a byte-order mark before the first line.
+        if (!text.trimStart { it.isWhitespace() || it == '\uFEFF' }.startsWith("HushOS recovery kit")) return null
+        val lines = text.lines().map(String::trim)
         val at = lines.indexOfFirst { it.startsWith("The same phrase on one line") }
-        val words = if (at >= 0) lines.getOrNull(at + 1)?.let(::wordsOf).orEmpty() else emptyList()
-        return words.takeIf(::valid)
+        return if (at < 0) null else lines.getOrNull(at + 1)?.takeIf { it.isNotEmpty() }
     }
+
+    /* The phrase from a kit whose line holds 24 plain words: what a scanned code is taken for. */
+    fun phraseFromKit(text: String): List<String>? = lineFromKit(text)?.let(::wordsOf)?.takeIf(::valid)
 
     /* What a scanned code holds: the kit's text, or the 24 words on their own. */
     fun phraseFromScan(text: String): List<String>? = phraseFromKit(text) ?: wordsOf(text).takeIf(::valid)
@@ -60,6 +66,24 @@ class TypedPhrase(private val text: String) {
 
     /* Where the words that aren't recovery words are. `cursor`: where someone is typing, null when nobody is. */
     fun wrong(cursor: Int?): List<IntRange> = wrongAt(cursor).map { reading.words[it].start.toInt() until reading.words[it].end.toInt() }
+
+    /* The word at `cursor`, begun before it. */
+    private fun wordAt(cursor: Int?): IntRange? =
+        reading.words.map { it.start.toInt()..it.end.toInt() }.firstOrNull { cursor != null && it.first < cursor && cursor <= it.last }
+
+    /* Words of the list that start as the word at `cursor` does, when it isn't one yet; `wordlist` is BIP-39 English. */
+    fun completions(cursor: Int?, wordlist: List<String>): List<String> {
+        val place = wordAt(cursor) ?: return emptyList()
+        val whole = text.substring(place.first, place.last).lowercase()
+        return RecoveryKitText.complete(text.substring(place.first, cursor!!), wordlist).filter { it != whole }
+    }
+
+    /* The text with the word at `cursor` made `word`, and where the cursor goes: after it, past one space. */
+    fun completed(word: String, cursor: Int?): Pair<String, Int> {
+        val place = wordAt(cursor) ?: return text to (cursor ?: text.length)
+        val before = text.substring(0, place.first) + word + " "
+        return before + text.substring(place.last).trimStart(' ') to before.length
+    }
 
     /* What is wrong already, while typing; null when nothing is. */
     fun problem(cursor: Int?): String? {

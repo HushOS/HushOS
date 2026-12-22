@@ -37,6 +37,23 @@ class RecoveryKitTextTest {
         assertNull(RecoveryKitText.phraseFromKit("HushOS recovery kit\nno phrase line here"))
     }
 
+    /* Someone locked out has one kit: a damaged word in it is theirs to put right, not a reason to call it no kit. */
+    @Test
+    fun aDamagedKitStillGivesItsLineAndAnotherFileDoesNot() {
+        val damaged = phrase.replaceFirst("abandon", "aband0n")
+        assertEquals(damaged, RecoveryKitText.lineFromKit(kit(damaged)))
+        assertEquals("Word 1, “aband0n”, isn’t a recovery word.", TypedPhrase(damaged).refusal())
+        val short = words.dropLast(1).joinToString(" ")
+        assertEquals(short, RecoveryKitText.lineFromKit(kit(short)))
+        // Saved by an editor on Windows, which marks the file's start.
+        assertEquals(damaged, RecoveryKitText.lineFromKit("\uFEFF" + kit(damaged, "\r\n")))
+        assertNull(RecoveryKitText.lineFromKit(phrase))
+        assertNull(RecoveryKitText.lineFromKit("Shopping list\nThe same phrase on one line, for pasting:\n$phrase"))
+        assertNull(RecoveryKitText.lineFromKit("HushOS recovery kit\nno phrase line here"))
+        assertNull(RecoveryKitText.lineFromKit(kit("")))
+        assertNull(RecoveryKitText.lineFromKit("HushOS recovery kit\nThe same phrase on one line, for pasting:"))
+    }
+
     @Test
     fun aScannedCodeMayHoldTheKitOrJustTheWords() {
         assertEquals(words, RecoveryKitText.phraseFromScan(kit()))
@@ -114,6 +131,23 @@ class TypedPhraseTest {
         val almost = real.substringBeforeLast(" ") + " act"
         assertNull(TypedPhrase(almost).problem(almost.length))
         assertEquals(TypedPhrase.MIXED_UP, TypedPhrase(almost).problem(null))
+    }
+
+    @Test
+    fun aWordOfferedReplacesTheOneAtTheCursorAndNoOther() {
+        val list = File("src/main/res/raw/bip39_english.txt").readLines().filter { it.isNotBlank() }
+        val phrase = TypedPhrase("legal  wint thank")
+        assertEquals(listOf("winter"), phrase.completions(11, list))
+        assertEquals("legal  winter thank" to 14, phrase.completed("winter", 11))
+        // A whole word, before a word, and a selection: nothing to offer.
+        assertEquals(emptyList<String>(), phrase.completions(5, list))
+        assertEquals(emptyList<String>(), phrase.completions(6, list))
+        assertEquals(emptyList<String>(), phrase.completions(null, list))
+        // Between commas too: the words round it stay.
+        val commas = TypedPhrase("winn,thank,year")
+        assertEquals(listOf("winner"), commas.completions(4, list))
+        assertEquals("winner ,thank,year", commas.completed("winner", 4).first)
+        assertEquals(listOf("winner", "thank", "year"), TypedPhrase(commas.completed("winner", 4).first).words)
     }
 
     @Test
