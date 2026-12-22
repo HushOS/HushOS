@@ -449,10 +449,13 @@ describe('a folder shared outside the family, set aside after a member’s batch
             } as unknown as DriveApi;
             const client = createDriveClient(rpc, api, {
                 signers: async () => ({}),
-                trustGranter: async () => ({
-                    signingPublicKey: trusts.signingPublicKey,
-                    mlDsaPublicKey: trusts.mlDsaPublicKey,
-                }),
+                trustGranters: async (asked) =>
+                    asked.map(() => ({
+                        keys: {
+                            signingPublicKey: trusts.signingPublicKey,
+                            mlDsaPublicKey: trusts.mlDsaPublicKey,
+                        },
+                    })),
             });
             await client.open(userId);
             return client;

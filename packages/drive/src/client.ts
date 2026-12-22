@@ -459,15 +459,18 @@ export type DriveClientOptions = {
     /* The operator's surface for reports; without it, reports cannot be opened here. */
     reportApi?: ReportApi;
     /*
-     * Decides which keys a share's granter is trusted with: the pinned ones
+     * Decides which keys the granters of a listing's shares are trusted with, each on
+     * their own and answered in the order asked: the pinned ones
      * (followed through a signed succession when the served keys moved on), and
-     * only when the served keys match. Throws to refuse (no pin, an unchecked
-     * one, or keys that changed). Without it, shares received cannot be opened.
+     * only when the served keys match, or why not (no pin, an unchecked one, or
+     * keys that changed). Without it, shares received cannot be opened.
      * `explicit` is the person opening that one share (openShare): only then
      * may it follow a succession or add back someone the person removed;
      * listing what was shared (mountShares) opens only what needs neither.
      */
-    trustGranter?: (granter: Granter, how: { explicit: boolean }) => Promise<TrustedGranter>;
+    trustGranters?: (
+        asked: { granter: Granter; explicit: boolean }[],
+    ) => Promise<({ keys: TrustedGranter } | { error: unknown })[]>;
     /*
      * Decides which keys a share is sealed to when the server, not the person,
      * names the grantee: on rotation and when re-sealing older shares. Returns
@@ -6527,6 +6530,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
     }
 
+    /* `trustGranters` for the shares of one listing: each answer gives its keys, or throws why not. */
+    async function granterKeys(asked: { granter: Granter; explicit: boolean }[]) {
+        const trust = options.trustGranters;
+        const answers = await (async () => {
+            if (!trust) throw new Error('Shares cannot be opened on this client.');
+            return asked.length ? await trust(asked) : [];
+        })().catch((error: unknown) => asked.map(() => ({ error })));
+        return asked.map((_, at) => () => {
+            const answer = answers[at];
+            if (answer && 'keys' in answer) return answer.keys;
+            throw answer?.error ?? new Error('This share could not be opened.');
+        });
+    }
+
     /*
      * Everything shared with this person, keys opened; a share whose granter is
      * not trusted is reported, not opened. `explicit`, the one share the person
@@ -6538,26 +6555,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!currentUserId) return Promise.reject(new Error('Open Drive first.'));
         if (refresh || explicit !== undefined) mounts = undefined;
         mounts ??= (async () => {
-            // Opening a share may pin its granter (trustGranter): never for a drive the server
+            // Opening a share may pin its granter (trustGranters): never for a drive the server
             // hasn't confirmed.
             await ready();
             const { shares } = await api.sharedWithMe();
             const granteeUserId = currentUserId;
+            // Everybody's granter first, together: the settings are read once for the whole list.
+            const trusted = await granterKeys(
+                shares.map(({ id, granter }) => ({ granter, explicit: id === explicit })),
+            );
             const out: ShareMount[] = [];
-            for (const received of shares) {
+            for (const [at, received] of shares.entries()) {
                 remember([received.node]);
                 let error: string | null = null;
                 let unverified = false;
                 let waiting = false;
                 try {
-                    if (!options.trustGranter || !granteeUserId)
-                        throw new Error('Shares cannot be opened on this client.');
+                    if (!granteeUserId) throw new Error('Shares cannot be opened on this client.');
                     // The granter's current key only: a share signed before they replaced
                     // their keys waits for them to seal it again.
-                    const { signingPublicKey, mlDsaPublicKey, replaced } =
-                        await options.trustGranter(received.granter, {
-                            explicit: received.id === explicit,
-                        });
+                    const { signingPublicKey, mlDsaPublicKey, replaced } = trusted[at]!();
                     try {
                         await rpc('driveOpenShare', {
                             workspaceId: received.workspaceId,
@@ -6600,11 +6617,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ? {
                           family: received.family.name,
                           sharer: received.family.sharedBy?.name ?? 'Someone',
-                          verified: !error && (await familyRecordHolds(received, granteeUserId)),
+                          verified: false,
                       }
                     : null;
                 out.push({ ...received, node, error, unverified, waiting, fromFamily });
             }
+            // Who made a family's share, only of those that opened: looking may pin them too.
+            const made = out.filter((mount) => !mount.error && mount.family?.sharedBy);
+            const makers = await granterKeys(
+                made.map(({ family }) => ({ granter: family!.sharedBy!, explicit: false })),
+            );
+            for (const [at, mount] of made.entries())
+                mount.fromFamily!.verified = await familyRecordHolds(
+                    mount,
+                    granteeUserId,
+                    makers[at]!,
+                );
             return out;
         })().catch((error: unknown) => {
             mounts = undefined;
@@ -6619,11 +6647,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * does), naming this item and this account's keys. False whenever it can't be
      * checked: the Shared page then says Unverified.
      */
-    async function familyRecordHolds(received: SharedWithMeView, granteeUserId: string | null) {
+    async function familyRecordHolds(
+        received: SharedWithMeView,
+        granteeUserId: string | null,
+        makerKeys: () => TrustedGranter,
+    ) {
         const maker = received.family?.sharedBy;
-        if (!received.family || !maker || !granteeUserId || !options.trustGranter) return false;
+        if (!received.family || !maker || !granteeUserId) return false;
         try {
-            const keys = await options.trustGranter(maker, { explicit: false });
+            const keys = makerKeys();
             const { verified } = await rpc('familyShareRecordCheck', {
                 record: received.family.record,
                 sharer: {

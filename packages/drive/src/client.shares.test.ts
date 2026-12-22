@@ -108,7 +108,8 @@ test('someone else’s folder opens again after its owner changed the key', asyn
         }
     }) as unknown as Rpc;
     const client = createDriveClient(rpc, api, {
-        trustGranter: async () => ({ signingPublicKey: 'ed', mlDsaPublicKey: 'ml' }),
+        trustGranters: async (asked) =>
+            asked.map(() => ({ keys: { signingPublicKey: 'ed', mlDsaPublicKey: 'ml' } })),
         signers: async () => ({}),
     });
     await client.open('sam');
@@ -127,4 +128,102 @@ test('someone else’s folder opens again after its owner changed the key', asyn
     expect(mounts).toBe(1);
     epoch = 2;
     expect(await names()).toEqual(opened);
+});
+
+/*
+ * One listing with shares from several people. Judging who made them happens under a lock the whole
+ * account waits for, so it is asked for everybody at once and over before any share is opened.
+ */
+test('the people of a listing are judged at once, before any share is opened, each on their own', async () => {
+    const steps: string[] = [];
+    const share = (id: string, granter: string, sharedBy: string | null) => ({
+        id,
+        workspaceId: MAYAS,
+        role: 'viewer',
+        keyEpoch: 1,
+        shareEnvelope: 'env',
+        prevShareEnvelope: null,
+        prevKeyEpoch: null,
+        createdAt: '',
+        cursor: '',
+        granter: { id: granter, name: granter, email: `${granter}@example.com` },
+        node: node(id, 'above', 1, 1),
+        family: sharedBy && {
+            name: 'Home',
+            record: {},
+            sharedBy: { id: sharedBy, name: sharedBy },
+        },
+    });
+    const api = {
+        workspace: async () => ({
+            workspaceId: MINE,
+            grant: { workspaceKeyVersion: 1 },
+            root: node('root', null, 1, 1, MINE),
+            changeSeq: 0,
+        }),
+        sharedWithMe: async () => ({
+            shares: [
+                share('refused', 'changed', 'maker-of-refused'),
+                share('plain', 'maya', null),
+                share('family', 'jonas', 'maker'),
+            ],
+        }),
+    } as unknown as DriveApi;
+    const rpc = (async (operation: string, input: Record<string, unknown>) => {
+        switch (operation) {
+            case 'driveOpenShare':
+                steps.push(
+                    `open ${input.nodeId as string} under ${input.granterSigningPublicKey as string}`,
+                );
+                return { opened: true };
+            case 'driveOpenNodes':
+                return {
+                    nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
+                        id,
+                        metadata: { name: id },
+                    })),
+                };
+            case 'familyShareRecordCheck':
+                return { verified: true };
+            case 'driveVerify':
+                return { nodes: [] };
+            default:
+                return {};
+        }
+    }) as unknown as Rpc;
+    const client = createDriveClient(rpc, api, {
+        trustGranters: async (asked) => {
+            const names = asked.map(({ granter }) => granter.id);
+            steps.push(`judge ${names.join(', ')}`);
+            await new Promise((resolve) => setTimeout(resolve));
+            steps.push('judged');
+            return names.map((name) =>
+                name === 'changed'
+                    ? { error: new Error('Their keys changed.') }
+                    : { keys: { signingPublicKey: `${name}’s key`, mlDsaPublicKey: 'ml' } },
+            );
+        },
+        signers: async () => ({}),
+    });
+    await client.open('sam');
+    const mounts = await client.mountShares();
+    expect(mounts.map(({ id, error }) => [id, error])).toEqual([
+        ['refused', 'Their keys changed.'],
+        ['plain', null],
+        ['family', null],
+    ]);
+    expect(mounts.map(({ fromFamily }) => fromFamily?.verified ?? null)).toEqual([
+        false,
+        null,
+        true,
+    ]);
+    // Looking at who made a family's share may add them: never for one that did not open.
+    expect(steps).toEqual([
+        'judge changed, maya, jonas',
+        'judged',
+        'open plain under maya’s key',
+        'open family under jonas’s key',
+        'judge maker',
+        'judged',
+    ]);
 });
