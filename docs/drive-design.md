@@ -344,7 +344,7 @@ documentEnvelope
     - Documents are not part of the change feed. A client reads the one it needs when it opens Drive and after a refused write.
 - **Kinds.**
     - The server keeps only the kinds shipped clients write: `DOCUMENT_KINDS` in `@hushos/drive/protocol`, `tags` today.
-    - `PERSONAL_DOCUMENT_KINDS` are kept in someone's own drive only: `backup`, which of their devices back photos up and where to (`docs/photos-design.md` 3.3). No client writes it yet. A family folder refuses it, in a write and in a key change.
+    - `PERSONAL_DOCUMENT_KINDS` are kept in someone's own drive only: `backup`, which of their devices back photos up, where to, and who may see it there (`docs/photos-design.md` 3.3; the format is in `crates/hushos-core/fixtures/backup-record-cases.md`). No client writes it yet. A family folder refuses it, in a write and in a key change.
     - A write of any other kind is 400 `invalid`.
     - Widen the list when a client ships a new kind, before that client is released.
     - Never narrow it while a workspace holds the kind.

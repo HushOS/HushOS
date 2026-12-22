@@ -136,7 +136,7 @@ Moving it **between My files and a family folder** is different: these have sepa
 - **Sharing or linking a folder that backup goes to,** or a folder above it, or moving it into a shared one: "Maya's iPhone backs up here. Sam will see new photos too."
 - Settings, Photos shows who can see new photos for as long as others can.
 
-Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by. _The server takes the new kind since 2026-12-22 (`PERSONAL_DOCUMENT_KINDS`), in someone's own drive only: a family folder refuses it, as every key change there would have to carry it. What is inside is settled with PR 4, which writes it first. A server from before refuses the write, and backup into a folder others can open then waits._
+Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by. _The server takes the new kind since 2026-12-22 (`PERSONAL_DOCUMENT_KINDS`), in someone's own drive only: a family folder refuses it, as every key change there would have to carry it. What is inside, and what an app makes of a record it can't read, is in `crates/hushos-core/fixtures/backup-record-cases.md`; both twins read it (`packages/crypto/src/drive/backup-record.ts`, `drive/backup_record.rs`). No app writes it yet. A server from before refuses the write, and backup into a folder others can open then waits._
 
 **Choosing a family folder is a yes to the family, not to a list of its members.** Families gain people on purpose, by a manager's signed act, so someone new doesn't stop backup. The person gets one notice, on the phone and in Settings, Photos until they close it, titled with the folder's name:
 
