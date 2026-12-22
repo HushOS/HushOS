@@ -515,7 +515,7 @@ The same rules, on fewer screens (the phones' words follow in their own change):
 
     **To check before release C:** Apple documents `ASWebAuthenticationSession` for third-party sign-in pages, and an Apple engineer recommends it for this case. No Apple document says a WebAuthn ceremony inside it works for any domain. A spike on a real iPhone, with a USB-C and an NFC key, settles it. If it fails, self-hosted servers on iOS offer codes and the phrase, and say why.
 
-- **Which Android versions** read USB and NFC keys through Credential Manager is not documented by API level; Yubico reports NFC keys through Play services from Android 9, below the app's minimum of 10 (API 29). Real devices decide it in release C.
+- **Which Android versions** read USB and NFC keys through Credential Manager is not documented by API level; Yubico reports NFC keys through Play services from Android 9, below the app's minimum of 11 (API 30). Real devices decide it in release C.
 
 ### What ships when
 

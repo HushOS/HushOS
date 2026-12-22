@@ -30,8 +30,6 @@ object ArchiveWords {
     const val CANT_SHOW = "This file can’t be shown"
     const val NO_PREVIEW = "This kind of file has no preview yet."
     const val COSTLY = "It may be slow on this device."
-    /* A PDF before Android 11: PdfRenderer needs a file, and an entry is never written to one. */
-    const val PDF_NEEDS_ANDROID_11 = "This needs Android 11. Download it to open it in another app."
     const val DOWNLOADED = "Downloaded."
     /* A read underneath that failed (the store, the network), the kept copy, and a destination that refused a piece. */
     const val UNREADABLE = "Couldn’t read this archive. Check your connection, then try again."

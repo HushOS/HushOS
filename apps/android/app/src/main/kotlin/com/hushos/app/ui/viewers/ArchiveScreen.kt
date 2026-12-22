@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -436,7 +435,6 @@ private fun EntryPane(
                 entry.nested -> Notice(name, ArchiveWords.NESTED) { Button(onClick = { if (locked) onAskToDownload() else onDownload() }) { Text(ArchiveWords.DOWNLOAD) } }
                 locked -> PasswordCard(archive, name, entry.index, note, failed) { attempt++; onUnlocked() }
                 kind == "other" -> Notice(ArchiveWords.NO_PREVIEW, name) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
-                kind == "pdf" && Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> Notice(ArchiveWords.NO_PREVIEW, ArchiveWords.PDF_NEEDS_ANDROID_11) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
                 // The large-file card: past the ceiling only Download; past the threshold, what opening costs and Continue.
                 size.toULong() > limits.ceiling -> Notice(ArchiveWords.tooLarge(size)) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
                 limits.threshold?.let { size.toULong() > it } == true && !continued -> Notice(ArchiveWords.large(size), ArchiveWords.COSTLY) {
@@ -565,8 +563,7 @@ private fun decode(kind: String, name: String, bytes: ByteArray): Shown = when (
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }.asImageBitmap()
     }.map { Shown.Picture(it) as Shown }.getOrDefault(Shown.Undecodable)
-    // memfd_create is Android 11's: before it the pane says so and never decodes (see EntryPane).
-    "pdf" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) PdfDocumentHolder.open(bytes)?.let { Shown.Pdf(it) } ?: Shown.Undecodable else Shown.Undecodable
+    "pdf" -> PdfDocumentHolder.open(bytes)?.let { Shown.Pdf(it) } ?: Shown.Undecodable
     else -> {
         val text = bytes.decodeToString().removePrefix("\uFEFF")
         if (MarkdownDocument.handles(name, null) && bytes.size <= MarkdownDocument.LIMIT) Shown.Markdown(MarkdownDocument.parse(text))
@@ -583,7 +580,7 @@ private fun PictureView(image: androidx.compose.ui.graphics.ImageBitmap) {
 
 /*
  * A PDF from the bytes: PdfRenderer reads a seekable file descriptor, so the bytes go into an
- * anonymous memory file (memfd, Android 11 and later), never a file on storage. One renderer, used
+ * anonymous memory file (memfd), never a file on storage. One renderer, used
  * from one thread of its own, never the main one.
  */
 internal class PdfDocumentHolder private constructor(private val renderer: PdfRenderer) {
@@ -612,7 +609,6 @@ internal class PdfDocumentHolder private constructor(private val renderer: PdfRe
     }
 
     companion object {
-        @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
         fun open(bytes: ByteArray): PdfDocumentHolder? {
             // Each descriptor owned until it is handed on: the memfd closed whatever happens, its dup closed if the
             // renderer never takes it, the renderer closed if the holder never does.

@@ -3,7 +3,6 @@ package com.hushos.app.data.transfers
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -87,8 +86,6 @@ object PdfPages {
     const val TOO_MANY_TOGETHER = "These PDFs have over 2,000 pages, too many to edit here."
     const val SIGNED = "Its digital signature won’t be valid in the new file."
     const val FORMS = "Bookmarks and form fields may not carry over."
-    /* Before Android 11 PdfRenderer would need a file, and a PDF is never written to one. */
-    const val NO_RENDERER = "This needs Android 11. Download it to open it in another app."
 
     fun oneFolder(files: List<Opened>): Boolean {
         val first = files.firstOrNull() ?: return false
@@ -241,11 +238,10 @@ object PdfPages {
     }
 
     /*
-     * A PDF for PdfRenderer: the bytes in an anonymous memory file (memfd, Android 11 and later), never a
-     * file on storage. Null before Android 11, or when PdfRenderer can't open it. Close it when done.
+     * A PDF for PdfRenderer: the bytes in an anonymous memory file (memfd), never a file on storage. Null when
+     * PdfRenderer can't open it. Close it when done.
      */
     fun renderer(bytes: ByteArray): PdfRenderer? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val fd = runCatching { Os.memfd_create("pdf-pages", 0) }.getOrNull() ?: return null
         val parcel = try {
             FileOutputStream(fd).let { out -> out.write(bytes); out.flush() }
@@ -389,7 +385,7 @@ object PdfPages {
                                     ToolRuns.shared.run("Saving page ${index + 1} as an image") { control ->
                                         control.progress()
                                         val renderer = renderer(pdfWriter.drawable(page, control))
-                                            ?: throw ImagesPdfRefused(NO_RENDERER).also { refusal.set(it) }
+                                            ?: throw ImagesPdfRefused(words("damaged", if (files.size > 1) names[page.source.toInt()] else null)).also { refusal.set(it) }
                                         // The page to draw carries its own rotation already: nothing is added to it.
                                         val bitmap = try { draw(renderer, 0, page.rotate, page.rotate, w, h) } finally { runCatching { renderer.close() } }
                                             ?: throw ImagesPdfRefused(words("damaged", if (files.size > 1) names[page.source.toInt()] else null))

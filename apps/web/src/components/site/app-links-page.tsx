@@ -21,7 +21,7 @@ const words = {
     },
     play: {
         title: 'HushOS for Android.',
-        body: 'Your files, folders and family, locked on your phone before they upload. On Google Play, for Android 10 and later.',
+        body: 'Your files, folders and family, locked on your phone before they upload. On Google Play, for Android 11 and later.',
     },
 } as const;
 

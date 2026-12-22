@@ -227,7 +227,6 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
                 when (problem.way) {
                     null -> TextButton(onClick = model::clearError) { Text("OK") }
                     com.hushos.app.data.platform.Problem.Way.UPDATE -> TextButton(onClick = { model.clearError(); model.openStore() }) { Text("Update") }
-                    com.hushos.app.data.platform.Problem.Way.BROWSER -> TextButton(onClick = { model.clearError(); model.openInBrowser(state.origin) }) { Text("Open browser") }
                 }
             },
             dismissButton = if (problem.way == null) null else ({ TextButton(onClick = model::clearError) { Text("Not now") } }),

@@ -32,7 +32,7 @@ internal object SecureFlag {
  *
  * - Android 13 and later: the system is asked not to take the picture (setRecentsScreenshotEnabled). Dialogs count as
  *   the activity's, so viewers and sheets are out of it too.
- * - Android 10 to 12 have no such call, only FLAG_SECURE. Best effort: the activity's window is secure from its pause
+ * - Android 11 and 12 have no such call, only FLAG_SECURE. Best effort: the activity's window is secure from its pause
  *   until it is back, and the picture may be taken before that.
  *
  * Every activity in this process gets it, a library's included.

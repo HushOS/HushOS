@@ -2,7 +2,6 @@ package com.hushos.app
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hushos.app.data.transfers.PdfPages
 import com.hushos.core.PdfPagePlan
@@ -10,7 +9,6 @@ import com.hushos.core.RunControl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -56,7 +54,6 @@ class PdfPagesDeviceTest {
 
     @Test
     fun aPageIsDrawnTurnedToTheRotationAskedFor() {
-        assumeTrue("PdfRenderer reads from memory from Android 11 on", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         // Upright: 200 by 100, the band along the bottom.
         drawn(pdf, 0, 0u).let {
             assertEquals(200 to 100, it.width to it.height)
@@ -84,7 +81,6 @@ class PdfPagesDeviceTest {
 
     @Test
     fun aPdfTheCoreTurnedIsDrawnTheWayItWasTurned() {
-        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         val read = PdfPages.inspect(listOf("test.pdf"), RunControl(30_000uL, null), read = { pdf })
         var made: ByteArray? = null
         PdfPages.build(read.data, listOf("test.pdf"), listOf(listOf(PdfPagePlan(0u, 0u, 180u))), RunControl(30_000uL, null)) { _, bytes -> made = bytes }

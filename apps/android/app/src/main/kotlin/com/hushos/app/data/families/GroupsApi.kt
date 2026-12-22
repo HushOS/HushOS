@@ -47,7 +47,7 @@ class GroupsApiError(
     /* What the families screens say, as the web's errorCopy words it for a read. */
     val words: String get() = when {
         status == 0 -> NO_ANSWER
-        outdated -> com.hushos.app.data.platform.Problems.outdated().body
+        outdated -> com.hushos.app.data.platform.Problems.UPDATE
         code == "not-member" -> "You’re not in this family any more."
         code == "rate-limited" -> "Too many tries. Try again later."
         code == "unsupported" -> "Update HushOS to do this."

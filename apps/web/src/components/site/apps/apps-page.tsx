@@ -110,7 +110,7 @@ export function PhoneAppsPage({ origin }: { origin: string }) {
     const both = platforms.length === 2;
     const needs = [
         ...(appStoreUrl ? ['iOS 26 or later'] : []),
-        ...(playStoreUrl ? ['Android 10 or later'] : []),
+        ...(playStoreUrl ? ['Android 11 or later'] : []),
     ].join(' and ');
     return (
         <SitePage identity="apps">

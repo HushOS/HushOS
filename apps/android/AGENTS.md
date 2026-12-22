@@ -1,6 +1,6 @@
 # HushOS for Android
 
-- A Jetpack Compose app with Material 3 Expressive, minSdk 29.
+- A Jetpack Compose app with Material 3 Expressive, minSdk 30.
 - Its DocumentsProvider puts HushOS in the system file picker (Storage Access Framework) and in Files by Google.
     - Samsung's My Files never lists third-party providers.
 - `:core` holds the UniFFI Kotlin bindings of `crates/hushos-core` (`com.hushos.core`) and `crates/hushos-client` (`com.hushos.client`, which only a test uses so far), and the one library both are in (`crates/hushos-native`); `:app` is the app.
@@ -163,7 +163,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 
 - The app switcher shows a blank page for HushOS (`RecentsPicture`, `ui/WindowPrivacy.kt`), whichever activity it is.
     - From Android 13, `setRecentsScreenshotEnabled(false)`: no picture is kept, and screenshots inside the app work as always.
-    - Android 10 to 12 is best effort, from the pause on: only `FLAG_SECURE` does it there, held from the activity's pause until it is back, and the picture may be taken earlier. Not tried on a device or an image that old.
+    - Android 11 and 12 are best effort, from the pause on: only `FLAG_SECURE` does it there, held from the activity's pause until it is back, and the picture may be taken earlier. Not tried on a device or an image that old.
     - Opened straight from HushOS, the switcher shows the app itself, still running; the blank page is what's kept once it is behind another app or the home screen.
     - Claim no more than that anywhere: the app switcher is covered "on Android 13 and later".
 - `FLAG_SECURE` is held, never set: `SecureFlag.hold` and `release`, by name. It goes when nobody holds it, so a page of secrets and a pause don't take each other's away.
@@ -207,7 +207,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 
 ### A version no longer served
 
-- A 426 (this version is below the server's minimum) is `Problems.outdated`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). On Android 10, which newer versions don't support, the browser instead. Never the session's end.
+- A 426 (this version is below the server's minimum) is `Problems.outdated`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
 - An upload that stopped for it keeps its file and its Retry.
 
 ### Items that don't open
@@ -397,7 +397,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 
 ### Image and PDF viewer
 
-- Images (`ImagesPdf.takes`: what ImageDecoder reads) and, on Android 11 and later, PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens as before.
+- Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens as before.
 - A `HorizontalPager` over the files of the list it was opened from that it can show, in that list's order (the folder's sort and filter, a search's hits, Recent), starting at the one tapped (`ViewerPages.of`, by workspace and id). It stops at the ends. A page turns at a quarter of the width or the pager's 400 dp a second flick, the web's and iOS's rule.
 - Each page's bytes are read into memory while it shows (`DriveViewModel.viewerBytes`, `ViewerRead`): the kept copy when there is one, otherwise the current version through the tool reader under the session's vault, a family file as it is now (`currentOpened`). Nothing decrypted is written. Past a third of the app's heap, judged on the row as it is now and again on the reader's size, a page is refused before a byte is read and offers Open with (`ViewerPages.fits`, as One PDF reads its images). A page swiped past cuts its read off. A 401 goes to the session check with the vault's own session (`api.session`).
 - Every read is held to its folder's family lifecycle (`Vault.viewerMark`, `viewerStands`, taken before the read): a read a forget or a route 25 proof overtook is refused in the family's words, and whenever any vault of the session records a proof or a forget (the app's, the Files app's, a job's: `FamilySessionState.revocations`, which the viewer listens to) `recheckViewer` closes the viewer if a page it read was (content a share opened never outlives the proof). Marks belong to one viewer (`Viewing.token`). A local copy is read only while `keptAdmits` admits it, and a page opened from On this phone only from its own admitted copy (`ViewerRead`). A navigation (a link, a notification, a shortcut) ends the viewer. A family's clear closes it by workspace (`ViewerPages.inWorkspaces`). Tests: `ViewerMarksTest`.
@@ -503,7 +503,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - It asks the phone (`ScreenLock`: a face, a finger or the PIN), every time a page of words opens.
     - No screen lock on the phone: the password of the account the words are of, through the vault that reads them, whoever a file picker has signed in since. Too many wrong tries is a no, never the way to the password.
     - `Foreground` counts the times the app left the screen (`MainActivity`; a rotation is not leaving). The check and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
-    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen (Android 10 does).
+    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen.
     - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
     - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
 - A new page of words uses `PhraseGate` and `PhraseAsk`.
@@ -907,7 +907,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - The object source finds the control of the call reading per thread (`CallControl`): an archive and its siblings share one source while their calls run side by side, so each fetch is cut off by its own call's end.
 - `data/transfers/ArchiveTree.kt` is the core's `ArchiveFolders` (each folder's parent as a little-endian u32, names joined by `/`), taken once with `OpenArchive.takeFolders()` (the core keeps none after) and held as `IntArray`s and one string: a folder costs a few bytes, never an object. Each entry carries its `folder` and `name`; `ArchiveBrowse.path` is folder numbers. A folder's rows are made the first time they are shown, off the main thread (`produceState` on `Dispatchers.Default`, shown only for the folder still open; `made` hands back kept ones without waiting on a sort), each sort with a collator of its own (an ICU collator isn't safe across threads), and kept; the core refuses a listing past 2,000,000 folders (`LIST_FOLDERS_MAX`, `directory-too-large`), about 29 MB of the tree's arrays at the cap; names compare with runs of digits as numbers, scanned in place. It dates entries (Unix time, else DOS local). `data/transfers/ArchiveWords.kt` is the web's `lib/archives/words.ts` word for word (with `entryRefusalWords` as `refusal(code, entry = true)`); change them together, with iOS.
 - The entry pane checks what can't be read at all (method, encryption, a nested archive) before asking for a password. A `wrong-password` refusal on an item that the held password didn't open asks again for that item and unlocks with its index.
-- Previews come from memory only, decoded off the main thread: images through `ImageDecoder` (at most 4096 px a side), text in blocks of at most 200 lines and 16,384 characters (`textBlocks`), Markdown through `MarkdownBlockView`, PDF through `PdfRenderer` over an anonymous memory file (`Os.memfd_create`, Android 11 and later only), its pages drawn on a thread of their own. Other kinds say "This kind of file has no preview yet." and offer Download; an item HushOS can't open offers the archive itself through Send a copy. The large-file card's numbers are the core's `zipEntryPreviewLimits(kind, totalMem)`.
+- Previews come from memory only, decoded off the main thread: images through `ImageDecoder` (at most 4096 px a side), text in blocks of at most 200 lines and 16,384 characters (`textBlocks`), Markdown through `MarkdownBlockView`, PDF through `PdfRenderer` over an anonymous memory file (`Os.memfd_create`), its pages drawn on a thread of their own. Other kinds say "This kind of file has no preview yet." and offer Download; an item HushOS can't open offers the archive itself through Send a copy. The large-file card's numbers are the core's `zipEntryPreviewLimits(kind, totalMem)`.
 - Download streams through an `EntrySink` into the file the person picks (`CreateDocument`, named by the core's `saveName`), through `SaveDestination` and a locked `SaveStream`: opened `"wt"` at its first piece, and once closed (a cancel, the watchdog, the end) it opens and writes nothing more, whatever the call's thread still does.
     - A failed or stopped download deletes the file only when it wrote to it (a file it replaced is gone by then, and a part is never left under its name). One refused before its first piece (a wrong password, a stop) leaves the document alone, even an empty one the Save dialog may have made: the dialog can hand back an existing document the person chose to overwrite, which can't be told apart, and a stray empty file is the lesser harm.
     - A provider that fails as it commits (`close`) fails the download as `ArchiveException.Failed` in `NOT_SAVED`'s words.

@@ -107,7 +107,7 @@ android {
 
     defaultConfig {
         applicationId = "com.hushos.app"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 36
         versionCode = buildNumber
         // The product version (the root package.json): the release pull request sets it.

@@ -43,7 +43,7 @@ object Shared {
      * This installation's device key (docs/devices-design.md): the seed the core made, the device
      * row it belongs to, the account, and the digest of the email it was made for (never the
      * address). Under the same Keystore master key as the session; not hardware Ed25519, which
-     * needs API 33 against the app's minSdk 29. Kept apart from the remembered unlock: it outlives
+     * needs API 33 against the app's minSdk 30. Kept apart from the remembered unlock: it outlives
      * a session ending and goes on sign-out.
      */
     data class DeviceIdentity(val userId: String, val emailHash: String, val deviceId: String, val seed: ByteArray)

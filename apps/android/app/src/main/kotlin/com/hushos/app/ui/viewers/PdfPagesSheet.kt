@@ -250,7 +250,9 @@ fun PdfPagesSheet(model: DriveViewModel, state: DriveState, files: List<Opened>,
                                     shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
                             }
                         }
-                        if (renderers?.any { it == null } == true) Text(PdfPages.NO_RENDERER, color = alpine.danger)
+                        renderers?.indexOf(null)?.takeIf { it >= 0 }?.let { unread ->
+                            Text(PdfPages.words("damaged", if (files.size > 1) files.getOrNull(unread)?.name else null), color = alpine.danger)
+                        }
                         if (imagesAre == PdfPages.Stage.OFFER) Text("Saving ${items.size} pages as images may be slow.")
                         if (imagesAre == PdfPages.Stage.CEILING) Text("Save at most ${limits.imagesMaxPages} pages as images at a time.", color = alpine.danger)
                     }

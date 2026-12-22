@@ -67,7 +67,7 @@ The app sets `ITSAppUsesNonExemptEncryption: false` (again from the release afte
 
 From `apps/android/app/build.gradle.kts` and `app/src/main/AndroidManifest.xml`:
 
-- `applicationId` and `namespace` `com.hushos.app`; `minSdk 29`, `targetSdk 36` (Play has required 36 for new apps and updates since 31 August 2026), `compileSdk 37`.
+- `applicationId` and `namespace` `com.hushos.app`; `minSdk 30`, `targetSdk 36` (Play has required 36 for new apps and updates since 31 August 2026), `compileSdk 37`.
 - `versionName` is the product version (the release pull request sets it); `versionCode` is `-PbuildNumber`, which `bundle-release.sh` takes from `scripts/build-number.sh` (the commit count on main), or the same count when nothing is passed.
 - Release: R8 minify and resource shrinking on, `DEFAULT_ORIGIN` `https://hushos.com`; `-PdefaultOrigin=` changes it for a self-hosted build. The same origin sets the app-link intent filter's scheme and host and `appLinkVerify` (`true` only for https), so the store build verifies `hushos.com`.
 - Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` (queued transfers through WorkManager), `POST_NOTIFICATIONS`, `CAMERA` (the recovery-kit scan; `camera.any` not required); WorkManager adds `WAKE_LOCK` and `RECEIVE_BOOT_COMPLETED` in the merged manifest. No media, storage or advertising-ID permissions (checked in the merged release manifest).

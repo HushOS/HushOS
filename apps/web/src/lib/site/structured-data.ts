@@ -41,7 +41,7 @@ export function application(
         '@id': `${origin}/#app`,
         name: 'HushOS',
         applicationCategory: 'SecurityApplication',
-        operatingSystem: 'Web, iOS 26 or later, Android 10 or later',
+        operatingSystem: 'Web, iOS 26 or later, Android 11 or later',
         url: origin,
         description:
             'An open-source, self-hostable, end-to-end encrypted drive for the web, iPhone and Android.',
@@ -68,7 +68,7 @@ export function mobileApplication(
         '@type': 'MobileApplication',
         name: ios ? 'HushOS for iPhone' : 'HushOS for Android',
         applicationCategory: 'SecurityApplication',
-        operatingSystem: ios ? 'iOS 26 or later' : 'Android 10 or later',
+        operatingSystem: ios ? 'iOS 26 or later' : 'Android 11 or later',
         url: listing,
         installUrl: listing,
         publisher: { '@id': `${origin}/#organization` },

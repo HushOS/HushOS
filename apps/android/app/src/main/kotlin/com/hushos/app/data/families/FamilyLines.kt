@@ -37,7 +37,7 @@ object FamilyWords {
         else -> message
     }
 
-    fun error(error: Throwable): String = if (Problems.refusedAsOld(error)) Problems.outdated().body else when (error) {
+    fun error(error: Throwable): String = if (Problems.refusedAsOld(error)) Problems.UPDATE else when (error) {
         is GroupsApiError -> error.words
         is NotAuthenticated -> "You were signed out. Sign in again, then retry."
         is Unreachable, is AuthUnreachable -> NO_ANSWER
