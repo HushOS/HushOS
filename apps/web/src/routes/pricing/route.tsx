@@ -428,16 +428,10 @@ function PricingPage() {
             </Link>
         );
     }
-    /* What the planner's button will charge, at the interval chosen above the cards. */
-    function priceNote(tier: Tier | null) {
-        // Free's note is for a newcomer; to a subscriber it would read as a pitch to downgrade.
-        if (!tier) return hasSession ? '' : 'No card needed.';
+    /* What the planner says a tier costs, at the interval and in the currency chosen above the cards. */
+    function costOf(tier: Tier) {
         const plan = tier[interval] ?? tier.month ?? tier.year;
-        if (!plan) return '';
-        const price = amount(plan);
-        return plan.interval === 'year'
-            ? yearlyPrice(price.amount, price.currency, byMonth).line
-            : `${money(price.amount, price.currency)} a month, billed monthly.`;
+        return plan ? { ...amount(plan), interval: plan.interval } : undefined;
     }
     return (
         <SitePage identity="pricing">
@@ -635,14 +629,13 @@ function PricingPage() {
                                     name: 'Free',
                                     quotaBytes: Number(catalogue.freeQuotaBytes),
                                     action: planAction(null, 'planner'),
-                                    note: priceNote(null),
                                 },
                                 ...tiers.map((tier) => ({
                                     key: tier.key,
                                     name: tier.name,
                                     quotaBytes: Number(tier.quotaBytes),
                                     action: planAction(tier, 'planner'),
-                                    note: priceNote(tier),
+                                    cost: costOf(tier),
                                 })),
                             ]}
                             families={family.flatMap((offer) => {

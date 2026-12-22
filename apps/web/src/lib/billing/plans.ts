@@ -76,7 +76,7 @@ export function yearsByMonth(catalogue: Pick<Catalogue, 'plans' | 'families'>, c
  * A yearly price as a card shows it: by the month ("₹325 a month", "Billed ₹3,900 yearly.")
  * when `byMonth` (yearsByMonth, decided once for the page) and the year splits into whole
  * months, otherwise by the year alone ("₹3,990 a year", "Billed yearly."), never a month with
- * cents in it. `line` is the planner's one sentence.
+ * cents in it. `line` is sign-up's one sentence.
  */
 export function yearlyPrice(amount: number, currency: string, byMonth: boolean) {
     const money = (minor: number) => formatMoney(minor, currency);
