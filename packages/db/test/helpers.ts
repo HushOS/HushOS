@@ -109,14 +109,32 @@ export async function createTestAccount(input: { email?: string; quotaBytes?: bi
 
 /* The account holds its own workspace's key, as every owner does: it is how it may write there. */
 export async function holdOwnWorkspace(account: { userId: string; workspaceId: string }) {
-    await db.insert(workspaceKeys).values({
-        workspaceId: account.workspaceId,
-        userId: account.userId,
-        keyVersion: 1,
-        wrappingSalt: randomBytes(32),
-        wrappingNonce: randomBytes(24),
-        encryptedKey: randomBytes(48),
-    });
+    await db
+        .insert(workspaceKeys)
+        .values({
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            keyVersion: 1,
+            wrappingSalt: randomBytes(32),
+            wrappingNonce: randomBytes(24),
+            encryptedKey: randomBytes(48),
+        })
+        .onConflictDoNothing();
+}
+
+/* A page of a personal workspace's feed, as its owner reads it. */
+export async function ownFeed(input: { workspaceId: string; since: number; limit?: number }) {
+    const [owner] = await db
+        .select({ userId: personalWorkspaces.userId })
+        .from(personalWorkspaces)
+        .where(eq(personalWorkspaces.workspaceId, input.workspaceId));
+    const page = { ...input, userId: owner!.userId };
+    // Not at the top: tests that set the environment first load this file before they do.
+    const { listChanges } = await import('../src/drive');
+    await holdOwnWorkspace(page);
+    const read = await listChanges(page);
+    if (!read) throw new Error('The owner was refused their own feed.');
+    return read;
 }
 
 export async function closeDatabase() {

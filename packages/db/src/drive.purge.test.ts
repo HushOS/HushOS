@@ -6,6 +6,7 @@ import {
     createTestAccount,
     createTestIdentity,
     holdOwnWorkspace,
+    ownFeed,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -378,15 +379,12 @@ describe('the sweeps', () => {
         )[0]!.seq!;
         expect(await drive.deleteExpiredTombstones(90)).toBe(1);
         expect(
-            (await drive.listChanges({ workspaceId: account.workspaceId, since: dropped - 1 }))
-                .resync,
+            (await ownFeed({ workspaceId: account.workspaceId, since: dropped - 1 })).resync,
         ).toBe(true);
-        expect(
-            (await drive.listChanges({ workspaceId: account.workspaceId, since: dropped })).resync,
-        ).toBe(false);
-        expect(
-            (await drive.listChanges({ workspaceId: account.workspaceId, since: 0 })).resync,
-        ).toBe(false);
+        expect((await ownFeed({ workspaceId: account.workspaceId, since: dropped })).resync).toBe(
+            false,
+        );
+        expect((await ownFeed({ workspaceId: account.workspaceId, since: 0 })).resync).toBe(false);
         expect(await drive.deleteExpiredTombstones(90)).toBe(1);
         expect(await drive.deleteExpiredTombstones(90)).toBe(0);
         const [root] = await db
