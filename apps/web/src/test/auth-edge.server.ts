@@ -126,6 +126,8 @@ export async function loadEdge(
         },
     );
     const { handleApiRequest } = await loadApiModule();
+    /* Another server that takes the requests ending in /start (`startsOn`), as a load balancer may. */
+    let starts: typeof handleApiRequest | undefined;
     // The same module the routes use: what they started after a reply is counted there.
     const { afterReplySettled } = await import('@hushos/auth/server');
     const { authRepository, db, twoStepRepository } = await import('@hushos/db');
@@ -205,7 +207,8 @@ export async function loadEdge(
             },
         };
         if (body !== undefined) init.body = JSON.stringify(body);
-        const response = await handleApiRequest(
+        const handle = path.endsWith('/start') && starts ? starts : handleApiRequest;
+        const response = await handle(
             new Request(`${ORIGIN}${options.api ?? '/api/auth'}${path}`, init),
         );
         const cookie = (kind: 'session' | 'enrollment') => {
@@ -513,6 +516,11 @@ export async function loadEdge(
 
     return {
         call,
+        handleApiRequest,
+        /* From here on what is started here is started on `other`, over the same database. */
+        startsOn: (other: { handleApiRequest: typeof handleApiRequest }) => {
+            starts = other.handleApiRequest;
+        },
         account,
         signIn,
         passwordProof,
