@@ -1,4 +1,4 @@
-import { colourHue } from '@hushos/drive/client';
+import { colourHue } from '@hushos/drive/colour';
 import { cn } from 'cn';
 import type { CSSProperties } from 'react';
 

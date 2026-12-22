@@ -1,4 +1,4 @@
-import { fileTypeHue } from '@hushos/drive/client';
+import { fileTypeHue } from '@hushos/drive/colour';
 import { cn } from 'cn';
 import { useState, type ReactNode } from 'react';
 import { FolderMark } from '@/components/marks/folder-mark';

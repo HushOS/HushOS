@@ -10,6 +10,7 @@
         "./protocol": "./src/protocol.ts",
         "./api": "./src/api.ts",
         "./client": "./src/client.ts",
+        "./colour": "./src/colour.ts",
         "./transfers": "./src/transfers.ts",
         "./save-runs": "./src/save-runs.ts",
         "./save-runs-live": "./src/save-runs-live.ts",
