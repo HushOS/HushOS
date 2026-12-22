@@ -10,9 +10,10 @@ import {
     createTestFamily,
     createTestIdentity,
     resetDatabase,
+    sentFileInput,
 } from '../test/helpers';
 import * as signed from '../test/signed';
-import { createAddLink } from './add-links';
+import { createAddLink, stopAddLink } from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import {
@@ -22,6 +23,7 @@ import {
     workspaceKeys,
     workspaceStorage,
 } from './schema';
+import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
 
 /*
  * Delete forever for a selection (purgeNodes): each node goes as purgeNode
@@ -627,6 +629,19 @@ describe('deleting what was made, and nothing else', () => {
             'a link that lets people add files to a folder inside',
             ({ inner }) =>
                 ok(createAddLink(addLinkInput({ ...at(inner.id), makerUserId: owner.userId }))),
+        ],
+        [
+            'a file sent through such a link, which has ended and still keeps it',
+            async ({ inner }) => {
+                const on = addLinkInput({ ...at(inner.id), makerUserId: owner.userId });
+                await ok(createAddLink(on));
+                const sent = sentFileInput(on);
+                await ok(beginSentFile(sent));
+                const begun = await startReceiving(sent.visit, sent.id);
+                if (begun.status !== 'ok') throw new Error(begun.status);
+                await finishReceiving(begun.row, begun.row.ciphertextSize);
+                expect(await stopAddLink(owner.workspaceId, on.id, owner.userId)).toBe('ok');
+            },
         ],
         [
             'one file swapped for another',

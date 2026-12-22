@@ -935,8 +935,69 @@ export type AddLinkView = {
         salt: string;
         title: string;
         record: string;
+        /* Files that wait to be taken in (WaitingFilesView). */
+        waiting: number;
+        /* All it brought that is still here, those included; bytes as a decimal string. */
+        files: number;
+        bytes: string;
     } | null;
 };
+
+/*
+ * What waits for somebody who made such links, wherever it is: each link that has something, live or
+ * ended, with what opens it, and the files. `after` asks for more, null when there is none.
+ */
+export type WaitingFilesView = {
+    links: {
+        id: string;
+        workspaceId: string;
+        /* The folder it was sent to. */
+        nodeId: string;
+        generation: number;
+        /* The maker's record, sealed under a key of their settings key. */
+        record: string;
+        ended: boolean;
+    }[];
+    files: WaitingFileView[];
+    after: string | null;
+};
+export type WaitingFileView = {
+    id: string;
+    linkId: string;
+    objectId: string;
+    /* The drop's two parts, as the sender's device sealed them. */
+    keyEnvelope: string;
+    body: string;
+    contentSuite: number;
+    chunkSize: number;
+    chunkCount: number;
+    contentNonce: string;
+    ciphertextSize: string;
+    receivedAt: string;
+    /* The object itself, for a while: its last chunk proves the sizes the drop gives. */
+    url: string;
+    urlExpiresAt: string;
+};
+export type TakeInInput = {
+    linkId: string;
+    id: string;
+    audience: AudienceDigest;
+    /* The seeds are needed: the ids are derived from them. */
+    node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopes;
+    versionId: string;
+    versionIdSeed?: string;
+    contentKeyEnvelope: string;
+    versionSignature: string;
+};
+/*
+ * What became of one, `id` the drop's, in the order asked: a file, nothing (`gone`: another device
+ * took it in, or it was deleted), or refused, and it waits on.
+ */
+export type TakenInView =
+    | { id: string; status: 'taken'; node: NodeView }
+    | { id: string; status: 'gone' }
+    | UploadRefusedView;
+
 /* What its token opens, for anyone: sealed, but for whether there is a password. */
 export type OpenAddLinkView = {
     link: {

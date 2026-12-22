@@ -915,6 +915,9 @@ const addLink = t.Object({
             salt: t.String(),
             title: t.String(),
             record: t.String(),
+            waiting: t.Integer(),
+            files: t.Integer(),
+            bytes: t.String(),
         }),
     ),
 });
@@ -946,6 +949,49 @@ export const beginSentFileResponse = t.Object({
 export const receivedResponse = t.Object({ received: t.Boolean() });
 /* DELETE /drive/add-links/files/:id. */
 export const cancelledResponse = t.Object({ cancelled: t.Boolean() });
+/* GET /drive/add-links/waiting: what waits for this account, with what opens it. */
+export const waitingFilesResponse = t.Object({
+    links: t.Array(
+        t.Object({
+            id: t.String(),
+            workspaceId: t.String(),
+            nodeId: t.String(),
+            generation: t.Integer(),
+            record: t.String(),
+            ended: t.Boolean(),
+        }),
+    ),
+    files: t.Array(
+        t.Object({
+            id: t.String(),
+            linkId: t.String(),
+            objectId: t.String(),
+            keyEnvelope: t.String(),
+            body: t.String(),
+            contentSuite: t.Integer(),
+            chunkSize: t.Integer(),
+            chunkCount: t.Integer(),
+            contentNonce: t.String(),
+            ciphertextSize: t.String(),
+            receivedAt: t.String(),
+            url: t.String(),
+            urlExpiresAt: t.String(),
+        }),
+    ),
+    after: t.Nullable(t.String()),
+});
+/* POST /drive/add-links/waiting/take-in: what became of each, in order. */
+export const takenInResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('taken'), node }),
+            t.Object({ id: t.String(), status: t.Literal('gone') }),
+            uploadRefused,
+        ]),
+    ),
+});
+/* DELETE /drive/add-links/:id/waiting/:fileId. */
+export const deletedWaitingResponse = t.Object({ deleted: t.Boolean() });
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
 export const putDocumentResponse = t.Object({

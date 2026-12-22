@@ -160,8 +160,8 @@ export async function beginSentFile(
         }));
     } finally {
         if (status !== 'ok') {
-            if (multipartId) await closeUpload({ objectKey: object.objectKey, multipartId });
             await giveBack();
+            if (multipartId) await closeUpload({ objectKey: object.objectKey, multipartId });
         }
     }
     if (status === 'ok')

@@ -4039,7 +4039,7 @@ async function frozenAmong(tx: Tx, nodeIds: string[]) {
     return new Set(found.map(({ id }) => id));
 }
 /* An item and every folder above it. */
-function pathOf(chain: Walk) {
+export function pathOf(chain: Walk) {
     return [chain.node.id, ...chain.ancestors.map(({ id }) => id)];
 }
 /*
@@ -4073,7 +4073,7 @@ async function openedTo(tx: Tx, nodeIds: string[]) {
  * `person:<account id>`, `link:<link id>`, and in a family's folder `family:<group id>`, one entry
  * however many are in it. Sorted, each once. The owner of a personal drive is not named.
  */
-async function audienceAt(tx: Tx, workspaceId: string, path: string[]) {
+export async function audienceAt(tx: Tx, workspaceId: string, path: string[]) {
     const [space] = await tx
         .select({ groupId: workspaces.groupId })
         .from(workspaces)
@@ -4121,14 +4121,112 @@ export async function touchObjectRead(objectId: string) {
 /* Copy and versions                                                          */
 /* ------------------------------------------------------------------------- */
 
-export type CopyFile = {
+/* A new file over an object that is at the store already, sealed and signed on `userId`'s device. */
+export type NewFile = {
     workspaceId: string;
     userId: string;
+    node: { id: string; parentId: string; envelopes: NodeEnvelopes };
+    version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
+};
+
+/* The folder it goes into, or why that can't take it as it was sealed. Under the workspace's lock. */
+export async function placeForFile(tx: Tx, { workspaceId, node }: NewFile) {
+    const parent = await walk(tx, node.parentId);
+    if (
+        !parent ||
+        parent.node.workspace_id !== workspaceId ||
+        parent.purged ||
+        parent.node.kind !== 'folder'
+    )
+        return { status: 'not-found' as const };
+    if (parent.trashed) return { status: 'parent-trashed' as const };
+    if (await underUnrotatedParent(tx, workspaceId, parent)) return { status: 'rotating' as const };
+    if (await inFrozen(tx, node.parentId)) return { status: 'frozen' as const };
+    if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
+    if (node.envelopes.parentKeyEpoch !== parent.node.key_epoch)
+        return { status: 'stale' as const };
+    if (!(await epochWasAllocated(tx, workspaceId, node.envelopes.keyEpoch)))
+        return { status: 'stale' as const };
+    return { status: 'ok' as const, parent };
+}
+
+/* Whether both its records are signed by `userId`'s key, over this object. */
+export function fileSigned(
+    tx: Tx,
+    { workspaceId, userId, node, version }: NewFile,
+    objectId: string,
+    contentSuite: number,
+) {
+    return signedBy(tx, userId, [
+        metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
+        versionSigned({
+            workspaceId,
+            nodeId: node.id,
+            versionId: version.id,
+            objectId,
+            contentSuite,
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            signature: version.signature,
+        }),
+    ]);
+}
+
+/* Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count. */
+export async function publishNewFile(
+    tx: Tx,
+    { workspaceId, userId, node, version }: NewFile,
+    at: { objectId: string; parent: Walk; changeSeq: number; writerLink?: string },
+) {
+    const now = new Date();
+    const [made] = await tx
+        .insert(driveNodes)
+        .values({
+            id: node.id,
+            workspaceId,
+            parentId: node.parentId,
+            kind: 'file',
+            ...node.envelopes,
+            metadataSignerId: userId,
+            createdBy: userId,
+            changeSeq: at.changeSeq,
+        })
+        // The id only: any other clash is a bug to surface, never "already exists".
+        .onConflictDoNothing({ target: driveNodes.id })
+        .returning({ id: driveNodes.id });
+    if (!made) return null;
+    const [first] = await tx
+        .insert(fileVersions)
+        .values({
+            id: version.id,
+            nodeId: node.id,
+            workspaceId,
+            objectId: at.objectId,
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            signerId: userId,
+            signature: version.signature,
+            writtenBy: userId,
+            writerLink: at.writerLink,
+            status: 'ready',
+            readyAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: fileVersions.id });
+    if (!first) return null;
+    await tx
+        .update(driveNodes)
+        .set({ currentVersionId: version.id, updatedAt: now })
+        .where(eq(driveNodes.id, node.id));
+    const { parent } = at;
+    const { id, parent_id: parentId, key_epoch: keyEpoch } = parent.node;
+    await raiseHeightBounds(tx, [...parent.ancestors, { id, parentId, keyEpoch }], 0);
+    const [row] = await selectNodes(tx, [node.id]);
+    return row!;
+}
+
+export type CopyFile = NewFile & {
     sourceNodeId: string;
     /* The version the client rewrapped; anything else means the file moved on. */
     sourceVersionId: string;
-    node: { id: string; parentId: string; envelopes: NodeEnvelopes };
-    version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
 };
 
 /*
@@ -4167,98 +4265,25 @@ async function copyFileOnce(input: CopyFile) {
             return { status: 'stale' as const };
         if (version.objectStatus !== 'ready')
             return { status: 'unavailable' as const, objectStatus: version.objectStatus };
-        const parent = await walk(tx, input.node.parentId);
-        if (
-            !parent ||
-            parent.node.workspace_id !== input.workspaceId ||
-            parent.purged ||
-            parent.node.kind !== 'folder'
-        )
-            return { status: 'not-found' as const };
-        if (parent.trashed) return { status: 'parent-trashed' as const };
-        if (await underUnrotatedParent(tx, input.workspaceId, parent))
-            return { status: 'rotating' as const };
-        if (await inFrozen(tx, input.node.parentId)) return { status: 'frozen' as const };
-        if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
-        if (input.node.envelopes.parentKeyEpoch !== parent.node.key_epoch)
-            return { status: 'stale' as const };
-        if (!(await epochWasAllocated(tx, input.workspaceId, input.node.envelopes.keyEpoch)))
-            return { status: 'stale' as const };
+        const place = await placeForFile(tx, input);
+        if (place.status !== 'ok') return place;
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(version.contentSuite))
             return { status: 'invalid' as const };
-        if (
-            !(await signedBy(tx, input.userId, [
-                metadataSigned(input.workspaceId, input.node.id, 'file', 1, input.node.envelopes),
-                versionSigned({
-                    workspaceId: input.workspaceId,
-                    nodeId: input.node.id,
-                    versionId: input.version.id,
-                    objectId: version.objectId,
-                    contentSuite: version.contentSuite,
-                    contentKeyEnvelope: input.version.contentKeyEnvelope,
-                    signature: input.version.signature,
-                }),
-            ]))
-        )
+        if (!(await fileSigned(tx, input, version.objectId, version.contentSuite)))
             return { status: 'bad-signature' as const };
         const cost = version.ciphertextSize;
         const storage = await freeBytes(tx, input.workspaceId);
         if (!storage) return { status: 'not-found' as const };
         if (spendable(storage) < cost)
             return { status: 'over-quota' as const, free: named(spendable(storage)) };
-        const now = new Date();
-        const [node] = await tx
-            .insert(driveNodes)
-            .values({
-                id: input.node.id,
-                workspaceId: input.workspaceId,
-                parentId: input.node.parentId,
-                kind: 'file',
-                ...input.node.envelopes,
-                metadataSignerId: input.userId,
-                createdBy: input.userId,
-                changeSeq,
-            })
-            // The id only: any other clash is a bug to surface, never "already exists".
-            .onConflictDoNothing({ target: driveNodes.id })
-            .returning({ id: driveNodes.id });
+        const node = await publishNewFile(tx, input, {
+            objectId: version.objectId,
+            parent: place.parent,
+            changeSeq,
+        });
         if (!node) return { status: 'conflict' as const };
-        const [inserted] = await tx
-            .insert(fileVersions)
-            .values({
-                id: input.version.id,
-                nodeId: input.node.id,
-                workspaceId: input.workspaceId,
-                objectId: version.objectId,
-                contentKeyEnvelope: input.version.contentKeyEnvelope,
-                signerId: input.userId,
-                signature: input.version.signature,
-                writtenBy: input.userId,
-                status: 'ready',
-                readyAt: now,
-            })
-            .onConflictDoNothing()
-            .returning({ id: fileVersions.id });
-        if (!inserted) return { status: 'conflict' as const };
         await adjustStorage(tx, input.workspaceId, cost, 0n);
-        await tx
-            .update(driveNodes)
-            .set({ currentVersionId: input.version.id, updatedAt: now })
-            .where(eq(driveNodes.id, input.node.id));
-        await raiseHeightBounds(
-            tx,
-            [
-                ...parent.ancestors,
-                {
-                    id: parent.node.id,
-                    parentId: parent.node.parent_id,
-                    keyEpoch: parent.node.key_epoch,
-                },
-            ],
-            0,
-        );
-        const [row] = await selectNodes(tx, [input.node.id]);
-        return { status: 'ok' as const, node: row!, changeSeq };
+        return { status: 'ok' as const, node, changeSeq };
     });
 }
 
@@ -4674,7 +4699,8 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
                    or b.id in (select l.node_id from drive_links l
                                where l.workspace_id = ${workspaceId} and l.revoked_at is null)
                    or b.id in (select a.node_id from drive_add_links a
-                               where a.workspace_id = ${workspaceId} and a.revoked_at is null)
+                               where a.workspace_id = ${workspaceId}
+                                 and (a.revoked_at is null or a.waiting > 0))
                        as touched
             from below b
             left join lateral (

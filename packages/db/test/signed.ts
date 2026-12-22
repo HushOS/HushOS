@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
 import * as rotations from '../src/rotations';
+import { takeInSentFile } from '../src/take-in';
 import {
     driveNodes,
     driveObjects,
@@ -210,6 +211,36 @@ export async function copyFile(
                 objectId: source?.objectId ?? input.version.id,
                 contentSuite: source?.contentSuite ?? 0,
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
+            }),
+        },
+    });
+}
+
+/* A file sent through a link, taken in as its maker's device does. */
+export function takeIn(
+    input: Omit<Parameters<typeof takeInSentFile>[0], 'node' | 'version'> & {
+        objectId: string;
+        node: { id: string; parentId: string; envelopes: Unsigned };
+        version: { id: string; contentKeyEnvelope: Buffer };
+    },
+) {
+    const { objectId, node, version, ...rest } = input;
+    const { userId, workspaceId } = input;
+    return takeInSentFile({
+        ...rest,
+        node: {
+            ...node,
+            envelopes: sealNode(userId, workspaceId, node.id, 'file', node.envelopes),
+        },
+        version: {
+            ...version,
+            signature: sealVersion(userId, {
+                workspaceId,
+                nodeId: node.id,
+                versionId: version.id,
+                objectId,
+                contentSuite: 3,
+                contentKeyEnvelope: version.contentKeyEnvelope,
             }),
         },
     });

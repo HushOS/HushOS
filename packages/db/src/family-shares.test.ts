@@ -25,6 +25,7 @@ import * as groups from './groups';
 import { scopedId } from './ids';
 import * as rotations from './rotations';
 import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
+import { deleteWaitingFile, listWaitingFiles } from './take-in';
 import {
     driveAddLinks,
     driveLinks,
@@ -1239,6 +1240,21 @@ describe('a link that lets people add files to a family folder', () => {
         if (result.status !== 'ok') throw new Error(result.status);
         return result.link;
     }
+    /* A file sent through one, whole. */
+    const send = async (f: Family, link: Awaited<ReturnType<typeof made>>) => {
+        const [row] = await db.select().from(driveAddLinks).where(eq(driveAddLinks.id, link.id));
+        const input = sentFileInput({
+            id: link.id,
+            workspaceId: f.areaId,
+            tokenHash: row!.tokenHash!,
+        });
+        expect(await beginSentFile(input)).toEqual({ status: 'ok' });
+        const started = await startReceiving(input.visit, input.id);
+        if (started.status !== 'ok') throw new Error(started.status);
+        const { ciphertextSize } = started.row;
+        expect((await finishReceiving(started.row, ciphertextSize)).status).toBe('received');
+        return input;
+    };
     const liveIds = async (f: Family) =>
         (await listAddLinks(f.areaId, f.root.id, f.creator.userId)).map(({ id }) => id).sort();
     const change = (f: Family, who: { userId: string }, linkId: string) =>
@@ -1316,28 +1332,11 @@ describe('a link that lets people add files to a family folder', () => {
 
     test('what was sent goes with a maker who leaves, and waits for one the setting stops', async () => {
         const f = await familyOf('everyone');
-        const send = async (link: Awaited<ReturnType<typeof made>>) => {
-            const [row] = await db
-                .select()
-                .from(driveAddLinks)
-                .where(eq(driveAddLinks.id, link.id));
-            const input = sentFileInput({
-                id: link.id,
-                workspaceId: f.areaId,
-                tokenHash: row!.tokenHash!,
-            });
-            expect(await beginSentFile(input)).toEqual({ status: 'ok' });
-            const started = await startReceiving(input.visit, input.id);
-            if (started.status !== 'ok') throw new Error(started.status);
-            const { ciphertextSize } = started.row;
-            expect((await finishReceiving(started.row, ciphertextSize)).status).toBe('received');
-            return input;
-        };
         const waits = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id);
         const used = async () => (await drive.getStorage(f.areaId))!.used;
         const link = await made(f, f.member);
-        const sent = await send(link);
-        const kept = await send(await made(f, f.creator));
+        const sent = await send(f, link);
+        const kept = await send(f, await made(f, f.creator));
         const before = await used();
 
         expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
@@ -1350,6 +1349,64 @@ describe('a link that lets people add files to a family folder', () => {
         expect(await waits()).toEqual([kept.id]);
         expect(await heldByAddLink(link.id)).toEqual([]);
         expect(before - (await used())).toBe(sent.object.ciphertextSize);
+    });
+
+    test('what was sent is taken in by its maker alone, also once the setting stopped it, and not while they are paused', async () => {
+        const f = await familyOf('everyone');
+        const sent = await send(f, await made(f, f.member));
+        await f.next([{ name: 'sharing', value: 'managers' }]);
+        const takenBy = async (who: { userId: string }) =>
+            signed.takeIn({
+                workspaceId: f.areaId,
+                userId: who.userId,
+                linkId: sent.visit.linkId,
+                sentId: sent.id,
+                objectId: sent.object.id,
+                audience: drive.audienceDigest([`family:${f.groupId}`]),
+                node: {
+                    id: randomUUID(),
+                    parentId: f.root.id,
+                    envelopes: {
+                        keyEpoch: (await drive.allocateKeyEpochs(f.areaId, 1))!.from,
+                        parentKeyEpoch: f.root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: randomBytes(100),
+                    },
+                },
+                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+            });
+        const deletedBy = (who: { userId: string }) =>
+            deleteWaitingFile(who.userId, {
+                workspaceId: f.areaId,
+                linkId: sent.visit.linkId,
+                id: sent.id,
+            });
+        // The family's manager, who may do anything else in this folder.
+        expect((await listWaitingFiles(f.creator.userId)).rows).toEqual([]);
+        expect(await takenBy(f.creator)).toEqual({ status: 'gone' });
+        expect(await deletedBy(f.creator)).toBe(false);
+
+        await db.insert(groupHolds).values({
+            groupId: f.groupId,
+            userId: f.member.userId,
+            heldBy: f.creator.userId,
+            expiresAt: new Date(Date.now() + 60_000),
+        });
+        await expect(takenBy(f.member)).rejects.toThrow(drive.AccessEndedError);
+        await expect(deletedBy(f.member)).rejects.toThrow(drive.AccessEndedError);
+        await db.delete(groupHolds).where(eq(groupHolds.groupId, f.groupId));
+
+        expect((await listWaitingFiles(f.member.userId)).rows.map(({ id }) => id)).toEqual([
+            sent.id,
+        ]);
+        expect(await takenBy(f.member)).toMatchObject({
+            status: 'ok',
+            node: { metadataSigner: { id: f.member.userId } },
+        });
+        expect((await listWaitingFiles(f.member.userId)).rows).toEqual([]);
+        // Theirs now, so it stays when they go.
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        expect((await drive.getStorage(f.areaId))!.used).toBe(sent.object.ciphertextSize);
     });
 
     test('ends as the setting no longer allows its maker, in the roster’s transaction', async () => {

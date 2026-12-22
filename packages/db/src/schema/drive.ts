@@ -284,6 +284,13 @@ export const fileVersions = pgTable(
          * may delete the version (deletes.ts). Null: not known, so only who holds the drive may.
          */
         writtenBy: uuid('written_by'),
+        /*
+         * The "add files" link it was sent through (drive_add_links), set as the maker's device takes it
+         * in and by nothing else: a copy, or a version somebody saves on top, is theirs. What a link
+         * brought counts towards its limit while it is stored. No foreign key: the link goes with its
+         * folder, and the file may have been moved out of there.
+         */
+        writerLink: uuid('writer_link'),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),
@@ -296,6 +303,9 @@ export const fileVersions = pgTable(
         index('file_versions_signer_idx')
             .on(table.signerId)
             .where(sql`signer is not null`),
+        index('file_versions_writer_link_idx')
+            .on(table.writerLink)
+            .where(sql`writer_link is not null`),
         index('file_versions_superseded_idx')
             .on(table.workspaceId, table.supersededAt)
             .where(sql`superseded_at is not null and purged_at is null`),
@@ -727,6 +737,10 @@ export const driveAddLinks = pgTable(
         // By item first: deleting a node looks for its links by the node alone.
         index('drive_add_links_node_idx').on(table.nodeId),
         index('drive_add_links_workspace_idx').on(table.workspaceId),
+        // What waits for somebody, wherever it is.
+        index('drive_add_links_maker_waiting_idx')
+            .on(table.makerUserId)
+            .where(sql`waiting > 0`),
         index('drive_add_links_expiry_idx')
             .on(table.expiresAt)
             .where(sql`revoked_at is null`),
