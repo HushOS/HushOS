@@ -130,6 +130,7 @@ export async function syncFamilies(
             void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
                 startFamilyWork(userId, groupId, result, {
                     manager: canManage(summary.roles),
+                    family: summary.name,
                     onChanged: options.onChanged ?? (() => {}),
                 }),
             );
@@ -240,6 +241,7 @@ export function useFamilySync(
                 void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
                     startFamilyWork(userId, groupId, result, {
                         manager: canManage(summary.roles),
+                        family: summary.name,
                         onChanged: () => void afterFamilyChange(queryClient, userId),
                     }),
                 );

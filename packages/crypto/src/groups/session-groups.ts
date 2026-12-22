@@ -525,11 +525,13 @@ type GrantInput = {
 
 /* Records the data layer keeps sealed in its own IndexedDB stores. */
 /*
- * The data layer's own store. `joins` (the compared code) and `holds` (the
+ * The data layer's own stores: roster calls not known to have landed, and the removals a manager
+ * confirmed that haven't ended. `joins` (the compared code) and `holds` (the
  * join's escalation) are this worker's alone, as `chains` is: a joins record
  * the data layer could seal would commit a family nobody compared.
  */
-export type DeviceStore = 'outbox';
+export type DeviceStore = 'outbox' | 'removals';
+const DATA_LAYER_STORES: readonly string[] = ['outbox', 'removals'] satisfies DeviceStore[];
 
 export type GroupRequests = {
     /*
@@ -1205,7 +1207,7 @@ export type GroupHost = {
  * verifies from version 1 against the settings pin alone (a family with no pin
  * either is then unchecked on this device).
  * `chains` (the cache and the device pin) and `staged` (a roster call's
- * secrets) are opened only here; `outbox` and `joins` are the data layer's.
+ * secrets) are opened only here; `outbox` and `removals` are the data layer's.
  */
 const STORE_INFO = 'hushos/group/device-store/v1';
 const STORE_DOMAIN = 'hushos/group/device-store';
@@ -4421,7 +4423,7 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function storeSeal(input: GroupRequests['groupStoreSeal']) {
-        if (input.store !== 'outbox')
+        if (!DATA_LAYER_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
         const { userId, root } = host.unlocked();
         try {
@@ -4440,7 +4442,7 @@ export function createGroupSession(host: GroupHost) {
         }
     }
     async function storeOpen(input: GroupRequests['groupStoreOpen']) {
-        if (input.store !== 'outbox')
+        if (!DATA_LAYER_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
         const { userId, root } = host.unlocked();
         try {

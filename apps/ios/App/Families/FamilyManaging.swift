@@ -289,6 +289,14 @@ extension DriveStore {
         removing = sheet
     }
 
+    /* Try again after one that failed: part of it may have been made, so it's confirmed once more, over their entry as it is now. */
+    func askRemoveAgain() {
+        guard let sheet = removing, !sheet.running else { return }
+        var now: FamilyMember?
+        if case .accepted(let view)? = familyStates[sheet.groupId] { now = view.members.first { $0.userId.lowercased() == sheet.member.userId.lowercased() } }
+        removing = RemovalSheet(groupId: sheet.groupId, member: sheet.member, confirmed: now ?? sheet.confirmed)
+    }
+
     /* Closed, never while it runs. What a call it sent has still to say is said now: nothing shows over the sheet. */
     func dismissRemove() {
         guard let sheet = removing, !sheet.running else { return }
@@ -1231,7 +1239,7 @@ struct RemoveMemberSheet: View {
                     Text(title).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
                     if case .askingPlans(let line, _, _) = sheet.phase {
                         Text(line).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
-                    } else {
+                    } else if losesFolders {
                         Text("\(who) loses the family folders straight away.").font(Theme.Text.callout).foregroundStyle(Alpine.ink)
                     }
                     if case .running(let step) = sheet.phase { steps(at: step) }
@@ -1250,6 +1258,14 @@ struct RemoveMemberSheet: View {
         .padding(Alpine.Space.s4)
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .interactiveDismissDisabled(sheet.running)
+    }
+
+    /* Said while it's asked, runs or is done; one that stopped part way took nothing away yet. */
+    private var losesFolders: Bool {
+        switch sheet.phase {
+        case .asking, .running, .done(.removed): true
+        default: false
+        }
     }
 
     private var title: String {
@@ -1317,7 +1333,7 @@ struct RemoveMemberSheet: View {
         case .running:
             close("Close")
         case .failed:
-            Button { store.removeMember(demote: sheet.run.demote) } label: { Text("Try again").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
+            Button { store.askRemoveAgain() } label: { Text("Try again").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
             close("Close")
         case .done(let end):
             if heldByThem { action("Stop managing, then remove") { store.removeMember(demote: true) } }

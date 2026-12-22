@@ -386,11 +386,12 @@ extension OnFakeDrive {
                 let next = try await Self.relaunched(m)
                 defer { next.phone.done() }
                 #expect(Array(next.ends.values) == [.landed])
-                #expect(next.said.isEmpty)
+                #expect(next.said == ["Grace is no longer in \(m.summary.name)."])
                 #expect(try await !Self.isIn(m, on: next.phone))
             } else {
                 #expect(try await Self.remove(m, plans: ["plan-1"]) == .removed)
                 #expect(try await !Self.isIn(m))
+                #expect(try await m.phone.sync.keptEnds().isEmpty, "said again behind the sheet that says it")
             }
             #expect(Self.raw(m).count == 4 && Set(Self.raw(m)).count == 1)
             #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)

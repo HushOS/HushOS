@@ -73,6 +73,11 @@ class FamilyRemovalTest {
     private fun graceEntry(phone: FamilyFixture.Phone) = view(phone).members.single { it.userId.equals(graceId, ignoreCase = true) }
     private fun remove(phone: FamilyFixture.Phone, endsLapsed: List<String> = emptyList(), steps: MutableList<RemovalStep> = ArrayList()) =
         phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), endsLapsed = endsLapsed) { steps.add(it) }
+    /* What the kept calls left to say, each closed as it is read. */
+    private fun said(phone: FamilyFixture.Phone) = phone.sync.keptEnds(family.groupId).mapNotNull { end ->
+        phone.sync.dropKeptEnd(family.groupId, end.outboxId)
+        end.notice(summary.name) { null }
+    }
     private fun bodies(kind: String) = family.rotatingCalls.filter { it.first == kind }.map { JSONObject(it.second) }
     private fun roster(body: JSONObject) = rosterParse(base64urlDecode(body.getJSONObject("roster").getString("statement")))
     private fun rotation(body: JSONObject) = (body.optJSONArray("rotations")?.getJSONObject(0) ?: body.getJSONObject("rotation"))
@@ -166,11 +171,15 @@ class FamilyRemovalTest {
         assertTrue(remove(phone) is RemovalEnd.Pending)
         assertEquals(1, kept(phone).size)
         assertEquals(RemovalEnd.Removed, remove(phone))
+        assertEquals("the dialog says it", emptyList<String>(), said(phone))
         assertEquals(4, family.rotatingCalls.size)
         assertEquals(1, family.rotatingCalls.map { it.second }.toSet().size)
     }
 
-    /* Kept unanswered, the app killed; on relaunch the kept removal is sent as it was. Fails if a kept removal is lost or re-signed. */
+    /*
+     * Kept unanswered, the app killed; on relaunch the kept removal is sent as it was, and said once. Fails if a kept removal
+     * is lost or re-signed, or the manager never hears that she's out.
+     */
     @Test
     fun aKeptRemovalSurvivesAKillAndARelaunch() {
         val first = phone()
@@ -180,6 +189,8 @@ class FamilyRemovalTest {
         assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
         assertEquals(1, family.rotatingCalls.map { it.second }.toSet().size)
         assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
+        assertEquals(emptyList<String>(), said(next))
     }
 
     /*
@@ -582,6 +593,7 @@ class FamilyRemovalTest {
         val continued = ArrayList<RemovalEnd>()
         next.sync.resumeOutbox(summary, continued = { _, end -> continued.add(end) })
         assertEquals("nothing continued", emptyList<RemovalEnd>(), continued)
+        assertEquals("she is back in", emptyList<String>(), said(next))
         assertEquals("no second removal", removes, bodies("remove").size)
         assertTrue(next.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
         assertTrue(kept(next).isEmpty())

@@ -12,6 +12,7 @@ const seeFamilyShares = vi.fn(async () => 'seen');
 vi.mock('@/lib/groups/removal', () => ({
     runDue: (...args: unknown[]) => runDue(...args),
     replaceKeys: vi.fn(),
+    continueRemovals: vi.fn(async () => false),
 }));
 vi.mock('@/lib/families/families', () => ({ familyContext: () => ({}) }));
 vi.mock('@/lib/families/spaces', () => ({
@@ -34,6 +35,7 @@ const view = { members: [] };
 async function check(manager: boolean) {
     startFamilyWork('maya', 'g1', { status: 'accepted', areas, view } as never, {
         manager,
+        family: 'Berg',
         onChanged: () => {},
     });
     await vi.waitFor(() => expect(work.set).toHaveBeenLastCalledWith('g1', { running: false }));
@@ -64,6 +66,7 @@ test('a check that comes while a list is still being read is not dropped: its ow
     const start = (of: unknown) =>
         startFamilyWork('maya', 'g1', { status: 'accepted', areas, view: of } as never, {
             manager: true,
+            family: 'Berg',
             onChanged: () => {},
         });
     start(view);

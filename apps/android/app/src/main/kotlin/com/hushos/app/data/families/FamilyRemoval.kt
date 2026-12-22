@@ -368,7 +368,10 @@ private fun FamilySync.syncedView(summary: GroupSummary, turn: RemovalTurn): Pai
 }
 
 private fun manages(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) && "members" in it.roles }
-private fun inFamily(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) }
+internal fun inFamily(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) }
+
+/* What a removal says once they're out, wherever it ended. */
+fun removedWords(first: String, family: String) = "$first is no longer in $family."
 
 /* The web's words for a removal kept for the next open. */
 private fun keptForLater(family: String) =

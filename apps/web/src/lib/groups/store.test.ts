@@ -152,6 +152,8 @@ describe('the device record', () => {
         await store.putJoin(at);
         await store.putHolds(at);
         await store.putOutbox({ ...at, id: 'o' });
+        await store.putRemoval({ ...at, id: 'r' });
+        await store.putRemoval({ ...at, id: 's', groupId: 'other' });
         await store.putHolds({ ...at, groupId: 'other' });
         await store.forgetGroup('u', 'g');
         expect([
@@ -159,8 +161,10 @@ describe('the device record', () => {
             await store.join('u', 'g'),
             await store.holds('u', 'g'),
             ...(await store.outbox('u', 'g')),
+            ...(await store.removals('u', 'g')),
         ]).toEqual([null, null, null]);
         expect(await store.holds('u', 'other')).not.toBeNull();
+        expect(await store.removals('u', 'other')).toHaveLength(1);
     });
 
     test('a browser that lists no databases still says which folders have a mirror here, and gains none by being asked', async () => {
