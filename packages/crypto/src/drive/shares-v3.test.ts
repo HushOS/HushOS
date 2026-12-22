@@ -1,6 +1,7 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import sodium from 'libsodium-wrappers';
 import { kemKeypair, mlDsaKeypair } from '../primitives/pq';
+import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
 import { kem1024Decapsulate, kem1024Keypair, mlDsa87Keypair } from '../primitives/pq-v3';
 import { digest, signHybrid, statement } from '../primitives/signatures';
 import { signHybridV3 } from '../primitives/signatures-v3';
@@ -72,19 +73,11 @@ describe.each([
         const envelope = await seal();
         // Anybody can seal a key to Maya. Only its signature isn't Jamie's.
         const next = await sealShareKeyV5(random(32), maya[to], person()[by], ctx);
-        const signed = length - signature;
-        const real = crypto.subtle.digest.bind(crypto.subtle);
-        const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (name, data) => {
-            const hash = await real(name, data);
-            envelope.set(next.subarray(0, signed));
-            return hash;
-        });
-        try {
-            expect(await openShareKeyV5(envelope, jamie[from], maya[opens], ctx)).toEqual(nodeKey);
-            expect(envelope.subarray(0, 32)).toEqual(next.subarray(0, 32));
-        } finally {
-            spy.mockRestore();
-        }
+        next.set(envelope.subarray(length - signature), length - signature);
+        const opened = await reusedWhileHashing(envelope, next, (buffer) =>
+            openShareKeyV5(buffer, jamie[from], maya[opens], ctx),
+        );
+        expect(opened).toEqual(nodeKey);
     });
 
     it('is refused with one byte changed anywhere, before anything is decapsulated', async () => {

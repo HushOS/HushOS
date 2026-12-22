@@ -1,5 +1,6 @@
 import sodium from 'libsodium-wrappers';
 import { CryptoError } from '../primitives/errors';
+import { copyOf } from '../primitives/keys';
 import { SIZES } from '../primitives/sizes';
 import {
     CHUNK_SIZE,
@@ -185,7 +186,7 @@ export async function decryptSignedChunk(
     contentNonce: Uint8Array,
     ctx: SignedChunkContext,
 ) {
-    const ciphertext = fetched.slice();
+    const ciphertext = copyOf(fetched);
     await sodium.ready;
     try {
         if (!(await hashes.holds(ctx.index, ciphertext))) throw new CryptoError('Invalid chunk.');
@@ -262,7 +263,7 @@ export async function decryptSignedThumbnail(
     const damaged = new CryptoError('This thumbnail could not be decrypted. It may be damaged.');
     const length = trailerLength(version.thumbnailBytes);
     if (!version.thumbnailHash || length === 0 || fetched.length < length) throw damaged;
-    const sealed = fetched.slice(fetched.length - length);
+    const sealed = copyOf(fetched.subarray(fetched.length - length));
     await sodium.ready;
     const found = await chunkHash(sealed);
     if (!found.every((byte, at) => byte === version.thumbnailHash![at])) throw damaged;
