@@ -139,6 +139,26 @@ class FamilyManageModelTest {
         assertEquals(emptyList<String>(), host.read())
     }
 
+    /*
+     * The server refuses the marking: said once, and the checks right after sign nothing. Fails if every check signs new keys
+     * for the whole family again, for as long as the server refuses.
+     */
+    @Test
+    fun aRefusedLeavingIsNotSignedAgainAtEveryCheck() {
+        val grace = family.pendingRows.map(PendingPerson::from).single()
+        assertEquals(LetIn.Landed, host.vault.families.letIn(family.summary, grace))
+        family.dueMarkLeft = listOf(grace.userId.lowercase())
+        repeat(4) {
+            family.rotatingAnswers.add { _, _ -> 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.") }
+        }
+        settled { model.refreshFamilies(force = true) }
+        val signed = family.rotatingCalls.size
+        assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first }.distinct())
+        repeat(2) { settled { model.refreshFamilies(force = true) } }
+        assertEquals("signed again right after", signed, family.rotatingCalls.size)
+        assertEquals(1, host.read().size)
+    }
+
     /* `work`, then everything it left running in the families' scope. */
     private fun settled(work: suspend () -> Unit) = runBlocking {
         work()

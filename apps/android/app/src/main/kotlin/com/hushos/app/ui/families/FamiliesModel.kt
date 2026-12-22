@@ -436,8 +436,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
     val dueRunning = mutableStateMapOf<String, Boolean>()
-    /* When a family's due work last landed here, and the refusals its checks said already (finishDue). */
-    private val dueLanded = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /* When a family's due work last landed something here or was refused, and the refusals its checks said already (finishDue). */
+    private val dueSettled = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val dueSaid = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
 
     /*
@@ -464,21 +464,20 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
-        if (did.markedLeft || did.rotated > 0) {
-            dueLanded[summary.id] = now()
-            refreshFamily(summary, session = s)
-        }
+        val landed = did.markedLeft || did.rotated > 0
+        if (landed || did.said.isNotEmpty()) dueSettled[summary.id] = now()
+        if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
     }
 
     /*
      * After a check of a family this account manages, whatever is on screen: what route 3 says is due is done (runDue), so
      * someone's leaving is finished without a manager opening the family's page. A refusal is said once a session; just
-     * done, a server still saying so waits for a later check, never key change after key change.
+     * done or refused, a server still saying so waits for a later check, never key change after key change.
      */
     private suspend fun finishDue(summary: GroupSummary, s: FamilySession) {
         if (!gate.current(s) || !manages(summary.id) || dueRunning[summary.id] == true) return
-        if (dueLanded[summary.id]?.let { now() - it < DUE_AGAIN_MS } == true) return
+        if (dueSettled[summary.id]?.let { now() - it < DUE_AGAIN_MS } == true) return
         val detail = gate.run(s) { s.owner.families.members(summary.id) }?.getOrNull() ?: return
         val due = detail.due ?: return
         if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty())) return
@@ -2207,7 +2206,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.
         removal = null; deletingFolder = null; creatingFolder = null; renamingFolder = null; renamingFamily = null; dueRunning.clear()
-        dueLanded.clear(); dueSaid.clear()
+        dueSettled.clear(); dueSaid.clear()
     }
 
     /*
@@ -2418,7 +2417,7 @@ fun inviteWords(error: Throwable): String {
 /* How old a families pass may be at the live sync's minute tick: under the minute, so a pass stamped at its end never skips a tick. */
 const val FAMILY_TICK_AGE_MS = 45_000L
 
-/* How long after due work landed a family's checks leave what the server still says is due (FamiliesModel.finishDue). */
+/* How long after due work landed or was refused a family's checks leave what the server still says is due (FamiliesModel.finishDue). */
 private const val DUE_AGAIN_MS = 30_000L
 /* How long a tag write's catch-up waits for a family check already out before checking again anyway. */
 const val CATCH_UP_WAIT_MS = 60_000L

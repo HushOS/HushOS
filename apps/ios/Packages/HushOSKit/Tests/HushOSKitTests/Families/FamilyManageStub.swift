@@ -90,6 +90,8 @@ final class ManageStub: @unchecked Sendable {
     var granter: String?
     /* Route 28 calls: the run they name. */
     var previousRoots: [String] = []
+    /* Route 28's answer: none set, the key is put again. */
+    var previousRootAnswer: (Int, Any)?
     /* Scripted answers for route 24, oldest first (nil: as the server would); then applied as the server would. */
     var areaRotationAnswers: [@Sendable () -> (Int, Any)?] = []
     /* Runs as a document is read, with its kind and how often that kind was read, before it is answered. */
@@ -287,6 +289,7 @@ extension FamilyServer {
         case ("PUT", let p) where p.count == 3 && p[0] == "areas" && p[2] == "previous-root":
             return lock.withLock {
                 manage.previousRoots.append((sent["rotationId"] as? String) ?? "")
+                if let answer = manage.previousRootAnswer { return answer }
                 change(f.rootId) { $0["prevKeyEnvelope"] = sent["previousRootKeyEnvelope"] }
                 return (200, ["changeSeq": areaChangeSeq])
             }

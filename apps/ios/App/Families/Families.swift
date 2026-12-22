@@ -123,7 +123,6 @@ extension DriveStore {
         dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
         familySyncing = []
         dueRunning = []
-        dueLanded = [:]
         dueSaid = []
         familyBook.reset()
         familyCheckedAt = [:]
@@ -990,10 +989,8 @@ extension DriveStore {
      */
     private func finishDue(_ view: HushOSKit.FamilyView, summary: GroupSummary, session: Session) async -> Bool {
         let groupId = summary.id
-        // Just done: a server still saying so is asked again at a later check, never key change after key change.
-        if let at = dueLanded[groupId], Date().timeIntervalSince(at) < 30 { return false }
         let detail = familyDetails[groupId]
-        guard (try? await inFamily(session) { await $0.hasDue(view, detail) }) == true, current(session) else { return false }
+        guard (try? await inFamily(session) { await $0.dueNow(view, detail) }) == true, current(session) else { return false }
         dueRunning.insert(groupId)
         defer { if current(session) { dueRunning.remove(groupId) } }
         var landed = false
@@ -1006,7 +1003,6 @@ extension DriveStore {
         }
         await sayKeptEnds(session)
         guard landed, current(session) else { return false }
-        dueLanded[groupId] = Date()
         await refreshFamily(summary, session: session)
         return true
     }

@@ -278,14 +278,14 @@ See `docs/optional-verification.md` 3.4, 7.2.
 
 `Families/FamilyDue.swift`, the web's `runDue`, on a manager's phone.
 
-- Asked for after every accepted family check in the foreground (`DriveStore.finishDue`, first in `startRekeys`' pass), when `FamilySync.hasDue` finds any: route 3's `due.markLeft` or `due.rotations`, or a previous top-folder key to put again. Never from the background task.
+- Asked for after every accepted family check in the foreground (`DriveStore.finishDue`, first in `startRekeys`' pass), when `FamilySync.dueNow` finds any: route 3's `due.markLeft` or `due.rotations`, or a previous top-folder key to put again. Never from the background task.
 - `FamilySync.runDue`, in the family's turn: the kept calls first (nothing is signed over one still kept), then
     1. `finishDepartures`: the departed marked left (route 7, `mark_left_body`), every live folder (`liveAreas`: the chain's, less its tombstones) given new keys in the same call;
     2. `due.rotations`, by `replaceKeysInTurn`;
     3. a previous top-folder key that doesn't open while its walk runs, put again (route 28, `previous_root_repair`).
-- A change the server answers `left-due` is dropped as `stale`, the departures finished there and then, and the change signed again over them by whoever asked for it.
+- A change the server answers `left-due` is dropped as `stale`, the departures finished there and then, and the change signed again over them by whoever asked for it. One sent again with nobody waiting for it (`saysLater`) is only dropped and told: the due work finishes the leaving, and leaves its own refusal unsaid in that pass, so there is one notice.
 - Another manager's marking first is read again and says nothing. A refusal is said once a session, and only while someone is still due.
-- Once something landed, the family is read again; within 30 seconds the same family isn't given new keys again, whatever the server says is due.
+- Once something landed, the family is read again. For 30 seconds (`dueRest`) after a landing or a refusal, checks leave what the server still says is due. A previous key that can't be put again is that folder's alone: what landed before it is still told.
 - Tests: `FamilyDueTests`.
 
 ## Sharing from family folders

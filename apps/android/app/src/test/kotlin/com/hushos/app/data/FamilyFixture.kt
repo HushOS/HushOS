@@ -211,6 +211,9 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 3's `due.grants`: (workspace id, user id) of members owed a folder's current key. */
     @Volatile var dueGrants: List<Pair<String, String>> = emptyList()
     @Volatile var dueRotations: List<String> = emptyList()
+    /* Route 28's calls (the run each names), and its answer: null puts the key again. */
+    val previousRoots = java.util.Collections.synchronizedList(ArrayList<String>())
+    @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
     val holdRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     /* Route 27: each hold asked, by whom it holds, and how it is answered while set (else placed). */
     val holdsAsked = java.util.Collections.synchronizedList(ArrayList<String>())
@@ -354,6 +357,15 @@ class FamilyFixture(val server: FakeDrive) {
                 if (notMember) notMemberAnswer() else 200 to JSONObject().put("plans", previewPlans)
             method == "POST" && segments.size == 5 && path.startsWith("groups/$groupId/members/") && segments[4] == "remove" -> applyRotating("remove", body)
             method == "POST" && path == "groups/$groupId/rosters" -> applyRotating("rosters", body)
+            // Route 28: a previous top-folder key put again, by the run it names; refused while `previousRootRefusal` says so.
+            method == "PUT" && path == "groups/$groupId/areas/$workspaceId/previous-root" -> {
+                previousRoots.add(body.getString("rotationId"))
+                previousRootRefusal ?: run {
+                    val root = server.node(servedRootId ?: rootId)
+                    root.previous = root.previous?.copy(first = body.getString("previousRootKeyEnvelope"))
+                    200 to JSONObject().put("changeSeq", root.changeSeq)
+                }
+            }
             method == "POST" && path == "groups/$groupId/areas/$workspaceId/rotations" -> applyRotating("rotations", body)
             method == "POST" && path == "groups/$groupId/areas/$workspaceId/delete" -> applyRotating("delete", body)
             method == "GET" && path == "groups/$groupId/areas/$workspaceId/root" -> if (notMember) notMemberAnswer() else

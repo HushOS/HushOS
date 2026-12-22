@@ -564,7 +564,9 @@ extension FamilySync {
                     // over it by whoever asked for it, as over any other change that landed first.
                     try await drop(.stale, route)
                     // Being done already: this is the marking itself, overtaken by one more leaving, or a call kept from before.
-                    if finishing.contains(groupId) { return .stale }
+                    // Nobody waiting for this call's answer: what it came to is kept to be said, and the due work after the next
+                    // check, or the change being staged now, finishes the leaving and says its own refusal.
+                    if saysLater || finishing.contains(groupId) { return .stale }
                     switch try await finishDepartures(groupId) {
                     case nil: return .stale
                     case .wiped?: return .wiped

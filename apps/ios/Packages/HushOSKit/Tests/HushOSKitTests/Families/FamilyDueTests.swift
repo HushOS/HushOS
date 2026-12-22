@@ -255,6 +255,74 @@ extension OnFakeDrive {
             #expect(await !m.phone.sync.hasDue(try await Self.view(m), nil), "still doesn't open")
         }
 
+        /*
+         * That key is refused right after someone was marked left: the leaving is still told, so the family is read again.
+         * Fails if a step that failed last loses what landed before it.
+         */
+        @Test func aPreviousKeyRefusedKeepsWhatLandedBeforeIt() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let (server, root) = (m.server, m.family.rootId)
+            let before = server.node(root)?.prevKeyEnvelope
+            server.lock.withLock {
+                server.manage.previousRootAnswer = (503, ["message": "HushOS is temporarily unavailable."])
+                // Once the marking landed, the folder's previous key is served as something that doesn't open.
+                server.manage.beforeAnswer = { _, _ in
+                    guard let served = server.node(root)?.prevKeyEnvelope, served != before, let size = try? base64urlDecode(value: served).count else { return }
+                    server.lock.withLock { server.change(root) { $0["prevKeyEnvelope"] = base64urlEncode(bytes: Data(repeating: 7, count: size)) } }
+                }
+            }
+            let done = try await Self.due(m)
+            #expect(server.lock.withLock { server.manage.previousRoots.count } == 1, "nothing was put again")
+            #expect(done.changed && done.said.isEmpty)
+            #expect(try Self.marked(m) == [m.grace.userId.lowercased()])
+        }
+
+        /*
+         * What a server goes on naming, after it refused the work or took it, waits for a check half a minute on. Fails if every
+         * check signs new keys for the whole family again, or none ever does.
+         */
+        @Test(arguments: [true, false]) func aServerThatGoesOnNamingItIsNotAnsweredAtEveryCheck(refused: Bool) async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let grace = m.grace.userId.lowercased()
+            if refused { Self.script(m, [{ (400, ["code": "invalid", "message": "The change was refused.", "data": ["reason": "roster-chain"]]) }]) }
+            #expect(await m.phone.sync.dueNow(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
+            #expect(try await Self.due(m).changed == !refused)
+            m.server.lock.withLock { m.server.dueMarkLeft = [grace] }
+            let (view, detail) = (try await Self.view(m), try await m.phone.sync.members(m.family.groupId))
+            #expect(await m.phone.sync.hasDue(view, detail))
+            #expect(await !m.phone.sync.dueNow(view, detail), "asked for again right after")
+            let later = Date().addingTimeInterval(FamilySync.dueRest + 1)
+            #expect(await FamilySync.$clock.withValue({ later }) { await m.phone.sync.dueNow(view, detail) }, "never asked for again")
+        }
+
+        /*
+         * Let them in, kept with no answer, meets someone's leaving that the server won't take: they are told once, that Henry
+         * wasn't let in, and one marking is signed. Fails if the same check says the leaving's refusal beside it or signs the
+         * marking twice; or if the refusal is never said once it stands alone.
+         */
+        @Test func aKeptChangeALeavingHoldsUpIsToldOnce() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let henry = try await Self.person(m, "henry@example.com", "Henry Vale")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == henry.userId.lowercased() })
+            m.server.lock.withLock { m.server.manage.admitAnswers = Array(repeating: { _ in Self.noAnswer() }, count: 3) }
+            guard case .pending = try await FamilyManageTests.quickly({ try await m.phone.sync.letIn(m.summary, waiting) }) else {
+                Issue.record("no answer wasn't pending"); return
+            }
+            let refusal: @Sendable () -> (Int, Any)? = { (400, ["code": "invalid", "message": "The change was refused.", "data": ["reason": "roster-chain"]]) }
+            Self.script(m, Array(repeating: refusal, count: 4))
+            let done = try await Self.due(m)
+            let told = try await m.phone.sync.keptEnds()
+            #expect(told.map(\.end) == [.stale] && told.map(\.route) == [.admit(userId: henry.userId.lowercased())])
+            #expect(done.said.isEmpty && done.refused)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.count } == 1, "the marking was signed twice")
+            #expect(try m.kept.isEmpty)
+            try await m.phone.sync.dropKeptEnds(told)
+            #expect(try await Self.due(m).said.count == 1)
+        }
+
         /* Someone who doesn't manage the family has nothing due, whatever a server names. Fails if a member's phone signs lists. */
         @Test func aPlainMemberHasNothingDue() async throws {
             let family = try await onLargeStack { try FamilyFixture() }

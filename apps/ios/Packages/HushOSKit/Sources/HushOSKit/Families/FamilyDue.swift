@@ -1,5 +1,8 @@
 import Foundation
 import HushOSCore
+import os
+
+private let dueLog = Logger(subsystem: "com.hushos.app", category: "family")
 
 /*
  * What route 3 says is due in a family, done by a manager's device (the web's lib/groups/removal.ts runDue, Android's
@@ -16,6 +19,20 @@ extension FamilySync {
         public var wiped = false
         /* Refusals, in words. What got no answer stays kept and says nothing. */
         public var said: [String] = []
+        /* Something was refused, said or not. */
+        public var refused = false
+    }
+
+    /* How long a family's checks leave what is still due after a pass that landed something or was refused. */
+    static let dueRest: TimeInterval = 30
+
+    /*
+     * Whether a family check starts the due work now: something is due (`hasDue`), and no pass just landed something or was
+     * refused here. A server that goes on naming what it took or refused never gets new keys signed at every check.
+     */
+    public func dueNow(_ view: FamilyView, _ detail: GroupDetail?) -> Bool {
+        if let at = dueSettled[view.groupId], (0 ..< Self.dueRest).contains(Self.clock().timeIntervalSince(at)) { return false }
+        return hasDue(view, detail)
     }
 
     /*
@@ -45,13 +62,21 @@ extension FamilySync {
     }
 
     private func dueInTurn(_ summary: GroupSummary) async throws -> DueDone {
+        let done = try await dueSteps(summary)
+        if done.changed || done.refused { dueSettled[summary.id] = Self.clock() }
+        return done
+    }
+
+    private func dueSteps(_ summary: GroupSummary) async throws -> DueDone {
         let groupId = summary.id
         summaries[groupId] = summary
         families[groupId] = summary.name
         var done = DueDone()
+        var overtaken: Set<String> = []
         for kept in try records.outboxList(userId: userId, groupId: groupId) {
             switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: nil, saysLater: true) {
             case .landed: done.changed = true
+            case .stale: overtaken.insert(kept.outboxId.lowercased())
             case .wiped: return DueDone(wiped: true)
             default: break
             }
@@ -61,7 +86,11 @@ extension FamilySync {
         if !Self.gone(try await api.group(groupId).due).isEmpty {
             switch try await finishDepartures(groupId) {
             case nil: done.changed = true
-            case .refused(let words)?: done.said.append(words)
+            case .refused(let words)?:
+                done.refused = true
+                // A change kept here that the leaving held up is already told to be made again: one notice, not two. The
+                // refusal is said at a later check, if it stands.
+                if try !records.unsaidList(userId: userId).contains(where: { overtaken.contains($0.end.outboxId) }) { done.said.append(words) }
             case .wiped?: return DueDone(wiped: true)
             default: return done
             }
@@ -69,7 +98,9 @@ extension FamilySync {
         for workspaceId in try await api.group(groupId).due?.rotations ?? [] where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
-            case .refused(let words): done.said.append(words)
+            case .refused(let words):
+                done.refused = true
+                done.said.append(words)
             case .wiped: return DueDone(wiped: true)
             default: return done
             }
@@ -77,7 +108,14 @@ extension FamilySync {
         guard case .accepted(let view)? = await syncInTurn(groupId) else { return done }
         for area in view.areas {
             guard let (rotationId, envelope) = repair(groupId: groupId, area) else { continue }
-            try await api.putPreviousRoot(groupId, workspaceId: area.workspaceId, rotationId: rotationId, envelope: envelope)
+            do {
+                try await api.putPreviousRoot(groupId, workspaceId: area.workspaceId, rotationId: rotationId, envelope: envelope)
+            } catch {
+                // One folder's: the others go on, and what landed before it is still told. The next check tries again.
+                if (error as? GroupsAPIError)?.isNotMember == true || endsSession(error) || ErrorWords.isCancellation(error) { throw error }
+                dueLog.error("A folder's previous key wasn't put again: \(String(describing: error), privacy: .private)")
+                if !Self.unanswered(error) { done.refused = true }
+            }
         }
         return done
     }

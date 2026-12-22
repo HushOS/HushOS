@@ -257,6 +257,8 @@ public actor FamilySync: FamilyJudge {
     private var chains: [String: AcceptedRosters] = [:]
     /* Families whose departures this device is marking left now (finishDepartures), in their turn. */
     var finishing: Set<String> = []
+    /* When a family's due work last landed something here or was refused (dueNow). */
+    var dueSettled: [String: Date] = [:]
     /*
      * The family folders the chain this process last committed lists as live (every listed folder less its tombstones),
      * lowercase: what marking someone left gives new keys, as the core reads them.
