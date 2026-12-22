@@ -574,7 +574,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,
     // drop or upload into the folder) until then, or until the server's listing replaces them, a
     // moment after the page opens. The rest of the tree may still be opening by then.
-    const fromDevice = listing.isPlaceholderData && !caughtUp;
+    // Nor on a family folder's while the page's own check of the family is out.
+    const fromDevice = (listing.isPlaceholderData && !caughtUp) || area?.unchecked === true;
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     // The list's table, to tell when the column it is sorted by is hidden for room.

@@ -111,8 +111,8 @@ function FamilyFolderPage() {
     });
     useAreaFeed(opened.data ?? null, state?.workspaceId ?? '', space.recheck);
     const members = useMemo(() => membersById(space.members), [space.members]);
-    // Nothing here opens before the family's sync was accepted, so an open folder is a ready one.
-    const ready = opened.data !== undefined;
+    // Open, by a check this page made itself: from here on the folder's rows act.
+    const ready = opened.data !== undefined && !space.unchecked;
     useEffect(() => {
         if (ready) markOpen('open:family-ready');
     }, [ready]);
@@ -183,6 +183,7 @@ function FamilyFolderPage() {
             name: state.name ?? 'Family folder',
             write: state.write,
             rotation: state.view.rotation,
+            unchecked: space.unchecked || undefined,
         };
     else if (kept) area = { ...shared, ...kept, write: 'writable', rotation: null, device: true };
     else return <SkeletonRows />;

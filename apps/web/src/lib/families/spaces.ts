@@ -850,6 +850,11 @@ export type FamilySpace = {
      * drawn from that, and `areas` is empty. Null once the check is accepted.
      */
     device: DeviceFamily | null;
+    /*
+     * `areas` are what the app-wide pass found before this page was opened, and the page's own check
+     * hasn't answered: the folders are drawn from them, and nothing is offered in them.
+     */
+    unchecked: boolean;
 };
 const FamilySpaceContext = createContext<FamilySpace | null>(null);
 export const FamilySpaceProvider = FamilySpaceContext.Provider;

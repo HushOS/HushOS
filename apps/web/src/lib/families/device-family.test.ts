@@ -1,8 +1,7 @@
 import type { NodeView } from '@hushos/drive/api';
-import type * as Connection from '@hushos/drive/connection';
-import type * as Mirror from '@hushos/drive/mirror';
-import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as Session from '@/lib/account/device-session';
+import type * as Store from '@/lib/groups/store';
 import type { SyncResult } from '@/lib/groups/sync';
 
 /*
@@ -71,13 +70,9 @@ vi.mock('@/lib/groups/client', () => ({
         },
     }),
 }));
-vi.mock('@hushos/drive/connection', async (actual) => ({
-    ...(await actual<typeof Connection>()),
-    databaseExists: async () => true,
-}));
-vi.mock('@hushos/drive/mirror', async (actual) => ({
-    ...(await actual<typeof Mirror>()),
-    createIndexedDbMirror: () => ({ confirmed: async (id: string) => at.rows[id] ?? null }),
+vi.mock('@/lib/groups/store', async (actual) => ({
+    ...(await actual<typeof Store>()),
+    confirmedRows: async (id: string) => at.rows[id] ?? null,
 }));
 vi.mock('@/lib/trust/rollback-marks', () => ({ settingsSeen: async () => 1 }));
 vi.mock('@/lib/account/device-session', async (actual) => ({
@@ -87,11 +82,8 @@ vi.mock('@/lib/account/device-session', async (actual) => ({
 
 const { drawFromDevice } = await import('./device-family');
 const { deviceFamily, showDeviceFamily } = await import('./device-family-state');
-const { familySynced } = await import('./families-keys');
+const { familySynced, forgetJudged } = await import('./families-keys');
 const { clientFor, closeSpaces } = await import('@/lib/drive/drive');
-// Only asked whether there is one: what it would hold is given above.
-vi.stubGlobal('indexedDB', {});
-afterAll(() => vi.unstubAllGlobals());
 
 const top = (workspaceId: string) =>
     ({ id: `${workspaceId}-top`, workspaceId, parentId: null, kind: 'folder' }) as NodeView;
@@ -101,6 +93,7 @@ const accepted = (areas: { workspaceId: string; opened: object | null }[]) =>
 
 beforeEach(() => {
     closeSpaces();
+    forgetJudged();
     showDeviceFamily(null);
     at.rows = { photos: [top('photos')], papers: [top('papers')] };
     at.session = true;
@@ -136,6 +129,32 @@ describe('a family drawn from the device', () => {
         await drawing;
         expect(deviceFamily()).toBeNull();
         expect(at.calls.at(-1)).toBe('groupCloseDevice');
+    });
+
+    /*
+     * Its check answered before the draw began: nothing would end the draw, and what the check
+     * closes on the device may not be written yet. A lock starts over.
+     */
+    test.each([
+        ['refused it', { status: 'failed', error: 'not signed', refused: true, notices: [] }],
+        ['accepted it', accepted([])],
+    ])(
+        'is not drawn once its check has %s, until the account is unlocked anew',
+        async (_, result) => {
+            familySynced(GROUP, result as never);
+            await drawFromDevice('u1');
+            expect(deviceFamily()).toBeNull();
+            expect(at.calls).not.toContain('groupOpenDevice');
+            closeSpaces();
+            await drawFromDevice('u1');
+            expect(drawn()).toEqual(['photos', 'papers']);
+        },
+    );
+
+    test('is drawn after a check that got no answer', async () => {
+        familySynced(GROUP, { status: 'failed', error: 'offline', notices: [] } as never);
+        await drawFromDevice('u1');
+        expect(drawn()).toEqual(['photos', 'papers']);
     });
 
     test('stays under a check that got no answer, and goes with one that is refused', async () => {

@@ -149,7 +149,7 @@ async function openedAfter(answer: Result) {
     return () => renderHook(() => useFamilySync('u1', 'g1', summary), { wrapper });
 }
 
-test('a page opened after the pass starts from its answer, and still checks for itself', async () => {
+test('a page opened after the pass draws from its answer alone until its own check lands', async () => {
     const open = await openedAfter(accepted(3, 'the pass'));
     const page = open();
     // On the first render: nothing is waited for.
@@ -157,7 +157,12 @@ test('a page opened after the pass starts from its answer, and still checks for 
         result: { areas: [{ name: 'the pass' }] },
         notices: [],
     });
+    // Said, so the pages offer nothing on it: not the family as this page checked it.
+    expect(page.result.current.data!.fromPass).toBe(true);
+    expect(page.result.current.isPlaceholderData).toBe(true);
     await waitFor(() => expect(page.result.current.data!.result).toEqual(world.own));
+    expect(page.result.current.data!.fromPass).toBeUndefined();
+    expect(page.result.current.isPlaceholderData).toBe(false);
     expect(world.asked).toBe(1);
 });
 

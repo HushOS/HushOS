@@ -183,12 +183,14 @@ export function FamilySpaceView({
     const queryClient = useQueryClient();
     const active = summary?.state === 'active';
     const result = sync.data?.result;
+    const unchecked = sync.data?.fromPass === true;
     const areas = useMemo(() => (result?.status === 'accepted' ? result.areas : []), [result]);
 
     // Each folder's client follows the latest sync: what may be written, and the running key
-    // change. A folder the server stopped listing (or a family gone from this device) goes.
+    // change. A folder the server stopped listing (or a family gone from this device) goes. The
+    // app-wide pass told them of its own.
     useEffect(() => {
-        if (!result) return;
+        if (!result || unchecked) return;
         if (result.status === 'wiped') pruneAreas(groupId, []);
         if (result.status !== 'accepted') return;
         for (const state of result.areas) areaClient(userId, groupId, state);
@@ -196,7 +198,7 @@ export function FamilySpaceView({
             groupId,
             result.areas.map((state) => state.workspaceId),
         );
-    }, [result, userId, groupId]);
+    }, [result, unchecked, userId, groupId]);
 
     const recheck = useCallback(
         () => void queryClient.invalidateQueries({ queryKey: familyKeys.family(userId, groupId) }),
@@ -257,7 +259,7 @@ export function FamilySpaceView({
         </div>
     );
     if (couldntCheck && !drawn) return couldntCheck;
-    if (!result && !drawn) return <SkeletonRows rows={3} />;
+    if ((!result && !drawn) || (unchecked && !areas.length)) return <SkeletonRows rows={3} />;
 
     const space: FamilySpace = {
         userId,
@@ -265,17 +267,22 @@ export function FamilySpaceView({
         family,
         areas,
         members: detail?.members ?? [],
-        manager: !drawn && active && canManage(summary.roles),
+        manager: !drawn && !unchecked && active && canManage(summary.roles),
         sharing: result?.status === 'accepted' ? result.view.policies.sharing : 'off',
-        mayShare: active && result?.status === 'accepted' && maySharePer(result.view, userId),
+        mayShare:
+            !unchecked &&
+            active &&
+            result?.status === 'accepted' &&
+            maySharePer(result.view, userId),
         unknownPolicies: result?.status === 'accepted' && result.view.unknownPolicies,
         recheck,
         device: drawn,
+        unchecked,
     };
     return (
         <FamilySpaceProvider value={space}>
             {alerts && couldntCheck}
-            {alerts && sync.isPlaceholderData && result?.status === 'accepted' && (
+            {alerts && !unchecked && sync.isPlaceholderData && result?.status === 'accepted' && (
                 <div className="px-5 pb-2 sm:px-8">
                     <CheckingLine family={family} />
                 </div>

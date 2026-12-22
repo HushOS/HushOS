@@ -71,6 +71,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
     const family = groups ? activeFamily(families.data) : undefined;
     const sync = useFamilySync(userId, family?.id ?? '', family, { index: only === undefined });
     const result = family ? sync.data?.result : undefined;
+    const unchecked = sync.data?.fromPass === true;
     const areas = useMemo(
         () =>
             result?.status === 'accepted'
@@ -107,7 +108,8 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
     // As the family's own pages do: each folder's client follows the latest sync, and one the
     // server stopped listing (or a family gone from this device) goes, never read as My files.
     useEffect(() => {
-        if (!family || !result) return;
+        // The app-wide pass told them of its own answer.
+        if (!family || !result || unchecked) return;
         if (result.status === 'wiped') pruneAreas(family.id, []);
         if (result.status !== 'accepted') return;
         for (const state of result.areas) areaClient(userId, family.id, state);
@@ -115,7 +117,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
             family.id,
             result.areas.map((state) => state.workspaceId),
         );
-    }, [family, result, userId]);
+    }, [family, result, unchecked, userId]);
 
     const shown = only === undefined ? areas : areas.filter((state) => state.workspaceId === only);
     // Opened as a family folder's page opens it (the same query), catalogue and all.
@@ -161,7 +163,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
             groupId: family!.id,
             family: family!.name,
             label: `${family!.name} › ${state.name ?? 'Family folder'}`,
-            writable: state.write === 'writable',
+            writable: !unchecked && state.write === 'writable',
             ready: opened[index]?.isSuccess === true,
             error: opened[index]?.error ?? null,
         })),

@@ -1,17 +1,15 @@
 import type { CryptoResults } from '@hushos/crypto';
-import { databaseExists } from '@hushos/drive/connection';
 import { createDeviceReader } from '@hushos/drive/device-reader';
-import { createIndexedDbMirror } from '@hushos/drive/mirror';
 import { deviceSession, holdSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
-import { dropDeviceSpace, keepDeviceSpace } from '@/lib/drive/drive';
+import { dropDeviceSpace, keepDeviceSpace, onSpacesClosed } from '@/lib/drive/drive';
 import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
-import { checksAnnounced, onFamilySynced } from '@/lib/families/families-keys';
+import { familyJudged, forgetJudged, onFamilySynced } from '@/lib/families/families-keys';
 import { deviceFamily, showDeviceFamily } from '@/lib/families/device-family-state';
 import { groupContext } from '@/lib/groups/client';
 import type { GroupContext } from '@/lib/groups/context';
 import { drawable } from '@/lib/groups/kept-state';
-import { AREA_MIRROR_PREFIX, GROUPS_DATABASE } from '@/lib/groups/store';
+import { confirmedRows } from '@/lib/groups/store';
 import { settingsSeen } from '@/lib/trust/rollback-marks';
 
 /*
@@ -33,15 +31,13 @@ type Rpc = GroupContext['rpc'];
 export async function drawFromDevice(userId: string) {
     const ctx = groupContext(userId);
     const same = holdSession(deviceSession, () => authClient.store.getState().unlockedUserId);
-    const before = checksAnnounced();
-    // The family's own check may answer at any await below: by then it speaks, not this.
-    const mayDraw = (groupId: string) =>
-        same() && (checksAnnounced().get(groupId) ?? 0) === (before.get(groupId) ?? 0);
-    // Never made by asking: most accounts are in no family.
-    if (typeof indexedDB === 'undefined' || !(await databaseExists(GROUPS_DATABASE))) return;
+    // The family's own check may have answered already, or at any await below: it speaks then, not this.
+    const mayDraw = (groupId: string) => same() && !familyJudged(groupId);
+    const families = await drawable(ctx);
+    if (!families.length) return;
     // Reading the marks opens the settings key kept beside them, which the family guard is under.
     await settingsSeen(userId);
-    for (const { groupId, record, areas } of await drawable(ctx)) {
+    for (const { groupId, record, areas } of families) {
         const guard = await ctx.guard.read(groupId);
         if (!guard || !mayDraw(groupId)) continue;
         const opened = await ctx.rpc('groupOpenDevice', { userId, groupId, record, guard, areas });
@@ -68,9 +64,7 @@ export async function drawFromDevice(userId: string) {
 
 /* One folder's reader and its name; null where this device holds no confirmed copy, or it doesn't open. */
 async function folderFrom(rpc: Rpc, groupId: string, workspaceId: string) {
-    const rows = await createIndexedDbMirror(AREA_MIRROR_PREFIX + workspaceId)
-        .confirmed(workspaceId)
-        .catch(() => null);
+    const rows = await confirmedRows(workspaceId).catch(() => null);
     if (!rows) {
         close(rpc, groupId, workspaceId);
         return null;
@@ -107,6 +101,7 @@ function close(rpc: Rpc, groupId: string, workspaceId?: string) {
     void (async () => rpc('groupCloseDevice', { groupId, workspaceId }))().catch(() => {});
 }
 
+onSpacesClosed(forgetJudged);
 onFamilySynced((groupId, result) => {
     const shown = deviceFamily();
     if (!shown || shown.groupId !== groupId) return;

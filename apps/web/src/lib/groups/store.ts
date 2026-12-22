@@ -1,4 +1,5 @@
 import { databaseExists } from '@hushos/drive/connection';
+import { createIndexedDbMirror } from '@hushos/drive/mirror';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
 import { deleteDatabase } from '@/lib/account/device-data';
@@ -132,7 +133,7 @@ export interface GroupStore {
         groupId: string,
         change: (row: StateRow | null) => Promise<Omit<StateRow, 'userId' | 'groupId'> | null>,
     ): Promise<void>;
-    /* This account's families with a record and a state, each pair as it stood at one moment. */
+    /* This account's families with a record and a state, each pair as it stood at one moment. Makes no database by asking. */
     kept(userId: string): Promise<{ state: StateRow; record: string }[]>;
     /* All kept of one group: its record, outbox, removals, pending join, join escalation and state. */
     forgetGroup(userId: string, groupId: string): Promise<void>;
@@ -293,6 +294,8 @@ export function createIndexedDbGroupStore(
             }
         },
         async kept(userId) {
+            // Most accounts are in no family.
+            if (typeof indexedDB === 'undefined' || !(await databaseExists(name))) return [];
             const tx = (await open()).transaction(['chains', 'states']);
             const [states, chains] = await Promise.all([
                 tx.objectStore('states').getAll(),
@@ -455,6 +458,10 @@ async function knownAreas() {
         db.close();
     }
 }
+
+/* A family folder's rows as a whole pull left them under an accepted check, by its mirror here; null for none. */
+export const confirmedRows = (workspaceId: string) =>
+    createIndexedDbMirror(AREA_MIRROR_PREFIX + workspaceId).confirmed(workspaceId);
 
 /* The family folders with a mirror on this device; of `named` only, where the browser doesn't list its databases. */
 export async function areaMirrors(named: readonly string[]) {

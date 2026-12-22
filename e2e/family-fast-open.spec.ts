@@ -122,6 +122,37 @@ test.describe.serial('a family folder opened again', () => {
         await page.unroute(CHECK);
     });
 
+    test('opened from Home it is drawn by the app’s own check, and nothing acts until the page’s answers', async () => {
+        await page.goto('/app');
+        await expect(familyItem(page)).toBeVisible({ timeout: 60_000 });
+        // The app-wide check, and the opening of the folders it found, are through.
+        await page.waitForLoadState('networkidle');
+        const held: Route[] = [];
+        let answer = false;
+        await page.route(/\/api\/groups\/[^/]+\/rosters/, (route) => {
+            if (answer) return route.continue();
+            held.push(route);
+        });
+        await familyItem(page).click();
+        const area = page.locator('[data-area="Family"]');
+        await expect(area).toBeVisible();
+        await expect.poll(() => held.length).toBeGreaterThan(0);
+        await expect(page.getByRole('button', { name: 'New family folder' })).toHaveCount(0);
+        await expect(area.getByRole('button', { name: 'More for Family' })).toHaveCount(0);
+        await area.getByRole('link').click();
+        const folder = row(page, 'Holidays');
+        await expect(folder).toBeVisible();
+        const inert = page.locator('[inert]').filter({ has: folder });
+        await expect(inert).toHaveCount(1);
+        await page.keyboard.press('Shift+N');
+        await expect(page.getByPlaceholder('Reports/2026')).toHaveCount(0);
+
+        answer = true;
+        for (const route of held) await route.continue();
+        await expect(inert).toHaveCount(0, { timeout: 60_000 });
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+    });
+
     test('a check that can’t be asked leaves the rows, and says so until it answers', async () => {
         await page.route(CHECK, (route) => route.abort());
         await page.goto(folderUrl);
