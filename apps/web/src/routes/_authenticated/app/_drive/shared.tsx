@@ -686,6 +686,8 @@ function OutgoingRow({
     const { node, shares, links } = item;
     const nameOf = shortNames(shares);
     const live = links.filter((link) => opensStill(link));
+    // The menu's: those that open first, then ended ones, which can only be turned off.
+    const listed = [...live, ...links.filter((link) => !live.includes(link))].slice(0, NAMED);
     // Nothing but links past their end: nobody has it from here, and the menu still turns them off.
     const ended = links.length === 1 ? 'Its link has ended' : 'Its links have ended';
     const words = sharedWith(item);
@@ -698,7 +700,7 @@ function OutgoingRow({
             : describeLink(link);
     const more = [
         [shares.length - NAMED, 'person', 'people'] as const,
-        [links.length - NAMED, 'link', 'links'] as const,
+        [links.length - listed.length, 'link', 'links'] as const,
     ]
         .filter(([count]) => count > 0)
         .map(([count, one, many]) => `${count} more ${count === 1 ? one : many}`)
@@ -766,15 +768,17 @@ function OutgoingRow({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-72">
                         <DropdownMenuGroup>
-                            {live.slice(0, NAMED).map((link) => (
-                                <Entry
-                                    key={link.id}
-                                    icon={<CopyIcon aria-hidden="true" />}
-                                    label="Copy link"
-                                    about={about(link)}
-                                    onClick={() => onCopy(link)}
-                                />
-                            ))}
+                            {listed
+                                .filter((link) => live.includes(link))
+                                .map((link) => (
+                                    <Entry
+                                        key={link.id}
+                                        icon={<CopyIcon aria-hidden="true" />}
+                                        label="Copy link"
+                                        about={about(link)}
+                                        onClick={() => onCopy(link)}
+                                    />
+                                ))}
                             <Entry
                                 icon={<UsersIcon aria-hidden="true" />}
                                 label="Who can open"
@@ -798,7 +802,7 @@ function OutgoingRow({
                                     onClick={() => onStop({ kind: 'share', share })}
                                 />
                             ))}
-                            {links.slice(0, NAMED).map((link) => (
+                            {listed.map((link) => (
                                 <Entry
                                     key={link.id}
                                     destructive
