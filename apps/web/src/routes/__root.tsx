@@ -9,6 +9,7 @@ import {
     Link,
     Outlet,
     redirect,
+    ScriptOnce,
     Scripts,
     useLocation,
 } from '@tanstack/react-router';
@@ -209,6 +210,14 @@ function RootDocument({ children }: { children: ReactNode }) {
     );
 }
 
+/*
+ * Every form is the page's script's to send. The policy's form-action stops the browser's own
+ * submission as well, but Chromium then stops reading the page where it is: an Enter pressed while
+ * the end of the page was still on its way lost the main script with it, and the page never came
+ * to life. So the submission doesn't start at all. First in the head, before any form is drawn.
+ */
+const keepSubmits = `document.addEventListener("submit",function(e){e.preventDefault()},true)`;
+
 function Document({ children, release }: { children: ReactNode; release: string | null }) {
     const { theme, contrast } = useTheme();
     const { pathname } = useLocation();
@@ -238,6 +247,7 @@ function Document({ children, release }: { children: ReactNode; release: string 
     return (
         <html lang="en" className={contrast ? `${theme} hc` : theme}>
             <head>
+                <ScriptOnce>{keepSubmits}</ScriptOnce>
                 <HeadContent />
                 {/*
                  * The ground of the chosen appearance, or one per scheme when it follows the

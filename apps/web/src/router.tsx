@@ -8,8 +8,8 @@ import { routeTree } from '@/routeTree.gen';
 
 /*
  * The nonce the security-headers plugin minted for this request: TanStack
- * stamps it on the one inline script it writes, the router's dehydrated
- * state, which the page's Content Security Policy otherwise refuses.
+ * stamps it on the inline scripts it writes, the router's dehydrated
+ * state among them, which the page's Content Security Policy otherwise refuses.
  */
 const cspNonce = createIsomorphicFn()
     .server(async () => {

@@ -1,3 +1,5 @@
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import {
     hydrated,
@@ -14,9 +16,6 @@ import {
  * The forms the server draws can be filled in before the page's script is there. Whatever is in
  * the boxes when it comes is the form's: one Enter then goes on with it. An Enter pressed before
  * that sends nothing, then or later. (That the browser sends nothing itself is in csp.spec.ts.)
- *
- * After such an Enter, Chromium never reports the page as loaded, so nothing here waits for that:
- * `toHaveURL` rather than `waitForURL`.
  */
 
 /*
@@ -54,10 +53,7 @@ async function typedEarly(page: Page, open: () => Promise<unknown>, boxes: [stri
         if (request.method() === 'POST') sent.push(new URL(request.url()).pathname);
     });
     expect(await isHydrated(last), 'the script is held before the Enter').toBe(false);
-    // The browser may not send the form, and Playwright would wait for the page it leads to: here,
-    // and before every later step, until the page has gone somewhere, if only to where it is.
-    await last.press('Enter', { noWaitAfter: true });
-    await page.evaluate(() => history.replaceState(history.state, ''));
+    await last.press('Enter');
     expect(await isHydrated(last), 'and still held after it').toBe(false);
     letGo();
     await hydrated(last);
@@ -86,6 +82,55 @@ test('sign-in: the email and password typed before the script came sign in with 
         timeout: 60_000,
     });
     await page.context().close();
+});
+
+/*
+ * HushOS over a slow connection: `path`'s page comes without its last lines, the tag of its main
+ * script with them, until it is let go. A server of its own, because `page.route` answers whole.
+ */
+async function slowPage(hushos: string, path: string) {
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const serve = async (url: string, response: ServerResponse) => {
+        const answer = await fetch(new URL(url, hushos));
+        const body = Buffer.from(await answer.arrayBuffer());
+        response.statusCode = answer.status;
+        // The body is no longer compressed, and Node says its length.
+        for (const [name, value] of answer.headers)
+            if (!/^(content-encoding|content-length|transfer-encoding|connection)$/.test(name))
+                response.setHeader(name, value);
+        if (url !== path) return response.end(body);
+        const end = body.indexOf('<script type="module"');
+        if (end < 0) throw new Error('The page has no main script.');
+        response.write(body.subarray(0, end));
+        await held;
+        response.end(body.subarray(end));
+    };
+    const server = createServer((request, response) => void serve(request.url!, response));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    return { url: `http://localhost:${port}${path}`, letGo, close: () => server.close() };
+}
+
+test('sign-in: an Enter while the page is still arriving leaves it alive, with what was typed', async ({
+    browser,
+    baseURL,
+}) => {
+    const slow = await slowPage(baseURL!, '/login');
+    const page = await newPage(browser);
+    await page.goto(slow.url, { waitUntil: 'commit' });
+    await page.locator('input[name=email]').fill('early@hushos.local');
+    const password = page.locator('input[name=password]');
+    await password.fill(PASSWORD);
+    await password.press('Enter', { noWaitAfter: true });
+    // Chromium gives the rest of the page up when a submission starts, if only to be blocked.
+    expect(await page.evaluate(() => document.readyState)).toBe('loading');
+    slow.letGo();
+    await hydrated(password);
+    await expect(page.locator('input[name=email]')).toHaveValue('early@hushos.local');
+    await expect(password).toHaveValue(PASSWORD);
+    await page.context().close();
+    slow.close();
 });
 
 test('sign-up: the email, then the name and password, typed before the script came', async ({
