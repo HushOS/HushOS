@@ -491,7 +491,9 @@ extension OnFakeDrive {
 
         /*
          * No verdict deletes nothing: a feed with no answer, and a row whose key a change on its way hasn't
-         * reached (it doesn't open here). One the feed no longer names goes only on the server's own 404.
+         * reached (it doesn't open here). One the feed no longer names goes only on the server's own 404 for it, never a
+         * proxy's, nor while the family's folder is refused as a whole; and only once the family, asked again after it, is
+         * still accepted.
          */
         @Test func nothingIsDeletedWithoutAnAnswerAboutIt() async throws {
             let kit = try kit()
@@ -512,6 +514,23 @@ extension OnFakeDrive {
                 defer { later.done() }
                 guard case .accepted = await later.sync.sync(kit.family.summary) else { Issue.record("not accepted"); return }
                 kit.server.lock.withLock { kit.server.tree[kit.family.photo.id] = nil }
+                let photo = kit.family.photo.id
+                nonisolated(unsafe) var asked = false
+                kit.server.keptRoute = { _, path, _, _ in path == ["nodes", photo, "versions"] ? (404, ["message": "Not found."]) : nil }
+                _ = await later.sync.followKept(kit.family.groupId, pulling: true)
+                #expect(kit.files == ["Beach.jpg", "Letter.txt"], "a proxy's 404 took a copy")
+                kit.server.keptRoute = { _, path, _, _ in
+                    if path == ["nodes", photo, "versions"] { asked = true }
+                    return asked && path.last == "changes" ? (404, ["code": "not-found", "message": "This item no longer exists."]) : nil
+                }
+                _ = await later.sync.followKept(kit.family.groupId, pulling: true)
+                #expect(asked && kit.files == ["Beach.jpg", "Letter.txt"], "a folder refused as a whole took a copy")
+                kit.server.keptRoute = nil
+                kit.server.rostersFail = true
+                _ = await later.sync.followKept(kit.family.groupId, pulling: true)
+                #expect(kit.files == ["Beach.jpg", "Letter.txt"], "a 404 took a copy while the family didn't answer")
+                kit.server.rostersFail = false
+                guard case .accepted = await later.sync.sync(kit.family.summary) else { Issue.record("not accepted again"); return }
                 _ = await later.sync.followKept(kit.family.groupId, pulling: true)
                 #expect(kit.files == ["Letter.txt"], "a file the server no longer has stayed, or one it has went")
             }

@@ -654,6 +654,14 @@ extension OnFakeDrive {
         return Granted(feed: feed, accountKey: accountKey, saved: saved, current: Self.view(feed.drive, try #require(new)), file: file)
     }
 
+    /* The same, the workspace saved with the grant the server has now, so the copy's rows open. */
+    func openable() async throws -> Granted {
+        let drive = try await granted()
+        try #require(Mirror(url: drive.file)).putDocument("workspace:\(drive.feed.drive.session.userId)", try JSONEncoder().encode(drive.current),
+                                                          gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+        return drive
+    }
+
     /* A launch's vault: nothing of the workspace set by hand, so it reads the copy saved on this device. */
     func launched(_ drive: Granted, account: CopyEpoch = CopyEpoch()) async throws -> Vault {
         let server = drive.feed.drive
@@ -1750,7 +1758,7 @@ extension OnFakeDrive {
         let server = drive.feed.drive
         server.intercept = { method, parts, _ in
             guard method == "GET", parts.last == "workspace" else { return nil }
-            return (403, ["error": "forbidden"])
+            return FeedServer.noDrive
         }
         let vault = try await launched(drive)
         await vault.openCatalogue()
@@ -1767,6 +1775,33 @@ extension OnFakeDrive {
             _ = try await vault.sync()
         } catch {
             #expect(!Resumable.retryable(error) || error is DriveAPIError, "\(error)")
+        }
+    }
+
+    /*
+     * A 403 or 404 that isn't the server's own answer about the drive: a hotel's sign-in page, a proxy's JSON, a server
+     * without the route; and a 200 that is no workspace, or one that doesn't say whether this account has a key. It is no
+     * answer, to the workspace or to the feed: the copy goes on answering, now and at the next launch. Fails if any refusal but
+     * the server's own takes someone's offline drive away.
+     */
+    @Test(arguments: [(403, #"["Sign in to the Wi-Fi"]"#), (403, #"{"message":"Forbidden"}"#), (403, #"{"message":"No.","code":"AccessDenied"}"#), (404, #"{"message":"Not found."}"#),
+                      (200, "[]"), (200, #"{"workspaceId":"w","changeSeq":6,"root":null}"#)])
+    func aRefusalThatIsNotTheServersLeavesTheCopy(status: Int, body: String) async throws {
+        let answer = try JSONSerialization.jsonObject(with: Data(body.utf8))
+        let drive = try await openable()
+        let server = drive.feed.drive
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (status, answer)
+        }
+        drive.feed.foreignRefusal = (status, Data(body.utf8))
+        for start in ["this launch", "the next"] {
+            let vault = try await launched(drive)
+            await vault.openCatalogue()
+            await vault.workspaceRead()
+            #expect(await !vault.buildCatalogue(), "\(start): the feed wasn't read")
+            #expect(await !vault.takeCatalogueWithdrawn(), "\(start): withdrawn on a proxy's word")
+            #expect(await vault.contentsFromDevice(of: server.root)?.items.isEmpty == false, "\(start): the copy no longer lists")
         }
     }
 
@@ -1867,6 +1902,10 @@ final class FeedServer: @unchecked Sendable {
     }
     /* The status every feed request is refused with, when set. */
     var refusal: Int?
+    /* What something in front of the server answers every feed request with, when set. */
+    var foreignRefusal: (status: Int, body: Data)?
+    /* The server's own answer when this account has no drive (packages/drive/src/server.ts, workspace). */
+    static var noDrive: (Int, Any) { (404, ["message": "Finish account setup to open Drive.", "code": "not-found"]) }
     var outdated = false
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
@@ -1960,7 +1999,8 @@ final class FeedServerProtocol: URLProtocol {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
         do {
             if parts.count == 5, parts[2] == "workspaces", parts[4] == "changes", let feed = FeedServer.current {
-                if let status = feed.refusal { return deliver(status, try JSONSerialization.data(withJSONObject: ["message": "refused \(status)"])) }
+                if let foreign = feed.foreignRefusal { return deliver(foreign.status, foreign.body) }
+                if let status = feed.refusal { return deliver(status, try JSONSerialization.data(withJSONObject: ["message": "refused \(status)", "code": status == 404 ? "not-found" : status == 403 ? "forbidden" : "unsupported"])) }
                 guard let (page, held) = try feed.page(request.url!) else { throw URLError(.networkConnectionLost) }
                 let data = try JSONSerialization.data(withJSONObject: page)
                 if let held {

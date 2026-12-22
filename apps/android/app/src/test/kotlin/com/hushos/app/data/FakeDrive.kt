@@ -1061,7 +1061,7 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))
             }
             get && at("drive", "nodes", "*", "children") -> {
-                val folder = nodes[segments[2]]?.takeIf { it.workspaceId == query["workspaceId"] } ?: return 404 to JSONObject().put("message", "Not found")
+                val folder = nodes[segments[2]]?.takeIf { it.workspaceId == query["workspaceId"] } ?: return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                 // Nothing under a trashed folder is listed (packages/db listChildren): 409 `trashed`.
                 if (above(folder).any { it.trashedAt != null } || folder.trashedAt != null)
                     return 409 to JSONObject().put("code", "trashed").put("message", "This item is in the trash. Restore it first.")

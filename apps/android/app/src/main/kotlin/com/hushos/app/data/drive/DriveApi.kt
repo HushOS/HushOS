@@ -36,14 +36,21 @@ open class ApiError(val status: Int, message: String, val code: String? = null, 
  * DriveAPIError.conflicted). A newer version someone else made stays an ordinary conflict.
  */
 class KeyChangeConflict(conflict: ApiError) : ApiError(conflict.status, conflict.message ?: "", conflict.code, conflict.data)
-open class NotFound(message: String) : Exception(message)
+/*
+ * A 404. `said`: this server's own answer, with its `not-found`; any other (a proxy's page, a hotel's sign-in page, a server
+ * without the route) says nothing of the item asked for.
+ */
+open class NotFound(message: String, val said: Boolean = false) : Exception(message) {
+    /* True as the server's own answer; any other 404 is none, and throws as one that didn't come. What is kept goes only on this. */
+    fun answered(): Boolean = said || throw Unreachable()
+}
 /* A share or link this person may end that is ended already (404 `ended`): an earlier end landed and its answer was lost. */
 class AlreadyEnded(message: String) : NotFound(message)
 /* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */
 class SharedAgain(message: String) : Refused("Still shared", message)
 /* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
 class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
-class Unreachable : Exception("Could not reach HushOS. Check your connection.")
+class Unreachable : Exception("Couldn’t reach HushOS. Check your connection and try again.")
 
 /*
  * A range request in flight, which another thread may cut off without waiting on it. The JDK's
@@ -333,7 +340,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
-            if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message)
+            if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String)
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
         }

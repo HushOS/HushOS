@@ -176,6 +176,7 @@ import com.hushos.core.settingsKeyOpen
 import com.hushos.core.versionSeal
 import com.hushos.core.workspaceOpen
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.io.ByteArrayOutputStream
@@ -374,7 +375,7 @@ class CheckedGrantee internal constructor(
  * this way is never deleted again).
  */
 class GrantUnrecorded(val granted: Any, cause: Throwable) : Exception(
-    "It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it.",
+    "Shared, but HushOS couldn’t note it. Share it again or it may stop opening.",
     cause,
 )
 
@@ -1305,7 +1306,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             resealLedgerShares(progress)
         } catch (error: Exception) {
             if (error is NotAuthenticated) throw error
-            RotationResult(0, listOf("Your shares weren’t sealed again under the new keys yet. They’re tried again the next time you open HushOS."))
+            RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
         }
     }
 
@@ -1394,7 +1395,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         // Everyone queued whose shares were all sealed again (or who has none left) is let go; the rest stay for the next pass.
         seals.unqueue(queued.filterKeys { it !in failedFor })
-        if (failed > 0) skipped.add("Some shares couldn’t be sealed again under your current keys. They’re tried again the next time you open HushOS.")
+        if (failed > 0) skipped.add("Some shares aren’t updated yet. HushOS tries again the next time you open it.")
         else {
             // Only a key replacement this pass sealed for (its identity or an older one): one begun while it ran waits for its own.
             seals.clearPending(upTo = keys.keyVersion)
@@ -1844,19 +1845,43 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Whether a kept item this device holds no opened row of is gone: in the Trash, or deleted as its tombstone said, as far as
      * this device knows, else by the server's own answer for it (`ask`), its 404 or that it is in the Trash. A row that doesn't
      * open, a listing without it and a request that failed say nothing, and what is kept stays.
+     *
+     * While the server refuses a whole drive or share, it answers 404 for everything in it. So after a first 404 the drive is
+     * asked for, and the shares for an item of one: a share the server no longer lists has ended, and what was kept from it
+     * goes. Then the item once more, now that what it is in is served. A drive answered without a key for this account isn't
+     * served, and nor is one answered as another drive than this vault opened, whose items are no share's: neither takes
+     * anything. A question without an answer throws (`answer`), to be asked again.
      */
     internal fun keptGone(workspaceId: String, id: String, folder: Boolean, ask: Boolean = true): Boolean {
         heldNode(workspaceId, id)?.let { return it.trashedAt != null }
         if (removed(workspaceId, id) || (id in cataloguePurged && workspaceId.equals(ownWorkspaceId, ignoreCase = true))) return true
-        if (!ask) return false
-        return try {
-            if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId)
-            false
-        } catch (_: NotFound) {
-            true
-        } catch (error: ApiError) {
-            if (error.status == 409 && error.code == "trashed") true else throw error
-        }
+        if (!ask || !answersGone(workspaceId, id, folder)) return false
+        // The grant is read here, where one that doesn't read is no answer: GrantView reads it only when it is asked for.
+        val own = answer { api.workspace().also { it.grant?.grant } }
+        if (own.grant == null || !own.workspaceId.equals(ownWorkspaceId, ignoreCase = true)) return false
+        val mine = workspaceId.equals(own.workspaceId, ignoreCase = true)
+        if (!mine && answer { api.sharedWithMe() }.none { it.workspaceId.equals(workspaceId, ignoreCase = true) }) return true
+        return answersGone(workspaceId, id, folder)
+    }
+
+    /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */
+    private fun <T> answer(ask: () -> T): T = try {
+        ask()
+    } catch (gone: NotFound) {
+        gone.answered()
+        throw gone
+    } catch (_: JSONException) {
+        throw Unreachable()
+    }
+
+    /* Whether the server answers for this very item that it isn't there, or is in the Trash; any other failure throws. */
+    private fun answersGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
+        answer { if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId) }
+        false
+    } catch (_: NotFound) {
+        true
+    } catch (error: ApiError) {
+        if (error.status == 409 && error.code == "trashed") true else throw error
     }
 
     /*
@@ -2547,7 +2572,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun resolve(id: String): Opened {
         nodes.find(id)?.let { return it }
         if (id == rootId) listChildren(id) else parents[id]?.let { listChildren(it) }
-            ?: throw ApiError(500, "This item has not been seen yet; open its folder first.")
+            ?: throw ApiError(500, "Open this item again, then try again.")
         nodes.find(id)?.let { return it }
         // There, where it was looked for, and not opening here: never taken for gone.
         if (nodes.unread(parents[id]?.let { workspaceOf(it) } ?: workspaceId, id) != null) throw ItemUnreadable()
@@ -2843,7 +2868,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun exactRow(workspaceId: String, id: String): Opened =
         item(workspaceId, id) ?: resolve(id).takeIf { it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
-            ?: throw NotFound("This item isn’t open here any more. Open it again, then try again.")
+            ?: throw NotFound("Open this item again, then try again.")
 
     fun rename(workspaceId: String, id: String, name: String): Opened = writing {
         val clean = typedName(name)
@@ -2957,7 +2982,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val parentKey = nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
         // The epochs sent are the rows', so each key has to be its row's (a key change running here holds new keys beside rows
         // it hasn't sent): another one named as the row's would pass the server's check and replace the item's envelope.
-        if (!opensUnder(item.node, key) || !opensUnder(parent.node, parentKey)) throw ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+        if (!opensUnder(item.node, key) || !opensUnder(parent.node, parentKey)) throw ApiError(409, "This item changed. Refresh and try again.", "stale")
         return wrapped(nodeWrap(NodeKeyContext(item.node.workspaceId, item.id, parent.id, parent.node.keyEpoch, item.node.keyEpoch), parentKey, key))
     }
 
@@ -3075,7 +3100,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun trashUnread(node: NodeView): NodeView? = writing {
         val ws = node.workspaceId
-        if (nodes.unread(ws, node.id)?.parentId != node.parentId) throw Refused("Nothing was changed", "This item changed since it was opened. Refresh and retry.")
+        if (nodes.unread(ws, node.id)?.parentId != node.parentId) throw Refused("Nothing was changed", "This item changed. Refresh and try again.")
         familyTarget(ws)
         sendingIntoFamily(ws)
         api.trash(node.id, ws).also {
@@ -3855,7 +3880,7 @@ internal sealed interface Plain {
 }
 
 /* A new version found someone else's version current (or its file gone): nothing was published (Save on top, Save as a copy, Open theirs). */
-class SaveStale(val currentVersionId: String?) : Exception("Someone else saved a newer version of this file, so this one wasn’t saved.")
+class SaveStale(val currentVersionId: String?) : Exception("Someone saved a newer version, so this one wasn’t saved.")
 
 /* An upload refused only because a key change reached its file or folder while it went up: looked up again and sealed afresh. */
 class SaveRekeyed : Exception("This file’s keys changed while it was saving.")
@@ -3892,21 +3917,21 @@ class SharedFolderFull : Refused("Not enough room", com.hushos.app.data.transfer
 
 /* What a move that didn't happen is titled, and why it didn't when it would cross into or out of someone's share. */
 const val MOVE_REFUSED_TITLE = "Nothing was moved"
-const val SHARE_MOVE_REFUSED = "Items can’t move into or out of a folder shared with you. Copy them instead."
+const val SHARE_MOVE_REFUSED = "Items can’t move into or out of a shared folder. Copy them instead."
 
 /* Said when the server failed a move `stale`: the file changed after it was read, and stayed where it was. */
 fun movedMeanwhile(name: String) = "“$name” changed while it was being moved, so it stayed where it was."
 
 /* Said when a moved folder stayed because something in it didn't move (a file that failed, or one added meanwhile). */
 fun folderStayed(name: String, count: Int) =
-    if (count == 1) "One item in “$name” didn’t move, so the folder stayed where it was with it."
-    else "$count items in “$name” didn’t move, so the folder stayed where it was with them."
+    if (count == 1) "1 item couldn’t move, so “$name” stayed where it was."
+    else "$count items couldn’t move, so “$name” stayed where it was."
 
 /* A folder copied without what in it doesn't open here: the rest is copied, and this is said rather than a finished copy. */
 class CopiedInPart(name: String, count: Int) : Refused(
     "Not everything was copied",
-    if (count == 1) "One item in “$name” can’t be read here, so it wasn’t copied. Everything else was."
-    else "$count items in “$name” can’t be read here, so they weren’t copied. Everything else was.",
+    if (count == 1) "One item in “$name” couldn’t be copied. Everything else was."
+    else "$count items in “$name” couldn’t be copied. Everything else was.",
 )
 
 /* A download whose session ended while it ran: nothing more of it is written. */
@@ -3916,7 +3941,7 @@ class SessionEnded : java.io.IOException("You signed out.")
 class ChildUnreadable : Exception("An item in this folder can’t be read here.")
 
 /* A strict listing (Compress) that files a row under another folder or workspace: nothing of it is opened or kept. */
-class ListingMismatch : Exception("HushOS was sent a list of a folder that doesn’t match it.")
+class ListingMismatch : Exception("HushOS was sent the wrong list for this folder.")
 
 /*
  * The change numbers this account's own shares and links took an item through here: `to` is the item as it was at `from`,

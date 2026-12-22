@@ -66,7 +66,7 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .newerEnvelope: return "This item was made by a newer version of HushOS. Update the app to open it."
+        case .newerEnvelope: return "Made by a newer HushOS. Update to open it."
         case .notAuthenticated: return "Sign in to HushOS to see your files."
         // Out of room, in the app's own words: the server's mention plans, which the app never points to
         // (App Review 3.1.3(f)). Android says the same.
@@ -76,11 +76,11 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
         }
     }
 
-    public static let noRoom = "This doesn’t fit in your storage. Free up space to upload it."
+    public static let noRoom = "Not enough storage. Free up space to upload it."
     /* What a 409 `expired` says, whatever the server's words: the upload wasn't finished in time and is closed (UploadSetback). */
     static let uploadExpired = "This upload expired. Start it again."
     /* A refusal with no message of its own (a proxy's error page, an empty body). */
-    public static let noReply = "HushOS couldn’t do that just now. Try again in a moment."
+    public static let noReply = "Something went wrong. Try again in a moment."
 }
 
 /*
@@ -204,12 +204,21 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
-        try JSONDecoder().decode(type, from: try await performData(request, kept: kept))
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
+        try JSONDecoder().decode(type, from: try await performData(request, kept: kept, certain: certain))
+    }
+
+    /*
+     * Whether a 403, 404 or 410 is this server's own answer about what was asked for (its error, with its code), not a page from
+     * something in front of it: a hotel's sign-in page, a proxy, a server without the route.
+     */
+    private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
+        guard let code = body?["code"] as? String, body?["message"] is String else { return false }
+        return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil) async throws -> Data {
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false) async throws -> Data {
         try await gate(request)
         let (data, response): (Data, URLResponse)
         if let kept {
@@ -227,6 +236,8 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
+            if certain, [403, 404, 410].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
             // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if let path = request.url?.path, path.contains("/beneath/") || path.contains("/while-only/"),
@@ -238,9 +249,9 @@ public final class DriveAPI: Sendable {
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
-                throw DocumentKeyChanged(message: message ?? "This folder’s keys changed. Try again in a moment.")
+                throw DocumentKeyChanged(message: message ?? "This folder is being updated. Try again in a moment.")
             }
-            if status == 409, body?["code"] as? String == "rotating" { throw DriveAPIError.rotating(message ?? "Keys are being rotated for this folder. Try again in a moment.") }
+            if status == 409, body?["code"] as? String == "rotating" { throw DriveAPIError.rotating(message ?? "This folder is being updated. Try again in a moment.") }
             if status == 409, body?["code"] as? String == "expired" { throw DriveAPIError.server(409, DriveAPIError.uploadExpired) }
             if status == 409, body?["code"] as? String == "conflict", (body?["data"] as? [String: Any])?["conflicted"] as? Bool == true {
                 throw DriveAPIError.conflicted(message ?? "This file changed while it was uploading.")
@@ -263,7 +274,7 @@ public final class DriveAPI: Sendable {
                 let move = (body?["data"] as? [String: Any])?["move"]
                 if move != nil || message?.hasPrefix(DriveAPI.moveChanged) == true { throw DriveAPIError.notMoved(message ?? DriveAPI.moveChanged, changed: !(move is String)) }
             }
-            if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed since you last saw it. Refresh and try again.") }
+            if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed. Refresh and try again.") }
             throw DriveAPIError.server(status, message ?? DriveAPIError.noReply)
         }
         return data
@@ -305,8 +316,12 @@ public final class DriveAPI: Sendable {
 
     // MARK: Reads
 
+    /* No grant is the server's own `null`. An answer without the field, or that doesn't read as a workspace, is none. */
     public func workspace() async throws -> WorkspaceView {
-        try await perform(try request("/workspace"), as: WorkspaceView.self)
+        let data = try await performData(try request("/workspace"), certain: true)
+        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], body["grant"] != nil,
+              let view = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+        return view
     }
 
     /*
@@ -320,18 +335,19 @@ public final class DriveAPI: Sendable {
         return running
     }
 
-    public func children(of nodeId: String, workspaceId: String, after: String?) async throws -> Listing {
+    /* `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). */
+    public func children(of nodeId: String, workspaceId: String, after: String?, certain: Bool = false) async throws -> Listing {
         var query = query(workspaceId)
         if let after { query.append(URLQueryItem(name: "after", value: after)) }
-        return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self)
+        return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self, certain: certain)
     }
 
     public func versionURL(_ versionId: String, workspaceId: String) async throws -> VersionURL {
         try await perform(try request("/versions/\(versionId)/url", query: query(workspaceId)), as: VersionURL.self)
     }
 
-    public func versions(of nodeId: String, workspaceId: String) async throws -> [VersionListView] {
-        try await perform(try request("/nodes/\(nodeId)/versions", query: query(workspaceId)), as: VersionsResponse.self).versions
+    public func versions(of nodeId: String, workspaceId: String, certain: Bool = false) async throws -> [VersionListView] {
+        try await perform(try request("/nodes/\(nodeId)/versions", query: query(workspaceId)), as: VersionsResponse.self, certain: certain).versions
     }
 
     public func trashListing(workspaceId: String, after: String?) async throws -> TrashListing {
@@ -343,12 +359,12 @@ public final class DriveAPI: Sendable {
         try await perform(try request("/workspaces/\(workspaceId)/storage"), as: StorageBreakdown.self)
     }
 
-    /* A page of the change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
+    /* A page of the own drive's change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
     func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
         let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
             URLQueryItem(name: "since", value: String(since)),
             URLQueryItem(name: "limit", value: String(limit)),
-        ]))
+        ]), certain: true)
         return String(decoding: data, as: UTF8.self)
     }
 

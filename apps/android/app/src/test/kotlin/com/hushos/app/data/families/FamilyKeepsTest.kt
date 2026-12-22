@@ -748,7 +748,10 @@ class FamilyKeepsTest {
         assertEquals(emptyList<Offline.Folder>(), Offline.folders(app))
     }
 
-    /* Deleted for good so long ago that its tombstone went: the whole feed leaves it out, and the server's 404 says so. */
+    /*
+     * Deleted for good so long ago that its tombstone went: the whole feed leaves it out, and the server's 404 says so. Not while
+     * it answers 404 for the family folder too, nor by a proxy's 404. Fails if either takes what was kept from the folder.
+     */
     @Test
     fun aFileTheFeedLeavesOutGoesOnlyOnTheServersWord() {
         val note = server.file(family.rootId, "Note.txt", "note".toByteArray())
@@ -759,6 +762,18 @@ class FamilyKeepsTest {
         server.drop(note)
         server.touch(family.rootId)
         val phone = appVault()
+        val noteAsked = listOf("drive", "nodes", note, "versions")
+        server.extraRoutes = { _, segments, _, _ -> if (segments == noteAsked) 404 to org.json.JSONObject().put("message", "Not found.") else null }
+        phone.refreshOffline(listOf(note))
+        assertEquals("a proxy's 404", setOf(family.fileId, note), Offline.entries(app).map { it.id }.toSet())
+        var whole = false
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments == noteAsked) whole = true
+            if (whole && segments == listOf("drive", "workspaces", family.workspaceId, "changes")) 404 to org.json.JSONObject().put("code", "not-found").put("message", "Not here.") else null
+        }
+        phone.refreshOffline(listOf(note))
+        assertEquals(setOf(family.fileId, note), Offline.entries(app).map { it.id }.toSet())
+        server.extraRoutes = null
         phone.refreshOffline(listOf(family.fileId, note))
         assertEquals(listOf(family.fileId), Offline.entries(app).map { it.id })
         server.missedByFeed.remove(family.fileId)

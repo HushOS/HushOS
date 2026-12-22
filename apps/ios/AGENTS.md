@@ -360,8 +360,9 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Without the lock it returns nil and nothing is read or changed. Signing out alone goes ahead.
     - It waits on a file and may delete many, so a screen's change goes through `Offline.apart`, never on the main thread.
 - A copy's bytes are deleted before its record, so plaintext always has a record that names it.
-- A copy goes only on the server's answer about its own file: a trashed row, its tombstone, or a 404 for it by itself (`Vault.isGone`). A row that stopped opening, or that the catalogue doesn't have, is no answer.
+- A copy goes only on the server's answer about its own file: a trashed row, its tombstone, or the server’s own 404 for it by itself (`Vault.isGone`, `keptFolderGone`). A row that stopped opening, or that the catalogue doesn't have, is no answer.
     - In a kept folder, a file the walk of the folder doesn't find has left it, unless it doesn't open. When a folder inside couldn't be read it may be in there, wherever it was before: it goes only on that answer, or once it is listed outside the folder (`Vault.leftKept`).
+    - The server’s own is one with its `not-found` (`certain` in `DriveAPI`): a proxy’s or a hotel’s page is no answer. It answers 404 for everything in a drive, share or family folder it refuses as a whole, so what the item is in is asked for, then the item once more (`goneByItself`, `settledStanding`). A share it no longer lists has ended, and its copies go; a drive answered as another than the one opened here is no share that ended.
     - Only its own drive answers for it. An entry from before the drive was recorded (`workspaceId` nil) is asked about nowhere until a row or a tombstone says which it is: this drive's 404 is a share's file's too.
     - Why: a damaged row left the catalogue, and the next refresh deleted the only good copy of the file.
 - A kept folder that can't be opened just now (a family or share not checked since a cold, offline start) has its files listed one by one in On this phone.

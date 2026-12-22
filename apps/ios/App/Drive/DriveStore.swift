@@ -1355,9 +1355,7 @@ final class DriveStore {
             if let mount = mounts.first(where: { $0.share.node.id == id || $0.root?.id == id }) {
                 let granter = mount.share.granter.name.isEmpty ? mount.share.granter.email : mount.share.granter.name
                 let what = mount.share.role == "editor" ? "edit" : "view"
-                return id == folderId
-                    ? "\(granter) shared this folder with you. You can \(what) everything in it."
-                    : "\(granter) shared “\(mount.root?.name ?? known(id)?.name ?? "a folder")” with you. You can \(what) everything in it."
+                return "Shared by \(granter). You can \(what) what’s inside."
             }
             cursor = known(id)?.node.parentId
             steps += 1
@@ -2100,7 +2098,7 @@ final class DriveStore {
             let gone = await Offline.apart { Offline.forgetFolder(at) }
             offlineVersion += 1
             signalFiles(folder: at.id)
-            notify(gone ? "Removed “\(name)” from this phone. It’s still in HushOS." : ErrorWords.generic)
+            notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
         }
     }
 
@@ -2110,7 +2108,7 @@ final class DriveStore {
         let gone = await Offline.apart { Offline.forget(at) }
         offlineVersion += 1
         signalFiles(folder: folder)
-        notify(gone ? "Removed from this phone. It’s still in HushOS." : ErrorWords.generic)
+        notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
@@ -2142,6 +2140,8 @@ final class DriveStore {
         do {
             found = try await vault.filesUnder(id)
         } catch DriveAPIError.notFound {
+            // Gone itself, or its share ended. The whole drive or share refused for now takes nothing.
+            guard await vault.keptFolderGone(kept) else { return 0 }
             await Offline.apart { _ = Offline.forgetFolder(at) }
             return 0
         } catch {
@@ -2309,8 +2309,8 @@ final class DriveStore {
         guard !removed.isEmpty else { return }
         offlineVersion += 1
         notify(removed.count == 1
-            ? "“\(removed[0].name)” is no longer shared with you, so it was removed from this phone."
-            : "\(removed.count) folders are no longer shared with you, so they were removed from this phone.",
+            ? "“\(removed[0].name)” is no longer shared with you, so this phone removed it."
+            : "\(removed.count) folders are no longer shared with you, so this phone removed them.",
             important: true)
     }
 

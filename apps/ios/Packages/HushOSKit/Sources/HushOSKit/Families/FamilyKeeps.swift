@@ -55,19 +55,16 @@ extension Vault {
         return .unknown
     }
 
-    /* The same, one the feed doesn't name asked about by itself: only the server's 404 for that folder's workspace is gone. */
+    /*
+     * The same, one the feed doesn't name asked about by itself: only the server's own 404 for it is gone, given again once the
+     * family folder itself was served after it (one refused as a whole answers 404 for everything in it).
+     */
     func settledStanding(_ ref: NodeRef, isFolder: Bool) async throws -> KeptStanding {
         guard case .unnamed = keptStanding(ref) else { return keptStanding(ref) }
-        do {
-            if isFolder {
-                _ = try await api.children(of: ref.nodeId, workspaceId: ref.workspaceId, after: nil)
-            } else {
-                _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId)
-            }
-        } catch DriveAPIError.notFound, DriveAPIError.trashed {
-            return .gone
-        }
-        return .unknown
+        guard try await answersGone(ref, isFolder: isFolder) else { return .unknown }
+        // Refused as a whole: no answer about this one, so it is asked about again at the next look.
+        do { _ = try await api.changes(workspaceId: ref.workspaceId, since: 0, limit: 1) } catch DriveAPIError.notFound { throw DriveAPIError.transport(DriveAPIError.noReply) }
+        return try await answersGone(ref, isFolder: isFolder) ? .gone : .unknown
     }
 
     /* How many live items in this family folder, at any depth, don't open here: what keeping it leaves out. */

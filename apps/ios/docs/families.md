@@ -129,7 +129,7 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 - Only two things delete a kept copy for the person:
     - the wipe after the server's not-member for the family (`FamilySync.wipe`). A missing device record or a route 2 summary is none: the server is asked (`reconcile` asks about `Offline.keptFamilies()` too);
     - an answer about the thing itself while the family's **latest** check ended accepted (`FamilySync.lastCheckAccepted`). A check with no answer, or a families list that didn’t load, takes that back, though what is open stays open (`acceptedFamilies`).
-- So `followKept` (after `indexFamilies`) deletes on an opened trashed row, a tombstone, or the server's 404 for that node, the last only after the family was checked once more.
+- So `followKept` (after `indexFamilies`) deletes on an opened trashed row, a tombstone, or the server's own 404 for that node, given again once the family folder was served (`settledStanding`), the last only after the family was checked once more.
     - A row that didn't open, trashed or not, and one a refill left out (`Vault.omittedRows`), are no answer.
     - A folder route 25 leaves out is noted during the check (`unlisted`) and goes only once that check ends accepted (`endedAccepted`), silently.
 - One journal for a family's removal and a folder's (`Offline.Going` in `state/offline-families.json`):

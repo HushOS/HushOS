@@ -319,6 +319,17 @@ describe('a reload with the workspace kept on the device', () => {
         await expect(h.client.ready()).rejects.toThrow('Failed to fetch');
         expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('saved'));
     });
+
+    test('a 403 or 404 without the server’s own code leaves the kept copy', async () => {
+        for (const status of [403, 404]) {
+            const h = await setup();
+            await h.client.open(USER);
+            h.identity.resolve();
+            h.server.reject(new DriveApiError('Please try again.', 'unavailable', status));
+            await expect(h.client.ready()).rejects.toThrow('Please try again.');
+            expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('saved'));
+        }
+    });
 });
 
 describe('a server that refuses what was drawn', () => {
