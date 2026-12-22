@@ -274,7 +274,7 @@ What it doesn't cover: a link that began as a view link had its secret under the
 What then keeps one link from filling the drive unnoticed:
 
 1. **No link takes the last of the space.** A link of any amount stops when a tenth of the owner's or the family's storage, 10 GB at most, would be left free. So the owner's own uploads and backup go on, and there is room to act. Visitors read "There’s no more room here".
-2. **Notices that can't be missed.** The maker hears when what one link brought first passes a quarter of the storage, and again at half of it, once each per link; and when a link stops for want of room, its own or the drive's. In a family the managers hear it too, since the space is everyone's. These come even if notices about shares are off, and the ordinary one about new files (section 10) comes besides. The server can send them: sizes are what it counts.
+2. **Notices that can't be missed.** The maker hears when what one link brought first passes a quarter of the storage, and again at half of it, once each per link; and when a link stops for want of room, its own or the drive's. In a family the managers hear it too, since the space is everyone's. These come even if notices about shares are off, and the ordinary one about new files (section 10) comes besides. A link given another amount says it again when that runs out. The server can send them: sizes are what it counts.
 3. **What holds for every link:** it ends within a year, brings 1,000 items at most, and starts 600 uploads an hour at most.
 
 - Limits are checked per address first, then per visit, then per link. Today one visitor can use up a link's shared 120 requests a minute for everyone else; writes must not copy that.
@@ -439,7 +439,7 @@ Downloading a file that came through a link and can run asks: "Someone with the 
 
 All of these follow the rules for text in the apps: one idea, and nothing about keys.
 
-While files are taken in, the folder shows "Adding 3 files". The maker gets a notice, at most one an hour per link: "New files came through a link", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name; the app shows it once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are a second kind, always on: "A link has used half of your storage", "A link has no more room".
+While files are taken in, the folder shows "Adding 3 files". The maker gets a notice, at most one a day per link: "New files came through a link.", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name, and never says who sent or what: a stranger typed those. The app shows them once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are always on: "A link has used half of the storage.", "A link had no room for a file."
 
 The iPhone, Android and Mac apps make, change, stop and undo links, take files in, and show "By link". All arrive with the web's (one PR per step covers every client).
 
@@ -602,6 +602,13 @@ Each fails on something a person, an operator or an attacker would notice.
     - A file with a new version on its way stays. So does one in a folder that is in the Trash, which would come back with that folder: it can be undone once the folder is back.
     - A copy is its maker's and stays. So does a file moved to another drive, which is a new one there.
     - An "add files" link makes no folders and changes no file, so the walk into folders, and putting a version back (section 8), come with step 6.
+
+    **Notices**, as built, behind the same switch: `link-files`, `link-quarter`, `link-half` and `link-full`.
+    - What is to be said is noted on the link with the act itself: a file that came whole, or one refused for want of room. It is recorded and pushed after the reply, so a sender doesn't wait for it. If the process stops in between, or the worker is what finished the file, it goes out when somebody next sends through any link, also when the link has ended and the file still waits. With notifications off nothing is noted.
+    - A quarter and a half count what came whole, waiting or taken in, not what is on its way. A file that takes a link past both says half alone.
+    - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
+    - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.
+    - A phone from before step 4 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
 
     What is there to start from since this note was written:
     - **#788** (uploads in batches) has the shape taking in needs: up to 50 files a request, each in its own transaction and safe to repeat. Sent files still need their own table. They are left out of the 72 hours after which a refused upload is dropped, since the sender is gone and can't send again. The store drops unfinished uploads after 3 days, which is longer than a visit.

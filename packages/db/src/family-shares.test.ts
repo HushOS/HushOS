@@ -10,6 +10,7 @@ import { upgrade } from '../../crypto/src/groups/family-v3-testkit';
 import { person, type Person } from '../../crypto/src/groups/group-testkit';
 import {
     addLinkInput,
+    behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
@@ -19,12 +20,19 @@ import {
     sentFileInput,
 } from '../test/helpers';
 import * as signed from '../test/signed';
-import { createAddLink, listAddLinks, stopAddLink, updateAddLink } from './add-links';
+import {
+    createAddLink,
+    listAddLinks,
+    stopAddLink,
+    updateAddLink,
+    type CreateAddLink,
+} from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import { listFamilyShares, listRekeysDue } from './family-shares';
 import * as groups from './groups';
 import { scopedId } from './ids';
+import { recordLinkNotices } from './link-notices';
 import * as rotations from './rotations';
 import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
 import { deleteWaitingFile, listWaitingFiles } from './take-in';
@@ -35,6 +43,7 @@ import {
     driveSentFiles,
     driveShares,
     groupHolds,
+    notificationEvents,
     users,
     workspaceKeys,
     workspaces,
@@ -1261,23 +1270,25 @@ describe('a link’s maker whom a manager paused', () => {
 
 /* Links that let people add files (add-links.ts): a family's setting and its members decide them too. */
 describe('a link that lets people add files to a family folder', () => {
-    const make = (f: Family, who: { userId: string }) =>
+    const make = (f: Family, who: { userId: string }, over: Partial<CreateAddLink> = {}) =>
         createAddLink(
-            addLinkInput({ workspaceId: f.areaId, nodeId: f.root.id, makerUserId: who.userId }),
+            addLinkInput(
+                { workspaceId: f.areaId, nodeId: f.root.id, makerUserId: who.userId },
+                over,
+            ),
         );
-    async function made(f: Family, who: { userId: string }) {
-        const result = await make(f, who);
+    async function made(f: Family, who: { userId: string }, over?: Partial<CreateAddLink>) {
+        const result = await make(f, who, over);
         if (result.status !== 'ok') throw new Error(result.status);
         return result.link;
     }
     /* A file sent through one, whole. */
-    const send = async (f: Family, link: Awaited<ReturnType<typeof made>>) => {
+    const send = async (f: Family, link: Awaited<ReturnType<typeof made>>, size?: bigint) => {
         const [row] = await db.select().from(driveAddLinks).where(eq(driveAddLinks.id, link.id));
-        const input = sentFileInput({
-            id: link.id,
-            workspaceId: f.areaId,
-            tokenHash: row!.tokenHash!,
-        });
+        const input = sentFileInput(
+            { id: link.id, workspaceId: f.areaId, tokenHash: row!.tokenHash! },
+            { size },
+        );
         expect(await beginSentFile(input)).toEqual({ status: 'ok' });
         const started = await startReceiving(input.visit, input.id);
         if (started.status !== 'ok') throw new Error(started.status);
@@ -1373,7 +1384,11 @@ describe('a link that lets people add files to a family folder', () => {
         // Still a member, who may put files in the folder: only the link is over, and at once.
         expect(await beginSentFile({ ...sent, id: randomUUID() })).toEqual({ status: 'gone' });
         expect((await waits()).sort()).toEqual([sent.id, kept.id].sort());
-        expect((await heldByAddLink(link.id)).sort()).toEqual(['makerRecord', 'waiting']);
+        expect((await heldByAddLink(link.id)).sort()).toEqual([
+            'makerRecord',
+            'noticesDue',
+            'waiting',
+        ]);
 
         expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
         expect(await waits()).toEqual([kept.id]);
@@ -1444,6 +1459,47 @@ describe('a link that lets people add files to a family folder', () => {
         // Theirs now, so it stays when they go.
         expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
         expect((await drive.getStorage(f.areaId))!.used).toBe(sent.object.ciphertextSize);
+    });
+
+    test('its maker hears of files, and of the storage it takes whoever manages the family as well', async () => {
+        const f = await familyOf('everyone');
+        await send(f, await made(f, f.member, { spaceLimit: null }), 600n << 20n);
+        const told: string[] = [];
+        await recordLinkNotices(async (some) => told.push(...some.map(({ kind }) => kind)));
+        expect(told.sort()).toEqual(['link-files', 'link-half', 'link-half']);
+        const events = await db
+            .select({ userId: notificationEvents.userId, kind: notificationEvents.kind })
+            .from(notificationEvents);
+        expect(events).toHaveLength(3);
+        expect(events).toEqual(
+            expect.arrayContaining([
+                { userId: f.member.userId, kind: 'link-files' },
+                { userId: f.member.userId, kind: 'link-half' },
+                { userId: f.creator.userId, kind: 'link-half' },
+            ]),
+        );
+    });
+
+    test('a manager who stops being one at that moment hears nothing of it any more', async () => {
+        const f = await familyOf('everyone');
+        await send(f, await made(f, f.member, { spaceLimit: null }), 600n << 20n);
+        const family = {
+            text: 'select 1 from groups where id = $1 for update',
+            values: [f.groupId],
+        };
+        await behindRow(
+            family,
+            () => recordLinkNotices(async () => {}),
+            (other) =>
+                other.query(
+                    `update group_memberships set roles = '{}' where group_id = $1 and user_id = $2`,
+                    [f.groupId, f.creator.userId],
+                ),
+        );
+        const events = await db
+            .select({ userId: notificationEvents.userId })
+            .from(notificationEvents);
+        expect(events).toEqual([{ userId: f.member.userId }, { userId: f.member.userId }]);
     });
 
     test('is undone by its maker or a manager, also once its maker left, and not by a paused one', async () => {

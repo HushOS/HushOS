@@ -2608,6 +2608,12 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Notices about links that aren't offered yet (`20261222230828_link_notices`)
+
+- Adds three columns to `drive_add_links`, empty, with an index, and lets `notification_events.kind` be `link-files`, `link-quarter`, `link-half` or `link-full`. No such event is made unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- Notifications recorded or fetched meanwhile wait while the check on `notification_events` reads it once (30 days of events at most): milliseconds. Each lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave all of it while the switch was never on.
+
 #### What a link brought, undone (`20261222221158_others_seq`)
 
 - Adds the columns `created_link` and `others_seq` to `drive_nodes`, empty for every item there is, two functions, and triggers on `drive_nodes`, `drive_shares` and `drive_links`. Nothing writes to the columns unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.

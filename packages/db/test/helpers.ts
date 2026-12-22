@@ -600,5 +600,7 @@ export async function heldByAddLink(id: string) {
     };
     for (const kept of ['id', 'workspaceId', 'nodeId', 'makerUserId', 'revokedAt'])
         delete says[kept];
-    return Object.keys(says).filter((name) => says[name]);
+    return Object.keys(says).filter((name) =>
+        Array.isArray(says[name]) ? says[name].length : says[name],
+    );
 }
