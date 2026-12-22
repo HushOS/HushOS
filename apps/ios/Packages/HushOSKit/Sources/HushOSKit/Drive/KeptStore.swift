@@ -2,8 +2,8 @@ import Foundation
 import HushOSCore
 
 /*
- * Kept files as they lie on this phone, sealed (docs/phone-lock-design.md, section 3): `kept/kept-key`, `kept/list`, and for
- * each file an `object` and a `card` in a folder of its drive, item and version. The core seals and opens; this reads, writes,
+ * Kept files as they lie on this phone, sealed (docs/phone-lock-design.md, section 3): `kept/kept-key`, `kept/list`, `kept/going`
+ * while something is being deleted, and for each file an `object` and a `card` in a folder of its drive, item and version. The core seals and opens; this reads, writes,
  * and decides what may be deleted. Android's twin is data/drive/KeptStore.kt: what one does, the other does.
  *
  * Every question has three answers: there, not there, can't tell. Only "not there" lets anything be begun anew, and nothing is
@@ -46,6 +46,15 @@ struct KeptPlace: Codable, Hashable, Sendable {
         self.init(workspace: workspace, node: entry.id, version: entry.versionId, family: entry.groupId)
     }
 
+    /* `going` is in clear: what is read from it is held to the same rule. */
+    init(from decoder: any Decoder) throws {
+        let all = try decoder.container(keyedBy: CodingKeys.self)
+        guard let place = KeptPlace(workspace: try all.decode(String.self, forKey: .workspaceId), node: try all.decode(String.self, forKey: .nodeId),
+                                    version: try all.decode(String.self, forKey: .versionId), family: try all.decodeIfPresent(String.self, forKey: .groupId))
+        else { throw KeptDoubt.damaged }
+        self = place
+    }
+
     /* The item, whichever version: what tells two entries or two folders apart. */
     struct Item: Hashable { let groupId: String?, workspaceId: String, nodeId: String }
     var item: Item { Item(groupId: groupId, workspaceId: workspaceId, nodeId: nodeId) }
@@ -58,14 +67,14 @@ struct KeptPlace: Codable, Hashable, Sendable {
 
 /* What the sealed list holds. */
 struct KeptList: Codable, Equatable {
+    /* To be raised with every field added: a build that doesn't know the field would write the list again without it. */
+    static let version = 1
+    struct Version: Decodable { let version: Int }
+
+    var version = Self.version
     var entries: [Offline.Entry] = []
     var folders: [Offline.KeptFolder] = []
     var failures: [String: Offline.KeepFailure] = [:]
-    /*
-     * What is meant to go, written before the first of it is deleted. A start finishes these and no others: a removal stopped
-     * half way would otherwise look like a file the list has lost, and come back.
-     */
-    var going: [KeptPlace] = []
 }
 
 struct KeptStore {
@@ -73,7 +82,7 @@ struct KeptStore {
     /* Tests: called before each thing done to the disk, by name. One that throws leaves the disk as a stop there would. */
     var step: (String) throws -> Void = { _ in }
 
-    static let key = "kept-key", list = "list", object = "object", card = "card", part = ".part"
+    static let key = "kept-key", list = "list", going = "going", object = "object", card = "card", part = ".part"
 
     static func root() -> URL {
         (Offline.home ?? AppGroup.container ?? AppGroup.temporary).appendingPathComponent("kept", isDirectory: true)
@@ -158,7 +167,9 @@ struct KeptStore {
         case .there(let sealed):
             do {
                 switch try key.openList(sealed: sealed) {
-                case .opened(let contents): return .there(try JSONDecoder().decode(KeptList.self, from: contents))
+                case .opened(let contents):
+                    guard try JSONDecoder().decode(KeptList.Version.self, from: contents).version <= KeptList.version else { return .cannotTell(.newer) }
+                    return .there(try JSONDecoder().decode(KeptList.self, from: contents))
                 case .newer: return .cannotTell(.newer)
                 }
             } catch { return .cannotTell(.damaged) }
@@ -261,8 +272,11 @@ struct KeptStore {
 
     /*
      * The object that came down (`partial`) and its card, put in their place. Flushed and read back whole before anything here
-     * is touched, then renamed, the object first, so there is never a card without it. Not kept yet: that is `record`. A
-     * version that is here and opens is left as it is; one that is damaged gives way; one a later HushOS made stays.
+     * is touched, then renamed, the object first, so there is never a card without it. Not kept yet: that is `record`.
+     *
+     * A version already here gives way where it is the same object, whose bytes fit either card, wherever this stops. One
+     * sealed as another object stays if it reads whole, and only gives way if it doesn't: between its removal and the renames
+     * there would be nothing. One a later HushOS made stays.
      */
     func place(_ card: CopyCard, at place: KeptPlace, _ key: KeptFileKey, _ control: RunControl) throws -> Copy {
         let folder = folder(place)
@@ -271,12 +285,16 @@ struct KeptStore {
         try Self.flush(made)
         try Self.whole(Copy(object: made, card: card), control)
         return try locked {
-            // A removal of this very version that was cut short is finished first, and isn't this copy's any more.
-            try finish(key) { $0 == place }
+            // Of this very version too, if its removal was cut short: that isn't this copy's any more.
+            try finish(key)
             switch open(place, key) {
-            case .there(let copy):
-                try delete(made)
-                return copy
+            case .there(let copy) where copy.card.content.objectId != card.content.objectId:
+                do {
+                    try Self.whole(copy, control)
+                    try delete(made)
+                    return copy
+                } catch CoreError.Sealed { try clear(place) }
+            case .there: break
             case .none: break
             case .cannotTell(.damaged): try clear(place)
             case .cannotTell(let doubt): throw doubt
@@ -296,50 +314,55 @@ struct KeptStore {
     }
 
     /*
-     * The file is kept: named in the list, and only then does an older version of it go. `change`: what else is said of it in
-     * the same write (its failure cleared).
+     * The file is kept: named in the list, and an older version of it goes. `change`: what else is said of it in the same write
+     * (its failure cleared). Stopped before the list names it, the next start deletes the older one and finds this one by its card.
      */
     func record(_ entry: Offline.Entry, _ key: KeptFileKey, _ change: (inout KeptList) -> Void = { _ in }) throws {
         guard let place = KeptPlace(entry) else { throw KeptDoubt.damaged }
         try locked {
+            try finish(key)
             switch open(place, key) {
             case .there: break
             case .none: throw KeptDoubt.missing
             case .cannotTell(let doubt): throw doubt
             }
-            // One a later HushOS sealed isn't this version's to delete.
-            let older = try versions(of: place).filter { other in
+            // One a later HushOS sealed isn't this version's to delete, nor is a newer one, put in its place and about to be recorded.
+            let at = try made(place)
+            try send(try versions(of: place).filter { other in
                 if case .cannotTell(.newer) = open(other, key) { return false }
-                return other != place
-            }
+                return try other != place && made(other) <= at
+            })
             try self.change(key) { list in
                 list.entries.removeAll { KeptPlace.item(of: $0) == place.item }
                 list.entries.append(entry)
-                list.going += older.filter { !list.going.contains($0) }
                 change(&list)
             }
-            try finish(key) { $0.item == place.item }
+            try finish(key)
         }
     }
 
+    /* When its card was put there. */
+    private func made(_ place: KeptPlace) throws -> Date { try written(folder(place).appendingPathComponent(Self.card)) ?? .distantPast }
+
+    /* When a file was last written to; nil for one that isn't there. */
+    private func written(_ url: URL) throws -> Date? {
+        do { return try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date } catch CocoaError.fileReadNoSuchFile { return nil } catch { throw KeptDoubt.unreadable }
+    }
+
     /*
-     * The person's own Remove: this file goes, whichever versions of it are here, and without any of them having to open. With
-     * no list that can be read there is nowhere to write it down; the card goes first then too, and an object without one is
-     * thrown away by the next start.
+     * The person's own Remove: this file goes, whichever versions of it are here, without any of them having to open, and
+     * without a key or a list that can be read. The list is then put right once it can be.
      */
     func remove(_ item: KeptPlace, _ key: KeptFileKey?) throws {
         try locked {
-            var here = try versions(of: item)
-            if let key, let before = try? current(key) {
-                here += before.entries.compactMap(KeptPlace.init).filter { $0.item == item.item && !here.contains($0) }
-                try change(key) { list in
-                    list.entries.removeAll { KeptPlace.item(of: $0) == item.item }
-                    list.going += here.filter { !list.going.contains($0) }
+            try send(try versions(of: item) + [item])
+            if let key {
+                switch openList(key) {
+                case .cannotTell: break
+                default: return try finish(key)
                 }
-                try finish(key) { $0.item == item.item }
-            } else {
-                for place in here { try clear(place) }
             }
+            for place in try going() { try clear(place) }
         }
     }
 
@@ -354,40 +377,40 @@ struct KeptStore {
 
     /*
      * What a stop left is finished or thrown away, and the list put right by the cards. Every start's, before anything is kept.
-     * `coming`: a file on its way in now, whose parts are its own. `leaving`: a family or folder being removed, whose files are
+     * `coming`: a file on its way in now, whose parts are its own. An extension's isn't known here, so a part written to within
+     * a day of `now` is taken for one too. `leaving`: a family or folder being removed, whose files are
      * that removal's to delete and never come back. Nothing is touched while the list can't be told, but for one that is
      * missing or damaged: that is put together again from the cards that open. A damaged one only once a card has opened, which
      * says that the key is the right one.
      */
-    func recover(_ key: KeptFileKey, coming: (KeptPlace) -> Bool = { _ in false },
+    func recover(_ key: KeptFileKey, now: Date = Date(), coming: (KeptPlace) -> Bool = { _ in false },
                  leaving: (_ groupId: String, _ workspaceId: String) -> Bool = { _, _ in false }) throws -> Recovered {
         try locked {
-            var (lost, damaged) = (false, false)
-            switch openList(key) {
-            case .there: try finish(key) { _ in true }
-            case .none: break
-            case .cannotTell(.missing): lost = true
-            case .cannotTell(.damaged): (lost, damaged) = (true, true)
-            case .cannotTell(let doubt): throw doubt
-            }
+            var doubt: KeptDoubt?
+            if case .cannotTell(let answer) = openList(key) {
+                doubt = answer
+                for place in try going() { try clear(place) }
+            } else { try finish(key) }
+            let damaged = doubt == .damaged
+            let lost = damaged || doubt == .missing
+            if let doubt, !lost { throw doubt }
             var list = lost ? KeptList() : try current(key)
-            for name in try Self.names(in: root) where name == Self.key + Self.part || name == Self.list + Self.part { try delete(root.appendingPathComponent(name)) }
+            for name in try Self.names(in: root) where [Self.key, Self.list, Self.going].contains(where: { name == $0 + Self.part }) { try delete(root.appendingPathComponent(name)) }
             var found = Recovered()
             var pairs: [(place: KeptPlace, copy: Copy, at: Date)] = []
             for place in try places() where place.groupId.map({ leaving($0, place.workspaceId) }) != true {
                 let folder = folder(place)
                 let names = try Self.names(in: folder)
-                if !coming(place) {
+                let coming = try coming(place) || written(folder.appendingPathComponent(Self.object + Self.part)).map { now.timeIntervalSince($0) < 86_400 } == true
+                if !coming {
                     for name in [Self.object + Self.part, Self.card + Self.part] where names.contains(name) { try delete(folder.appendingPathComponent(name)) }
                     // Its card, and the key in it, never came or is gone: nothing can open it.
                     if names.contains(Self.object), !names.contains(Self.card) { try delete(folder.appendingPathComponent(Self.object)) }
                 }
                 switch open(place, key) {
-                case .none: if !coming(place) { try prune(folder) }
+                case .none: if !coming { try prune(folder) }
                 case .cannotTell(let doubt): found.unopened[place] = doubt
-                case .there(let copy):
-                    let at = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(Self.card).path)[.modificationDate] as? Date
-                    pairs.append((place, copy, at ?? .distantPast))
+                case .there(let copy): pairs.append((place, copy, try made(place)))
                 }
             }
             if damaged, pairs.isEmpty, !found.unopened.isEmpty { throw KeptDoubt.damaged }
@@ -410,18 +433,46 @@ struct KeptStore {
                 found.adopted.append(place)
             }
             if lost || !found.adopted.isEmpty { try save(list, key) }
+            if lost { try finish(key) }
             return found
         }
     }
 
     // MARK: Deleting
 
-    /* What the list says is to go, deleted; then no longer said. */
-    private func finish(_ key: KeptFileKey, _ which: (KeptPlace) -> Bool) throws {
-        let going = try current(key).going.filter(which)
-        guard !going.isEmpty else { return }
+    /*
+     * What is meant to go, in `going`: ids alone and in clear, as the folders' names are, so that it can be read without a key
+     * and whatever becomes of the list. One that isn't whole names nothing, and one id that isn't an id makes it so.
+     */
+    private func going() throws -> [KeptPlace] {
+        switch read(root.appendingPathComponent(Self.going)) {
+        case .none: return []
+        case .cannotTell(let doubt): throw doubt
+        case .there(let bytes): return (try? JSONDecoder().decode([KeptPlace].self, from: bytes)) ?? []
+        }
+    }
+
+    /* Written down as meant to go, before the first of it is deleted: a removal cut short would otherwise look like a file the list has lost, and come back. */
+    private func send(_ places: [KeptPlace]) throws {
+        if places.isEmpty { return }
+        try write(try JSONEncoder().encode(Array(Set(try going() + places))), Self.going)
+    }
+
+    /*
+     * What is meant to go does, before anything else is done here. It is written down until the list no longer names it either,
+     * so a list that can't be told throws. The last flush: were `going` to come back, it would take a file kept since.
+     */
+    private func finish(_ key: KeptFileKey) throws {
+        let going = try going()
+        if going.isEmpty { return }
         for place in going { try clear(place) }
-        try change(key) { list in list.going.removeAll { going.contains($0) } }
+        var list = try current(key)
+        let gone = Set(try going.filter { try !versions(of: $0).contains(where: hasCard) }.map(\.item))
+        let named = list.entries.count
+        list.entries.removeAll { KeptPlace.item(of: $0).map(gone.contains) == true }
+        if list.entries.count < named { try save(list, key) }
+        try delete(root.appendingPathComponent(Self.going))
+        try Self.flush(root)
     }
 
     /* A pair gone, the card first: without it the object is nothing, and a start throws it away. Never a part on its way in. */
@@ -498,12 +549,19 @@ struct KeptStore {
             .compactMap { KeptPlace(workspace: item.workspaceId, node: item.nodeId, version: $0, family: item.groupId) }
     }
 
+    private func hasCard(_ place: KeptPlace) -> Bool {
+        if case .none = exists(folder(place).appendingPathComponent(Self.card)) { return false }
+        return true
+    }
+
     /* Whether any card is here, of whatever file. A folder that can't be listed may hold one. */
-    private func hasCards() -> Bool {
-        guard let places = try? places() else { return true }
-        return places.contains { place in
-            if case .none = exists(folder(place).appendingPathComponent(Self.card)) { return false }
-            return true
+    private func hasCards() -> Bool { (try? places())?.contains(where: hasCard) ?? true }
+
+    /* Every version that is here, by its card, without a key and whether or not it opens; none that is being deleted. */
+    func here() throws -> [KeptPlace] {
+        try locked {
+            let going = Set(try going())
+            return try places().filter { hasCard($0) && !going.contains($0) }
         }
     }
 

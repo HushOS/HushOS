@@ -128,7 +128,7 @@ class KeptStoreTest {
         val done = mutableListOf<String>()
         keep(place, "gone")
         store(done::add).remove(place, key())
-        val noted = done.indexOf("move list")
+        val noted = done.indexOf("move going")
         assertTrue(noted >= 0 && done.indexOf("delete card") > noted && done.indexOf("delete object") > done.indexOf("delete card"))
         for (stop in done.indices) {
             root.deleteRecursively()
@@ -151,7 +151,7 @@ class KeptStoreTest {
         val done = mutableListOf<String>()
         keep(place, "gone")
         store(done::add).remove(place, key())
-        for (stop in done.indexOf("move list") + 1 until done.size) {
+        for (stop in done.indexOf("move going") + 1 until done.size) {
             root.deleteRecursively()
             keep(place, "gone")
             var at = 0
@@ -162,6 +162,156 @@ class KeptStoreTest {
             assertEquals("stopped at $stop", "again", read(place))
             assertEquals("stopped at $stop", setOf(place), named())
         }
+    }
+
+    /* Two versions here, and no list to be read then or by the next start: neither comes back, and nothing else goes. */
+    @Test
+    fun aRemoveWithoutItsListIsFinishedByTheNextStart() {
+        val list = root.resolve("list")
+        val lose = listOf<(Boolean) -> KeptFileKey?>(
+            { before -> key().also { if (!before) flip(list, 5) } },
+            { before -> key().also { if (!before) list.delete() } },
+            { before -> key().also { if (before) flip(list, 5) } },
+            { _ -> null },
+        )
+        for ((way, prepare) in lose.withIndex()) {
+            var stop = 0
+            while (true) {
+                root.deleteRecursively()
+                val old = place()
+                val new = place(old.nodeId)
+                val other = place()
+                keep(old, "old")
+                keep(other, "stays")
+                put(new, "new")
+                val key = prepare(true)
+                val done = mutableListOf<String>()
+                val stopped = try { store { if (done.size == stop) throw Stopped(); done += it }.remove(old, key); false } catch (_: Stopped) { true }
+                prepare(false)
+                val found = store().recover(key())
+                val written = "move going" in done
+                if (written) assertTrue("way $way stopped at $stop", found.adopted.none { it.item == old.item })
+                assertEquals("way $way stopped at $stop", if (written) emptySet<KeptPlace>() else setOf(new, old), store().here().filter { it.item == old.item && read(it) != null }.toSet())
+                assertEquals("way $way stopped at $stop", if (written) setOf(other.item) else setOf(old.item, other.item), named().map { it.item }.toSet())
+                assertEquals("stays", read(other))
+                assertFalse("way $way stopped at $stop", "going" in files())
+                if (!stopped) break
+                stop++
+            }
+            assertTrue("way $way", stop > 5)
+        }
+    }
+
+    @Test
+    fun whatIsToGoIsTakenFromNoFileButItsOwn() {
+        val place = place()
+        keep(place, "here")
+        // Not written by HushOS: an id that is a path, beside one that is right. Neither is followed.
+        val outside = root.resolve("drives/outside").apply { mkdirs() }.resolve("card").apply { writeText("x") }
+        val going = root.resolve("going")
+        fun one(version: String) = """{"groupId":null,"workspaceId":"$drive","nodeId":"${place.nodeId}","versionId":"$version"}"""
+        for (text in listOf("[${one(place.versionId)},${one("../../outside")}]", "{", "")) {
+            going.writeText(text)
+            store().recover(key())
+            assertTrue(outside.isFile)
+            assertEquals("here", read(place))
+        }
+        store().remove(place, key())
+        assertNull(read(place))
+    }
+
+    @Test
+    fun whatIsHereIsKnownWithoutAKey() {
+        val kept = place()
+        val family = place(family = UUID.randomUUID().toString())
+        val broken = place()
+        keep(kept, "kept")
+        keep(family, "family")
+        keep(broken, "broken")
+        store().partial(place()).writeBytes(byteArrayOf(1))
+        flip(file(broken, "card"), 1)
+        root.resolve("kept-key").delete()
+        assertEquals(setOf(kept, family, broken), store().here().toSet())
+        // One whose removal was cut short is no longer to be shown.
+        assertThrows(Stopped::class.java) { store { if (it == "delete card") throw Stopped() }.remove(broken, null) }
+        assertTrue(file(broken, "card").isFile)
+        assertEquals(setOf(kept, family), store().here().toSet())
+    }
+
+    @Test
+    fun aNewerVersionJustPutInItsPlaceIsNotTakenForAnOlderOne() {
+        val first = place()
+        val second = place(first.nodeId)
+        val third = place(first.nodeId)
+        keep(first, "first")
+        put(second, "second")
+        put(third, "third")
+        for ((index, place) in listOf(first, second, third).withIndex()) assertTrue(file(place, "card").setLastModified(1_000_000_000_000 + index * 1000))
+        store().record(entry(second, "second.txt"), key())
+        assertEquals(setOf(second), named())
+        assertEquals("third", read(third))
+        store().record(entry(third, "third.txt"), key())
+        assertEquals(setOf(third), named())
+        assertEquals(listOf(third), store().here())
+    }
+
+    /* Damage in the middle, which opening a file by its ends doesn't see. */
+    @Test
+    fun aFreshCopyTakesThePlaceOfOneDamagedInTheMiddle() {
+        val plain = ByteArray(16 * 1024 * 1024 + 10) { (it / 1000).toByte() }
+        val fetched = seal("long.bin", plain)
+        // The same object again, as the server has it; and the version sealed anew.
+        for (again in listOf(fetched, seal("long.bin", plain))) {
+            root.deleteRecursively()
+            val place = place()
+            fun put(of: Pair<CopyCard, ByteArray>): KeptStore.Copy {
+                store().partial(place).writeBytes(of.second)
+                return store().place(of.first, place, key(), control())
+            }
+            put(fetched)
+            flip(file(place, "object"), 9 * 1024 * 1024)
+            assertTrue(store().open(place, key()) is KeptPresence.There)
+            KeptStore.whole(put(again), control())
+            assertEquals(listOf("card", "kept-key", "list", "object"), files().sorted())
+        }
+    }
+
+    @Test
+    fun theSameObjectFetchedAgainLeavesTheFileWholeWhereverItStops() {
+        val place = place()
+        val (card, sealed) = seal("here.txt", "here".toByteArray())
+        fun again(step: (String) -> Unit = {}) {
+            store().partial(place).writeBytes(sealed)
+            store(step).place(card, place, key(), control())
+        }
+        again()
+        store().record(entry(place, "here.txt"), key())
+        var steps = 0
+        again { steps++ }
+        assertTrue(steps > 2)
+        for (stop in 0 until steps) {
+            var at = 0
+            assertThrows(Stopped::class.java) { again { if (at++ == stop) throw Stopped() } }
+            assertEquals("stopped at $stop", KeptStore.Recovered(), store().recover(key()))
+            assertEquals("stopped at $stop", "here", read(place))
+        }
+    }
+
+    @Test
+    fun aListWithMoreInItThanThisHushOSKnowsIsLeftAlone() {
+        val place = place()
+        keep(place, "here")
+        val list = root.resolve("list")
+        val later = key().sealList(JSONObject(String(list().bytes())).put("version", 2).put("more", "x").toString().toByteArray())
+        list.writeBytes(later)
+        assertEquals(KeptDoubt.NEWER, doubt(store().openList(key())))
+        refused(KeptDoubt.NEWER) { store().recover(key()) }
+        refused(KeptDoubt.NEWER) { store().record(entry(place, "here.txt"), key()) }
+        assertArrayEquals(later, list.readBytes())
+        // The person's own Remove still goes through, and doesn't write over it either.
+        store().remove(place, key())
+        assertNull(read(place))
+        assertArrayEquals(later, list.readBytes())
     }
 
     @Test
@@ -257,7 +407,7 @@ class KeptStoreTest {
         flip(file(broken, "object"), 3)
         assertTrue(root.resolve("list").delete())
         assertEquals(KeptDoubt.MISSING, doubt(store().openList(key())))
-        refused(KeptDoubt.MISSING) { store().change(key()) { it.copy(failures = emptyList(), entries = emptyList(), going = listOf(place)) } }
+        refused(KeptDoubt.MISSING) { store().change(key()) { it.copy(entries = emptyList()) } }
         val found = store().recover(key())
         assertEquals(listOf(place), found.adopted)
         assertEquals(mapOf(broken to KeptDoubt.DAMAGED), found.unopened)
@@ -360,9 +510,11 @@ class KeptStoreTest {
         root.resolve("kept-key").writeText("[]")
         refused(KeptDoubt.DAMAGED) { key() }
         store().remove(place, null)
-        assertEquals(listOf("kept-key", "list"), files().sorted())
+        // Written down until the list, which nothing can read here, no longer names it.
+        assertEquals(listOf("going", "kept-key", "list"), files().sorted())
         keep(place, "again")
         assertEquals("again", read(place))
+        assertEquals(listOf("card", "kept-key", "list", "object"), files().sorted())
     }
 
     @Test
@@ -439,10 +591,10 @@ class KeptStoreTest {
     fun theListComesBackWithEverythingInIt() {
         val folder = Offline.Folder(UUID.randomUUID().toString(), "Holiday", "2026-12-22T10:00:00Z", drive, "root", Offline.Family(UUID.randomUUID().toString(), "Home"), 7)
         val failure = KeepFailure("f", folder.id, "a.txt", "No room.", 2, 99, drive, null)
-        val list = KeptList(listOf(entry(place(family = folder.family!!.groupId), "a").copy(via = folder.id, seq = 3, behind = true)), listOf(folder), listOf(failure), listOf(place(), place(family = UUID.randomUUID().toString())))
+        val list = KeptList(listOf(entry(place(family = folder.family!!.groupId), "a").copy(via = folder.id, seq = 3, behind = true)), listOf(folder), listOf(failure))
         store().change(key()) { list }
         assertEquals(list, list())
         // Part of a list is not the list.
-        assertThrows(Exception::class.java) { KeptList.of(JSONObject(String(list.bytes())).apply { remove("going") }.toString().toByteArray()) }
+        assertThrows(Exception::class.java) { KeptList.of(JSONObject(String(list.bytes())).apply { remove("failures") }.toString().toByteArray()) }
     }
 }

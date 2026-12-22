@@ -200,7 +200,8 @@ The same four tabs as iOS: Home, Files, Shared and Account.
     - Family folders: [Kept files of family folders](docs/families.md#kept-files-of-family-folders).
 - `KeptStore` keeps files sealed (`kept/`, docs/phone-lock-design.md section 3). Changes run under `FamilyCopies.LOCK`. Nothing in the app calls it yet.
     - Every question has three answers: there, none, can't tell. Only "none" lets a key or a list be begun, and "can't tell" deletes nothing.
-    - What is to go is written into the list (`going`) before its first file is deleted. A pair the list doesn't name is adopted at the next start, never deleted.
+    - What is to go is written into `kept/going` (ids, in clear) before its first file is deleted, and `finish` runs before every other change. Never delete a pair any other way. A pair the list doesn't name is adopted at the next start, never deleted.
+    - A field added to `KeptList` raises its version.
     - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
 
 ### New folders and uploads on screen

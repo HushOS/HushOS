@@ -17,6 +17,8 @@ import Testing
         let accountKey: Data
         let settings: SettingsKeyEnvelope
         let drive = UUID().uuidString.lowercased()
+        /* A start late enough that nobody can still be writing the parts it finds. */
+        let later = Date(timeIntervalSinceNow: 2 * 86_400)
 
         init() throws {
             accountKey = try randomBytes(length: 32)
@@ -30,6 +32,7 @@ import Testing
         /* A store as the next start has it: nothing in memory, the kept key read from the disk. */
         func store(_ step: @escaping (String) throws -> Void = { _ in }) -> KeptStore { KeptStore(userId: userId, step: step) }
         func key() throws -> KeptFileKey { try store().makeKey(accountKey: accountKey, served: settings) }
+        func path(_ name: String) -> URL { root.appendingPathComponent(name) }
         func control() -> RunControl { RunControl(watchdogMillis: 30_000, clock: nil) }
 
         func place(_ node: String = UUID().uuidString, family: String? = nil) throws -> KeptPlace {
@@ -142,7 +145,7 @@ import Testing
                 try phone.keep(old, "old")
                 #expect(throws: Stopped.self) { try phone.keep(new, "new", step: stopping(at: stop)) }
                 // Never a card without its object: that would look like a damaged file.
-                #expect(try phone.store().recover(try phone.key()).unopened.isEmpty, "stopped at \(stop)")
+                #expect(try phone.store().recover(try phone.key(), now: phone.later).unopened.isEmpty, "stopped at \(stop)")
                 let kept = try #require(try phone.named().first)
                 #expect(try phone.named().count == 1)
                 #expect(try phone.read(kept) == (kept == old ? "old" : "new"), "stopped at \(stop)")
@@ -161,7 +164,7 @@ import Testing
             var done: [String] = []
             try phone.keep(place, "gone")
             try phone.store { done.append($0) }.remove(place, try phone.key())
-            let noted = try #require(done.firstIndex(of: "move list"))
+            let noted = try #require(done.firstIndex(of: "move going"))
             let card = try #require(done.firstIndex(of: "delete card"))
             #expect(card > noted)
             #expect(try #require(done.firstIndex(of: "delete object")) > card)
@@ -186,7 +189,7 @@ import Testing
             var done: [String] = []
             try phone.keep(place, "gone")
             try phone.store { done.append($0) }.remove(place, try phone.key())
-            for stop in try #require(done.firstIndex(of: "move list")) + 1 ..< done.count {
+            for stop in try #require(done.firstIndex(of: "move going")) + 1 ..< done.count {
                 try phone.clear()
                 try phone.keep(place, "gone")
                 #expect(throws: Stopped.self) { try phone.store(stopping(at: stop)).remove(place, try phone.key()) }
@@ -196,6 +199,166 @@ import Testing
                 #expect(try phone.read(place) == "again", "stopped at \(stop)")
                 #expect(try phone.named() == [place], "stopped at \(stop)")
             }
+        }
+    }
+
+    /* Two versions here, and no list to be read then or by the next start: neither comes back, and nothing else goes. */
+    @Test(arguments: 0 ..< 4) func aRemoveWithoutItsListIsFinishedByTheNextStart(_ way: Int) throws {
+        try onPhone { phone in
+            let list = phone.path("list")
+            var stop = 0
+            while true {
+                if phone.has(phone.root) { try phone.clear() }
+                let old = try phone.place()
+                let new = try phone.place(old.nodeId)
+                let other = try phone.place()
+                try phone.keep(old, "old")
+                try phone.keep(other, "stays")
+                try phone.put(new, "new")
+                let key = way == 3 ? nil : try phone.key()
+                if way == 2 { try phone.change(list, 5) { $0 ^= 1 } }
+                var done: [String] = []
+                var stopped = false
+                do {
+                    try phone.store { name in
+                        if done.count == stop { throw Stopped() }
+                        done.append(name)
+                    }.remove(old, key)
+                } catch is Stopped { stopped = true }
+                if way == 0 { try phone.change(list, 5) { $0 ^= 1 } }
+                if way == 1 { try FileManager.default.removeItem(at: list) }
+                let found = try phone.store().recover(try phone.key())
+                let written = done.contains("move going")
+                if written { #expect(!found.adopted.contains { $0.item == old.item }, "stopped at \(stop)") }
+                let here = Set(try phone.store().here().filter { try $0.item == old.item && phone.read($0) != nil })
+                #expect(here == (written ? [] : [old, new]), "stopped at \(stop)")
+                #expect(Set(try phone.named().map(\.item)) == (written ? [other.item] : [old.item, other.item]), "stopped at \(stop)")
+                #expect(try phone.read(other) == "stays")
+                #expect(!phone.files().contains("going"), "stopped at \(stop)")
+                if !stopped { break }
+                stop += 1
+            }
+            #expect(stop > 5)
+        }
+    }
+
+    @Test func whatIsToGoIsTakenFromNoFileButItsOwn() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            try phone.keep(place, "here")
+            // Not written by HushOS: an id that is a path, beside one that is right. Neither is followed.
+            let outside = phone.path("drives/outside/card")
+            try FileManager.default.createDirectory(at: outside.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: outside)
+            func one(_ version: String) -> String { #"{"workspaceId":"\#(phone.drive)","nodeId":"\#(place.nodeId)","versionId":"\#(version)"}"# }
+            for text in ["[\(one(place.versionId)),\(one("../../outside"))]", "{", ""] {
+                try Data(text.utf8).write(to: phone.path("going"))
+                _ = try phone.store().recover(try phone.key())
+                #expect(phone.has(outside))
+                #expect(try phone.read(place) == "here")
+            }
+            try phone.store().remove(place, try phone.key())
+            #expect(try phone.read(place) == nil)
+        }
+    }
+
+    @Test func whatIsHereIsKnownWithoutAKey() throws {
+        try onPhone { phone in
+            let (kept, broken) = (try phone.place(), try phone.place())
+            let family = try phone.place(family: UUID().uuidString)
+            try phone.keep(kept, "kept")
+            try phone.keep(family, "family")
+            try phone.keep(broken, "broken")
+            try Data([1]).write(to: try phone.store().partial(try phone.place()))
+            try phone.change(phone.file(broken, "card"), 1) { $0 ^= 1 }
+            try FileManager.default.removeItem(at: phone.path("kept-key"))
+            #expect(Set(try phone.store().here()) == [kept, family, broken])
+            // One whose removal was cut short is no longer to be shown.
+            #expect(throws: Stopped.self) { try phone.store { if $0 == "delete card" { throw Stopped() } }.remove(broken, nil) }
+            #expect(phone.has(phone.file(broken, "card")))
+            #expect(Set(try phone.store().here()) == [kept, family])
+        }
+    }
+
+    @Test func aNewerVersionJustPutInItsPlaceIsNotTakenForAnOlderOne() throws {
+        try onPhone { phone in
+            let first = try phone.place()
+            let (second, third) = (try phone.place(first.nodeId), try phone.place(first.nodeId))
+            try phone.keep(first, "first")
+            try phone.put(second, "second")
+            try phone.put(third, "third")
+            for (index, place) in [first, second, third].enumerated() {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000 + Double(index))], ofItemAtPath: phone.file(place, "card").path)
+            }
+            try phone.store().record(phone.entry(second, "second.txt"), try phone.key())
+            #expect(try phone.named() == [second])
+            #expect(try phone.read(third) == "third")
+            try phone.store().record(phone.entry(third, "third.txt"), try phone.key())
+            #expect(try phone.named() == [third])
+            #expect(try phone.store().here() == [third])
+        }
+    }
+
+    /* Damage in the middle, which opening a file by its ends doesn't see. */
+    @Test func aFreshCopyTakesThePlaceOfOneDamagedInTheMiddle() throws {
+        try onPhone { phone in
+            let plain = Data(repeating: 7, count: 16 * 1024 * 1024 + 10)
+            let fetched = try phone.seal("long.bin", plain)
+            // The same object again, as the server has it; and the version sealed anew.
+            for again in [fetched, try phone.seal("long.bin", plain)] {
+                if phone.has(phone.root) { try phone.clear() }
+                let place = try phone.place()
+                func put(_ of: (CopyCard, Data)) throws -> KeptStore.Copy {
+                    try of.1.write(to: try phone.store().partial(place))
+                    return try phone.store().place(of.0, at: place, try phone.key(), phone.control())
+                }
+                _ = try put(fetched)
+                try phone.change(phone.file(place, "object"), 9 * 1024 * 1024) { $0 ^= 1 }
+                guard case .there = phone.store().open(place, try phone.key()) else { Issue.record("the damage was seen at once"); return }
+                try KeptStore.whole(try put(again), phone.control())
+                #expect(phone.files() == ["card", "kept-key", "list", "object"])
+            }
+        }
+    }
+
+    @Test func theSameObjectFetchedAgainLeavesTheFileWholeWhereverItStops() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            let (card, object) = try phone.seal("here.txt", Data("here".utf8))
+            func again(_ step: @escaping (String) throws -> Void = { _ in }) throws {
+                try object.write(to: try phone.store().partial(place))
+                _ = try phone.store(step).place(card, at: place, try phone.key(), phone.control())
+            }
+            try again()
+            try phone.store().record(phone.entry(place, "here.txt"), try phone.key())
+            var steps = 0
+            try again { _ in steps += 1 }
+            #expect(steps > 2)
+            for stop in 0 ..< steps {
+                #expect(throws: Stopped.self) { try again(stopping(at: stop)) }
+                #expect(try phone.store().recover(try phone.key(), now: phone.later) == KeptStore.Recovered(), "stopped at \(stop)")
+                #expect(try phone.read(place) == "here", "stopped at \(stop)")
+            }
+        }
+    }
+
+    @Test func aListWithMoreInItThanThisHushOSKnowsIsLeftAlone() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            try phone.keep(place, "here")
+            let list = phone.path("list")
+            var contents = try #require(try JSONSerialization.jsonObject(with: try JSONEncoder().encode(try phone.list())) as? [String: Any])
+            (contents["version"], contents["more"]) = (2, "x")
+            let later = try phone.key().sealList(contents: try JSONSerialization.data(withJSONObject: contents))
+            try later.write(to: list)
+            #expect(doubt(phone.store().openList(try phone.key())) == .newer)
+            #expect(throws: KeptDoubt.newer) { try phone.store().recover(try phone.key()) }
+            #expect(throws: KeptDoubt.newer) { try phone.store().record(phone.entry(place, "here.txt"), try phone.key()) }
+            #expect(try Data(contentsOf: list) == later)
+            // The person's own Remove still goes through, and doesn't write over it either.
+            try phone.store().remove(place, try phone.key())
+            #expect(try phone.read(place) == nil)
+            #expect(try Data(contentsOf: list) == later)
         }
     }
 
@@ -304,7 +467,7 @@ import Testing
             try phone.change(phone.file(broken, "object"), 3) { $0 ^= 1 }
             try FileManager.default.removeItem(at: phone.root.appendingPathComponent("list"))
             #expect(doubt(phone.store().openList(try phone.key())) == .missing)
-            #expect(throws: KeptDoubt.missing) { try phone.store().change(try phone.key()) { $0.going = [place] } }
+            #expect(throws: KeptDoubt.missing) { try phone.store().change(try phone.key()) { $0.entries = [] } }
             let found = try phone.store().recover(try phone.key())
             #expect(found.adopted == [place])
             #expect(found.unopened == [broken: .damaged])
@@ -418,9 +581,11 @@ import Testing
             try Data("[]".utf8).write(to: url)
             #expect(throws: KeptDoubt.damaged) { try phone.key() }
             try phone.store().remove(place, nil)
-            #expect(phone.files() == ["kept-key", "list"])
+            // Written down until the list, which nothing can read here, no longer names it.
+            #expect(phone.files() == ["going", "kept-key", "list"])
             try phone.keep(place, "again")
             #expect(try phone.read(place) == "again")
+            #expect(phone.files() == ["card", "kept-key", "list", "object"])
         }
     }
 
@@ -454,13 +619,19 @@ import Testing
             let leaving = try phone.place(family: family)
             try phone.keep(leaving, "family")
             let key = try phone.key()
-            for place in [coming, left, bare] { try Data([1]).write(to: try phone.store().partial(place)) }
+            // Written to an hour ago, by an extension the app knows nothing of; and two days ago.
+            let extensions = try phone.place()
+            for place in [coming, left, bare, extensions] {
+                try Data([1]).write(to: try phone.store().partial(place))
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: place == extensions ? -3600 : -2 * 86_400)], ofItemAtPath: phone.file(place, "object.part").path)
+            }
             // An object whose card never came: nothing can open it.
             try FileManager.default.moveItem(at: phone.file(bare, "object.part"), to: phone.file(bare, "object"))
             try FileManager.default.removeItem(at: phone.root.appendingPathComponent("list"))
             let found = try phone.store().recover(key, coming: { $0 == coming }, leaving: { $0 == family && $1 == phone.drive })
             #expect(found == KeptStore.Recovered())
             #expect(phone.has(phone.file(coming, "object.part")))
+            #expect(phone.has(phone.file(extensions, "object.part")))
             #expect(!phone.has(phone.store().folder(left)))
             #expect(!phone.has(phone.store().folder(bare)))
             #expect(phone.has(phone.file(leaving, "card")))
@@ -503,8 +674,7 @@ import Testing
         try onPhone { phone in
             let folder = Offline.KeptFolder(id: UUID().uuidString, name: "Holiday", workspaceId: phone.drive, keptAt: "2026-12-22T10:00:00Z", groupId: UUID().uuidString)
             let failure = Offline.KeepFailure(fileId: "f", folderId: folder.id, reason: "No room.", attempts: 2, retryAt: Date(timeIntervalSince1970: 99), groupId: nil, workspaceId: phone.drive)
-            let list = KeptList(entries: [phone.entry(try phone.place(), "a", folder: folder.id)], folders: [folder], failures: ["f": failure],
-                                going: [try phone.place(), try phone.place(family: UUID().uuidString)])
+            let list = KeptList(entries: [phone.entry(try phone.place(), "a", folder: folder.id)], folders: [folder], failures: ["f": failure])
             try phone.store().change(try phone.key()) { $0 = list }
             #expect(try phone.list() == list)
         }
