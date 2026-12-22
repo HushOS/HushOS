@@ -1,5 +1,7 @@
 import java.net.URI
 import java.util.Properties
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 
 plugins {
     alias(libs.plugins.android.application)
@@ -243,14 +245,15 @@ val hostCore = tasks.register<Exec>("hostCore") {
  * The phone libraries in :core must be there and built with the NDK pinned above: AGP strips them and extracts their
  * symbols with that one. scripts/build-core.sh writes the NDK it used beside them (jniLibs/.ndk); a pin change alone
  * leaves the old libraries (or ones built before the stamp) in place, so packaging stops and says to rebuild them.
+ * Both ABIs the app ships must be there (build-core.sh builds them together): one missing is the core not built.
+ * -PcoreAbis=arm64-v8a asks for that one alone, for CI's debug build, which goes on no phone; a release always needs both.
  */
 val coreNdk = tasks.register("checkCoreNdk") {
     val pinned = android.ndkVersion
     val libraries = File(repoRoot, "apps/android/core/src/main/jniLibs")
     val stamp = File(libraries, ".ndk")
+    val abis = (project.findProperty("coreAbis") as String?)?.takeUnless { askedForRelease }?.split(',') ?: listOf("arm64-v8a", "x86_64")
     doLast {
-        // Both ABIs the app ships (build-core.sh builds them together): one missing is the core not built.
-        val abis = listOf("arm64-v8a", "x86_64")
         if (abis.any { !File(libraries, "$it/libhushos_native.so").isFile }) {
             throw GradleException("The core's libraries aren't built. Build them: bun run core:android")
         }
@@ -268,10 +271,20 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostCore)
+    // One JVM at a time unless asked for more (CI: -PtestForks): each takes a core and a gigabyte or two.
+    maxParallelForks = (project.findProperty("testForks") as String?)?.toInt() ?: 1
+    // Why a test failed in the build's own output, not only in the HTML report: the message and the trace.
+    testLogging {
+        events(TestLogEvent.FAILED)
+        exceptionFormat = TestExceptionFormat.FULL
+    }
     systemProperty("jna.library.path", File(repoRoot, "target/release").path)
     // The JVM's HttpURLConnection has no PATCH (Android's has): FamilyFixture.allowPatch adds it to the test JVM only,
     // so route 18's role changes run in unit tests as on a phone.
     jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
+    // The JDK's HttpServer (FakeDrive) writes an answer's headers and body apart. On Linux the second then waits up to
+    // 40 ms for the first's acknowledgement, on every request, unless the server may send small pieces at once.
+    systemProperty("sun.net.httpserver.nodelay", "true")
     // A temp folder of the tests' own, emptied before each run: the machine's is shared with everything else, and a test
     // that looks for plaintext the app left behind (SaveResultTest) reads what is in it.
     val temp = layout.buildDirectory.dir("tmp/test-jvm/$name").get().asFile
