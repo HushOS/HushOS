@@ -1401,6 +1401,10 @@ final class DriveStore {
             let rows = tickets
             let failed = await vault.refreshOffline(ids) { id, fraction in Task { @MainActor in if let ticket = rows[id] { self.progress(ticket, fraction) } } }
             // Offline, the banner already says why; a row per kept file would only repeat it.
+            for entry in kept where entry.workspaceId != nil && entry.workspaceId != myWorkspace {
+                let attempts = (shareFileWaits[entry.keptID]?.attempts ?? 0) + 1
+                shareFileWaits[entry.keptID] = failed[entry.id] == nil ? nil : (attempts, Date().addingTimeInterval(Offline.keepRetryDelay(attempts: attempts)))
+            }
             for (id, ticket) in rows {
                 let failure = failed[id].map { TransferWords.keepReason($0) }
                 if failure != nil && offline { dismiss(ticket) } else { finish(ticket, failed: failure != nil, message: failure) }
@@ -2312,7 +2316,25 @@ final class DriveStore {
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
         await refreshMounts()
         await dropUnshared()
+        await refreshKeptShareFiles()
         refreshKeptFolders(includingShares: true)
+    }
+
+    /* Files kept on their own out of shares whose newer version couldn't be fetched: tried again after a growing wait, as a kept folder's are. */
+    @ObservationIgnored private var shareFileWaits: [Offline.KeptID: (attempts: Int, until: Date)] = [:]
+
+    /*
+     * A file kept on its own out of a share, replaced by its owner: the shares or the folder just listed hold its new row,
+     * and this drive's feed never names it. The copy here stays until the new one is whole (Vault.keepDownloaded).
+     */
+    private func refreshKeptShareFiles() async {
+        guard mountsLoaded, mountsError == nil, let own = myWorkspace else { return }
+        var due: Set<String> = []
+        for entry in Offline.entries() where entry.groupId == nil && entry.folderId == nil && entry.workspaceId != nil && entry.workspaceId != own {
+            if let wait = shareFileWaits[entry.keptID], Date() < wait.until { continue }
+            if await vault.keptVersionMissing(entry.id) { due.insert(entry.id) }
+        }
+        if !due.isEmpty { refreshKept(due) }
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */

@@ -1865,14 +1865,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshLoose(Offline.entries(context).filter { it.family != null })
     }
     private var keptFamiliesAt = 0L
-    /* Family files that couldn't be refreshed, by key: tried again after KeepRules' growing wait, so a quiet feed never spins on one. */
+    /* A family's and a share's files that couldn't be refreshed, by key: tried again after KeepRules' growing wait, so a quiet feed never spins on one. */
     private val looseWaits = HashMap<String, com.hushos.app.data.drive.KeepFailure>()
 
     /* A kept folder's family folder, as its job opens it; null for this drive's and a share's. */
     private fun Offline.Folder.queued() = family?.let { com.hushos.app.data.TransferQueue.Family(it.groupId, workspaceId) }
 
+    /* A file kept on its own out of a share: neither this drive's nor a family's. */
+    private fun keptFromShare(entry: Offline.Entry): Boolean {
+        val own = vault?.ownWorkspaceId ?: return false
+        return entry.family == null && entry.via == null && entry.workspaceId != null && !entry.workspaceId.equals(own, ignoreCase = true)
+    }
+
     private fun refreshLoose(entries: List<Offline.Entry>) {
-        val kept = entries.filter { it.via == null && it.id !in refreshingKept && (it.family == null || com.hushos.app.data.drive.KeepRules.due(looseWaits[it.key.text], System.currentTimeMillis())) }
+        val kept = entries.filter { it.via == null && it.id !in refreshingKept && ((it.family == null && !keptFromShare(it)) || com.hushos.app.data.drive.KeepRules.due(looseWaits[it.key.text], System.currentTimeMillis())) }
         if (kept.isEmpty()) return
         refreshingKept.addAll(kept.map { it.id })
         viewModelScope.launch {
@@ -1895,7 +1901,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (failure != null && state.value.unreachable) drop(ticket)
                 else finish(ticket, failed = failure != null, message = failure)
             }
-            for (entry in kept.filter { it.family != null }) {
+            for (entry in kept.filter { it.family != null || keptFromShare(it) }) {
                 val failure = failed?.get(entry.id)
                 if (failed != null && failure == null) looseWaits.remove(entry.key.text)
                 else looseWaits[entry.key.text] = com.hushos.app.data.drive.KeepRules.failed(looseWaits[entry.key.text], entry.id, "", entry.name, "", System.currentTimeMillis())
@@ -1917,11 +1923,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun refreshKeptFolders(withShares: Boolean = false) {
         val folders = Offline.folders(context)
         val own = vault?.ownWorkspaceId
-        val files = own != null && Offline.entries(context).any { it.family == null && it.via == null && it.workspaceId != null && !it.workspaceId.equals(own, ignoreCase = true) }
+        val files = own != null && Offline.entries(context).any(::keptFromShare)
         if (folders.isEmpty() && !(withShares && files)) return
         viewModelScope.launch {
             val shared = folders.filter { it.shareRoot != null }
-            if (withShares && (shared.isNotEmpty() || files)) quietly { it.mountShares() }?.let { mounts -> dropUnshared(mounts) }
+            if (withShares && (shared.isNotEmpty() || files)) quietly { it.mountShares() }?.let { mounts ->
+                dropUnshared(mounts)
+                // Replaced by its owner: the shares just listed hold a file's new row, which this drive's feed never names.
+                if (files) refreshLoose(Offline.entries(context).filter(::keptFromShare))
+            }
             val stale = quietly { vault ->
                 Offline.folders(context).filter { it.family == null && (it.shareRoot == null || withShares) && vault.keptFolderStale(it.id, it.shareRoot) }
             } ?: return@launch
