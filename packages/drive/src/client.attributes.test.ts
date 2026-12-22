@@ -360,13 +360,80 @@ describe('attributes when a record is sealed again', () => {
         const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'of its bytes' };
         reachable = false;
         // Signed for a check that never ran, it would say for good that nobody vouches for it.
-        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('No connection.');
+        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('couldn’t check who wrote');
         await expect(client.payPhoto({ ...owed, versionId: `${FILE}-v` })).rejects.toThrow();
         expect([h.sealed, h.renamed]).toEqual([[], []]);
         reachable = true;
         expect(await client.payPhoto({ ...owed, versionId: `${FILE}-v` })).toBe('paid');
         expect(h.renamed).toHaveLength(1);
     });
+
+    test.each([
+        [
+            'settings the server won’t give',
+            new Error('Try again.'),
+            'HushOS couldn’t check who wrote',
+        ],
+        ['a lock, said as one', new Error('Your vault is locked.'), 'Your vault is locked.'],
+    ])(
+        'a rename and a folder’s colour wait for %s: never signed as nobody’s for it',
+        async (_why, failure, words) => {
+            const h = harness();
+            let reachable = true;
+            const forms: unknown[] = [];
+            const client = createDriveClient(
+                (async (operation: string, input: { signAs?: unknown }) => {
+                    if (operation === 'driveSealMetadata') forms.push(input.signAs);
+                    return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+                }) as unknown as Rpc,
+                h.api,
+                {
+                    signers: async () => {
+                        if (!reachable) throw failure;
+                        return {};
+                    },
+                },
+            );
+            await client.open('owner');
+            const folder = (await client.listFolder(ROOT)).children.find((c) => c.id === FOLDER)!;
+            reachable = false;
+            await expect(client.rename(folder, 'Plans')).rejects.toThrow(words);
+            await expect(client.recolour(folder, '#3366ff')).rejects.toThrow(words);
+            expect([forms, h.renamed]).toEqual([[], []]);
+            reachable = true;
+            await client.rename(folder, 'Plans');
+            expect(forms).toEqual(['ordinary']);
+            expect(h.renamed).toHaveLength(1);
+        },
+    );
+
+    test.each(['unsigned', 'retired-key', 'unknown-signer', 'bad-signature', 'unchecked'])(
+        'a record that verifies as %s can still be renamed, signed as re-sealed',
+        async (verdict) => {
+            const h = harness();
+            const forms: unknown[] = [];
+            const client = createDriveClient(
+                (async (operation: string, input: Record<string, unknown>) => {
+                    if (operation === 'driveVerify')
+                        return {
+                            nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
+                                id,
+                                metadata: verdict,
+                                versions: [],
+                            })),
+                        };
+                    if (operation === 'driveSealMetadata') forms.push(input.signAs);
+                    return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+                }) as unknown as Rpc,
+                h.api,
+                { signers: async () => ({}) },
+            );
+            await client.open('owner');
+            const folder = (await client.listFolder(ROOT)).children.find((c) => c.id === FOLDER)!;
+            await client.rename(folder, 'Plans');
+            expect(forms).toEqual(['resealed']);
+        },
+    );
 
     test('a photo’s record the check itself can’t settle is signed as re-sealed; in a family, only once the member list is loaded', async () => {
         const h = harness();
@@ -402,7 +469,7 @@ describe('attributes when a record is sealed again', () => {
         );
         await client.open('member');
         const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
-        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('No member list.');
+        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('couldn’t check who wrote');
         expect(forms).toEqual([]);
         loaded = true;
         expect(await client.sealPhotoRecord(file, 'x')).toMatchObject({ metadataVersion: 1 });

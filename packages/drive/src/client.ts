@@ -107,6 +107,7 @@ import {
 import {
     GranteeRefusedError,
     PENDING,
+    RECORD_UNSURE,
     signatureFormFor,
     type NodeIntegrity,
     type Pending,
@@ -3581,45 +3582,50 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function reseal(
         node: DriveNode,
         change: (metadata: Omit<NodeMetadata, 'name'> & { name?: string }) => NodeMetadata,
-        unasked = false,
     ) {
         try {
-            return await resealOnce(node, change, unasked);
+            return await resealOnce(node, change);
         } catch (error) {
             if (!keyMoved(error)) throw error;
             const now = await lookAgain(node).catch(() => undefined);
             if (now?.metadataVersion !== node.metadataVersion) throw error;
             if (node.metadata && !now.metadata) throw error;
-            return resealOnce(now, change, unasked);
+            return resealOnce(now, change);
         }
     }
-    async function resealOnce(
-        node: DriveNode,
-        change: Parameters<typeof reseal>[1],
-        unasked: boolean,
-    ) {
+    async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
         const metadata = change(node.metadata ?? { mime: null, size: null, modified: null });
         const result = await api.rename(
             node.workspaceId,
             node.id,
-            await sealRecord(node, metadata, unasked),
+            await sealRecord(node, metadata),
         );
         return (await decorate([result.node]))[0]!;
     }
     /*
-     * The record as a rename sends it, or a new version's completion: checked, sealed and signed alike.
-     * `unasked`: nobody asked for this record to be written, it goes with a file's new bytes. It is then
-     * refused where the check couldn't run just now (whom this person trusts, or the family's member list,
-     * didn't load): signed as re-sealed for that, the file would keep the mark for good. A record the check
-     * itself can't settle is signed so, as ever.
+     * What a record verifies as, before it is signed again by that. Refused where the check couldn't run
+     * just now (whom this person trusts, or the family's member list, didn't load): signed as re-sealed
+     * for that, it would keep the mark for good. One the check itself can't settle is signed so.
      */
+    async function checkToSign(node: NodeView): Promise<NodeIntegrity | null> {
+        try {
+            return (await verify([node], true)).get(node.id) ?? null;
+        } catch (error) {
+            // A lock and a refusal worded already are said as they are.
+            const plain =
+                error instanceof DriveApiError ||
+                (error instanceof Error && /locked/i.test(error.message)) ||
+                (error instanceof Object && notReady.has(error));
+            throw plain ? error : new Error(RECORD_UNSURE);
+        }
+    }
+    /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
     async function sealRecord(
         node: DriveNode,
         metadata: NodeMetadata,
-        unasked: boolean,
     ): Promise<CompletedNameInput> {
         const ws = node.workspaceId;
-        const checked = (await verify([node], unasked)).get(node.id);
+        const checked = await checkToSign(node);
         // Its name has to have opened too: one that didn't may be under another key than this one.
         const row = node.metadata ? seenRow(node) : undefined;
         const { metadataEnvelope, metadataSignature, seen } = await rpc('driveSealMetadata', {
@@ -3664,7 +3670,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function sealPhotoRecord(node: DriveNode, photo: string) {
         if (!saysPhoto(node) || !node.metadata) return undefined;
         const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
-        return sealRecord(node, { ...node.metadata, attributes }, true);
+        return sealRecord(node, { ...node.metadata, attributes });
     }
     /*
      * An item's envelope for the worker to open again as a write is prepared, which then names the
@@ -4135,7 +4141,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!metadata) return 'waits';
         if (metadata.attributes?.[PHOTO_ATTRIBUTE] === owed.photo) return 'paid';
         const attributes = { ...metadata.attributes, [PHOTO_ATTRIBUTE]: owed.photo };
-        await reseal(now, () => ({ ...metadata, attributes }), true);
+        await reseal(now, () => ({ ...metadata, attributes }));
         return 'paid';
     }
 
@@ -7282,6 +7288,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * written from them is signed as (the text editor's Save as a copy).
          */
         checkNow: (nodes: NodeView[]) => verify(nodes),
+        checkToSign,
         /* Rows the server answered a write with, opened and checked as a listing's are. */
         openRows: (nodes: NodeView[]) => decorate(nodes),
         nodeNow: lookAgain,

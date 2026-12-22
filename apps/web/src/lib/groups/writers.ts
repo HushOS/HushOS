@@ -15,14 +15,17 @@ import { fetchIdentities } from './sync';
  *
  * Route 6 failing is not a refusal: the members then go without served keys
  * or links, which the worker reads as "did not load" (a signature none of
- * their known keys holds is `unchecked`, never bad).
+ * their known keys holds is `unchecked`, never bad). `loaded` is then false:
+ * that `unchecked` says nothing of the record, and nothing is signed by it
+ * (`unsureOf`).
  */
 export async function groupWriters(
     ctx: GroupContext,
     groupId: string,
     contacts: Record<string, Pin>,
-): Promise<GroupWriter[]> {
-    const identities = await fetchIdentities(ctx, groupId).catch(() => new Map<string, never>());
+): Promise<{ writers: GroupWriter[]; loaded: boolean }> {
+    const answered = await fetchIdentities(ctx, groupId).catch(() => null);
+    const identities = answered ?? new Map<string, never>();
     // Ids compared without case on both sides: the worker finds a writer's roster entry by the
     // lowercased id, so a server serving a member's id in other letters must not lose their pin
     // (and with it the key-conflict warning a planted entry raises).
@@ -81,5 +84,20 @@ export async function groupWriters(
                 links: null,
                 personal: signer,
             });
-    return [...out.values()];
+    return { writers: [...out.values()], loaded: answered !== null };
+}
+
+/*
+ * Whether a check says too little to sign a record again by: the member list didn't load, or a record
+ * reads `unchecked` while the members' keys didn't. With both loaded it is what the check itself found.
+ */
+export function unsureOf(
+    checked: { metadata: string; versions: { integrity: string }[] }[],
+    loaded: { list: boolean; keys: boolean },
+) {
+    if (!loaded.list) return true;
+    if (loaded.keys) return false;
+    return checked.some((node) =>
+        [node.metadata, ...node.versions.map((version) => version.integrity)].includes('unchecked'),
+    );
 }

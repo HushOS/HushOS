@@ -209,7 +209,7 @@ metadata: ["hushos/drive/sig/metadata-resealed", 1, workspaceId, nodeId, kind, m
 version:  ["hushos/drive/sig/version-resealed", 1, workspaceId, nodeId, versionId, objectId, contentSuite, sha256(contentKeyEnvelope)]
 ```
 
-It says "I re-locked this; I don't vouch for who wrote it". Readers verify against the ordinary statement first, then the re-sealed one; a valid re-sealed signature yields `resealed`, shown as Unverified ("Re-locked by you; HushOS couldn't confirm who wrote it before"). A rotation needs the trust set loaded: if it can't load, the rotation stops and retries rather than marking everything re-sealed. The server accepts either statement on every signed write.
+It says "I re-locked this; I don't vouch for who wrote it". Readers verify against the ordinary statement first, then the re-sealed one; a valid re-sealed signature yields `resealed`, shown as Unverified ("Re-locked by you; HushOS couldn't confirm who wrote it before"). A rotation needs the trust set loaded: if it can't load, the rotation stops and retries rather than marking everything re-sealed. A rename, a folder's colour, a photo's record that goes in with its new bytes and a move to another drive are refused then for the same reason (on the web since the version after 1.16.0; before, it signed a rename and a move re-sealed). A record the check itself finds nobody to vouch for is still re-sealed. The server accepts either statement on every signed write.
 
 ### Retired keys
 

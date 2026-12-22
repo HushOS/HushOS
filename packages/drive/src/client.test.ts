@@ -636,22 +636,6 @@ describe('signatures', () => {
         ]);
     });
 
-    test('a rename that cannot check the record re-locks it rather than vouch for it', async () => {
-        const h = harness();
-        let failing = false;
-        const client = createDriveClient(h.rpc, h.api, {
-            signers: async () => {
-                if (failing) throw new Error('settings refused as rolled back');
-                return {};
-            },
-        });
-        await client.open('owner');
-        const listing = await client.listFolder(ROOT);
-        failing = true;
-        await client.rename(listing.folder, 'top');
-        expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'resealed' }]);
-    });
-
     test('a share sealed under keys the granter replaced asks for it to be shared again', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, {

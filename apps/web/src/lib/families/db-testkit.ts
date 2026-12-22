@@ -209,7 +209,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
         live: async (ws) => liveOf(await groupsApi.familyShares(groupId), ws),
         onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
-    const writers = () => groupWriters(ctx, groupId, {});
+    const writers = async () => (await groupWriters(ctx, groupId, {})).writers;
     let client: ReturnType<typeof createDriveClient> | undefined;
     // The roster calls' rotations as the web reads them (lib/families/spaces.ts), its walks by this client.
     const rotations = createRotationSource({

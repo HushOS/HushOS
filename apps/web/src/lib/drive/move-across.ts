@@ -120,6 +120,7 @@ export async function moveAcross(
         if (refused) throw new Error(refused);
         const version = node.currentVersion;
         if (!version) throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
+        const signAs = await signedAs(node);
         const reader = openReader(node, true);
         let id: string;
         try {
@@ -146,7 +147,7 @@ export async function moveAcross(
                 origin: 'copy',
                 // Signed as the person moving it, as a copy is: a family folder's writer
                 // becomes the mover (docs/families-shared-pool.md 3.8).
-                signAs: copySignatureForms(node, 'drive'),
+                signAs,
                 // Its record's attributes come along, every key this client does not know included.
                 attributes: node.metadata?.attributes,
                 photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
@@ -178,7 +179,7 @@ export async function moveAcross(
         const refused = moveRefusal(node, parent);
         if (refused) throw new Error(refused);
         const [made] = await into.createFolderPath(parent, [name], {
-            signAs: copySignatureForms(node, 'drive').metadata,
+            signAs: (await signedAs(node)).metadata,
             attributes: node.metadata?.attributes,
         });
         folders.push({ from: node, to: made! });
@@ -205,6 +206,12 @@ export async function moveAcross(
         await invalidateFolders(queryClient, destination.id);
     }
     return done;
+}
+
+/* How what moves is signed over there: by what it verifies as now, as a rename is, not by what its row last said. */
+async function signedAs(node: DriveNode) {
+    const integrity = await clientFor(node.workspaceId).checkToSign(node);
+    return copySignatureForms({ kind: node.kind, integrity }, 'drive');
 }
 
 async function refuseLarge(node: DriveNode): Promise<void> {

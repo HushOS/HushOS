@@ -2,7 +2,7 @@ import { fingerprint, hexBytes, publicKeyBytes } from '@hushos/crypto/fingerprin
 import type { Pin } from '@hushos/drive/trust';
 import { describe, expect, test } from 'vitest';
 import type { GroupContext } from './context';
-import { groupWriters } from './writers';
+import { groupWriters, unsureOf } from './writers';
 
 /*
  * The writers a family folder's verdicts are judged by (design 2.8). The worker
@@ -77,7 +77,9 @@ describe('family folder writers', () => {
     test('a pin from this person’s own words check reaches the worker with its origin as null, never missing', async () => {
         // Comparing words deletes the field (pinContact): the pin has no `trustedVia` at all.
         const pin = await v3Pin(SAM);
-        const [sam] = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
+        const {
+            writers: [sam],
+        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
             [SAM]: pin,
         });
         expect(sam!.pinned).not.toBeNull();
@@ -100,7 +102,7 @@ describe('family folder writers', () => {
                 served === SAM
                     ? { [SAM.toUpperCase()]: { ...pin, userId: SAM.toUpperCase() } }
                     : { [SAM]: pin };
-            const writers = await groupWriters(
+            const { writers } = await groupWriters(
                 context([{ userId: served, identity: true }]),
                 GROUP,
                 contacts,
@@ -120,7 +122,7 @@ describe('family folder writers', () => {
             { [SAM]: own, [SAM.toUpperCase()]: { ...word, userId: SAM.toUpperCase() } },
             { [SAM.toUpperCase()]: { ...word, userId: SAM.toUpperCase() }, [SAM]: own },
         ]) {
-            const writers = await groupWriters(
+            const { writers } = await groupWriters(
                 context([{ userId: SAM, identity: true }]),
                 GROUP,
                 contacts,
@@ -135,7 +137,9 @@ describe('family folder writers', () => {
     });
 
     test('a pin taken on a family’s word keeps that family as its origin', async () => {
-        const [sam] = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
+        const {
+            writers: [sam],
+        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
             [SAM]: await v3Pin(SAM, { trustedVia: GROUP }),
         });
         expect(sam!.pinned!.trustedVia).toBe(GROUP);
@@ -143,7 +147,9 @@ describe('family folder writers', () => {
 
     test('a first-seen pin (let in without words) reaches the worker as the family’s word, so other keys in their entry are a key conflict', async () => {
         const seen = { ...(await v3Pin(SAM)), fingerprint: '' };
-        const [sam] = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
+        const {
+            writers: [sam],
+        } = await groupWriters(context([{ userId: SAM, identity: true }]), GROUP, {
             [SAM]: seen,
         });
         expect(sam!.pinned).toEqual({
@@ -164,7 +170,7 @@ describe('family folder writers', () => {
             fingerprint: 'an older fingerprint',
         };
         const forged = await v3Pin(ANA, { fingerprint: v3.fingerprint });
-        const writers = await groupWriters(
+        const { writers } = await groupWriters(
             context([
                 { userId: SAM, identity: true },
                 { userId: ANA, identity: true },
@@ -180,9 +186,15 @@ describe('family folder writers', () => {
 
     test('what route 6 did not serve reads as not loaded, and contacts outside the family keep their personal keys', async () => {
         const outsider = await v3Pin(OUTSIDER);
-        const gone = await groupWriters(context([{ userId: ANA, identity: false }]), GROUP, {
-            [OUTSIDER]: outsider,
-        });
+        const { writers: gone, loaded } = await groupWriters(
+            context([{ userId: ANA, identity: false }]),
+            GROUP,
+            {
+                [OUTSIDER]: outsider,
+            },
+        );
+        // An answer, though it names no keys: they are gone, and asking again brings nothing.
+        expect(loaded).toBe(true);
         const ana = gone.find((writer) => writer.userId === ANA)!;
         expect(ana.served).toBeNull();
         expect(ana.links).toBeNull();
@@ -191,8 +203,28 @@ describe('family folder writers', () => {
         expect(other.pinned!.trustedVia).toBeNull();
         expect(other.personal).toEqual({ current: outsider.signingPublicKey, retired: [] });
         // Route 6 down: no member is served, so none of their keys can be vouched for or retired.
-        const down = await groupWriters(context([], true), GROUP, { [SAM]: await v3Pin(SAM) });
+        const { writers: down, loaded: answered } = await groupWriters(context([], true), GROUP, {
+            [SAM]: await v3Pin(SAM),
+        });
+        expect(answered).toBe(false);
         expect(down).toHaveLength(1);
         expect(down[0]).toMatchObject({ userId: SAM, served: null, links: null });
+    });
+
+    test('nothing is signed again by a check that lacked the list, or by an unchecked record that lacked the keys', () => {
+        const node = (metadata: string, version = 'verified') => ({
+            metadata,
+            versions: [{ integrity: version }],
+        });
+        const all = { list: true, keys: true };
+        // Everything loaded: the check's own word, however little it says.
+        expect(unsureOf([node('unchecked')], all)).toBe(false);
+        // The list gone: an answer about none of them.
+        expect(unsureOf([node('verified')], { list: false, keys: true })).toBe(true);
+        // The keys gone: what verified without them stands, what needed them doesn't.
+        const noKeys = { list: true, keys: false };
+        expect(unsureOf([node('verified'), node('unsigned')], noKeys)).toBe(false);
+        expect(unsureOf([node('verified'), node('unchecked')], noKeys)).toBe(true);
+        expect(unsureOf([node('verified', 'unchecked')], noKeys)).toBe(true);
     });
 });
