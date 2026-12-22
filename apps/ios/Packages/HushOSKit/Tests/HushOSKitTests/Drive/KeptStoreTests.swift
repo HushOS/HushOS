@@ -30,7 +30,7 @@ import Testing
         /* A store as the next start has it: nothing in memory, the kept key read from the disk. */
         func store(_ step: @escaping (String) throws -> Void = { _ in }) -> KeptStore { KeptStore(userId: userId, step: step) }
         func key() throws -> KeptFileKey { try store().makeKey(accountKey: accountKey, served: settings) }
-        func control() -> RunControl { RunControl(watchdogMs: 30_000, clock: nil) }
+        func control() -> RunControl { RunControl(watchdogMillis: 30_000, clock: nil) }
 
         func place(_ node: String = UUID().uuidString, family: String? = nil) throws -> KeptPlace {
             try #require(KeptPlace(workspace: drive, node: node, version: UUID().uuidString, family: family))
@@ -102,7 +102,7 @@ import Testing
         try Offline.$home.withValue(phone.home) { try body(phone) }
     }
 
-    private func doubt<T>(_ answer: KeptAnswer<T>) -> KeptDoubt? {
+    private func doubt<T>(_ answer: KeptPresence<T>) -> KeptDoubt? {
         if case .cannotTell(let doubt) = answer { return doubt }
         return nil
     }
@@ -432,7 +432,7 @@ import Testing
             let url = phone.root.appendingPathComponent("kept-key")
             #expect(doubt(phone.store().openKey(accountKey: next)) == .needsSettingsKey)
             #expect(throws: KeptDoubt.needsSettingsKey) { try phone.store().makeKey(accountKey: next, served: phone.settings) }
-            let rewrapped = try settingsKeyRewrap(userId: phone.userId, accountKey: phone.accountKey, newAccountKey: next, envelope: phone.settings)
+            let rewrapped = try settingsKeyRewrap(userId: phone.userId, oldRoot: phone.accountKey, newRoot: next, envelope: phone.settings)
             let key = try phone.store().renewKey(accountKey: next, served: rewrapped)
             guard case .there = phone.store().openKey(accountKey: next), case .there = phone.store().open(place, key), case .there(let list) = phone.store().openList(key) else {
                 Issue.record("not there any more")

@@ -78,12 +78,12 @@ class KeptStoreTest {
         store.record(entry(place, name), key)
     }
 
-    private fun read(place: KeptPlace): String? = (store().open(place, key()) as? KeptAnswer.There)?.value?.reader()?.use { String(it.readAt(0uL, it.size())) }
-    private fun list(): KeptList = (store().openList(key()) as KeptAnswer.There).value
+    private fun read(place: KeptPlace): String? = (store().open(place, key()) as? KeptPresence.There)?.value?.reader()?.use { String(it.readAt(0uL, it.size())) }
+    private fun list(): KeptList = (store().openList(key()) as KeptPresence.There).value
     private fun named() = list().entries.map { KeptPlace.of(it)!! }.toSet()
     private fun files() = root.walk().filter { it.isFile }.map { it.name }.toList()
     private fun file(place: KeptPlace, name: String) = store().folder(place).resolve(name)
-    private fun doubt(answer: KeptAnswer<*>) = (answer as KeptAnswer.CannotTell).doubt
+    private fun doubt(answer: KeptPresence<*>) = (answer as KeptPresence.CannotTell).doubt
     private fun refused(doubt: KeptDoubt, work: () -> Unit) = assertEquals(doubt, assertThrows(KeptUnsure::class.java) { work() }.doubt)
     private fun flip(file: File, at: Int) = file.writeBytes(file.readBytes().also { it[at] = (it[at].toInt() xor 1).toByte() })
 
@@ -347,7 +347,7 @@ class KeptStoreTest {
 
     @Test
     fun theKeptKeyIsMadeOnceAndNeverAgainBesideACard() {
-        assertEquals(KeptAnswer.None, store().openKey(accountKey))
+        assertEquals(KeptPresence.None, store().openKey(accountKey))
         val place = place()
         keep(place, "kept")
         val file = root.resolve("kept-key").readBytes()
@@ -373,9 +373,9 @@ class KeptStoreTest {
         assertEquals(KeptDoubt.NEEDS_SETTINGS_KEY, doubt(store().openKey(next)))
         refused(KeptDoubt.NEEDS_SETTINGS_KEY) { store().makeKey(next, settings) }
         val key = store().renewKey(next, settingsKeyRewrap(userId, accountKey, next, settings))
-        assertTrue(store().openKey(next) is KeptAnswer.There)
-        assertTrue(store().open(place, key) is KeptAnswer.There)
-        assertEquals("kept.txt", (store().openList(key) as KeptAnswer.There).value.entries.single().name)
+        assertTrue(store().openKey(next) is KeptPresence.There)
+        assertTrue(store().open(place, key) is KeptPresence.There)
+        assertEquals("kept.txt", (store().openList(key) as KeptPresence.There).value.entries.single().name)
         // Another settings key: the file stays as it is.
         val file = root.resolve("kept-key").readBytes()
         refused(KeptDoubt.DAMAGED) { store().renewKey(next, settingsKeyCreate(userId, next).envelope) }

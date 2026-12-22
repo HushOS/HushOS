@@ -42,10 +42,10 @@ import java.time.Instant
  * Every question has three answers: there, not there, can't tell. Only "not there" lets anything be begun anew, and nothing is
  * deleted on "can't tell".
  */
-internal sealed interface KeptAnswer<out T> {
-    data class There<T>(val value: T) : KeptAnswer<T>
-    data object None : KeptAnswer<Nothing>
-    data class CannotTell(val doubt: KeptDoubt) : KeptAnswer<Nothing>
+internal sealed interface KeptPresence<out T> {
+    data class There<T>(val value: T) : KeptPresence<T>
+    data object None : KeptPresence<Nothing>
+    data class CannotTell(val doubt: KeptDoubt) : KeptPresence<Nothing>
 }
 
 internal enum class KeptDoubt {
@@ -147,17 +147,17 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     // The kept key
 
     /* The kept key, without a connection. None: neither it nor a card is here, and one may be made (`makeKey`). */
-    fun openKey(accountKey: ByteArray): KeptAnswer<KeptFileKey> = when (val file = read(File(root, KEY))) {
-        is KeptAnswer.CannotTell -> file
-        KeptAnswer.None -> if (hasCards()) KeptAnswer.CannotTell(KeptDoubt.MISSING) else KeptAnswer.None
-        is KeptAnswer.There -> try {
+    fun openKey(accountKey: ByteArray): KeptPresence<KeptFileKey> = when (val file = read(File(root, KEY))) {
+        is KeptPresence.CannotTell -> file
+        KeptPresence.None -> if (hasCards()) KeptPresence.CannotTell(KeptDoubt.MISSING) else KeptPresence.None
+        is KeptPresence.There -> try {
             when (val opening = keptFileKeyOpen(userId, accountKey, file.value)) {
-                is KeptFileKeyOpening.Opened -> KeptAnswer.There(opening.key)
-                KeptFileKeyOpening.NeedsSettingsKey -> KeptAnswer.CannotTell(KeptDoubt.NEEDS_SETTINGS_KEY)
-                KeptFileKeyOpening.DoesNotOpen -> KeptAnswer.CannotTell(KeptDoubt.DAMAGED)
-                KeptFileKeyOpening.Newer -> KeptAnswer.CannotTell(KeptDoubt.NEWER)
+                is KeptFileKeyOpening.Opened -> KeptPresence.There(opening.key)
+                KeptFileKeyOpening.NeedsSettingsKey -> KeptPresence.CannotTell(KeptDoubt.NEEDS_SETTINGS_KEY)
+                KeptFileKeyOpening.DoesNotOpen -> KeptPresence.CannotTell(KeptDoubt.DAMAGED)
+                KeptFileKeyOpening.Newer -> KeptPresence.CannotTell(KeptDoubt.NEWER)
             }
-        } catch (_: CoreException) { KeptAnswer.CannotTell(KeptDoubt.DAMAGED) }
+        } catch (_: CoreException) { KeptPresence.CannotTell(KeptDoubt.DAMAGED) }
     }
 
     /*
@@ -167,9 +167,9 @@ internal class KeptStore(private val root: File, private val userId: String, pri
      */
     fun makeKey(accountKey: ByteArray, served: SettingsKeyEnvelope): KeptFileKey = synchronized(lock) {
         when (val answer = openKey(accountKey)) {
-            is KeptAnswer.There -> return answer.value
-            KeptAnswer.None -> {}
-            is KeptAnswer.CannotTell -> if (answer.doubt != KeptDoubt.DAMAGED || hasCards()) throw KeptUnsure(answer.doubt)
+            is KeptPresence.There -> return answer.value
+            KeptPresence.None -> {}
+            is KeptPresence.CannotTell -> if (answer.doubt != KeptDoubt.DAMAGED || hasCards()) throw KeptUnsure(answer.doubt)
         }
         store(keptFileKeyCreate(userId, accountKey, served).file, accountKey)
     }
@@ -177,9 +177,9 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     /* The same key with the settings key's envelope as it is now, after NEEDS_SETTINGS_KEY and when this phone changes the account key. */
     fun renewKey(accountKey: ByteArray, served: SettingsKeyEnvelope): KeptFileKey = synchronized(lock) {
         when (val file = read(File(root, KEY))) {
-            KeptAnswer.None -> throw KeptUnsure(KeptDoubt.MISSING)
-            is KeptAnswer.CannotTell -> throw KeptUnsure(file.doubt)
-            is KeptAnswer.There -> when (val renewal = keptFileKeyRenew(userId, accountKey, served, file.value)) {
+            KeptPresence.None -> throw KeptUnsure(KeptDoubt.MISSING)
+            is KeptPresence.CannotTell -> throw KeptUnsure(file.doubt)
+            is KeptPresence.There -> when (val renewal = keptFileKeyRenew(userId, accountKey, served, file.value)) {
                 is KeptFileKeyRenewal.Renewed -> store(renewal.sealed.file, accountKey)
                 KeptFileKeyRenewal.DoesNotOpen -> throw KeptUnsure(KeptDoubt.DAMAGED)
                 KeptFileKeyRenewal.Newer -> throw KeptUnsure(KeptDoubt.NEWER)
@@ -190,29 +190,29 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     /* Nothing is sealed under a key that hasn't come back from the disk. */
     private fun store(file: ByteArray, accountKey: ByteArray): KeptFileKey {
         write(file, KEY)
-        return (openKey(accountKey) as? KeptAnswer.There)?.value ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
+        return (openKey(accountKey) as? KeptPresence.There)?.value ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
     }
 
     // The list
 
-    fun openList(key: KeptFileKey): KeptAnswer<KeptList> = when (val sealed = read(File(root, LIST))) {
-        is KeptAnswer.CannotTell -> sealed
+    fun openList(key: KeptFileKey): KeptPresence<KeptList> = when (val sealed = read(File(root, LIST))) {
+        is KeptPresence.CannotTell -> sealed
         // An empty list is begun only where there is no card either; otherwise `recover` puts it together again.
-        KeptAnswer.None -> if (hasCards()) KeptAnswer.CannotTell(KeptDoubt.MISSING) else KeptAnswer.None
-        is KeptAnswer.There -> try {
+        KeptPresence.None -> if (hasCards()) KeptPresence.CannotTell(KeptDoubt.MISSING) else KeptPresence.None
+        is KeptPresence.There -> try {
             when (val opening = key.openList(sealed.value)) {
-                is KeptListOpening.Opened -> KeptAnswer.There(KeptList.of(opening.contents))
-                KeptListOpening.Newer -> KeptAnswer.CannotTell(KeptDoubt.NEWER)
+                is KeptListOpening.Opened -> KeptPresence.There(KeptList.of(opening.contents))
+                KeptListOpening.Newer -> KeptPresence.CannotTell(KeptDoubt.NEWER)
             }
-        } catch (_: CoreException) { KeptAnswer.CannotTell(KeptDoubt.DAMAGED) } catch (_: JSONException) { KeptAnswer.CannotTell(KeptDoubt.DAMAGED) }
+        } catch (_: CoreException) { KeptPresence.CannotTell(KeptDoubt.DAMAGED) } catch (_: JSONException) { KeptPresence.CannotTell(KeptDoubt.DAMAGED) }
     }
 
     /* The list to go on from: refused wherever writing one would lose what is there. */
     private fun current(key: KeptFileKey): KeptList = when (val answer = openList(key)) {
-        is KeptAnswer.There -> answer.value
-        KeptAnswer.None -> KeptList()
+        is KeptPresence.There -> answer.value
+        KeptPresence.None -> KeptList()
         // As the key: once the last card is gone there is nothing it could still say.
-        is KeptAnswer.CannotTell -> if (answer.doubt == KeptDoubt.DAMAGED && !hasCards()) KeptList() else throw KeptUnsure(answer.doubt)
+        is KeptPresence.CannotTell -> if (answer.doubt == KeptDoubt.DAMAGED && !hasCards()) KeptList() else throw KeptUnsure(answer.doubt)
     }
 
     private fun save(list: KeptList, key: KeptFileKey) = write(key.sealList(list.bytes()), LIST)
@@ -237,34 +237,34 @@ internal class KeptStore(private val root: File, private val userId: String, pri
      * A kept file by its card: the object is there, whole by its length, and its first and last piece open. None: no card,
      * so nothing is kept there. Damage in the middle is found where it is read (`whole`, or the reader).
      */
-    fun open(place: KeptPlace, key: KeptFileKey): KeptAnswer<Copy> {
+    fun open(place: KeptPlace, key: KeptFileKey): KeptPresence<Copy> {
         val folder = folder(place)
         val sealed = when (val card = read(File(folder, CARD))) {
-            KeptAnswer.None -> return KeptAnswer.None
-            is KeptAnswer.CannotTell -> return card
-            is KeptAnswer.There -> card.value
+            KeptPresence.None -> return KeptPresence.None
+            is KeptPresence.CannotTell -> return card
+            is KeptPresence.There -> card.value
         }
         return try {
             when (val card = key.openCard(place.core, sealed)) {
-                CopyCardOpening.Newer -> KeptAnswer.CannotTell(KeptDoubt.NEWER)
+                CopyCardOpening.Newer -> KeptPresence.CannotTell(KeptDoubt.NEWER)
                 is CopyCardOpening.Opened -> {
                     val copy = Copy(File(folder, OBJECT), card.card)
                     when (val there = exists(copy.objectFile)) {
-                        KeptAnswer.None -> KeptAnswer.CannotTell(KeptDoubt.DAMAGED)
-                        is KeptAnswer.CannotTell -> there
-                        is KeptAnswer.There -> copy.reader().use { reader ->
+                        KeptPresence.None -> KeptPresence.CannotTell(KeptDoubt.DAMAGED)
+                        is KeptPresence.CannotTell -> there
+                        is KeptPresence.There -> copy.reader().use { reader ->
                             reader.readAt(0uL, 1uL)
                             if (reader.size() > 1uL) reader.readAt(reader.size() - 1uL, 1uL)
-                            KeptAnswer.There(copy)
+                            KeptPresence.There(copy)
                         }
                     }
                 }
             }
         } catch (_: CoreException.Sealed) {
-            KeptAnswer.CannotTell(KeptDoubt.DAMAGED)
+            KeptPresence.CannotTell(KeptDoubt.DAMAGED)
         } catch (_: Exception) {
             // The core says "sealed" only of bytes that are wrong: this is a read that failed.
-            KeptAnswer.CannotTell(KeptDoubt.UNREADABLE)
+            KeptPresence.CannotTell(KeptDoubt.UNREADABLE)
         }
     }
 
@@ -283,12 +283,12 @@ internal class KeptStore(private val root: File, private val userId: String, pri
             // A removal of this very version that was cut short is finished first, and isn't this copy's any more.
             finish(key) { it == place }
             when (val here = open(place, key)) {
-                is KeptAnswer.There -> { delete(made); return here.value }
-                KeptAnswer.None -> {}
-                is KeptAnswer.CannotTell -> if (here.doubt == KeptDoubt.DAMAGED) clear(place) else throw KeptUnsure(here.doubt)
+                is KeptPresence.There -> { delete(made); return here.value }
+                KeptPresence.None -> {}
+                is KeptPresence.CannotTell -> if (here.doubt == KeptDoubt.DAMAGED) clear(place) else throw KeptUnsure(here.doubt)
             }
             // The list is there before the first card: a card with no list beside it says that one was lost.
-            if (openList(key) !is KeptAnswer.There) save(current(key), key)
+            if (openList(key) !is KeptPresence.There) save(current(key), key)
             val cardMade = File(folder, CARD + PART)
             step("write card")
             cardMade.writeBytes(sealed)
@@ -296,7 +296,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
             move(made, File(folder, OBJECT))
             move(cardMade, File(folder, CARD))
             flushFolders(folder)
-            (open(place, key) as? KeptAnswer.There)?.value ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
+            (open(place, key) as? KeptPresence.There)?.value ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
         }
     }
 
@@ -307,12 +307,12 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     fun record(entry: Offline.Entry, key: KeptFileKey, change: (KeptList) -> KeptList = { it }) = synchronized(lock) {
         val place = KeptPlace.of(entry) ?: throw KeptUnsure(KeptDoubt.DAMAGED)
         when (val here = open(place, key)) {
-            is KeptAnswer.There -> {}
-            KeptAnswer.None -> throw KeptUnsure(KeptDoubt.MISSING)
-            is KeptAnswer.CannotTell -> throw KeptUnsure(here.doubt)
+            is KeptPresence.There -> {}
+            KeptPresence.None -> throw KeptUnsure(KeptDoubt.MISSING)
+            is KeptPresence.CannotTell -> throw KeptUnsure(here.doubt)
         }
         // One a later HushOS sealed isn't this version's to delete.
-        val older = versions(place).filter { it != place && open(it, key) != KeptAnswer.CannotTell(KeptDoubt.NEWER) }
+        val older = versions(place).filter { it != place && open(it, key) != KeptPresence.CannotTell(KeptDoubt.NEWER) }
         change(key) { list ->
             change(list.copy(entries = list.entries.filter { KeptPlace.item(it) != place.item } + entry, going = (list.going + older).distinct()))
         }
@@ -351,10 +351,10 @@ internal class KeptStore(private val root: File, private val userId: String, pri
      */
     fun recover(key: KeptFileKey, coming: (KeptPlace) -> Boolean = { false }, leaving: (groupId: String, workspaceId: String) -> Boolean = { _, _ -> false }): Recovered = synchronized(lock) {
         val answer = openList(key)
-        val damaged = answer == KeptAnswer.CannotTell(KeptDoubt.DAMAGED)
-        val lost = damaged || answer == KeptAnswer.CannotTell(KeptDoubt.MISSING)
-        if (answer is KeptAnswer.CannotTell && !lost) throw KeptUnsure(answer.doubt)
-        if (answer is KeptAnswer.There) finish(key) { true }
+        val damaged = answer == KeptPresence.CannotTell(KeptDoubt.DAMAGED)
+        val lost = damaged || answer == KeptPresence.CannotTell(KeptDoubt.MISSING)
+        if (answer is KeptPresence.CannotTell && !lost) throw KeptUnsure(answer.doubt)
+        if (answer is KeptPresence.There) finish(key) { true }
         val list = if (lost) KeptList() else current(key)
         for (name in names(root)) if (name == KEY + PART || name == LIST + PART) delete(File(root, name))
         val adopted = mutableListOf<KeptPlace>()
@@ -370,9 +370,9 @@ internal class KeptStore(private val root: File, private val userId: String, pri
                 if (OBJECT in names && CARD !in names) delete(File(folder, OBJECT))
             }
             when (val here = open(place, key)) {
-                KeptAnswer.None -> if (!coming(place)) prune(folder)
-                is KeptAnswer.CannotTell -> unopened[place] = here.doubt
-                is KeptAnswer.There -> pairs += Triple(place, here.value, File(folder, CARD).lastModified())
+                KeptPresence.None -> if (!coming(place)) prune(folder)
+                is KeptPresence.CannotTell -> unopened[place] = here.doubt
+                is KeptPresence.There -> pairs += Triple(place, here.value, File(folder, CARD).lastModified())
             }
         }
         if (damaged && pairs.isEmpty() && unopened.isNotEmpty()) throw KeptUnsure(KeptDoubt.DAMAGED)
@@ -436,11 +436,11 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     }
 
     /* Only a file that isn't there is None: every other failure is a disk that didn't answer. */
-    private fun read(file: File): KeptAnswer<ByteArray> = try { KeptAnswer.There(Files.readAllBytes(file.toPath())) }
-        catch (_: NoSuchFileException) { KeptAnswer.None } catch (_: IOException) { KeptAnswer.CannotTell(KeptDoubt.UNREADABLE) }
+    private fun read(file: File): KeptPresence<ByteArray> = try { KeptPresence.There(Files.readAllBytes(file.toPath())) }
+        catch (_: NoSuchFileException) { KeptPresence.None } catch (_: IOException) { KeptPresence.CannotTell(KeptDoubt.UNREADABLE) }
 
-    private fun exists(file: File): KeptAnswer<Unit> = try { Files.size(file.toPath()); KeptAnswer.There(Unit) }
-        catch (_: NoSuchFileException) { KeptAnswer.None } catch (_: IOException) { KeptAnswer.CannotTell(KeptDoubt.UNREADABLE) }
+    private fun exists(file: File): KeptPresence<Unit> = try { Files.size(file.toPath()); KeptPresence.There(Unit) }
+        catch (_: NoSuchFileException) { KeptPresence.None } catch (_: IOException) { KeptPresence.CannotTell(KeptDoubt.UNREADABLE) }
 
     private fun names(folder: File): List<String> = try { Files.newDirectoryStream(folder.toPath()).use { all -> all.map { it.fileName.toString() } } }
         catch (_: NoSuchFileException) { emptyList() } catch (_: IOException) { throw KeptUnsure(KeptDoubt.UNREADABLE) }
@@ -460,7 +460,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     private fun versions(item: KeptPlace): List<KeptPlace> = ids(folder(item).parentFile!!).mapNotNull { KeptPlace.of(item.workspaceId, item.nodeId, it, item.groupId) }
 
     /* Whether any card is here, of whatever file. A folder that can't be listed may hold one. */
-    private fun hasCards(): Boolean = try { places().any { exists(File(folder(it), CARD)) != KeptAnswer.None } } catch (_: KeptUnsure) { true }
+    private fun hasCards(): Boolean = try { places().any { exists(File(folder(it), CARD)) != KeptPresence.None } } catch (_: KeptUnsure) { true }
 
     /* Written beside, flushed and moved over, so the file is the old one or the new one, and on disk when this returns. */
     private fun write(bytes: ByteArray, name: String) {

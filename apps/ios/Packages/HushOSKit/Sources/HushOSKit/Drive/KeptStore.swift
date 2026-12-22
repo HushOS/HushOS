@@ -9,7 +9,7 @@ import HushOSCore
  * Every question has three answers: there, not there, can't tell. Only "not there" lets anything be begun anew, and nothing is
  * deleted on "can't tell".
  */
-enum KeptAnswer<T> {
+enum KeptPresence<T> {
     case there(T)
     case none
     case cannotTell(KeptDoubt)
@@ -91,7 +91,7 @@ struct KeptStore {
     // MARK: The kept key
 
     /* The kept key, without a connection. `none`: neither it nor a card is here, and one may be made (`makeKey`). */
-    func openKey(accountKey: Data) -> KeptAnswer<KeptFileKey> {
+    func openKey(accountKey: Data) -> KeptPresence<KeptFileKey> {
         switch read(root.appendingPathComponent(Self.key)) {
         case .cannotTell(let doubt): return .cannotTell(doubt)
         case .none: return hasCards() ? .cannotTell(.missing) : .none
@@ -150,7 +150,7 @@ struct KeptStore {
 
     // MARK: The list
 
-    func openList(_ key: KeptFileKey) -> KeptAnswer<KeptList> {
+    func openList(_ key: KeptFileKey) -> KeptPresence<KeptList> {
         switch read(root.appendingPathComponent(Self.list)) {
         case .cannotTell(let doubt): return .cannotTell(doubt)
         // An empty list is begun only where there is no card either; otherwise `recover` puts it together again.
@@ -211,7 +211,7 @@ struct KeptStore {
      * A kept file by its card: the object is there, whole by its length, and its first and last piece open. `none`: no card,
      * so nothing is kept there. Damage in the middle is found where it is read (`whole`, or the reader).
      */
-    func open(_ place: KeptPlace, _ key: KeptFileKey) -> KeptAnswer<Copy> {
+    func open(_ place: KeptPlace, _ key: KeptFileKey) -> KeptPresence<Copy> {
         let folder = folder(place)
         switch read(folder.appendingPathComponent(Self.card)) {
         case .none: return .none
@@ -458,11 +458,11 @@ struct KeptStore {
     }
 
     /* Only a file that isn't there is `none`: every other failure is a disk that didn't answer. */
-    private func read(_ url: URL) -> KeptAnswer<Data> {
+    private func read(_ url: URL) -> KeptPresence<Data> {
         do { return .there(try Data(contentsOf: url)) } catch CocoaError.fileReadNoSuchFile { return .none } catch { return .cannotTell(.unreadable) }
     }
 
-    private func exists(_ url: URL) -> KeptAnswer<Void> {
+    private func exists(_ url: URL) -> KeptPresence<Void> {
         var info = stat()
         if stat(url.path, &info) == 0 { return .there(()) }
         return errno == ENOENT ? .none : .cannotTell(.unreadable)
