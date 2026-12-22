@@ -522,7 +522,8 @@ export type FamilyCarried = {
  * What a key change did in a family folder, by item: each item that took its new key, with what
  * became of its shares and links, all zeros where it had none. A walk that stops part way reports
  * the items it reached, and the one that goes on the rest, at the same epoch. `whole`: everything
- * in the folder has new keys now, so an item last reported at an older epoch keeps nothing.
+ * in the folder has new keys now, with nothing set aside, so an item last reported at an older epoch
+ * keeps nothing.
  */
 export type FamilyKeyChange = {
     workspaceId: string;
@@ -530,6 +531,11 @@ export type FamilyKeyChange = {
     whole: boolean;
     items: ReadonlyMap<string, FamilyCarried>;
 };
+/*
+ * What a walk fills in as it goes: what became of the shares of each family-folder item the server
+ * took, and whether it set any item aside, frozen with its old key.
+ */
+type WalkReport = { items: Map<string, FamilyCarried>; setAside: boolean };
 export const FAMILY_SHARES_DOCUMENT = 'family-shares';
 /* A list is repaired, or read again, this often before this device goes on without it. */
 const LIST_TRIES = 3;
@@ -5006,7 +5012,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         onProgress?: (done: number) => void,
         walk: WalkOptions = {},
     ) {
-        const items = new Map<string, FamilyCarried>();
+        const told: WalkReport = { items: new Map(), setAside: false };
         let finished = false;
         try {
             const result = await walkItems(
@@ -5015,7 +5021,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 targetEpoch,
                 kind,
                 rootParentId,
-                items,
+                told,
                 onProgress,
                 walk,
             );
@@ -5024,25 +5030,25 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         } finally {
             // Also when it stopped part way: the shares it ended until then are gone for good, and
             // the walk that goes on never sees those items. A whole folder's is told even when it
-            // kept and ended nothing, since that is what the folder keeps now.
-            const whole = finished && rootId === workspace?.root?.id;
-            if (whole || items.size)
+            // kept and ended nothing, since that is what the folder keeps now, unless an item was
+            // set aside: its shares stay as they are, and so does what was told of them.
+            const whole = finished && !told.setAside && rootId === workspace?.root?.id;
+            if (whole || told.items.size)
                 options.familyShares?.onCarried?.({
                     workspaceId: ws,
                     epoch: targetEpoch,
                     whole,
-                    items,
+                    items: told.items,
                 });
         }
     }
-    /* `carried`: filled with what became of the shares of each family-folder item the server took. */
     async function walkItems(
         ws: string,
         rootId: string,
         targetEpoch: number,
         kind: 'folder' | 'file',
         rootParentId: string | null,
-        carried: Map<string, FamilyCarried>,
+        told: WalkReport,
         onProgress?: (done: number) => void,
         walk: WalkOptions = {},
     ) {
@@ -5212,7 +5218,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 if (freezing.length) {
                     const { results } = await api.freezeNodes(ws, rootId, freezing);
-                    moved ||= results.some(({ status }) => status === 'ok');
+                    const frozen = results.some(({ status }) => status === 'ok');
+                    told.setAside ||= frozen;
+                    moved ||= frozen;
                     // At the change number the freeze gave it: anything since, and this look says nothing.
                     for (const { id, status, changeSeq } of results)
                         if (status === 'ok' && changeSeq !== undefined && sure.has(id))
@@ -5252,6 +5260,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 { id: rootId, changeSeq: own.changeSeq ?? 0 },
             ]);
             if (results[0]?.status !== 'ok') return false;
+            told.setAside = true;
             pages = createWalkPages(rootId);
             return true;
         }
@@ -5642,7 +5651,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (!isBehind(error) || applied) throw error;
                 behind = true;
             } finally {
-                for (const [id, counts] of carry ?? []) if (kept.has(id)) carried.set(id, counts);
+                for (const [id, counts] of carry ?? [])
+                    if (kept.has(id)) told.items.set(id, counts);
                 const ids = work.nodes.map((n) => n.id);
                 // The worker holds the target key of each node kept from now on: nothing older from
                 // the device's copy is opened over it (`isCurrent`).

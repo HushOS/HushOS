@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import type { GroupRole } from '@hushos/crypto';
 import type { FamilyListEntry, FamilySharesMark } from '@hushos/crypto/family-shares';
-import { groupsRepository } from '@hushos/db';
+import { db, groupsRepository } from '@hushos/db';
 import { DriveApiError, type DriveApi } from '@hushos/drive/api';
 import {
     createDriveClient,
@@ -153,6 +153,13 @@ async function deviceOf(who: Person, pins: Person[]) {
         ),
         rotateNodes: asDrive((ws: string, id: string, nodes: never) =>
             drive.rotateNodes(me, ws, id, nodes),
+        ),
+        rotationItems: asDrive((ws: string, id: string, items: string[]) =>
+            drive.rotationItems(me, ws, id, items),
+        ),
+        lookAt: asDrive((ws: string, ask: never) => drive.lookAt(me, ws, ask)),
+        freezeNodes: asDrive((ws: string, id: string, nodes: never) =>
+            drive.freezeNodes(me, ws, id, nodes),
         ),
         rekeysDue: asDrive((ws: string) => drive.rekeysDue(me, ws)),
         trashListing: async () => ({ items: [] }),
@@ -554,6 +561,26 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
         expect(await walk(f.a, f.groupId)).toBe('walked');
         expect((await f.a.open(f.groupId)).state.view.rotation).toBeNull();
         expect(f.a.carried.at(-1)).toMatchObject({ carried: 2, ended: 0 });
+    });
+
+    test('an item set aside keeps its share, so the folder’s key change isn’t told as all there is', async () => {
+        const { f, one, two, ws } = await shared();
+        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+            status: 'removed',
+        });
+        // One's key opens for nobody any more; a device that never opened One can't know its old one.
+        await db.$client.query('update drive_nodes set key_envelope = $1 where id = $2', [
+            randomBytes(72),
+            one.id,
+        ]);
+        const fresh = await deviceOf(f.alice, []);
+        expect(await walk(fresh, f.groupId)).toBe('walked');
+        expect((await fresh.open(f.groupId)).state.view.rotation).toBeNull();
+        expect(await sharesOf(f.a, ws, one.id)).toBe(1);
+        const change = fresh.changes.at(-1)!;
+        expect(change.whole).toBe(false);
+        expect(change.items.get(two.id)).toMatchObject({ carried: 1 });
+        expect(change.items.has(one.id)).toBe(false);
     });
 
     test('a removed member’s share kept by a device that never saw the list is told of the item it is on', async () => {
