@@ -464,10 +464,7 @@ pub fn identity_upgrade_v3(
     envelope: IdentityEnvelope,
 ) -> CoreResult<IdentityUpgrade> {
     let account_key = Zeroizing::new(account_key);
-    if envelope.version != 2 {
-        return Err(input("Unsupported identity envelope."));
-    }
-    // Opens every half and checks the keys statement, as version 2 always has.
+    // Opens every half and checks the keys statement, as version 2 always has. Neither takes another version.
     let keys = identity_open(user_id.clone(), account_key.to_vec(), envelope.clone())?;
     let current = public_identity(envelope)?;
     let secret = |bytes: &[u8]| Zeroizing::new(bytes.to_vec());
@@ -882,6 +879,7 @@ mod tests {
         assert!(identity_rewrap(user(), root.clone(), random(32), identity.clone()).is_err());
         assert!(identity_succeed(user(), root.clone(), identity.clone()).is_err());
         assert!(public_identity(identity.clone()).is_err());
+        assert!(public_identity_v3(old.clone()).is_err());
         assert!(identity_upgrade_v3(user(), root.clone(), identity.clone()).is_err());
         assert!(identity_open_v3(user(), root.clone(), old.clone()).is_err());
         assert!(identity_replace_v3(user(), root.clone(), old.clone()).is_err());
@@ -1063,6 +1061,9 @@ mod tests {
                 keys_signature: None,
                 ..old.clone()
             };
+            // It has to be completed first.
+            let early = identity_upgrade_v3(user(), root.clone(), before.clone()).unwrap_err();
+            assert_eq!(early.to_string(), "Unsupported identity envelope.");
             let complete = || identity_complete(user(), root.clone(), before.clone()).unwrap();
             let (one, two) = (complete(), complete());
             assert_eq!(one.kem.clone().unwrap().public_key, two.kem.clone().unwrap().public_key);
