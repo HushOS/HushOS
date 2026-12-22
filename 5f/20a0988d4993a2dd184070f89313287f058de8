@@ -1,0 +1,32 @@
+DESIGN.md
+  h_f7ba60a6997566 342-343,347-348,369,371,375,505-515,519-528,532-540,641,707-710,712-713,718,720-722,724-725,732,748,751,756,763,766-767,770,772-775,779,781,788-793,823
+apps/web/src/components/account/settings.tsx
+  h_f7ba60a6997566 102-103,155,166-167,185-189
+apps/web/src/components/shared/copy-button.tsx
+  h_f7ba60a6997566 1-2,4-5,97-124,130-131,144
+apps/web/src/lib/account/device-data.ts
+  h_f7ba60a6997566 60-62,201
+apps/web/src/lib/billing/growth.ts
+  h_f7ba60a6997566 67,76,79-81,83
+apps/web/src/lib/billing/invite.test.ts
+  h_f7ba60a6997566 1-91
+apps/web/src/lib/billing/invite.ts
+  h_f7ba60a6997566 1-98
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  h_f7ba60a6997566 1,3-8,12,14-23,27,31-33,36,44,60-78,80-136,138-187,189-244,246-266,268,273-275,277-281,284-288,290-296,298-303,305,309-315,317-480,484,493
+apps/web/src/styles.css
+  h_f7ba60a6997566 705-718
+e2e/referrals.spec.ts
+  h_f7ba60a6997566 37-39,41-43,47-60,86-93,118-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5f20a0988d4993a2dd184070f89313287f058de8",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
