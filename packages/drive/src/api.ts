@@ -956,7 +956,7 @@ export type AddLinksView = {
         endedAt: string | null;
         /* Files that would go to the Trash, */
         files: number;
-        /* that somebody has changed since, which stay, */
+        /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
         changed: number;
         /* and that wait to be taken in, which are deleted. */
         waiting: number;

@@ -1,9 +1,9 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { db } from './client';
 import { lockWorkspace, markTrashed, MAX_NODE_BATCH, moreChangeSeqs, type Tx } from './drive';
 import { mayEnd } from './family-shares';
-import { driveAddLinks, driveSentFiles } from './schema';
+import { driveAddLinks, driveNodes, driveSentFiles } from './schema';
 
 /*
  * "Turn off and undo" of a link that lets people add files (docs/editable-links-design.md 8): what
@@ -114,7 +114,8 @@ export async function undoLink(workspaceId: string, linkId: string, userId: stri
             tx,
             and(eq(driveSentFiles.linkId, linkId), eq(driveSentFiles.status, 'waiting'))!,
         );
-        const ids = await alone(tx, linkId);
+        const found = await alone(tx, linkId);
+        const ids = found.length ? await stillAlone(tx, found) : [];
         if (ids.length) {
             await moreChangeSeqs(tx, workspaceId, ids.length);
             await markTrashed(tx, ids, seq + 1, new Date());
@@ -123,7 +124,7 @@ export async function undoLink(workspaceId: string, linkId: string, userId: stri
             status: 'ok' as const,
             deleted,
             trashed: ids.length,
-            more: ids.length === MAX_NODE_BATCH,
+            more: found.length === MAX_NODE_BATCH,
         };
     });
 }
@@ -131,5 +132,24 @@ async function alone(tx: Tx, linkId: string) {
     const { rows } = await tx.execute<{ id: string }>(sql`
         ${brought([linkId])}
         select id from there where alone order by id limit ${MAX_NODE_BATCH}`);
+    return rows.map(({ id }) => id);
+}
+/*
+ * Asked again of each row once it is held, for a writer that took no lock on the drive: until this
+ * commits, nobody else can change one of these. Before their numbers are taken, so that none is spare.
+ */
+async function stillAlone(tx: Tx, ids: string[]) {
+    const rows = await tx
+        .select({ id: driveNodes.id })
+        .from(driveNodes)
+        .where(
+            and(
+                inArray(driveNodes.id, ids),
+                isNull(driveNodes.othersSeq),
+                isNull(driveNodes.trashedAt),
+            ),
+        )
+        .orderBy(driveNodes.id)
+        .for('no key update');
     return rows.map(({ id }) => id);
 }

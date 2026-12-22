@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
@@ -170,8 +170,13 @@ describe('leaves what somebody has since', () => {
             expect((await drive.trashNode(at(file.id))).status).toBe('ok');
             expect((await drive.restoreNode(at(file.id))).status).toBe('ok');
         },
-        'saved, also once the link’s version is back on top': async (file) => {
+        saved: async (file) => {
             expect((await (await saving(file)).finish()).status).toBe('published');
+        },
+        'put back to an earlier version': async (file) => {
+            expect((await (await saving(file)).finish()).status).toBe('published');
+            // As if the save had not counted: the restore is what is asked about here.
+            await db.update(driveNodes).set({ othersSeq: null }).where(eq(driveNodes.id, file.id));
             const back = await drive.restoreVersion(workspaceId, file.currentVersion!.id, userId);
             expect(back.status).toBe('ok');
         },
@@ -229,6 +234,33 @@ describe('leaves what somebody has since', () => {
         expect(await undo(on)).toMatchObject({ trashed: 0 });
         await upload.abort();
         expect(await undo(on)).toMatchObject({ trashed: 1 });
+    });
+
+    test('at that very moment, by a writer that took no lock on the drive', async () => {
+        const on = await d.link();
+        const [kept, gone] = [
+            await d.takenIn(await d.waiting(on)),
+            await d.takenIn(await d.waiting(on)),
+        ];
+        let undone: ReturnType<typeof undo>;
+        await db.transaction(async (tx) => {
+            await tx
+                .update(driveNodes)
+                .set({ metadataVersion: 2 })
+                .where(eq(driveNodes.id, kept.id));
+            undone = undo(on);
+            // It has looked, and waits for this row.
+            await vi.waitFor(async () => {
+                const { rows } = await db.execute<{ pid: number }>(
+                    sql`select l.pid from pg_locks l join pg_stat_activity a using (pid)
+                        where not l.granted and l.locktype = 'transactionid'
+                          and a.datname = current_database()`,
+                );
+                expect(rows).toHaveLength(1);
+            }, 5000);
+        });
+        expect(await undone!).toMatchObject({ status: 'ok', trashed: 1 });
+        expect(await trashed(kept, gone)).toEqual([false, true]);
     });
 
     test('that another link brought, though this one has a version in it', async () => {
@@ -293,6 +325,20 @@ test('new keys are nobody’s doing', async () => {
     expect(await undo(on)).toMatchObject({ trashed: 1 });
 });
 
+test('two at once undo it once', async () => {
+    const on = await d.link();
+    const files = [];
+    for (let i = 0; i < 3; i++) files.push(await d.takenIn(await d.waiting(on)));
+    await d.waiting(on);
+    const both = await Promise.all([undo(on), undo(on)]);
+    expect(both).toHaveLength(2);
+    expect(both).toContainEqual({ status: 'ok', trashed: 3, deleted: 1, more: false });
+    expect(both).toContainEqual({ status: 'ok', trashed: 0, deleted: 0, more: false });
+    expect(await trashed(...files)).toEqual([true, true, true]);
+    expect(await d.storage()).toEqual({ used: 3n * MB, reserved: 0n });
+    expect(await drive.auditUsage()).toEqual([]);
+});
+
 test('goes on from batch to batch, also after one was the last for a while', async () => {
     const on = await d.link();
     const count = drive.MAX_NODE_BATCH + 1;
@@ -319,8 +365,11 @@ test('goes on from batch to batch, also after one was the last for a while', asy
         await d.takenIn(file);
     }
     expect(await offered()).toMatchObject([{ files: count, waiting: 0 }]);
+    // Another of the maker's devices is taking one in all the while.
+    const late = await d.asked(await d.waiting(on));
     const batch = { status: 'ok', trashed: drive.MAX_NODE_BATCH, more: true };
-    expect(await undo(on)).toMatchObject(batch);
+    expect(await undo(on)).toMatchObject({ ...batch, deleted: 1 });
+    expect((await signed.takeIn(late)).status).not.toBe('ok');
     expect(await sent.beginSentFile(sentFileInput(on))).not.toMatchObject({ status: 'ok' });
     expect(await offered()).toMatchObject([{ files: 1 }]);
     expect(await undo(on)).toMatchObject({ trashed: 1, more: false });

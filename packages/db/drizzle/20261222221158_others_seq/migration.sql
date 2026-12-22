@@ -26,12 +26,13 @@ CREATE TRIGGER "drive_nodes_others"
     BEFORE UPDATE OF "metadata_version", "parent_id", "trashed_at", "current_version_id" ON "drive_nodes"
     FOR EACH ROW WHEN (OLD.created_link IS NOT NULL AND NEW.purged_at IS NULL)
     EXECUTE FUNCTION "drive_nodes_others"();--> statement-breakpoint
--- Given to somebody, or a link made to it.
+-- Given to somebody, or a link made to it. "drive_nodes" is the one beside the table written to, wherever
+-- these tables are: the search_path is fixed, so that a caller's own never picks another.
 CREATE FUNCTION "drive_nodes_others_given"() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    UPDATE public."drive_nodes" SET "others_seq" = coalesce("change_seq", 0)
-    WHERE "id" = NEW.node_id AND "created_link" IS NOT NULL;
+    EXECUTE format('UPDATE %I."drive_nodes" SET "others_seq" = coalesce("change_seq", 0)
+        WHERE "id" = $1 AND "created_link" IS NOT NULL', TG_TABLE_SCHEMA) USING NEW.node_id;
     RETURN NULL;
 END $$;--> statement-breakpoint
 CREATE TRIGGER "drive_shares_others" AFTER INSERT ON "drive_shares"
