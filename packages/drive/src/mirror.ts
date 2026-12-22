@@ -52,6 +52,8 @@ export interface TreeMirror {
         database?: DatabaseId,
     ): Promise<boolean>;
     rows(workspaceId: string): Promise<NodeView[]>;
+    /* Whether the node's row is here, without reading the others: a tree of thousands takes a while. */
+    holds?(workspaceId: string, nodeId: string): Promise<boolean>;
     /*
      * The rows, the cursor they stand at and the folders deleted forever that rows may still be
      * in, read together: another tab may clear in between. Rows below one of `purged` are hidden,
@@ -250,6 +252,10 @@ export function createIndexedDbMirror(
             const db = await open.existing();
             return db ? asServed(await db.getAllFromIndex('nodes', 'workspace', workspaceId)) : [];
         },
+        async holds(workspaceId, nodeId) {
+            const row = await (await open.existing())?.get('nodes', nodeId);
+            return row?.workspaceId === workspaceId;
+        },
         async snapshot(workspaceId) {
             const db = await open.existing();
             if (!db) return { cursor: 0, rows: [], purged: new Set() };
@@ -341,6 +347,9 @@ export function createMemoryMirror(): TreeMirror {
         },
         async rows(workspaceId) {
             return [...nodes.values()].filter((node) => node.workspaceId === workspaceId);
+        },
+        async holds(workspaceId, nodeId) {
+            return nodes.get(nodeId)?.workspaceId === workspaceId;
         },
         async snapshot(workspaceId) {
             const rows = [...nodes.values()].filter((node) => node.workspaceId === workspaceId);

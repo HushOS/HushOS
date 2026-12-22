@@ -744,8 +744,13 @@ export async function areaOf(
     if (direct) return direct.workspaceId;
     for (const state of states)
         if (areas.get(state.workspaceId)?.client.knows(folderId)) return state.workspaceId;
-    for (const state of states) {
-        if (!state.view.root || !state.opened) continue;
+    const open = states.filter((state) => state.view.root && state.opened);
+    // This device's copies before the server: a listing takes a request for every 500 items, and
+    // the page draws nothing, nor has its folder opened first, until it knows whose it is.
+    for (const state of open)
+        if (await areaClient(userId, groupId, state).keeps(state.workspaceId, folderId))
+            return state.workspaceId;
+    for (const state of open) {
         const { client } = await openArea(userId, groupId, state);
         try {
             const listing = await client.listFolder(folderId);
