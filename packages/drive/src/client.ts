@@ -75,11 +75,15 @@ import {
     type NodeChange,
     type RekeyView,
     type HadPath,
+    type KeptPage,
     type LookPage,
+    type ReplacedPage,
+    type SignedRecordView,
     type RotationWorkNode,
 } from './api';
-import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
+import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
+import { createReplacedPass } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
 import { holdFolder, takeFolders } from './walk-holds';
@@ -109,6 +113,7 @@ import {
 
 export type { UnopenedItem } from './walk-pages';
 export type { KeptOptions, KeptPass, RestoredItem } from './kept';
+export type { ReplacedOptions, ReplacedPass } from './replaced';
 
 /*
  * Browser orchestration for Drive. Keys live in the crypto worker and are reached
@@ -193,7 +198,11 @@ export function restBetweenLooks(ms: number) {
  */
 const FROM_THE_TOP = '0:00000000-0000-0000-0000-000000000000';
 /* The most items a look asks about at once (MAX_KEPT_CONFIRM on the server's side too). */
-const MAX_LOOK = 200;
+let MAX_LOOK = 200;
+/* For tests: fewer. */
+export function looksOfAtMost(items: number) {
+    MAX_LOOK = items;
+}
 /* The server's look as the worker judges it: an item's kept origins, where it has them, beside its envelopes. */
 export function lookInput(page: LookPage): CryptoRequests['driveLookNodes']['page'] {
     return {
@@ -227,6 +236,47 @@ export function servedRekeyOf(view: RekeyView | null | undefined): ServedRekey |
     };
 }
 
+/* What a member's batch replaced, as the worker compares it (driveJudgeReplaced). */
+export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeReplaced']['page'] {
+    const signed = (record: SignedRecordView) => ({
+        signer: record.signer?.id ?? null,
+        signature: record.signature,
+        rekey: servedRekeyOf(record.rekey),
+    });
+    return {
+        ...page,
+        items: page.items.map(({ node, versions, replaced, ...item }) => ({
+            ...item,
+            node,
+            kind: node.kind,
+            name: {
+                signer: node.metadataSigner?.id ?? null,
+                signature: node.metadataSignature ?? null,
+                rekey: servedRekeyOf(node.metadataRekey),
+            },
+            versions: versions.map((version) => ({
+                id: version.id,
+                objectId: version.objectId,
+                contentSuite: version.contentSuite,
+                contentKeyEnvelope: version.contentKeyEnvelope,
+                plaintextSize:
+                    version.plaintextSize === null ? null : Number(version.plaintextSize),
+                ...(version.unopened ? { unopened: true } : {}),
+            })),
+            replaced: {
+                keys: replaced.keys,
+                parts: replaced.parts.map((part) => ({
+                    metadataVersion: part.metadataVersion,
+                    versionId: part.versionId,
+                    keyEpoch: part.keyEpoch,
+                    envelope: part.envelope,
+                    replacedBy: part.replacedBy.map(({ id }) => id),
+                    ...signed(part),
+                })),
+            },
+        })),
+    };
+}
 /* A node's signed records as driveVerify takes them; `versions` are the ones to check. */
 export function signedNodeOf(node: NodeView, versions: VersionView[]): DriveSignedNode {
     return {
@@ -462,7 +512,10 @@ export type DriveClientOptions = {
      * Called with each reply of the workspace's own feed: whether moves and renames left something
      * for this account's device to check (`settleKept`), and the drive's change number then.
      */
-    onKept?: (workspaceId: string, kept: { waiting: boolean; head: number }) => void;
+    onKept?: (
+        workspaceId: string,
+        kept: { waiting: boolean; replaced: boolean; head: number },
+    ) => void;
     /*
      * Opens this account's identity in the worker: every write is signed with
      * it, and every check and share needs it. Started by `open`, and waited for
@@ -1688,7 +1741,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         keptWaiting = page.kept;
         // Absent from a server from before it, and 0 from one that says no head: nothing to go by.
         if (page.kept !== undefined && page.head)
-            options.onKept?.(workspaceId, { waiting: page.kept, head: page.head });
+            options.onKept?.(workspaceId, {
+                waiting: page.kept || page.replaced === true,
+                replaced: page.replaced === true,
+                head: page.head,
+            });
     }
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
@@ -3718,6 +3775,31 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         },
     });
     /*
+     * What a member's batch of a key change replaced in this family folder (replaced.ts), one bounded
+     * pass: what is the same confirmed, and the rest put back in a key change. For a manager.
+     */
+    const replacedTrust = () => {
+        if (!options.rotationTrust) throw new Error('Only a family folder has any of this.');
+        return options.rotationTrust();
+    };
+    const judgeReplaced = async (workspaceId: string, page: ReplacedPage, changing = false) =>
+        rpc('driveJudgeReplaced', {
+            workspaceId,
+            page: replacedInput(page),
+            grants: page.grants,
+            group: await replacedTrust(),
+            changing,
+        });
+    /* What this device can open there (ReplacedPass `reach`). */
+    const replacedReach = async (workspaceId: string) =>
+        (await rpc('driveReplacedReach', { workspaceId, group: await replacedTrust() })).reach;
+    const settleReplaced = createReplacedPass({
+        api,
+        reach: replacedReach,
+        judge: (workspaceId, page) => judgeReplaced(workspaceId, page),
+        settle: (workspaceId, item) => rpc('driveSettleReplaced', { workspaceId, ...item }),
+    });
+    /*
      * New keys for an item a pass put right (`settleKept`): `rotate`, after finishing the key change
      * this drive already had running, which the very item may have held up. `busy` when that one
      * can't finish, and `unopened` when this one can't: either holds up every other. In a family
@@ -3734,7 +3816,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return 'unopened' as const;
         };
         if (options.view) {
-            const result = await rekeyItem(ws, node.id, node.frozen).catch(stopped);
+            const result = await rekeyItem(ws, node.id, {
+                ...(node.frozen ? { frozen: true } : {}),
+                repair: true,
+            }).catch(stopped);
             return result === 'top' ? 'refused' : result;
         }
         try {
@@ -4560,14 +4645,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function rekeyItem(
         ws: string,
         nodeId: string,
-        /* A frozen item a look found opens (rotate's). */
-        frozen = false,
+        /* `frozen`: a look found that it opens (rotate's). `repair`: to put back what a key change replaced. */
+        started: { frozen?: true; repair?: true } = {},
     ): Promise<'rekeyed' | 'top' | 'busy'> {
         let rotation: Awaited<ReturnType<DriveApi['startRotation']>>['rotation'];
         try {
-            ({ rotation } = await (frozen
-                ? api.startRotation(ws, nodeId, { frozen })
-                : api.startRotation(ws, nodeId)));
+            ({ rotation } = await api.startRotation(ws, nodeId, started));
         } catch (error) {
             if (error instanceof DriveApiError && error.code === 'forbidden') return 'top';
             if (error instanceof DriveApiError && error.status === 409) return 'busy';
@@ -5276,6 +5359,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * else's walk goes past such items as before, for theirs to finish.
          */
         let canLook = true;
+        /* And what members' batches replaced: false once the server said it isn't this account's to see. */
+        let canCompare = true;
+        /* Items put back from it, at the change number of each: not tried again as they are. */
+        const triedBack = new Set<string>();
+        /* Those of them that go in the batches after this look: what is in them goes back with them. */
+        const goingBack = new Set<string>();
         /* Whether the server has served this walk a look: it does only for the drive's holder. */
         let holder = false;
         let firstLook = true;
@@ -5339,13 +5428,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }
             toLook.clear();
             if (!canLook) return false;
+            goingBack.clear();
             let moved = false;
             const undecided: string[] = [];
             while (items.length || forLinks.length || alone.length) {
                 const asking = items.length ? items : forLinks.length ? forLinks : alone;
                 const single = asking === alone;
                 const links = asking !== items;
-                const batch = asking.splice(0, single ? 1 : MAX_LOOK);
+                let batch = asking.splice(0, single ? 1 : MAX_LOOK);
+                // What a member's batch replaced goes back first: with it, nothing is given up on.
+                if (!links && group !== null) {
+                    const back = await replacedFirst(batch);
+                    if (back.size) {
+                        moved = true;
+                        for (const id of batch) if (back.has(id)) lookedAt.add(at.get(id) ?? '');
+                        batch = batch.filter((id) => !back.has(id));
+                        if (!batch.length) continue;
+                    }
+                }
                 let page: LookPage;
                 try {
                     // By itself, with all that is kept for the folders above it too.
@@ -5476,8 +5576,98 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (moved) for (const looked of undecided) lookedAt.delete(looked);
             return moved;
         }
+        /*
+         * `back`: those of `ids`, and of the folders above them that don't open, that will again with what
+         * a member's batch replaced, which the worker has ready by now (driveJudgeReplaced). What is the
+         * same is confirmed. One whose stored file has to be asked first goes on as any other, and a
+         * later look puts it back (replaced.ts): a key change waits for no download. Each at the change
+         * number it had: one that changed is no item of this look any more.
+         */
+        async function replacedFirst(ids: readonly string[]) {
+            const due = new Map<
+                string,
+                { changeSeq: number; within: string[]; shut: string[]; again: boolean }
+            >();
+            const fine: { id: string; changeSeq: number }[] = [];
+            const asked = new Set(ids);
+            for (let from = [...asked].sort(); from.length && canCompare;) {
+                let page: ReplacedPage;
+                try {
+                    page = await api.replaced(ws, { items: from.slice(0, MAX_LOOK) });
+                } catch (error) {
+                    if (!(error instanceof DriveApiError)) throw error;
+                    if (error.status === 429) {
+                        await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+                        continue;
+                    }
+                    // Not this account's to see, or a server from before it.
+                    if (![403, 404].includes(error.status)) throw error;
+                    canCompare = false;
+                    break;
+                }
+                const last = page.nextCursor ?? from.slice(0, MAX_LOOK).at(-1)!;
+                from = from.filter((id) => id > last);
+                if (!page.items.length) continue;
+                holder = true;
+                const above = await decorate(page.above.map(({ node }) => node));
+                const shut = new Set(
+                    above.filter((each) => unopenedKeys.has(each)).map(({ id }) => id),
+                );
+                const more = [...shut].filter((id) => !asked.has(id));
+                for (const id of more) asked.add(id);
+                from = [...from, ...more].sort();
+                for (const each of await judgeReplaced(ws, page, true)) {
+                    if (!('verdict' in each)) continue;
+                    const { id, changeSeq, verdict } = each;
+                    if (verdict.do === 'confirm') fine.push({ id, changeSeq });
+                    if (verdict.do !== 'put-back') continue;
+                    const { node } = page.items.find((item) => item.node.id === id)!;
+                    const within = foldersAbove(page, id);
+                    // Only what this change is of. One it has re-keyed already, whose key opens for
+                    // nobody, gets another, as a look's do.
+                    if (id !== rootId && !within.includes(rootId)) continue;
+                    if (triedBack.has(`${id}:${changeSeq}`)) continue;
+                    const again = node.keyEpoch >= targetEpoch;
+                    if (again && (!verdict.key || notGiven.get(id) === changeSeq)) continue;
+                    due.set(id, {
+                        changeSeq,
+                        within,
+                        shut: within.filter((folder) => shut.has(folder)),
+                        again,
+                    });
+                }
+            }
+            // One in a folder that stays shut goes on to the look, which finds what else puts that right.
+            for (let before = -1; before !== due.size;) {
+                before = due.size;
+                for (const [id, { shut }] of due)
+                    if (shut.some((folder) => !due.has(folder) && !goingBack.has(folder)))
+                        due.delete(id);
+            }
+            const again = [...due].filter(([, each]) => each.again);
+            if (again.length) {
+                const fresh = await givenAgain(
+                    api,
+                    ws,
+                    rootId,
+                    again.map(([id]) => id),
+                );
+                for (const [id, { changeSeq, within }] of again) {
+                    owed.set(id, { changeSeq, within, waits: false });
+                    againAt.set(id, { epoch: fresh.epochs.get(id)!, before: false, changeSeq });
+                }
+                extra.push(...fresh.nodes);
+            }
+            for (const [id, { changeSeq }] of due) {
+                triedBack.add(`${id}:${changeSeq}`);
+                goingBack.add(id);
+            }
+            for (let at = 0; at < fine.length; at += MAX_KEPT_CONFIRM)
+                await api.confirmReplaced(ws, fine.slice(at, at + MAX_KEPT_CONFIRM));
+            return new Set(due.keys());
+        }
         /* The folders an item on a look's page is in, the nearest first. */
-        function foldersAbove(page: LookPage, id: string) {
+        function foldersAbove(page: Pick<KeptPage, 'items' | 'above'>, id: string) {
             const nodes = new Map(
                 [...page.above, ...page.items].map(({ node }) => [node.id, node]),
             );
@@ -5925,6 +6115,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                       : result.metadataEnvelope,
                                   ...(result.metadataFromKept
                                       ? { metadataFromKept: result.metadataFromKept }
+                                      : {}),
+                                  ...(result.metadataFromReplaced
+                                      ? { metadataFromReplaced: result.metadataFromReplaced }
                                       : {}),
                                   ...(result.hold ? { hold: true } : {}),
                                   ...(againAt.has(source.id)
@@ -6768,6 +6961,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         sealPhotoRecord,
         move,
         settleKept,
+        settleReplaced,
+        replacedReach,
         changeKeptKeys,
         tryAgain,
         deleteShut,

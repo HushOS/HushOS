@@ -56,6 +56,7 @@ export type AreaState = {
             nodeId: string;
             targetEpoch: number;
             startedBy?: string | null;
+            left?: boolean;
         } | null;
     };
     /* What this device may do in it, as the worker will allow it (areaWrite). */

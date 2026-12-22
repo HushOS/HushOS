@@ -163,6 +163,11 @@ export type RotationView = {
     targetEpoch: number;
     /* In a family folder's view (route 25): who started it, null for a roster's own. */
     startedBy?: string | null;
+    /*
+     * A manager's device started it to put something back, for ten minutes the managers' alone, and
+     * those have passed without a batch: anybody's to finish.
+     */
+    left?: boolean;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -197,6 +202,11 @@ export type ChangeFeed = {
      * only ever true for the owner, or a family's manager. Absent from a server from before it.
      */
     kept?: boolean;
+    /*
+     * Something a member's batch of a key change replaced waits for this account's device to compare
+     * (ReplacedPage): only ever true for someone who manages the family.
+     */
+    replaced?: boolean;
 };
 /*
  * The change number (`changeSeq`) of the item a move, a rename or a restore to the top folder is made
@@ -377,6 +387,70 @@ export type KeptConfirmResult =
           reason: 'not-found' | 'stale' | 'needs-new-keys' | 'rotating';
       };
 /*
+ * GET /drive/workspaces/:id/replaced?after=: what a batch of a key change replaced in a family folder,
+ * sent by someone who doesn't manage the family, until the device of someone who does has compared it
+ * (judgeReplaced in @hushos/crypto, by the rules in crates/hushos-core/fixtures/replaced-cases.md).
+ * POST /drive/workspaces/:id/replaced/look, body `{ items }`: named items, in a running key change. A
+ * member is refused with 403, and nobody is told of what their own batch replaced while somebody else
+ * manages the family too.
+ *
+ * Each item is as KeptPage has it, with `versions`, its versions' records as they are now, and
+ * `replaced`: the records there were, each under a key of the item at `keyEpoch`, and those keys, with
+ * `replacedSteps` leading up from them. `grants`: the reader's own grants of the folder's earlier keys
+ * those steps end at, by whoever made them, for one look. `cut` as there.
+ */
+export type SignedRecordView = {
+    signer: Signer | null;
+    signature: string | null;
+    rekey: RekeyView | null;
+};
+export type ReplacedPage = Omit<KeptPage, 'items'> & {
+    items: (KeptItemView & {
+        versions: ({
+            id: string;
+            objectId: string;
+            contentSuite: number;
+            contentKeyEnvelope: string;
+            /* Suite 1 only, as VersionView has it. */
+            plaintextSize: string | null;
+            contentNonce: string;
+            unopened?: true;
+        } & SignedRecordView)[];
+        replaced: {
+            keys: {
+                keyEpoch: number;
+                keyEnvelope: string;
+                parentId: string;
+                parentKeyEpoch: number;
+            }[];
+            /* A name, by its metadata version, or a file version's record, by its id. */
+            parts: ({
+                metadataVersion: number | null;
+                versionId: string | null;
+                keyEpoch: number;
+                envelope: string;
+                replacedBy: Signer[];
+            } & SignedRecordView)[];
+        };
+    })[];
+    replacedSteps: KeptPage['steps'];
+    grants: {
+        workspaceKeyVersion: number;
+        granteeKeyVersion: number;
+        granterUserId: string;
+        rosterVersion: number;
+        rosterDigest: string;
+        envelope: string;
+    }[];
+};
+/*
+ * POST /drive/workspaces/:id/replaced/confirm: compared at `changeSeq`, and nothing of the item is lost.
+ * `yours`: this account's own batch replaced some of it, and somebody else is to look.
+ */
+export type ReplacedConfirmResult =
+    | { id: string; status: 'confirmed' }
+    | { id: string; status: 'refused'; reason: 'not-found' | 'stale' | 'yours' };
+/*
  * A share's feed, as a grantee sees it: only changes inside the share (a
  * tombstone only for what was inside when it was purged), in order, with no
  * sequence numbers of the owner's anywhere, nodes included (`changeSeq` is
@@ -472,6 +546,11 @@ export type RotateNodeWire = {
         /* The kept name of this metadata version in its place, sealed and signed at the next version as a rename is. */
         metadataFromKept?: number | null;
         /*
+         * The name a member's batch replaced, in its place, by its metadata version: at the item's own
+         * version kept re-keyed as any name is, at an earlier one sealed and signed as a rename.
+         */
+        metadataFromReplaced?: number | null;
+        /*
          * The rotating account's legacy signature over the node's unchanged metadata
          * version: optional beside `metadataRekey`, required without it.
          */
@@ -505,6 +584,8 @@ export type RotatedVersionWire = {
     signature?: string | null;
     rekey?: RekeyWire | null;
     dropOrigin?: boolean;
+    /* Sealed from the record a member's batch replaced, in place of the one it has. */
+    fromReplaced?: boolean;
 };
 /* `unsupported`: a record signed in a form the server does not take there (see docs/integrity-design.md). */
 export type RotateOutcome =
@@ -516,7 +597,8 @@ export type RotateOutcome =
     | 'bad-signature'
     | 'unsupported'
     /* A group area's top folder, which only its roster re-keys (docs/groups-design.md 2.10). */
-    | 'forbidden';
+    | 'forbidden'
+    | 'repair';
 
 export type Listing = {
     folder: NodeView;
@@ -1206,6 +1288,15 @@ export interface DriveApi {
         workspaceId: string,
         items: KeptConfirmation[],
     ): Promise<{ results: KeptConfirmResult[] }>;
+    /* A page of what members' batches replaced, or named items of it. */
+    replaced(
+        workspaceId: string,
+        ask: { after?: string } | { items: string[] },
+    ): Promise<ReplacedPage>;
+    confirmReplaced(
+        workspaceId: string,
+        items: { id: string; changeSeq: number }[],
+    ): Promise<{ results: ReplacedConfirmResult[] }>;
     /* Sealed workspace documents, replaced whole; a write names the version it saw (0 for none) and is refused stale. */
     document(workspaceId: string, kind: string): Promise<{ document: DocumentView | null }>;
     putDocument(
@@ -1216,11 +1307,14 @@ export interface DriveApi {
     ): Promise<{ document: DocumentView }>;
     shareChanges(shareId: string, cursor?: string): Promise<ShareChangeFeed>;
     /* Rotation: start (or learn of the one running), fetch a batch of work, apply it. */
-    /* `frozen`: this device opened that frozen item, which is the change's work then (a holder's alone). */
+    /*
+     * `frozen`: this device opened that frozen item, which is the change's work then. `repair`: to put back
+     * what a key change replaced. Both a holder's alone (StartRotationInput in packages/db/src/rotations.ts).
+     */
     startRotation(
         workspaceId: string,
         nodeId: string,
-        options?: { frozen?: boolean },
+        options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;

@@ -35,6 +35,7 @@ import {
 } from '../primitives/signatures';
 import {
     openHybrid,
+    openHybridKnown,
     sealHybrid,
     type GranteeKeys,
     type GranteeSecrets,
@@ -1287,4 +1288,47 @@ export async function openAreaGrant(
         throw new CryptoError(NOT_LISTED_KEY);
     }
     return workspaceKey;
+}
+
+/*
+ * Opens the reader's own grant of a key an area had before its present one, from whoever made it: the
+ * person may have left the family since, and the keys they signed with may be served by nobody. Only to
+ * read what is still sealed under that key (docs/drive-design.md, "Envelopes kept after a move or a
+ * rename"): the caller holds it for one look and wipes it, and never as a key of the area's, which
+ * openAreaGrant alone gives.
+ *
+ * What stands in for the granter's signature is the member list. It commits to every key the area has
+ * had, and only the key whose commitment it lists at this area and version is taken, so nobody can hand
+ * over another. All else is asked as openAreaGrant asks it: this group's, an area derived under it, the
+ * reader's own account and key version, a roster on the reader's own chain. The area's present key is
+ * refused, listed or not, and so is any key of a deleted area.
+ */
+export async function openEarlierAreaGrant(
+    envelope: Uint8Array,
+    ctx: AreaGrantContext,
+    options: {
+        chain: AcceptedRosters;
+        areaIdSeed: string;
+        reader: { userId: string; keyVersion: number };
+        grantee: GranteeSecrets;
+    },
+) {
+    const { chain } = options;
+    sameGroup(chain, ctx.groupId);
+    sealedOnChain(chain, ctx);
+    await areaOf(ctx.groupId, ctx.workspaceId, options.areaIdSeed);
+    if (
+        ctx.granteeUserId !== options.reader.userId ||
+        ctx.granteeKeyVersion !== options.reader.keyVersion
+    )
+        throw new CryptoError('This grant is not for this account’s keys.');
+    if (chain.retiredAreas.includes(ctx.workspaceId)) throw new CryptoError(RETIRED);
+    const listed = listedArea(chain, ctx.workspaceId, ctx.workspaceKeyVersion);
+    if (!listed) throw new CryptoError('This area key version is not on the group’s member list.');
+    if (ctx.workspaceKeyVersion === areaWriteVersion(chain, ctx.workspaceId))
+        throw new CryptoError('This is the area’s present key, not an earlier one.');
+    return openHybridKnown(envelope, 32, options.grantee, areaGrantKind(ctx), {
+        isRight: async (key) => (await areaKeyCommitment(key)) === listed,
+        wrong: NOT_LISTED_KEY,
+    });
 }

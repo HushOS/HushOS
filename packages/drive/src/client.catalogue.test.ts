@@ -342,6 +342,34 @@ describe('a tab that slept past the tombstones', () => {
     });
 });
 
+test('the feed says that something waits for a look, whether a move or a key change left it', async () => {
+    const s = drive();
+    const changes = s.api.changes.bind(s.api);
+    let says: object = {};
+    s.api.changes = async (...ask) => ({ ...(await changes(...ask)), head: 9, ...says });
+    const told: unknown[] = [];
+    const client = createDriveClient(worker(), s.api, {
+        mirror: createMemoryMirror(),
+        verify: async () => [],
+        onKept: (_, said) => told.push(said),
+    });
+    await client.buildCatalogue(WS);
+    told.length = 0;
+    for (const said of [
+        { kept: false, replaced: false },
+        { kept: true },
+        { kept: false, replaced: true },
+    ]) {
+        says = said;
+        await client.catchUp();
+    }
+    expect(told).toEqual([
+        { waiting: false, replaced: false, head: 9 },
+        { waiting: true, replaced: false, head: 9 },
+        { waiting: true, replaced: true, head: 9 },
+    ]);
+});
+
 /*
  * Signing out, or a family gone from this device, deletes a mirror's database, whichever tab it
  * happens in; a tab that never heard of it still has the answer to its last request on the way.

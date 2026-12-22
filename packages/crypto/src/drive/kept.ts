@@ -132,6 +132,11 @@ export type KeptOpened = {
     present: Map<string, KeptKey>;
     /* Nothing was left out of the page, and every wrap on it was tried. */
     whole: boolean;
+    /*
+     * Folders and items, by `keptRef`, that a key may be missing for here, so that nothing under one of
+     * them is garbage for certain.
+     */
+    closed: ReadonlySet<string>;
 };
 
 /*
@@ -645,5 +650,6 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
             }),
         ),
         whole: !cut,
+        closed,
     };
 }

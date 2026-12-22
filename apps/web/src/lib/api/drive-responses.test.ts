@@ -26,6 +26,8 @@ import {
     keptConfirmedResponse,
     keptResponse,
     lookResponse,
+    replacedConfirmedResponse,
+    replacedResponse,
     freezeNodesResponse,
     rotationItemsResponse,
     linkDownloadUrlResponse,
@@ -765,6 +767,7 @@ const cases: Record<string, Case> = {
                 head: 45,
                 droppedThrough: 0,
                 kept: true,
+                replaced: false,
             } satisfies Reply<typeof drive.changes>,
             'start again': {
                 changes: [],
@@ -774,6 +777,7 @@ const cases: Record<string, Case> = {
                 head: 3,
                 droppedThrough: 3,
                 kept: false,
+                replaced: false,
             } satisfies Reply<typeof drive.changes>,
         },
         stray: (v) => v.changes.flatMap((c: any) => [c, c.node].filter(Boolean)),
@@ -835,6 +839,116 @@ const cases: Record<string, Case> = {
             ...v.items.concat(v.above).flatMap((i: any) => [i, ...i.keys, ...i.names]),
         ],
         required: ['page', (v) => delete v.steps[0].previous],
+    },
+    'GET /drive/workspaces/:id/replaced': {
+        schema: replacedResponse,
+        samples: {
+            page: {
+                items: [
+                    {
+                        node: nodes.file,
+                        needsNewKeys: false,
+                        keys: [],
+                        names: [],
+                        versions: [
+                            {
+                                id: versionId,
+                                objectId,
+                                contentSuite: 3,
+                                contentKeyEnvelope: b64(84),
+                                plaintextSize: null,
+                                contentNonce: b64(16),
+                                signer: { id: editor },
+                                signature: null,
+                                rekey: nodes.rekeyed.metadataRekey,
+                                unopened: true,
+                            },
+                        ],
+                        replaced: {
+                            keys: [
+                                {
+                                    keyEpoch: 2,
+                                    keyEnvelope: b64(72),
+                                    parentId: folderId,
+                                    parentKeyEpoch: 3,
+                                },
+                            ],
+                            parts: [
+                                {
+                                    metadataVersion: 4,
+                                    versionId: null,
+                                    keyEpoch: 2,
+                                    envelope: b64(296),
+                                    replacedBy: [{ id: editor }],
+                                    signer: { id: owner },
+                                    signature: b64(64),
+                                    rekey: null,
+                                },
+                                {
+                                    metadataVersion: null,
+                                    versionId,
+                                    keyEpoch: 2,
+                                    envelope: b64(84),
+                                    replacedBy: [],
+                                    signer: null,
+                                    signature: null,
+                                    rekey: null,
+                                },
+                            ],
+                        },
+                    },
+                ],
+                above: [{ node: nodes.folder, needsNewKeys: false, keys: [], names: [] }],
+                cut: false,
+                steps: [],
+                replacedSteps: [
+                    {
+                        nodeId: rootId,
+                        keyEpoch: 3,
+                        keyEnvelope: b64(72),
+                        parentId: null,
+                        parentKeyEpoch: 1,
+                        previous: false,
+                    },
+                ],
+                grants: [
+                    {
+                        workspaceKeyVersion: 1,
+                        granteeKeyVersion: 1,
+                        granterUserId: owner,
+                        rosterVersion: 4,
+                        rosterDigest: b64(32),
+                        envelope: b64(4000),
+                    },
+                ],
+                nextCursor: null,
+            } satisfies Reply<typeof drive.replaced>,
+        },
+        stray: (v) => [
+            ...v.replacedSteps,
+            ...v.grants,
+            ...v.items.flatMap((i: any) => [
+                i,
+                ...i.versions,
+                i.replaced,
+                ...i.replaced.keys,
+                ...i.replaced.parts,
+            ]),
+        ],
+        required: ['page', (v) => delete v.items[0].replaced.parts[0].signature],
+    },
+    'POST /drive/workspaces/:id/replaced/confirm': {
+        schema: replacedConfirmedResponse,
+        samples: {
+            each: {
+                results: [
+                    { id: fileId, status: 'confirmed' },
+                    { id: folderId, status: 'refused', reason: 'yours' },
+                ],
+            } satisfies Reply<typeof drive.confirmReplaced>,
+        },
+        stray: (v) => v.results,
+        required: ['each', (v) => delete v.results[1].reason],
     },
     'POST /drive/workspaces/:id/kept/look': {
         schema: lookResponse,
@@ -1602,6 +1716,9 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/workspaces/:id/copies/check': copiesCheckedResponse,
     'POST /api/drive/workspaces/:id/kept/confirm': keptConfirmedResponse,
     'POST /api/drive/workspaces/:id/kept/look': lookResponse,
+    'GET /api/drive/workspaces/:id/replaced': replacedResponse,
+    'POST /api/drive/workspaces/:id/replaced/look': replacedResponse,
+    'POST /api/drive/workspaces/:id/replaced/confirm': replacedConfirmedResponse,
     'GET /api/drive/shares/:id/changes': shareChangesResponse,
     'GET /api/drive/nodes/:id/rotation/work': rotationWorkResponse,
     'GET /api/drive/links/open': openLinkResponse,

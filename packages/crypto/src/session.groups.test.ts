@@ -62,9 +62,11 @@ import {
     type GroupResults,
     type GroupWriter,
     type RosterCallBody,
+    type RotationWire,
     type ServedChain,
     type SignedStatementWire,
 } from './groups/session-groups';
+import type { EarlierGrant } from './groups/replaced-session';
 import {
     digest,
     metadataRekeyedStatement,
@@ -4268,6 +4270,138 @@ describe('holders and the group key', () => {
                 sealerMlDsaPublicKey: alice.served.mlDsaPublicKey,
             }),
         ).resolves.toEqual({ groupKeyVersion: 1 });
+    });
+
+    test('what a key change replaced is compared after the folder’s next key, by a grant from someone who has left', async () => {
+        const f = await family(['members']);
+        const { alice, bob, groupId, ws, area, server, marks } = f;
+        const made = await alice.call('driveCreateNodes', newFolder(ws, area.root.id, 1, CHILD));
+        const [had] = made.nodes;
+        const { grants } = await bob.call('groupGrants', {
+            groupId,
+            missing: [{ workspaceId: ws, userId: ALICE, kemPublicKey: alice.served.kemPublicKey }],
+        });
+        const removal = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: f.head,
+            op: {
+                kind: 'remove',
+                userId: BOB,
+                rotations: [
+                    { workspaceId: ws, targetEpoch: 12, root: f.rootInput(), documents: [] },
+                ],
+            },
+            kems: {},
+            writers: [],
+        });
+        if (removal.outboxId === null) throw new Error('nothing staged');
+        await alice.call('groupDrop', { outboxId: removal.outboxId });
+        server.store(removal.body);
+        await f.sync(alice, marks.alice);
+        const [{ root, selfGrant }] = removal.body.rotations as [RotationWire];
+
+        // A device that begins now is given the folder's present key alone.
+        const fresh = await alice.device();
+        await f.sync(fresh, marks.alice);
+        await fresh.call('groupOpenArea', {
+            groupId,
+            workspaceId: ws,
+            idSeed: area.idSeed,
+            servedVersion: 2,
+            grant: null,
+            selfGrant,
+        });
+        const top = {
+            id: area.root.id,
+            parentId: null,
+            parentKeyEpoch: 2,
+            keyEpoch: 12,
+            keyEnvelope: root.keyEnvelope,
+            prevKeyEnvelope: null,
+            prevKeyEpoch: null,
+            prevParentKeyEpoch: null,
+            metadataVersion: 1,
+            metadataEnvelope: root.rotated!.metadataEnvelope!,
+            envelopeSuite: 1,
+            trashedAt: null,
+            changeSeq: 20,
+        };
+        await fresh.call('driveOpenNodes', {
+            workspaceId: ws,
+            nodes: [{ ...top, parentId: ws }],
+        });
+        const nobodys = (length: number) => encode(crypto.getRandomValues(new Uint8Array(length)));
+        const none = { needsNewKeys: false, keys: [], names: [] };
+        const signed = { signer: ALICE, signature: had!.metadataSignature, rekey: null };
+        const look = (served: EarlierGrant[]) =>
+            fresh.call('driveJudgeReplaced', {
+                workspaceId: ws,
+                group: { groupId, staged: null, writers: [] },
+                grants: served,
+                page: {
+                    cut: false,
+                    steps: [],
+                    above: [{ ...none, node: top }],
+                    replacedSteps: [
+                        {
+                            nodeId: area.root.id,
+                            keyEpoch: 1,
+                            keyEnvelope: area.root.keyEnvelope,
+                            parentId: null,
+                            parentKeyEpoch: 1,
+                            previous: false,
+                        },
+                    ],
+                    items: [
+                        {
+                            ...none,
+                            kind: 'folder',
+                            name: { signer: null, signature: null },
+                            versions: [],
+                            node: {
+                                ...top,
+                                id: CHILD,
+                                parentId: area.root.id,
+                                parentKeyEpoch: 12,
+                                keyEnvelope: nobodys(72),
+                                metadataEnvelope: nobodys(296),
+                                changeSeq: 21,
+                            },
+                            replaced: {
+                                keys: [
+                                    {
+                                        keyEpoch: 9,
+                                        keyEnvelope: had!.keyEnvelope,
+                                        parentId: area.root.id,
+                                        parentKeyEpoch: 1,
+                                    },
+                                ],
+                                parts: [
+                                    {
+                                        metadataVersion: 1,
+                                        versionId: null,
+                                        keyEpoch: 9,
+                                        envelope: had!.metadataEnvelope,
+                                        replacedBy: [BOB],
+                                        ...signed,
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            });
+        const theirs = { ...grants[0]!, granterUserId: BOB };
+        const damaged = { ...theirs, envelope: nobodys(decode(theirs.envelope).length) };
+        // Not without it: the item waits, and nothing is taken for lost.
+        for (const served of [[], [damaged], [{ ...theirs, granteeKeyVersion: 2 }]])
+            await expect(look(served)).resolves.toMatchObject([
+                { verdict: { do: 'wait', for: 'key' } },
+            ]);
+        // One that doesn't open is passed over for the next of the same key.
+        await expect(look([damaged, theirs])).resolves.toMatchObject([
+            { id: CHILD, verdict: { do: 'put-back', key: true, name: 1, by: BOB } },
+        ]);
     });
 });
 

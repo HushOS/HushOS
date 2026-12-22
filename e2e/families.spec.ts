@@ -1350,10 +1350,9 @@ test.describe.serial('a member’s moves in a family folder', () => {
     const family = 'Aune family';
 
     /* What waits for a manager to check, as the server has it; a member isn't told. */
-    async function waiting(who: Person) {
-        const answer = await who.page.request.get(`/api/drive/workspaces/${workspaceId}/kept`, {
-            headers: { 'hushos-client': 'web/1' },
-        });
+    async function waiting(who: Person, after: 'kept' | 'replaced' = 'kept') {
+        const url = `/api/drive/workspaces/${workspaceId}/${after}`;
+        const answer = await who.page.request.get(url, { headers: { 'hushos-client': 'web/1' } });
         if (!answer.ok()) return answer.status();
         return ((await answer.json()) as { items: unknown[] }).items.length;
     }
@@ -1536,6 +1535,39 @@ test.describe.serial('a member’s moves in a family folder', () => {
         await expect(dialog).toContainText('Written by Sam');
         await expect(maya.page.locator('html')).not.toHaveAttribute('data-said');
         await maya.page.unrouteAll({ behavior: 'ignoreErrors' });
+    });
+
+    test('a key change that a member’s browser finishes is checked by the manager’s, and nobody is told anything', async () => {
+        test.setTimeout(300_000);
+        await openFamilyPage(maya, groupPath, family);
+        await openTechnical(maya.page);
+        const keys = maya.page.locator('[data-folder-keys="Family"]');
+        await expect(keys).toContainText('Key version 3', { timeout: 60_000 });
+        expect(await waiting(maya, 'replaced')).toBe(0);
+        // Started by the manager, whose browser is closed before it gives anything a new key.
+        const batches = /\/rotation\/nodes$/;
+        await maya.page.route(batches, (route) => route.abort());
+        const tried = maya.page.waitForRequest(batches);
+        await keys.getByRole('button', { name: 'Replace keys' }).click();
+        await tried;
+        await maya.page.goto('/');
+        await maya.page.unrouteAll({ behavior: 'ignoreErrors' });
+
+        const walked = sam.page.waitForResponse((response) => batches.test(response.url()));
+        await openFamilyFolder(sam, family, 'Family');
+        expect((await walked).ok()).toBe(true);
+        await expect.poll(() => waiting(maya, 'replaced'), { timeout: 60_000 }).toBeGreaterThan(4);
+        expect(await waiting(sam, 'replaced')).toBe(403);
+
+        await openFamilyFolder(maya, family, 'Family');
+        await expect.poll(() => waiting(maya, 'replaced'), { timeout: 120_000 }).toBe(0);
+        for (const who of [maya, sam]) {
+            await openFamilyFolder(who, family, 'Family');
+            await openSubfolder(who, 'Trips');
+            await expect(who.page.locator('[data-restored]')).toHaveCount(0);
+            await openSubfolder(who, 'Later');
+            await opensPhoto(who);
+        }
     });
 });
 

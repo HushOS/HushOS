@@ -5,6 +5,8 @@ import {
     LOW_EPOCH_MAX,
     SHARE_ENVELOPE_BYTES,
     activeRotation,
+    inRepair,
+    REPAIR_MS,
     changeable,
     currentSigningKey,
     lockWorkspace,
@@ -30,9 +32,12 @@ import {
     dropKeptNames,
     dropReplacedKeys,
     hasKeptKey,
+    hasReplacedIn,
     inFrozen,
     isFrozen,
     isHolder,
+    keepKey,
+    keepReplaced,
     keepSteps,
     uuids,
 } from './kept';
@@ -55,6 +60,7 @@ import {
     driveNodes,
     driveObjects,
     driveOriginDrops,
+    driveReplacedParts,
     driveRotations,
     driveShares,
     familyRekeysDue,
@@ -105,6 +111,12 @@ export type StartRotationInput = {
      * work, frozen as it is. Started any other way on one, a change has nothing to do, and finishes.
      */
     frozen?: boolean;
+    /*
+     * Started by a manager's device to put back what a key change replaced, in the item or in it: the
+     * change is the managers' until `repairUntil` (driveRotations), so that the batch that puts it back
+     * is the first. Anybody else asking is refused. Where nothing is kept, it is an ordinary change.
+     */
+    repair?: boolean;
 };
 export async function startRotation(input: StartRotationInput) {
     return db.transaction((tx) => startRotationIn(tx, input));
@@ -116,6 +128,8 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
     });
     const chain = await walk(tx, input.nodeId);
     if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
+    const holder = await isHolder(tx, input.workspaceId, input.startedBy);
+    if (input.repair && !holder) return { status: 'forbidden' as const };
     const active = await activeRotation(tx, input.workspaceId);
     if (active) return { status: 'active' as const, rotation: active };
     let targetEpoch: number;
@@ -150,12 +164,23 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
             return { status: 'stale' as const };
         targetEpoch = input.targetEpoch;
     }
-    const frozen =
-        input.frozen === true && (await isHolder(tx, input.workspaceId, input.startedBy));
+    // One that ended by itself, for good (rotationRuns).
+    await tx
+        .update(driveRotations)
+        .set({ finishedAt: new Date() })
+        .where(
+            and(
+                eq(driveRotations.workspaceId, input.workspaceId),
+                isNull(driveRotations.finishedAt),
+            ),
+        );
+    const repair =
+        input.repair === true && (await hasReplacedIn(tx, input.workspaceId, input.nodeId));
     const [rotation] = await tx
         .insert(driveRotations)
         .values({
-            frozen,
+            frozen: input.frozen === true && holder,
+            repairUntil: repair ? new Date(Date.now() + REPAIR_MS) : null,
             workspaceId: input.workspaceId,
             nodeId: input.nodeId,
             targetEpoch,
@@ -604,8 +629,20 @@ export type RotatedNodeInput = {
          * and signed at the next version, as a rename. The owner's (or a manager's) alone to send.
          */
         metadataFromKept?: number | null;
+        /*
+         * The name a member's batch replaced goes back (kept.ts, keepReplaced), by its metadata
+         * version: at the item's present one re-keyed from that record, its writer's still; an earlier
+         * one as `metadataFromKept`, where a device found that the one given since opens with none of
+         * the item's keys. A manager's alone to send, as `fromReplaced` on a version is.
+         */
+        metadataFromReplaced?: number | null;
         /* A version without an envelope goes along as it is, as the name does. */
-        versions: ({ id: string; contentKeyEnvelope: Buffer | null } & RotatedRecordSignatures)[];
+        versions: ({
+            id: string;
+            contentKeyEnvelope: Buffer | null;
+            /* From the record a member's batch replaced, not the one it has. */
+            fromReplaced?: boolean;
+        } & RotatedRecordSignatures)[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
         /*
@@ -649,7 +686,9 @@ export type RotateOutcome =
     | 'bad-signature'
     | 'unsupported'
     /* A group area's top folder, which only its roster re-keys (docs/groups-design.md 2.10). */
-    | 'forbidden';
+    | 'forbidden'
+    /* A manager's device is putting something back in this change, which is the managers' until then. */
+    | 'repair';
 
 /* A record as the row holds it now: its envelope's signer and signature, and any origin kept. */
 type StoredRecord = {
@@ -855,6 +894,8 @@ export async function rotateNodeIn(
     const rotation = await activeRotation(tx, input.workspaceId);
     if (!rotation || rotation.nodeId !== input.rootId || rotation.targetEpoch !== input.targetEpoch)
         return 'not-found';
+    const holder = await isHolder(tx, input.workspaceId, input.userId);
+    if (!holder && inRepair(rotation)) return 'repair';
     const [node] = await tx
         .select()
         .from(driveNodes)
@@ -896,7 +937,6 @@ export async function rotateNodeIn(
     }
     // Frozen since the work was read, or in something that is: its keys stay as they are.
     if (await inFrozen(tx, item.id, root && rotation.frozen ? item.id : null)) return 'stale';
-    const holder = await isHolder(tx, input.workspaceId, input.userId);
     const again = item.rotated?.againAt ?? null;
     if (again !== null) {
         const [counter] = await tx
@@ -921,8 +961,21 @@ export async function rotateNodeIn(
     if (rewrap !== (item.rotated === null)) return 'stale';
     if (rewrap && node.parentKeyEpoch >= input.targetEpoch) return 'already';
     const now = new Date();
+    const above = async () =>
+        ((await walk(tx, item.id))?.ancestors ?? []).map((ancestor) => ancestor.id);
     if (rewrap) {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId);
+        // As a move's: the same key by its epoch, and nobody here can tell whether it is.
+        if (!holder)
+            await keepKey(tx, {
+                workspaceId: input.workspaceId,
+                nodeId: item.id,
+                writer: input.userId,
+                seen: true,
+                above: await above(),
+                changeSeq,
+                always: true,
+            });
         await tx
             .update(driveNodes)
             .set({
@@ -933,7 +986,7 @@ export async function rotateNodeIn(
                 changeSeq,
             })
             .where(eq(driveNodes.id, item.id));
-        await rotationLanded(tx, input.workspaceId, input.rootId);
+        await rotationLanded(tx, input.workspaceId, rotation);
         return 'ok';
     }
     const rotated = item.rotated!;
@@ -978,6 +1031,8 @@ export async function rotateNodeIn(
         !holder &&
         (rotated.hold ||
             rotated.metadataFromKept ||
+            rotated.metadataFromReplaced ||
+            rotated.versions.some((sent) => sent.fromReplaced) ||
             (nameCarried && !node.metadataUnopened) ||
             rotated.versions.some(
                 (sent) =>
@@ -993,21 +1048,38 @@ export async function rotateNodeIn(
         metadataVersion: node.metadataVersion,
         metadataEnvelope: rotated.metadataEnvelope ?? node.metadataEnvelope!,
     };
+    /* The records a member's batch replaced that this one puts back: what it is checked against, as the row's own would be. */
+    const putsBack =
+        rotated.metadataFromReplaced || rotated.versions.some((sent) => sent.fromReplaced);
+    const replaced = putsBack
+        ? await tx.select().from(driveReplacedParts).where(eq(driveReplacedParts.nodeId, item.id))
+        : [];
+    const nameBack = rotated.metadataFromReplaced
+        ? replaced.find((part) => part.metadataVersion === rotated.metadataFromReplaced)
+        : null;
+    if (nameBack === undefined || nameBack?.unopened) return 'stale';
+    if (nameBack && (nameCarried || rotated.metadataFromKept)) return 'unsupported';
+    /* A kept name at an earlier version goes back as a rename, in the sender's words. */
+    const renames =
+        !!rotated.metadataFromKept ||
+        (nameBack !== null && nameBack.metadataVersion !== node.metadataVersion);
     let metadata: SignedRecord | 'bad-signature' | 'unsupported';
     if (nameCarried) metadata = { signature: null, origin: null, dropped: null };
-    else if (rotated.metadataFromKept) {
+    else if (renames) {
         // As renameNode takes a name, at the next version and in the sender's own words.
-        const [from] = await tx
-            .select({ version: driveKeptNames.metadataVersion })
-            .from(driveKeptNames)
-            .where(
-                and(
-                    eq(driveKeptNames.nodeId, item.id),
-                    eq(driveKeptNames.metadataVersion, rotated.metadataFromKept),
-                    eq(driveKeptNames.keyEpoch, node.keyEpoch),
-                    eq(driveKeptNames.unopened, false),
-                ),
-            );
+        const [from] = rotated.metadataFromKept
+            ? await tx
+                  .select({ version: driveKeptNames.metadataVersion })
+                  .from(driveKeptNames)
+                  .where(
+                      and(
+                          eq(driveKeptNames.nodeId, item.id),
+                          eq(driveKeptNames.metadataVersion, rotated.metadataFromKept),
+                          eq(driveKeptNames.keyEpoch, node.keyEpoch),
+                          eq(driveKeptNames.unopened, false),
+                      ),
+                  )
+            : [nameBack];
         if (!from) return 'stale';
         const { metadataSignature: signature } = rotated;
         const fields = { ...metadataFields, metadataVersion: node.metadataVersion + 1 };
@@ -1043,11 +1115,12 @@ export async function rotateNodeIn(
             originKeyEnvelope: node.metadataOriginKeyEnvelope,
             rekeySignature: node.metadataRekeySignature,
         };
-        metadata = check(present);
+        metadata = check(nameBack ?? present);
         // Given a key again: re-sealed, it may be from the name her batch replaced.
         if (
             typeof metadata === 'string' &&
             again !== null &&
+            !nameBack &&
             node.prevMetadataEnvelope &&
             node.prevMetadataKeyEpoch === node.prevKeyEpoch &&
             node.prevMetadataVersion === node.metadataVersion
@@ -1069,6 +1142,7 @@ export async function rotateNodeIn(
         contentKeyEnvelope: Buffer;
         signed: SignedRecord;
         row: (typeof ready)[number];
+        undropped: boolean;
     }[] = [];
     const carried: string[] = [];
     for (const version of rotated.versions) {
@@ -1086,8 +1160,12 @@ export async function rotateNodeIn(
             contentSuite: row.contentSuite,
             contentKeyEnvelope,
         };
+        const back = version.fromReplaced
+            ? replaced.find((part) => part.versionId === version.id)
+            : null;
+        if (back === undefined || back?.unopened) return 'stale';
         const signed = checkRotatedRecord({
-            stored: row,
+            stored: back ?? row,
             sent: version,
             key,
             rotator: input.userId,
@@ -1104,6 +1182,8 @@ export async function rotateNodeIn(
             contentKeyEnvelope,
             signed,
             row,
+            // The record it is from still has its writer's: what is noted of a drop since is over.
+            undropped: !!back?.originEnvelope && signed.origin !== null,
         });
     }
     /*
@@ -1120,6 +1200,17 @@ export async function rotateNodeIn(
             ),
         );
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
+    // Before anything of the item is overwritten. The top folder's key is its member list's to check.
+    const nameOnly = renames && nameBack !== null;
+    if (group && !input.byRoster && (!holder || nameOnly))
+        await keepReplaced(tx, {
+            workspaceId: input.workspaceId,
+            nodeId: item.id,
+            writer: input.userId,
+            changeSeq,
+            above,
+            nameOnly,
+        });
     await tx
         .update(driveNodes)
         .set({
@@ -1143,7 +1234,7 @@ export async function rotateNodeIn(
                 : {
                       ...NO_METADATA_ORIGIN,
                       metadataEnvelope: rotated.metadataEnvelope!,
-                      metadataVersion: node.metadataVersion + (rotated.metadataFromKept ? 1 : 0),
+                      metadataVersion: node.metadataVersion + (renames ? 1 : 0),
                       // The account rotating sealed the envelope: the re-keyer, whatever else it signed.
                       metadataSignerId: input.userId,
                       metadataSignature: metadata.signature,
@@ -1153,6 +1244,9 @@ export async function rotateNodeIn(
                       metadataOriginSignature: metadata.origin?.signature ?? null,
                       metadataRekeySignature: metadata.origin?.rekeySignature ?? null,
                   }),
+            ...(nameBack?.originEnvelope && metadata.origin
+                ? { metadataDroppedSignerId: null, metadataOriginDroppedBy: null }
+                : {}),
             // A drop's trace stays with the record until it is purged: the first one counts.
             ...(metadata.dropped && !node.metadataDroppedSignerId
                 ? {
@@ -1181,6 +1275,7 @@ export async function rotateNodeIn(
                 originSignerId: version.signed.origin?.signerId ?? null,
                 originSignature: version.signed.origin?.signature ?? null,
                 rekeySignature: version.signed.origin?.rekeySignature ?? null,
+                ...(version.undropped ? { droppedSignerId: null, originDroppedBy: null } : {}),
                 ...(version.signed.dropped && !version.row.droppedSignerId
                     ? {
                           droppedSignerId: version.signed.dropped.signerId,
@@ -1369,7 +1464,7 @@ export async function rotateNodeIn(
                 sql`${driveLinks.keyEpoch} < ${epoch}`,
             ),
         );
-    await rotationLanded(tx, input.workspaceId, input.rootId);
+    await rotationLanded(tx, input.workspaceId, rotation);
     return 'ok';
 }
 

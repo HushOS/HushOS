@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import { db } from './client';
 import {
     changeable,
@@ -11,7 +11,7 @@ import {
     type Tx,
     type Walk,
 } from './drive';
-import { dropKept, isHolder, NO_JIT } from './kept';
+import { dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
 
 /*
  * What the owner's device (in a family folder, a manager's) does with kept envelopes (kept.ts):
@@ -357,7 +357,18 @@ export async function lookAt(input: {
             const walks = await walkAll(tx, asked);
             const there = asked.filter((id) => changeable(walks.get(id) ?? null, workspaceId));
             const left: string[] = [];
-            let ids = await withinRows(tx, there, left);
+            // What a batch replaced of the item itself waits to be compared: what opens for nobody now
+            // may open once that is done. Answered apart from the others, and `cut`, so that no device
+            // is certain of it and offers to delete it. A folder above that waits says nothing of the
+            // item: whatever it is wrapped under is here, or the look finds that folder shut.
+            const { rows: waiting } = await tx.execute<{ id: string }>(sql`
+                select distinct node_id as id from drive_replaced_parts
+                where node_id = any(${idList(there)})`);
+            const waits = new Set(waiting.map((row) => row.id));
+            const certain = there.filter((id) => !waits.has(id));
+            const apart = certain.length > 0 || there.length === 0 ? certain : there;
+            if (apart.length < there.length) left.push(...waits);
+            let ids = await withinRows(tx, apart, left);
             const had = await stillHad(tx, workspaceId, input.had);
             const wrapped = await wrapsNamed(tx, ids);
             await tx.execute(NO_JIT);
@@ -389,7 +400,8 @@ export async function lookAt(input: {
                         versions: versions.get(item.node.id) ?? [],
                         nameBefore: before.get(item.node.id) ?? null,
                     }));
-                    return { status: 'ok' as const, ...around, items, left };
+                    const cut = around.cut || apart !== certain;
+                    return { status: 'ok' as const, ...around, cut, items, left };
                 }
                 const groups = [...paths.values()];
                 const half = Math.floor(groups.length / 2);
@@ -581,4 +593,298 @@ async function confirmRefusals(
         else if (row.rotating) refused.set(row.id, 'rotating');
     }
     return refused;
+}
+
+/*
+ * What a key change's batch replaced (kept.ts, keepReplaced), for a manager's device to compare with
+ * what took its place. Refused to anyone else as listKept is.
+ */
+
+/* Whether another active member manages the family of `workspaceId`: then nobody settles what they replaced themselves. */
+const anotherManager = (workspaceId: string, userId: string) => sql`exists (
+    select 1 from workspaces w join group_memberships gm on gm.group_id = w.group_id
+    where w.id = ${workspaceId} and gm.user_id <> ${userId}::uuid
+      and gm.state = 'active' and 'members' = any(gm.roles))`;
+/* Whether anything of the item `node` was replaced by this person, while somebody else may settle it. */
+const yours = (node: SQL, workspaceId: string, userId: string) => sql`(exists (
+        select 1 from drive_replaced_parts y
+        where y.node_id = ${node} and y.replaced_by @> array[${userId}::uuid])
+    and ${anotherManager(workspaceId, userId)})`;
+
+/* Whether listReplaced has anything this person may settle; false for anyone who doesn't manage the family. */
+export async function anyReplaced(workspaceId: string, userId: string) {
+    // Asked with every page of the feed: nothing is kept in most drives, and most people who ask of one
+    // where something is don't manage the family.
+    const some = await db.execute<{ any: boolean }>(sql`
+        select exists (select 1 from drive_replaced_parts where workspace_id = ${workspaceId}) as any
+    `);
+    if (!some.rows[0]!.any || !(await isHolder(db, workspaceId, userId))) return false;
+    const found = await db.execute<{ any: boolean }>(sql`
+        select exists (
+            select 1 from drive_replaced_parts p join drive_nodes n on n.id = p.node_id
+            where p.workspace_id = ${workspaceId} and n.purged_at is null
+              and not ${yours(sql`p.node_id`, workspaceId, userId)}) as any
+    `);
+    return found.rows[0]!.any;
+}
+
+async function replacedPage(
+    tx: Tx,
+    ask: { workspaceId: string; userId: string; after?: string; items?: readonly string[] },
+): Promise<Page> {
+    const { workspaceId, userId, after, items } = ask;
+    // Named, in a key change, an item's come whoever replaced them: they may be put back by anybody
+    // who manages the family. A page is of what this person can also settle.
+    const some = items
+        ? sql`and p.node_id = any(${idList(items)})`
+        : sql`and not ${yours(sql`p.node_id`, workspaceId, userId)}
+              ${after ? sql`and p.node_id > ${after}::uuid` : sql``}`;
+    const { rows } = await tx.execute<{ node_id: string; n: number }>(sql`
+        select p.node_id, count(*)::int as n from drive_replaced_parts p
+        where p.workspace_id = ${workspaceId} ${some}
+        group by p.node_id order by p.node_id limit ${KEPT_PAGE + 1}
+    `);
+    const page: string[] = [];
+    let total = 0;
+    for (const row of rows) {
+        if (page.length === KEPT_PAGE || (page.length > 0 && total + row.n > KEPT_PAGE_ROWS)) break;
+        page.push(row.node_id);
+        total += row.n;
+    }
+    const walks = await walkAll(tx, page);
+    return { ids: page, walks, nextCursor: rows.length > page.length ? page.at(-1)! : null };
+}
+
+export type ReplacedKeyRow = {
+    node_id: string;
+    key_envelope: Buffer;
+    key_epoch: number;
+    parent_id: string;
+    parent_key_epoch: number;
+};
+/* A name or a version's record, as it was or as it is now. */
+export type RecordRow = {
+    node_id: string;
+    key_epoch: number;
+    envelope: Buffer;
+    signer: string | null;
+    signature: Buffer | null;
+    origin_envelope: Buffer | null;
+    origin_key_envelope: Buffer | null;
+    origin_signer: string | null;
+    origin_signature: Buffer | null;
+    rekey_signature: Buffer | null;
+    unopened: boolean;
+};
+export type ReplacedPartRow = RecordRow & {
+    metadata_version: number | null;
+    version_id: string | null;
+    replaced_by: string[];
+};
+export type ReplacedVersionRow = RecordRow & {
+    id: string;
+    object_id: string;
+    content_suite: number;
+    /* What opens the stored file itself, which decides between two records that both open. */
+    content_nonce: Buffer;
+    plaintext_size: string | null;
+};
+export type EarlierGrantRow = {
+    workspace_key_version: number;
+    grantee_key_version: number;
+    granter_user_id: string;
+    roster_version: number;
+    roster_digest: Buffer;
+    envelope: Buffer;
+};
+
+/*
+ * The items of a page by id, or those of `items` that have anything: each as listKept has it, with its
+ * versions' records as they are now, and with the keys and records a batch replaced; the folders above;
+ * and every step above any of those keys. `grants`: this person's own grants of the family folder's
+ * earlier keys that those steps name, since the one they are served has only the present key. All of one
+ * moment. Items in the Trash are in it, and those inside a folder deleted forever are not.
+ */
+export async function listReplaced(input: {
+    workspaceId: string;
+    userId: string;
+    after?: string;
+    items?: readonly string[];
+}) {
+    const { workspaceId, userId } = input;
+    if (input.items && (input.items.length < 1 || input.items.length > MAX_NODE_BATCH))
+        throw new RangeError(`Ask for between 1 and ${MAX_NODE_BATCH} items at a time.`);
+    return db.transaction(
+        async (tx) => {
+            if (!(await isHolder(tx, workspaceId, userId)))
+                return { status: 'not-holder' as const };
+            let page = await replacedPage(tx, input);
+            await tx.execute(NO_JIT);
+            for (;;) {
+                const there = thereOf(page);
+                const several = there.length > 1;
+                const most = several ? KEPT_PAGE_AROUND : KEPT_ALONE_AROUND;
+                const around = await aroundItems(tx, workspaceId, page, most);
+                const replaced = around.cut
+                    ? null
+                    : await replacedOf(tx, workspaceId, userId, there, most);
+                const cut = around.cut || replaced!.cut;
+                if (!cut || !several) {
+                    const items = around.items.map((item) => ({
+                        ...item,
+                        versions: replaced?.versions.get(item.node.id) ?? [],
+                        replaced: {
+                            keys: replaced?.keys.get(item.node.id) ?? [],
+                            parts: replaced?.parts.get(item.node.id) ?? [],
+                        },
+                    }));
+                    return {
+                        status: 'ok' as const,
+                        ...around,
+                        cut,
+                        items,
+                        replacedSteps: replaced?.steps ?? [],
+                        grants: replaced?.grants ?? [],
+                        nextCursor: page.nextCursor,
+                    };
+                }
+                const ids = there.slice(0, Math.floor(there.length / 2));
+                page = { ...page, ids, nextCursor: ids.at(-1)! };
+            }
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+}
+async function replacedOf(
+    tx: Tx,
+    workspaceId: string,
+    userId: string,
+    ids: readonly string[],
+    most: number,
+) {
+    const own = idList(ids);
+    const { rows: parts } = await tx.execute<ReplacedPartRow>(sql`
+        select * from drive_replaced_parts where node_id = any(${own})
+        order by metadata_version, version_id`);
+    const { rows: keys } = await tx.execute<ReplacedKeyRow>(sql`
+        select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch
+        from drive_replaced_keys where node_id = any(${own}) order by replaced_seq`);
+    const { rows: versions } = await tx.execute<ReplacedVersionRow>(sql`
+        select v.id, v.node_id, v.object_id, o.content_suite, o.content_nonce, o.plaintext_size,
+               n.key_epoch,
+               v.content_key_envelope as envelope, v.signer, v.signature, v.origin_envelope,
+               v.origin_key_envelope, v.origin_signer, v.origin_signature, v.rekey_signature, v.unopened
+        from file_versions v join drive_objects o on o.id = v.object_id
+        join drive_nodes n on n.id = v.node_id
+        where v.node_id = any(${own}) and v.status = 'ready' order by v.id`);
+    const { rows: steps } = await tx.execute<KeptStepRow>(sql`
+        with recursive up as (
+            select distinct parent_id as node_id, parent_key_epoch as key_epoch
+            from drive_replaced_keys where node_id = any(${own})
+            union
+            select s.parent_id, s.parent_key_epoch
+            from up join drive_replaced_steps s
+                on s.workspace_id = ${workspaceId} and s.node_id = up.node_id
+               and s.key_epoch = up.key_epoch
+            where s.parent_id is not null
+        ),
+        near as (select *, row_number() over () as at from up limit ${most + 1})
+        select s.node_id, s.key_epoch, s.key_envelope, s.parent_id, s.parent_key_epoch, s.previous
+        from near join drive_replaced_steps s
+            on s.workspace_id = ${workspaceId} and s.node_id = near.node_id
+           and s.key_epoch = near.key_epoch
+        order by near.at limit ${most + 1}`);
+    const named = [
+        ...new Set(
+            steps.flatMap((step) => (step.parent_id === null ? [step.parent_key_epoch] : [])),
+        ),
+    ];
+    const grants = named.length
+        ? (
+              await tx.execute<EarlierGrantRow>(sql`
+                  select g.workspace_key_version, g.grantee_key_version, g.granter_user_id,
+                         g.roster_version, g.roster_digest, g.envelope
+                  from area_grants g join workspaces w on w.id = g.workspace_id
+                  where g.workspace_id = ${workspaceId} and g.grantee_user_id = ${userId}
+                    and g.workspace_key_version < w.workspace_key_version
+                    and g.workspace_key_version =
+                        any(string_to_array(${named.join(',')}, ',')::int[])
+                  order by g.workspace_key_version, g.grantee_key_version desc`)
+          ).rows
+        : [];
+    return {
+        parts: byNode(parts),
+        keys: byNode(keys),
+        versions: byNode(versions),
+        steps,
+        grants,
+        cut: steps.length + keys.length > most,
+    };
+}
+
+export type SettleRefusal = 'not-found' | 'stale' | 'yours';
+export type SettleOutcome =
+    | { id: string; status: 'confirmed' }
+    | { id: string; status: 'refused'; reason: SettleRefusal };
+/*
+ * A manager's device compared these items with what was replaced, and nothing of it is lost: what was
+ * kept goes. Refused, with nothing dropped:
+ *
+ * - `stale` when the item has another change number than the one it was compared at;
+ * - `yours` when this person's own batch replaced any of it, before they managed the family, while
+ *   somebody else manages it too: nobody vouches for their own.
+ *
+ * An item with nothing kept is `confirmed` again.
+ */
+export async function confirmReplaced(input: {
+    workspaceId: string;
+    userId: string;
+    items: readonly { id: string; changeSeq: number }[];
+}) {
+    const { workspaceId, userId } = input;
+    const items = input.items.map((item) => ({ ...item, id: item.id.toLowerCase() }));
+    if (items.length < 1 || items.length > MAX_NODE_BATCH)
+        throw new RangeError(`Confirm between 1 and ${MAX_NODE_BATCH} items at a time.`);
+    if (new Set(items.map((item) => item.id)).size !== items.length)
+        throw new RangeError('An item is named twice.');
+    return inBatch(async (tx, holding) => {
+        await lockWorkspace(tx, workspaceId, userId);
+        const inTime = holding();
+        if (!(await isHolder(tx, workspaceId, userId))) return { status: 'not-holder' as const };
+        const { rows } = await tx.execute<{
+            id: string;
+            there: boolean;
+            changed: boolean;
+            yours: boolean;
+        }>(sql`
+            select i.id, n.id is not null as there, n.change_seq <> i.seen as changed,
+                   ${yours(sql`n.id`, workspaceId, userId)} as yours
+            from unnest(${idList(items.map((item) => item.id))},
+                        string_to_array(${items.map((item) => item.changeSeq).join(',')}, ',')::bigint[])
+                     as i(id, seen)
+            left join drive_nodes n
+                on n.id = i.id and n.workspace_id = ${workspaceId}
+               and n.purged_at is null and n.change_seq is not null
+        `);
+        inTime();
+        const found = new Map(rows.map((row) => [row.id, row]));
+        const results = items.map(({ id }): SettleOutcome => {
+            const row = found.get(id);
+            const reason = !row?.there
+                ? 'not-found'
+                : row.changed
+                  ? 'stale'
+                  : row.yours
+                    ? 'yours'
+                    : null;
+            return reason ? { id, status: 'refused', reason } : { id, status: 'confirmed' };
+        });
+        await dropReplaced(
+            tx,
+            workspaceId,
+            results.filter((result) => result.status === 'confirmed').map((result) => result.id),
+        );
+        inTime();
+        return { status: 'ok' as const, results };
+    });
 }

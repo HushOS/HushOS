@@ -19,6 +19,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
     activeRotation,
+    rotationRuns,
     createRootIn,
     nextChangeSeq,
     selectNodes,
@@ -3438,14 +3439,10 @@ export async function spacesFor(userId: string) {
                           nodeId: driveRotations.nodeId,
                           targetEpoch: driveRotations.targetEpoch,
                           startedBy: driveRotations.startedBy,
+                          repairUntil: driveRotations.repairUntil,
                       })
                       .from(driveRotations)
-                      .where(
-                          and(
-                              inArray(driveRotations.workspaceId, areaIds),
-                              isNull(driveRotations.finishedAt),
-                          ),
-                      )
+                      .where(and(inArray(driveRotations.workspaceId, areaIds), rotationRuns()))
                 : [];
             const grants = areaIds.length
                 ? await tx

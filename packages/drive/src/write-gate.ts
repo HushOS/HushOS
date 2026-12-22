@@ -166,6 +166,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     kept: read,
     // Sent by POST for the length of its list.
     lookAt: read,
+    replaced: read,
     // Sent by POST for the length of its list.
     checkCopies: read,
     // Sent by POST for the length of its list.
@@ -243,6 +244,10 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
         why: 'takes unused key numbers and nothing else; what is sealed and sent with them is asked of the gate itself',
     },
     confirmKept: {
+        kind: 'exempt',
+        why: 'changes no item and wraps no key; each is named with its change number, which the server checks',
+    },
+    confirmReplaced: {
         kind: 'exempt',
         why: 'changes no item and wraps no key; each is named with its change number, which the server checks',
     },

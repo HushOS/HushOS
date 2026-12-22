@@ -9,7 +9,7 @@
 //! `group_trust.rs`.
 
 use crate::account::identity::{IdentityKeys, PinnedKeys, ServedKeys, SuccessionLink, KEM_PUBLIC_KEY_BYTES};
-use crate::drive::shares::{open_hybrid, seal_hybrid, SealKind};
+use crate::drive::shares::{open_hybrid, open_hybrid_known, seal_hybrid, SealKind};
 use crate::groups::group_trust::{version_index, AcceptedRosters};
 use crate::groups::policies::{policy_parts, RosterPolicy};
 use crate::groups::succession_path::{succession_path, SuccessionPath, VerifiedLinks};
@@ -1370,6 +1370,55 @@ pub fn area_grant_open(
         return Err(input(NOT_LISTED_KEY));
     }
     Ok(workspace_key.to_vec())
+}
+
+/// Opens the reader's own grant of a key an area had before its present one,
+/// from whoever made it: the person may have left the family since, and the
+/// keys they signed with may be served by nobody. Only to read what is still
+/// sealed under that key (docs/drive-design.md, "Envelopes kept after a move or
+/// a rename"): the caller holds it for one look, and never as a key of the
+/// area's, which [`area_grant_open`] alone gives.
+///
+/// What stands in for the granter's signature is the member list. It commits
+/// to every key the area has had, and only the key whose commitment it lists at
+/// this area and version is taken, so nobody can hand over another. All else is
+/// asked as [`area_grant_open`] asks it: this group's, an area derived under it,
+/// the reader's own account and key version, a roster on the reader's own chain.
+/// The area's present key is refused, listed or not, and so is any key of a
+/// deleted area. Not exported to the apps: the key never leaves the core.
+#[allow(clippy::too_many_arguments)]
+pub fn area_grant_open_earlier(
+    envelope: Vec<u8>,
+    ctx: AreaGrantContext,
+    chain: Arc<AcceptedRosters>,
+    area_id_seed: String,
+    reader: String,
+    reader_key_version: u64,
+    grantee: &IdentityKeys,
+) -> CoreResult<Zeroizing<Vec<u8>>> {
+    same_group(&chain, &ctx.group_id)?;
+    sealed_on_chain(&chain, ctx.roster_version, &ctx.roster_digest)?;
+    area_of(&ctx.group_id, &ctx.workspace_id, &area_id_seed)?;
+    if ctx.grantee_user_id != reader || ctx.grantee_key_version != reader_key_version {
+        return Err(input("This grant is not for this account’s keys."));
+    }
+    if chain.retired_areas.contains(&ctx.workspace_id) {
+        return Err(input(RETIRED));
+    }
+    let listed = listed_area(&chain, &ctx.workspace_id, ctx.workspace_key_version)
+        .ok_or_else(|| input("This area key version is not on the group’s member list."))?;
+    if area_write_version(Arc::clone(&chain), ctx.workspace_id.clone()) == Some(ctx.workspace_key_version) {
+        return Err(input("This is the area’s present key, not an earlier one."));
+    }
+    let statement = |sealed: &[u8]| area_grant_statement(ctx.clone(), sealed.to_vec());
+    open_hybrid_known(
+        &envelope,
+        32,
+        grantee,
+        &area_grant_kind(&ctx, &statement)?,
+        |key| Ok(area_key_commitment(key)? == listed),
+        NOT_LISTED_KEY,
+    )
 }
 
 const NOT_LISTED_KEY: &str = "This area key is not the one the group’s member list names.";

@@ -1,5 +1,5 @@
 import type { NodeView } from '@hushos/drive/api';
-import type { DriveClient, KeptPass } from '@hushos/drive/client';
+import type { DriveClient, KeptPass, ReplacedPass } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
@@ -17,7 +17,8 @@ import { changeKeysInTurn, countFinishedRotation } from '@/lib/drive/rotation';
 
 /*
  * When this browser looks at what others' moves and renames replaced (DriveClient `settleKept`): the
- * owner's in their own drive, a manager's in a family folder, as the feed says something waits. In the
+ * owner's in their own drive, a manager's in a family folder, as the feed says something waits. In a
+ * family folder, then at what key changes there replaced (`settleReplaced`), for a manager too. In the
  * background once the drive is up, one tab at a time, and a bounded pass at a time. Nobody is told of
  * a look that finds nothing wrong.
  *
@@ -38,6 +39,8 @@ const BEFORE_REPLACE_MS = 15_000;
 
 type Drive = {
     waiting: boolean;
+    /* Something of it was replaced by a key change in a family folder. */
+    replaced: boolean;
     head: number;
     running: Promise<void> | null;
     restUntil: number;
@@ -51,7 +54,14 @@ const driveOf = (workspaceId: string) => {
     if (!drive)
         drives.set(
             workspaceId,
-            (drive = { waiting: false, head: 0, running: null, restUntil: 0, idle: 0 }),
+            (drive = {
+                waiting: false,
+                replaced: false,
+                head: 0,
+                running: null,
+                restUntil: 0,
+                idle: 0,
+            }),
         );
     return drive;
 };
@@ -60,13 +70,17 @@ const driveOf = (workspaceId: string) => {
  * `hushos.kept-checked:<userId>:<workspaceId>`: what looks could do nothing about (an item in the
  * Trash, one that can't be opened), each with the newest change number among it and the folders above
  * it, and the drive's own at the last look that only found those. None is looked at again until it
- * changes, nor the drive until anything in it does. `v` goes up when a look learns to do more.
+ * changes, nor the drive until anything in it does. `v` goes up when a look learns to do more. `compared`:
+ * the same of what key changes replaced, and what this browser could open then (ReplacedPass `reach`):
+ * with more keys here, or another member list, each is looked at once more.
  */
 const CHECKED = 'hushos.kept-checked:';
-const LOOK_VERSION = 1;
+const LOOK_VERSION = 2;
 const MOST_LEFT = 2_000;
-type Checked = { v: number; head: number; left: Record<string, number> };
+type Compared = { reach: string; left: Record<string, number> };
+type Checked = { v: number; head: number; left: Record<string, number>; compared?: Compared };
 const NOTHING: Checked = { v: LOOK_VERSION, head: 0, left: {} };
+type Left = ReadonlyMap<string, number>;
 function checkedOf(workspaceId: string): Checked {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId) return NOTHING;
@@ -78,7 +92,13 @@ function checkedOf(workspaceId: string): Checked {
         return NOTHING;
     }
 }
-function remember(workspaceId: string, head: number, left: ReadonlyMap<string, number>) {
+const written = (left: Left) => Object.fromEntries([...left].slice(-MOST_LEFT));
+function remember(
+    workspaceId: string,
+    head: number,
+    left: Left,
+    compared: { reach: string; left: Left } | null = null,
+) {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId || !deviceSession.open()) return;
     try {
@@ -86,9 +106,11 @@ function remember(workspaceId: string, head: number, left: ReadonlyMap<string, n
         const checked: Checked = {
             v: LOOK_VERSION,
             head,
-            left: Object.fromEntries([...left].slice(-MOST_LEFT)),
+            left: written(left),
+            ...(compared ? { compared: { ...compared, left: written(compared.left) } } : {}),
         };
-        if (head || left.size) localStorage.setItem(at, JSON.stringify(checked));
+        if (head || left.size || compared?.left.size)
+            localStorage.setItem(at, JSON.stringify(checked));
         else localStorage.removeItem(at);
     } catch {
         // Storage refused: looked at once more after the next reload.
@@ -132,33 +154,68 @@ async function look(workspaceId: string, drive: Drive) {
     const session = sessionNow();
     const stands = () => session() && !isLeaving();
     const client = clientFor(workspaceId);
-    const { head } = drive;
-    const known = new Map(Object.entries(checkedOf(workspaceId).left));
-    const found = new Map<string, number>();
-    let [moved, shown, retry] = [false, false, false];
-    let pass: KeptPass | null = null;
-    try {
+    const { head, replaced } = drive;
+    const checked = checkedOf(workspaceId);
+    let [moved, shown, retry, waits] = [false, false, false, false];
+    /*
+     * One of the two looks, pass after pass, and what it left. Through to the end, only what was found on
+     * the way is still there to remember.
+     */
+    async function through(
+        known: Map<string, number>,
+        next: (from: string | undefined) => Promise<KeptPass | ReplacedPass>,
+    ) {
+        const found = new Map<string, number>();
+        let pass: KeptPass | ReplacedPass | null = null;
         do {
-            pass = await client.settleKept(workspaceId, {
-                ...(pass?.next ? { from: pass.next } : {}),
-                known,
-                stands,
-                onRestored: noteRestored,
-                changeKeys: (node) => changeKeys(client, node),
-            });
+            pass = await next(pass?.next);
             for (const [id, stamp] of pass.leftAt) {
                 known.set(id, stamp);
                 found.set(id, stamp);
             }
             retry ||= pass.retry;
-            shown ||= pass.restored + pass.rekeyed > 0;
+            shown ||= pass.restored + ('rekeyed' in pass ? pass.rekeyed : 0) > 0;
             moved ||= shown || pass.confirmed > 0;
         } while (pass.more && (await settledPage(client, stands)));
+        waits ||= pass.left > 0;
+        return pass.more ? known : found;
+    }
+    const options = {
+        stands,
+        onRestored: noteRestored,
+        changeKeys: (node: NodeView) => changeKeys(client, node),
+    };
+    try {
+        const known = new Map(Object.entries(checked.left));
+        const left = await through(known, (from) =>
+            client.settleKept(workspaceId, { ...options, known, ...(from ? { from } : {}) }),
+        );
+        // After what moves left, which gives an item its own key back first.
+        let compared = checked.compared && {
+            reach: checked.compared.reach,
+            left: new Map(Object.entries(checked.compared.left)) as Left,
+        };
+        if (stands() && replaced && groupOfSpace(workspaceId) !== null) {
+            const before = new Map(compared?.left);
+            let reach = compared?.reach ?? '';
+            const items = await through(before, async (from) => {
+                const pass = await client.settleReplaced(workspaceId, {
+                    ...options,
+                    known: { items: before, reach },
+                    rest: () => settledPage(client, stands),
+                    ...(from ? { from } : {}),
+                });
+                // Remembered of what could be opened before: nothing by now.
+                if (pass.reach !== reach) before.clear();
+                reach = pass.reach;
+                return pass;
+            });
+            compared = { reach, left: items };
+        } else if (!replaced) compared = undefined;
         if (!stands()) return;
         // Nothing moved and something is left: the same until the drive changes, unless it failed for
-        // a reason that passes. Through to the end, only what was found on the way is still there to
-        // remember.
-        remember(workspaceId, pass.left && !moved && !retry ? head : 0, pass.more ? known : found);
+        // a reason that passes.
+        remember(workspaceId, waits && !moved && !retry ? head : 0, left, compared ?? null);
         drive.idle = moved ? 0 : drive.idle + 1;
         drive.restUntil = Date.now() + Math.min(REST_MS * 2 ** drive.idle, LONGEST_REST_MS);
     } catch {
@@ -188,16 +245,23 @@ function start(workspaceId: string, drive: Drive) {
 export function watchKept(queryClient: QueryClient) {
     queries = queryClient;
     const stopForgetting = onSpaceForgotten(forget);
-    const stopHearing = onKeptSaid((workspaceId, { waiting, head }) => {
+    const stopHearing = onKeptSaid((workspaceId, { waiting, replaced, head }) => {
         const drive = driveOf(workspaceId);
-        Object.assign(drive, { waiting, head });
+        Object.assign(drive, { waiting, replaced, head });
         if (!waiting || drive.running || Date.now() < drive.restUntil || isLeaving()) return;
-        if (checkedOf(workspaceId).head === head) return;
+        const { head: seen, compared } = checkedOf(workspaceId);
+        // Nothing changed there since; what this browser can open may have.
+        if (seen === head && !(replaced && compared)) return;
         const session = sessionNow();
-        const waits = settledPage(clientFor(workspaceId), session)
-            .then((settled) => {
+        const client = clientFor(workspaceId);
+        const waits = settledPage(client, session)
+            .then(async (settled) => {
+                const same =
+                    settled &&
+                    seen === head &&
+                    (await client.replacedReach(workspaceId)) === compared!.reach;
                 if (drive.running !== waits) return;
-                if (settled && drive.waiting) return start(workspaceId, drive);
+                if (settled && !same && drive.waiting) return start(workspaceId, drive);
                 drive.running = null;
             })
             .catch(() => {});

@@ -225,6 +225,41 @@ pub(crate) fn open_hybrid(
     if !holds {
         return Err(CoreError::Sealed(kind.unsigned.into()));
     }
+    open_sealed(envelope, payload_len, recipient, kind)
+}
+
+/*
+ * As `open_hybrid`, with nobody's signature asked: only for a payload the caller can tell is the
+ * right one by itself, whoever sealed it. `is_right` says so, and is no option: without it anyone who
+ * knows the recipient's public keys could have made what opens. Anything else that opens is wiped and
+ * refused with `wrong`.
+ */
+pub(crate) fn open_hybrid_known(
+    envelope: &[u8],
+    payload_len: usize,
+    recipient: &IdentityKeys,
+    kind: &SealKind,
+    is_right: impl Fn(&[u8]) -> CoreResult<bool>,
+    wrong: &str,
+) -> CoreResult<Zeroizing<Vec<u8>>> {
+    if envelope.len() != hybrid_seal_bytes(payload_len) {
+        return Err(input(kind.invalid));
+    }
+    let payload = Zeroizing::new(open_sealed(envelope, payload_len, recipient, kind)?);
+    if !is_right(&payload)? {
+        return Err(input(wrong));
+    }
+    Ok(payload)
+}
+
+/* The payload of an envelope of its kind's length: its signature is its callers' to answer for. */
+fn open_sealed(
+    envelope: &[u8],
+    payload_len: usize,
+    recipient: &IdentityKeys,
+    kind: &SealKind,
+) -> CoreResult<Vec<u8>> {
+    let sealed = &envelope[..envelope.len() - HYBRID_SIGNATURE_BYTES];
     if recipient.kem_seed.len() != KEM_SEED_BYTES {
         return Err(input(format!(
             "This {} was sealed to a key this account does not hold yet. Unlock again and retry.",

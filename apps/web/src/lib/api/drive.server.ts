@@ -2,7 +2,7 @@ import '@/lib/server-only';
 import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
-import { LINK_TOKEN_HEADER, MAX_BATCH_PARTS } from '@hushos/drive/protocol';
+import { LINK_TOKEN_HEADER, MAX_BATCH_PARTS, MAX_KEPT_CONFIRM } from '@hushos/drive/protocol';
 import { REPORT_CATEGORIES } from '@hushos/drive/api';
 import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
@@ -22,6 +22,7 @@ import {
     completedNameSchema,
     copiesCheckSchema,
     keptConfirmationsSchema,
+    replacedConfirmationsSchema,
     lookSchema,
     keyEnvelopeSchema,
     linkHeadersSchema,
@@ -70,6 +71,8 @@ import {
     foldersResponse,
     copiesCheckedResponse,
     keptConfirmedResponse,
+    replacedConfirmedResponse,
+    replacedResponse,
     keptResponse,
     lookResponse,
     freezeNodesResponse,
@@ -1018,6 +1021,40 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) => drive.lookAt(user.id, params.id, body),
             )
+            /*
+             * What a member's batch of a key change replaced in a family folder, until a manager's
+             * device has compared it: a page of it, or named items while a key change runs.
+             */
+            .get(
+                '/drive/workspaces/:id/replaced',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    query: t.Object({ after: cursorSchema }),
+                    response: { 200: replacedResponse },
+                },
+                async ({ user, params, query }) => drive.replaced(user.id, params.id, query),
+            )
+            .post(
+                '/drive/workspaces/:id/replaced/look',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        items: t.Array(uuidSchema, { minItems: 1, maxItems: MAX_KEPT_CONFIRM }),
+                    }),
+                    response: { 200: replacedResponse },
+                },
+                async ({ user, params, body }) => drive.replaced(user.id, params.id, body),
+            )
+            .post(
+                '/drive/workspaces/:id/replaced/confirm',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({ items: replacedConfirmationsSchema }),
+                    response: { 200: replacedConfirmedResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.confirmReplaced(user.id, params.id, body.items),
+            )
             // Change feeds: a range over the workspace's sequence; a share's is filtered to its subtree.
             .get(
                 '/drive/workspaces/:id/changes',
@@ -1048,11 +1085,15 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/rotation',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema, frozen: t.Optional(t.Boolean()) }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        frozen: t.Optional(t.Boolean()),
+                        repair: t.Optional(t.Boolean()),
+                    }),
                     response: { 200: startRotationResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.startRotation(user.id, body.workspaceId, params.id, body.frozen),
+                    drive.startRotation(user.id, body.workspaceId, params.id, body),
             )
             .get(
                 '/drive/nodes/:id/rotation/work',

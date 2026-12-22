@@ -74,7 +74,7 @@ export type KeptOptions = {
 type Repair = Extract<KeptVerdict, { do: 'repair' }>;
 
 /* An item and the folders above it, as a page has them, the item first. */
-function chainOf(folders: ReadonlyMap<string, KeptItemView>, id: string) {
+export function chainOf(folders: ReadonlyMap<string, KeptItemView>, id: string) {
     const chain: KeptItemView[] = [];
     for (
         let at = folders.get(id);
@@ -84,7 +84,7 @@ function chainOf(folders: ReadonlyMap<string, KeptItemView>, id: string) {
         chain.push(at);
     return chain;
 }
-const foldersOf = (page: KeptPage) =>
+export const foldersOf = (page: KeptPage) =>
     new Map([...page.above, ...page.items].map((each) => [each.node.id, each]));
 /*
  * The page as the server would send it for `ids` alone: those items, the folders above them and above

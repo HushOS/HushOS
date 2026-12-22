@@ -90,6 +90,8 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     kept: ['w', {}],
     checkCopies: ['w', { items: [] }],
     confirmKept: ['w', []],
+    replaced: ['w', { items: ['n'] }],
+    confirmReplaced: ['w', []],
     lookAt: ['w', { items: ['n'], had: [] }],
     document: ['w', 'tags'],
     putDocument: ['w', 'tags', {} as never],
@@ -112,6 +114,7 @@ const READS_BY_POST = new Set<keyof DriveApi>([
     'checkCopies',
     'downloadUrls',
     'lookAt',
+    'replaced',
     'rotationItems',
 ]);
 
@@ -165,6 +168,7 @@ describe('every Drive request', () => {
             'abortUpload',
             'allocateEpochs',
             'confirmKept',
+            'confirmReplaced',
         ]);
     });
 

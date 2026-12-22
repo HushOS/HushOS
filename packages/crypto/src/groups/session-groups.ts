@@ -89,6 +89,7 @@ import {
     memberRecipient,
     newGroupSeed,
     openAreaGrant,
+    openEarlierAreaGrant,
     openGroupKey,
     parseRoster,
     rosterDigest,
@@ -191,6 +192,7 @@ import {
     type FamilySharesMark,
 } from './family-shares';
 import { carryNode } from './rotation-records';
+import type { EarlierGrant } from './replaced-session';
 
 /*
  * The crypto worker's side of groups (milestone 1c; docs/groups-design.md 2.4
@@ -2144,6 +2146,70 @@ export function createGroupSession(host: GroupHost) {
         if (reading.status !== 'accepted')
             throw new CryptoError('This folder is not one of this family’s.');
         return reading.chain;
+    }
+    /* Who wrote a family folder's records, as its member list says, and who of them is in it now. */
+    function writersOf(workspaceId: string, group: GroupRotationTrust) {
+        const { groupId, reading } = areaReading(workspaceId, group);
+        const chain = walkChainOf(workspaceId, group);
+        return {
+            verdicts: verdicts(
+                groupId,
+                workspaceId,
+                reading,
+                group.writers,
+                personalOf(group.writers),
+            ),
+            active: (userId: string) =>
+                chain.roster.members.some(
+                    (member) =>
+                        member.userId === userId.toLowerCase() && member.status === 'active',
+                ),
+        };
+    }
+    /*
+     * The keys a family folder had before its present one, from this account's own grants of them, for
+     * one look at what is still sealed under them: the caller's to zero, and none is kept as the
+     * folder's (openEarlierAreaGrant). A grant that doesn't open is left out: that key isn't here.
+     */
+    async function earlierKeys(
+        workspaceId: string,
+        group: GroupRotationTrust,
+        grants: readonly EarlierGrant[],
+    ) {
+        const chain = walkChainOf(workspaceId, group);
+        const { userId } = host.identity();
+        const areaIdSeed = areasOf(chain.groupId).get(workspaceId)!.idSeed;
+        const keys = new Map<number, Uint8Array>();
+        for (const grant of grants) {
+            if (keys.has(grant.workspaceKeyVersion)) continue;
+            try {
+                const key = await openEarlierAreaGrant(
+                    decode(grant.envelope, AREA_GRANT_BYTES),
+                    {
+                        groupId: chain.groupId,
+                        workspaceId,
+                        workspaceKeyVersion: grant.workspaceKeyVersion,
+                        granteeUserId: userId,
+                        granteeKeyVersion: grant.granteeKeyVersion,
+                        granterUserId: grant.granterUserId,
+                        rosterVersion: grant.rosterVersion,
+                        rosterDigest: grant.rosterDigest,
+                    },
+                    {
+                        chain,
+                        areaIdSeed,
+                        reader: { userId, keyVersion: grant.granteeKeyVersion },
+                        grantee: host.granteeSecrets(grant.granteeKeyVersion),
+                    },
+                );
+                keys.set(grant.workspaceKeyVersion, key);
+            } catch (error) {
+                if (error instanceof CryptoError) continue;
+                for (const key of keys.values()) key.fill(0);
+                throw error;
+            }
+        }
+        return [...keys].map(([version, key]) => ({ version, key }));
     }
     /* A copy out of a family folder's record, judged as its member list says. */
     async function copyJudge(
@@ -4583,6 +4649,8 @@ export function createGroupSession(host: GroupHost) {
         copyJudge,
         familyChainOf,
         walkChainOf,
+        writersOf,
+        earlierKeys,
         forget,
     };
 }

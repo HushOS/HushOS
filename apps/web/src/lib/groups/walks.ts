@@ -35,7 +35,8 @@ export function ownReasonToWalk(state: Pick<AreaState, 'opened' | 'rootListed' |
 /*
  * Whether this device walks a Drive key change of an item in a family folder
  * (one that ended a family share or link, docs/family-sharing-design.md 4)
- * that stopped part way: the device of whoever started it, or any manager's.
+ * that stopped part way: the device of whoever started it, or any manager's,
+ * and anybody's once a manager's device left one that puts something back (`left`).
  * Left alone it would hold every later key change of the folder, the items
  * still due included. Its walk is safe for anyone to finish: in a family
  * folder it carries the shares and links on the family's list of shares, not
@@ -51,7 +52,7 @@ export function itemRunToWalk(
         root &&
         state.opened &&
         rotation.nodeId !== root.id &&
-        (who.manager || rotation.startedBy === who.userId),
+        (who.manager || rotation.startedBy === who.userId || rotation.left === true),
     );
 }
 

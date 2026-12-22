@@ -139,6 +139,7 @@ const rotation = t.Object({
     targetEpoch: t.Integer(),
     // A family folder's (route 25): who started it, null for a roster's own.
     startedBy: t.Optional(t.Nullable(t.String())),
+    left: t.Optional(t.Boolean()),
 });
 
 const role = t.Union([t.Literal('viewer'), t.Literal('editor')]);
@@ -346,6 +347,8 @@ export const changesResponse = t.Object({
     droppedThrough: t.Integer(),
     // True only for who may read GET /drive/workspaces/:id/kept, while it has anything.
     kept: t.Boolean(),
+    // And GET /drive/workspaces/:id/replaced.
+    replaced: t.Boolean(),
 });
 
 /*
@@ -450,6 +453,81 @@ export const keptConfirmedResponse = t.Object({
                     t.Literal('needs-new-keys'),
                     t.Literal('rotating'),
                 ]),
+            }),
+        ]),
+    ),
+});
+
+/*
+ * GET /drive/workspaces/:id/replaced and POST .../replaced/look: what members' batches replaced, for
+ * someone who manages the family (ReplacedPage).
+ */
+const signedRecord = {
+    signer: t.Nullable(signer),
+    signature: t.Nullable(t.String()),
+    rekey,
+};
+export const replacedResponse = t.Object({
+    items: t.Array(
+        t.Object({
+            ...keptItemFields,
+            versions: t.Array(
+                t.Object({
+                    id: t.String(),
+                    objectId: t.String(),
+                    contentSuite: t.Integer(),
+                    contentKeyEnvelope: t.String(),
+                    plaintextSize: t.Nullable(t.String()),
+                    contentNonce: t.String(),
+                    ...signedRecord,
+                    unopened: t.Optional(t.Literal(true)),
+                }),
+            ),
+            replaced: t.Object({
+                keys: t.Array(
+                    t.Object({
+                        keyEpoch: t.Integer(),
+                        keyEnvelope: t.String(),
+                        parentId: t.String(),
+                        parentKeyEpoch: t.Integer(),
+                    }),
+                ),
+                parts: t.Array(
+                    t.Object({
+                        metadataVersion: t.Nullable(t.Integer()),
+                        versionId: t.Nullable(t.String()),
+                        keyEpoch: t.Integer(),
+                        envelope: t.String(),
+                        replacedBy: t.Array(signer),
+                        ...signedRecord,
+                    }),
+                ),
+            }),
+        }),
+    ),
+    ...keptAround,
+    replacedSteps: keptAround.steps,
+    grants: t.Array(
+        t.Object({
+            workspaceKeyVersion: t.Integer(),
+            granteeKeyVersion: t.Integer(),
+            granterUserId: t.String(),
+            rosterVersion: t.Integer(),
+            rosterDigest: t.String(),
+            envelope: t.String(),
+        }),
+    ),
+    nextCursor: t.Nullable(t.String()),
+});
+/* POST /drive/workspaces/:id/replaced/confirm: each item's outcome, in order. */
+export const replacedConfirmedResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('confirmed') }),
+            t.Object({
+                id: t.String(),
+                status: t.Literal('refused'),
+                reason: t.Union([t.Literal('not-found'), t.Literal('stale'), t.Literal('yours')]),
             }),
         ]),
     ),
@@ -835,7 +913,7 @@ export const startRotationResponse = t.Object({ rotation });
 
 /*
  * POST /drive/nodes/:id/rotation/nodes: each node's outcome, in order. A reply holding
- * `bad-signature` or `unsupported` is refused as an error instead; the type keeps them.
+ * `bad-signature`, `unsupported` or `repair` is refused as an error instead; the type keeps them.
  */
 export const rotateNodesResponse = t.Object({
     results: t.Array(
@@ -850,6 +928,7 @@ export const rotateNodesResponse = t.Object({
                 t.Literal('bad-signature'),
                 t.Literal('unsupported'),
                 t.Literal('forbidden'),
+                t.Literal('repair'),
             ]),
         }),
     ),
