@@ -788,7 +788,7 @@ pub fn metadata_words_seal(ctx: MetadataContext, node_key: Vec<u8>, words: Vec<u
 // workspace key so a share's recipient, who holds node keys only, learns nothing.
 // ---------------------------------------------------------------------------
 
-const DOCUMENT_MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const DOCUMENT_MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

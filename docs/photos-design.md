@@ -136,7 +136,7 @@ Moving it **between My files and a family folder** is different: these have sepa
 - **Sharing or linking a folder that backup goes to,** or a folder above it, or moving it into a shared one: "Maya's iPhone backs up here. Sam will see new photos too."
 - Settings, Photos shows who can see new photos for as long as others can.
 
-Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by. _The server takes the new kind since 2026-12-22 (`PERSONAL_DOCUMENT_KINDS`), in someone's own drive only: a family folder refuses it, as every key change there would have to carry it. What is inside is settled with PR 4, which writes it first. A server from before refuses the write, and backup into a folder others can open then waits._
+Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by. _The server takes the new kind since 2026-12-22 (`PERSONAL_DOCUMENT_KINDS`), in someone's own drive only: a family folder refuses it, as every key change there would have to carry it. What is inside, and what an app makes of a record it can't read, is in `crates/hushos-core/fixtures/backup-record-cases.md`; both twins read it (`packages/crypto/src/drive/backup-record.ts`, `drive/backup_record.rs`). No app writes it yet. A server from before refuses the write, and backup into a folder others can open then waits._
 
 **Choosing a family folder is a yes to the family, not to a list of its members.** Families gain people on purpose, by a manager's signed act, so someone new doesn't stop backup. The person gets one notice, on the phone and in Settings, Photos until they close it, titled with the folder's name:
 
@@ -154,7 +154,8 @@ Each yes is written into the sealed `backup` record: the people, the links, and 
 > **Keep backing up here** · **Choose another folder**
 
 - It covers what others do: a share with somebody outside the family, a link to the folder or to one above it, a move of the folder to where more people can open it.
-- It also covers **the person's own older app**, which shares without saying that backup goes there. This is why the rule doesn't ask "was it somebody else?". It asks whether there was a yes. A share made in an up-to-date app has one, so it never asks. The phone needn't believe the server about who did it.
+- It also covers **the person's own older app**, which shares without saying that backup goes there. This is why the rule doesn't ask "was it somebody else?". It asks whether there was a yes. A share made in an up-to-date app has one, so normally it never asks. (If that app ends before it has noted the share, the phone asks once.) The phone needn't believe the server about who did it.
+- **A phone that has just met the record asks once,** whatever the record says: a new phone, one that signed in again, or one whose record was started again elsewhere. It can't tell yet whether the server showed it an old version, with a yes that was taken back since. It is one question for all its folders that others can open, and names everyone who can. Folders only the person can open go on at once.
 - "Erik" can be named for a share or a link in a family folder, since its maker signs a record. Otherwise the card names only who was added.
 - Only that folder waits. Albums that go elsewhere go on. The phone shows a notification once.
 - **On a computer,** that phone's row under the cloud in Photos says "New photos are waiting". The browser needs no word from the phone: it reads the sealed record and compares it with who can open the folder now, and whether the folder is still there. It can't know about Wi-Fi, battery or a full phone, and says nothing of them.
