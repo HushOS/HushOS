@@ -839,15 +839,14 @@ function markInReach(mark: FamilySharesMark | null, documentVersion: number | un
     return mark && { ...mark, seen: rowsInReach(mark, documentVersion) };
 }
 /*
- * The records of the list `row` names: its own, or those of another row for that very list. One list
- * seen at two roster versions has two rows, and only the newer one's fit a full mark.
+ * The records of the list `row` names, from the newest row for that very list that kept any. One list
+ * seen at two roster versions has two rows: an edit may have moved the older one with fewer than a
+ * family check saw since, and only the newer one's fit a full mark.
  */
 function recordsOf(mark: FamilySharesMark | null, row: SeenRow) {
-    return (
-        row[3] ??
-        mark?.seen.find((at) => at[1] === row[1] && at[2] === row[2] && at[3])?.[3] ??
-        null
-    );
+    return (mark?.seen ?? [])
+        .filter((at) => at[1] === row[1] && at[2] === row[2] && at[3])
+        .reduce<SeenRow | null>((best, at) => (!best || at[0] > best[0] ? at : best), null)?.[3];
 }
 
 /*

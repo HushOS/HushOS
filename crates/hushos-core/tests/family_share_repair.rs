@@ -193,7 +193,7 @@ fn every_shared_case_comes_out_as_the_web_decided_it() {
             .collect::<Vec<_>>(),
     );
     let cases = fixture["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 28);
+    assert_eq!(cases.len(), 29);
     for case in cases {
         assert_eq!(outcome(&fixture, &chain, &rosters, case), case["expected"], "{}", s(case, "name"));
     }

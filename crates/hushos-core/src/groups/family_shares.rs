@@ -991,17 +991,17 @@ fn mark_in_reach(mark: Option<&FamilySharesMark>, document_version: Option<u64>)
 }
 
 /*
- * The records of the list `row` names (the web's `recordsOf`): its own, or those of another row for that
- * very list. One list seen at two roster versions has two rows, and only the newer one's fit a full mark.
+ * The records of the list `row` names (the web's `recordsOf`), from the newest row for that very list
+ * that kept any. One list seen at two roster versions has two rows: an edit may have moved the older one
+ * with fewer than a family check saw since, and only the newer one's fit a full mark.
  */
-fn records_of<'a>(mark: Option<&'a FamilySharesMark>, row: &'a SeenList) -> Option<&'a Vec<String>> {
-    row.records.as_ref().or_else(|| {
-        mark?
-            .seen
-            .iter()
-            .filter(|at| at.list_version == row.list_version && at.digest == row.digest)
-            .find_map(|at| at.records.as_ref())
-    })
+fn records_of<'a>(mark: Option<&'a FamilySharesMark>, row: &SeenList) -> Option<&'a Vec<String>> {
+    mark?
+        .seen
+        .iter()
+        .filter(|at| at.list_version == row.list_version && at.digest == row.digest && at.records.is_some())
+        .max_by_key(|at| at.roster_version)
+        .and_then(|at| at.records.as_ref())
 }
 
 /*

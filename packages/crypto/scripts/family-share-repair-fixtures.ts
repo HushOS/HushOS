@@ -148,6 +148,11 @@ const sawTwice: FamilySharesMark = {
     ...sawSecond,
     seen: [[2, 2, v2.verified.digest, null], ...sawSecond.seen],
 };
+// The same, an edit having moved the older row with only what was seen by then: a family check saw both since.
+const sawMoreSince: FamilySharesMark = {
+    ...sawSecond,
+    seen: [[2, 2, v2.verified.digest, [kept.digest]], ...sawSecond.seen],
+};
 const unnumbered = (mark: FamilySharesMark): FamilySharesMark => ({ seen: mark.seen });
 const tookPlanted = {
     seen: [[3, 2 ** 52 - 1, planted.verified.digest, [kept.digest]]],
@@ -409,6 +414,21 @@ const cases: RepairCase[] = [
         document: rival.document,
         documentVersion: 3,
         mark: sawTwice,
+        live,
+        ended: [],
+        expected: {
+            entries: [kept.digest, stopped.digest].sort(),
+            listVersion: 4,
+            previous: 'served',
+        },
+    },
+    {
+        name: 'by the newest records of that list, where an edit had kept fewer of them',
+        kind: 'repair',
+        writer: 1,
+        document: rival.document,
+        documentVersion: 3,
+        mark: sawMoreSince,
         live,
         ended: [],
         expected: {
