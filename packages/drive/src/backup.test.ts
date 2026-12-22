@@ -19,7 +19,12 @@ import type { DriveNode, Rpc } from './client';
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [DRIVE, FAMILY, PHONE, TABLET, BROWSER] = [id(1), id(2), id(3), id(4), id(5)];
 const [TRIPS, SUMMER, YEAR, SCANS, WINTER] = [id(11), id(12), id(13), id(14), id(15)];
-const [SAM, SHARE, ERIKS, LINK] = [id(21), id(22), id(23), id(24)];
+const [ERIKS, LINK] = [id(23), id(24)];
+/* With letters in them, which have two cases. */
+const [SAM, SHARE] = [id(21), id(22)].map((at) => at.replace('0000-4000', 'abcd-4eff')) as [
+    string,
+    string,
+];
 
 const paths: Record<string, FolderPath> = {
     [SUMMER]: { name: 'Summer', above: [id(10), TRIPS] },
@@ -39,11 +44,16 @@ function setup() {
         /* What the next writes meet instead of being taken. */
         onPut: [] as (() => void)[],
         onRead: null as (() => Row | null) | null,
+        /* What happens between a write that was taken and its answer. */
+        afterPut: null as (() => Promise<void>) | null,
         get row() {
             return row;
         },
         get puts() {
             return puts;
+        },
+        get mark() {
+            return mark;
         },
     };
     /* A phone's own write. */
@@ -74,6 +84,7 @@ function setup() {
             if ((row?.version ?? 0) !== input.version)
                 throw new DriveApiError('Changed since.', 'stale', 409);
             row = JSON.parse(input.envelope) as Row;
+            await server.afterPut?.();
             return { document: {} as DocumentView };
         },
     };
@@ -174,14 +185,14 @@ describe('the yes', () => {
         const { browser, asks } = backingUp();
         const said = (await browser.said(summer))!;
         expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
-        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(true);
+        expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
         expect(asks(`person:${SAM}`, [SHARE])).toBe('go');
         expect(asks(`person:${SAM}`, [ERIKS])).toBe('ask');
     });
 
     test('covers a link by its id', async () => {
         const { browser, asks } = backingUp();
-        await browser.agreed((await browser.said(summer))!, `link:${LINK}`, []);
+        await browser.agreed((await browser.said(summer))!, 'link', LINK);
         expect(asks(`link:${LINK}`, [])).toBe('go');
         expect(asks(`link:${id(25)}`, [])).toBe('ask');
     });
@@ -192,7 +203,7 @@ describe('the yes', () => {
         server.onPut.push(() =>
             phone([{ do: 'device', name: 'Maya’s iPad', to: [place] }], TABLET),
         );
-        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(true);
+        expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
         expect(asks(`person:${SAM}`, [SHARE])).toBe('go');
         expect((await browser.said(summer))!.folders[0]!.devices).toContain('Maya’s iPad');
     });
@@ -201,7 +212,7 @@ describe('the yes', () => {
         const { browser, phone, asks } = backingUp();
         const said = (await browser.said(summer))!;
         phone([{ do: 'take-back', ...place, who: `person:${SAM}` }]);
-        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(false);
         expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
     });
 
@@ -211,7 +222,7 @@ describe('the yes', () => {
         server.onPut.push(() => {
             throw new Error('Offline.');
         });
-        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(false);
         expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
         // A mark kept for the write that failed would make the server's record look like an old one.
         expect(await browser.said(summer)).not.toBeNull();
@@ -223,7 +234,7 @@ describe('the yes', () => {
         server.onRead = () => null;
         // The second look at it is the one a phone may start a record after.
         for (let look = 0; look < 2; look++)
-            expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+            expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(false);
         expect(server.puts).toBe(0);
     });
 
@@ -233,7 +244,44 @@ describe('the yes', () => {
         phone([{ do: 'device', name: 'New name', to: [place] }]);
         const said = (await browser.said(summer))!;
         server.onRead = () => old;
-        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(false);
         expect(server.puts).toBe(0);
     });
+
+    test('is saved whatever case an id comes in, and one that is no id says so', async () => {
+        const { browser, asks } = backingUp();
+        const said = (await browser.said(summer))!;
+        expect(await browser.agreed(said, 'person', SAM.toUpperCase(), SHARE.toUpperCase())).toBe(
+            true,
+        );
+        expect(asks(`person:${SAM}`, [SHARE])).toBe('go');
+        for (const wrong of ['', 'sam', `${SAM} `, `person:${SAM}`]) {
+            await expect(browser.agreed(said, 'person', wrong, SHARE)).rejects.toThrow('valid id');
+            await expect(browser.agreed(said, 'person', SAM, wrong)).rejects.toThrow('valid id');
+            await expect(browser.agreed(said, 'link', wrong)).rejects.toThrow('valid id');
+        }
+    });
+});
+
+/* A browser without Web Locks: nothing keeps two tabs apart. */
+test('a tab whose write is answered late leaves the mark of what was read since', async () => {
+    const { browser, server, phone } = backingUp();
+    const said = (await browser.said(summer))!;
+    server.afterPut = async () => {
+        phone([{ do: 'device', name: 'New name', to: [place] }]);
+        await browser.said(summer);
+        expect(server.mark!.version).toBe(3);
+    };
+    expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
+    expect(server.mark!.version).toBe(3);
+});
+
+test('a record started again takes the place of the one it replaced, at a lower version', async () => {
+    const { browser, server } = backingUp();
+    const { document } = server.row! as { document: Record<string, unknown> };
+    server.onRead = () => ({ version: 7, document });
+    await browser.said(summer);
+    server.onRead = () => ({ version: 1, document: { ...document, id: id(8), replaces: [id(9)] } });
+    expect(await browser.said(summer)).not.toBeNull();
+    expect(server.mark).toMatchObject({ version: 1, id: id(8) });
 });

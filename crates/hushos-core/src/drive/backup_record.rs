@@ -68,9 +68,11 @@ pub struct BackupMark {
     pub unread: Option<u64>,
 }
 
-/// Someone who can open the folder now, as the server's audience spells them
-/// (`person:<account>`, `link:<link>`, `family:<group>`), and a person's live
-/// shares.
+/// Someone who can open the folder the photo goes into (a year's), as the
+/// server's audience spells them (`person:<account>`, `link:<link>`,
+/// `family:<group>`). A person's `shares`: the live ones on that folder and
+/// those above it, never one on another year, or a yes for a year's share
+/// would cover any share to the same person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BackupViewer {
@@ -117,7 +119,8 @@ pub struct BackupAsked {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BackupVerdict {
     /// Back up, naming `audience`. `seen`: changes to save with the next
-    /// write, not worth waiting for.
+    /// write, not worth waiting for. Only from a check of the backup folder
+    /// itself: a year's own share would lend its yes to one on them all.
     Go { audience: Vec<String>, seen: Vec<BackupChange> },
     /// Ask. `who`: the ones without a yes. `first`: this device has just met
     /// the record, and can't tell an old version of it from the newest. So it

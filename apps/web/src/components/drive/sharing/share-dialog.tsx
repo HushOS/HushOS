@@ -30,7 +30,7 @@ import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
 import { safeFileName, saveBlob } from '@/lib/platform/save-file';
 import { Button } from '@/components/ui/button';
-import { backsUp, backupRecord } from '@/lib/drive/backup-here';
+import { backsUp, backupRecord, soon } from '@/lib/drive/backup-here';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioItem } from '@/components/ui/radio-group';
 import { CommandGroup, CommandItem, CommandList } from '@/components/ui/command';
@@ -334,20 +334,21 @@ function ShareForm({
     const busy = pending !== null || creating || cleaning;
     /*
      * The folders a phone backs photos up to that this opens to somebody: said before anybody is let in,
-     * and the yes noted for the phone after. Not known yet, or not readable: nothing is said or noted, and
-     * the phone asks.
+     * and the yes noted for the phone after. Read once for this opening, and Share, New link and Share with
+     * an address wait for it (`reading`), so that no sentence appears under the press. Not readable, or not
+     * in time: nothing is said or noted, and the phone asks.
      */
-    const backup = useQuery({
-        queryKey: [...driveKeys.all, 'backup', node.id, opening],
-        queryFn: () => backupRecord(userId).said(node),
+    const { data: backup, isLoading: reading } = useQuery({
+        queryKey: ['backup-said', node.id, opening],
+        queryFn: () => soon(backupRecord(userId).said(node)),
         enabled: node.kind === 'folder',
-        staleTime: 0,
+        staleTime: Infinity,
         gcTime: 0,
         retry: false,
-    }).data;
+    });
     /* In the background: the share stands without it, and the phone asks about whom it doesn't find. */
-    const agreed = (who: `person:${string}` | `link:${string}`, shares: string[] = []) => {
-        if (backup) void backupRecord(userId).agreed(backup, who, shares);
+    const agreed = (kind: 'person' | 'link', id: string, share?: string) => {
+        if (backup) void backupRecord(userId).agreed(backup, kind, id, share);
     };
     /* Something in this sheet's place; only a Review started by an act carries that act. */
     function setOver(next: Over | null, act: Interrupted | null = null) {
@@ -575,7 +576,7 @@ function ShareForm({
                         signal: operation.signal,
                     }),
                 );
-                agreed(`person:${pin.userId}`, [done.share.id]);
+                agreed('person', pin.userId, done.share.id);
                 result = done;
             });
             await refresh();
@@ -633,7 +634,7 @@ function ShareForm({
                         signal: operation.signal,
                     }),
                 );
-                agreed(`person:${pin.userId}`, [done.share.id]);
+                agreed('person', pin.userId, done.share.id);
                 result = done;
             });
             await refresh();
@@ -757,7 +758,7 @@ function ShareForm({
                     note = cause;
                     made = cause.granted as typeof made;
                 }
-                agreed(`link:${made.link.id}`);
+                agreed('link', made.link.id);
                 listed = made.listed;
                 address = {
                     [made.link.id]: `${window.location.origin}/s/${made.token}#${made.secret}`,
@@ -1050,7 +1051,7 @@ function ShareForm({
                     )}
                     <div className="flex justify-end">
                         <Button
-                            disabled={pending !== null || creating}
+                            disabled={pending !== null || creating || reading}
                             onClick={() =>
                                 submit({ kind: 'share', pin: chosen, role, choice: choiceNow() })
                             }
@@ -1064,6 +1065,7 @@ function ShareForm({
                     <PeopleField
                         loading={settings.isPending}
                         busy={pending === 'share' || creating}
+                        held={reading}
                         contacts={choices}
                         anyContacts={contacts.length > 0}
                         role={role}
@@ -1147,6 +1149,7 @@ function ShareForm({
                 made={made}
                 creating={creating}
                 busy={pending !== null || cleaning}
+                held={reading}
                 onCreate={() => submit({ kind: 'link', choice: choiceNow() })}
                 turningOff={pending}
                 onOptions={(link) => setOver({ kind: 'link-options', link })}
@@ -1313,6 +1316,7 @@ function RoleSelect({
 function PeopleField({
     loading,
     busy,
+    held,
     contacts,
     anyContacts,
     role,
@@ -1322,6 +1326,8 @@ function PeopleField({
 }: {
     loading: boolean;
     busy: boolean;
+    /* What letting somebody in means isn't known yet: nobody is added meanwhile. */
+    held: boolean;
     contacts: Pin[];
     anyContacts: boolean;
     /* What whoever is chosen here can do, picked beside the field before anything is shared. */
@@ -1437,6 +1443,7 @@ function PeopleField({
                         {!loading && isEmail && !known && (
                             <CommandItem
                                 value={`add:${typed}`}
+                                disabled={held}
                                 onSelect={() => {
                                     onAdd(typed);
                                     setQuery('');
@@ -1654,6 +1661,7 @@ function LinksSection({
     made,
     creating,
     busy,
+    held,
     onCreate,
     turningOff,
     onOptions,
@@ -1668,6 +1676,8 @@ function LinksSection({
      * cleaned: no new link meanwhile, as submit would drop the press.
      */
     busy: boolean;
+    /* What a link means isn't known yet: none is made meanwhile. */
+    held: boolean;
     onCreate: () => void;
     /* The id of the link being turned off, while it is. */
     turningOff: string | null;
@@ -1691,7 +1701,7 @@ function LinksSection({
                 <Button
                     variant="outline"
                     size="sm"
-                    disabled={creating || busy || links.isPending}
+                    disabled={creating || busy || held || links.isPending}
                     onClick={onCreate}
                 >
                     <Link2Icon />

@@ -4,6 +4,7 @@ import type { DriveNode, Rpc } from './client';
 import {
     BACKUP_DOCUMENT,
     changeBackupRecord,
+    isBackupId,
     readBackupRecord,
     type BackupAsked,
     type BackupChange,
@@ -28,7 +29,7 @@ import {
 export type BackupMarks = {
     read(): BackupMark | null;
     write(mark: BackupMark): void;
-    /* One read or write at a time over every tab, so that none puts an older mark in a newer one's place. */
+    /* One read or write at a time over every tab, in a browser that can (`keep` for one that can't). */
     alone<T>(work: () => Promise<T>): Promise<T>;
 };
 
@@ -53,6 +54,20 @@ const name = (devices: string[], device: string) => {
     if (!devices.includes(device)) devices.push(device);
 };
 
+/*
+ * Whether `next` may take the place of the mark kept now: another tab may have moved it on since this one
+ * read. Of one record the later version is the newer; of two, the one that replaced the other.
+ */
+const follows = (kept: BackupMark | null, next: BackupMark) =>
+    !kept?.id || (next.id === kept.id ? next.version >= kept.version : next.past.includes(kept.id));
+
+/* As the record spells an id. Spelled otherwise, a yes would be lost without a word (changeBackupRecord). */
+function idOf(id: string) {
+    const lower = id.toLowerCase();
+    if (!isBackupId(lower)) throw new Error('A yes in the backup record names no valid id.');
+    return lower;
+}
+
 export function createBackupRecord(deps: {
     api: Pick<DriveApi, 'document' | 'putDocument'>;
     rpc: Rpc;
@@ -65,6 +80,9 @@ export function createBackupRecord(deps: {
     pathOf: (place: BackupPlace) => Promise<FolderPath | null>;
 }) {
     const { api, rpc, marks } = deps;
+    const keep = (mark: BackupMark) => {
+        if (follows(marks.read(), mark)) marks.write(mark);
+    };
 
     async function row(): Promise<BackupRow> {
         const drive = deps.drive();
@@ -82,7 +100,7 @@ export function createBackupRecord(deps: {
     }
     async function look(me: string): Promise<BackupReading> {
         const reading = readBackupRecord(await row(), marks.read(), me);
-        if (reading.mark) marks.write(reading.mark);
+        if (reading.mark) keep(reading.mark);
         return reading;
     }
 
@@ -142,7 +160,7 @@ export function createBackupRecord(deps: {
     function change(changes: readonly BackupChange[]): Promise<boolean[]> {
         return marks.alone(async () => {
             const drive = deps.drive();
-            const me = await deps.device();
+            const me = idOf(await deps.device());
             for (let tries = 0; tries < TRIES; tries++) {
                 const reading = await look(me);
                 if (!reading.record) break;
@@ -165,7 +183,7 @@ export function createBackupRecord(deps: {
                     throw error;
                 }
                 // Only now that the server took it (changeBackupRecord).
-                if (write.mark) marks.write(write.mark);
+                if (write.mark) keep(write.mark);
                 return write.applied;
             }
             return changes.map(() => false);
@@ -173,14 +191,18 @@ export function createBackupRecord(deps: {
     }
 
     /*
-     * The yes the person gave by letting `who` in, once that is done. `shares`: the share that was made,
-     * for a person. False where it doesn't stand or couldn't be saved: the phone asks.
+     * The yes the person gave by letting a person or a link in, once that is done: by the account's id and
+     * the share that was made, or by the link's. False where it doesn't stand or couldn't be saved: the
+     * phone asks.
      */
     async function agreed(
         { folders, asked }: BackupSaid,
-        who: `person:${string}` | `link:${string}`,
-        shares: readonly string[],
+        kind: 'person' | 'link',
+        id: string,
+        share?: string,
     ): Promise<boolean> {
+        const who = `${kind}:${idOf(id)}`;
+        const shares = share === undefined ? [] : [idOf(share)];
         const applied = await change(
             folders.map(({ place }) => ({ do: 'yes', ...place, who, shares, asked })),
         ).catch(() => [false]);

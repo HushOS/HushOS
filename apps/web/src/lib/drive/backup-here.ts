@@ -77,6 +77,17 @@ function marksOf(userId: string): BackupMarks {
     };
 }
 
+/* The longest a dialog's button waits for the record. */
+export const RECORD_WAIT_MS = 2_000;
+/* What was read, or null once that took too long: a late answer changes nothing on the screen. */
+export async function soon<T>(read: Promise<T>): Promise<T | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), RECORD_WAIT_MS);
+    });
+    return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
 const both = (names: string[], many: string) =>
     names.length > 2 ? `${names.length} ${many}` : names.join(' and ');
 

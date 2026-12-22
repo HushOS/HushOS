@@ -134,6 +134,7 @@ const agreed = vi.fn(async (..._args: unknown[]) => true);
 vi.mock('@/lib/drive/backup-here', () => ({
     backupRecord: () => ({ said, agreed }),
     backsUp: () => 'Maya’s iPhone backs up here.',
+    soon: (read: Promise<unknown>) => read,
 }));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
 vi.mock('@/lib/trust/contacts', () => {
@@ -426,7 +427,7 @@ describe('a folder a phone backs photos up to', () => {
         expect(agreed).not.toHaveBeenCalled();
         answer();
         await vi.waitFor(() =>
-            expect(agreed.mock.calls).toEqual([[backup, `person:${SAM}`, ['share-1']]]),
+            expect(agreed.mock.calls).toEqual([[backup, 'person', SAM, 'share-1']]),
         );
     });
 
@@ -440,7 +441,7 @@ describe('a folder a phone backs photos up to', () => {
         await screen.findByText(/will see new photos too/);
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         await vi.waitFor(() =>
-            expect(agreed.mock.calls).toEqual([[backup, `person:${SAM}`, ['share-2']]]),
+            expect(agreed.mock.calls).toEqual([[backup, 'person', SAM, 'share-2']]),
         );
     });
 
@@ -472,7 +473,7 @@ describe('a folder a phone backs photos up to', () => {
         expect(createLink).not.toHaveBeenCalled();
         fireEvent.click(await screen.findByRole('button', { name: 'Make link' }));
         await vi.waitFor(() =>
-            expect(agreed.mock.calls).toEqual([[backup, 'link:link-of-summer', []]]),
+            expect(agreed.mock.calls).toEqual([[backup, 'link', 'link-of-summer', undefined]]),
         );
     });
 
@@ -491,24 +492,40 @@ describe('a folder a phone backs photos up to', () => {
         expect(addContact).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         await vi.waitFor(() =>
-            expect(agreed.mock.calls).toEqual([[backup, 'person:new', ['share-1']]]),
+            expect(agreed.mock.calls).toEqual([[backup, 'person', 'new', 'share-1']]),
         );
     });
 
-    test('pressed before the record answered, the share goes ahead and is no yes', async () => {
+    test('nobody is let in until the record was read, and what it says stands beside Share by then', async () => {
         let answer!: (value: unknown) => void;
         said.mockReset().mockReturnValue(new Promise((resolve) => (answer = resolve)));
-        let made!: () => void;
-        share.mockImplementationOnce(() => new Promise((resolve) => (made = () => resolve(MADE))));
+        open(summer);
+        const field = await screen.findByRole('combobox', { name: 'Add people' });
+        fireEvent.change(field, { target: { value: 'new@example.com' } });
+        const address = await screen.findByRole('option', { name: 'Share with new@example.com' });
+        expect(address).toHaveAttribute('aria-disabled', 'true');
+        fireEvent.change(field, { target: { value: '' } });
+        await pickSam();
+        const button = await screen.findByRole('button', { name: 'Share' });
+        expect(button).toBeDisabled();
+        await vi.waitFor(() => expect(links).toHaveBeenCalled());
+        await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+        expect(screen.getByRole('button', { name: /New link/ })).toBeDisabled();
+        answer(backup);
+        await vi.waitFor(() => expect(button).toBeEnabled());
+        expect(screen.getByText(/will see new photos too/)).toBeVisible();
+        expect(screen.getByRole('button', { name: /New link/ })).toBeEnabled();
+    });
+
+    test('a record that can’t be read holds nobody up, and is no yes', async () => {
+        said.mockReset().mockRejectedValue(new Error('Offline.'));
         open(summer);
         await pickSam();
-        fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+        const button = await screen.findByRole('button', { name: 'Share' });
+        await vi.waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
-        // Shown only now, after the person pressed: they never read it.
-        answer(backup);
-        await screen.findByText(/will see new photos too/);
-        made();
-        await vi.waitFor(() => expect(screen.queryByText(/will see new photos too/)).toBeNull());
+        await vi.waitFor(() => expect(button).not.toBeInTheDocument());
         expect(agreed).not.toHaveBeenCalled();
     });
 });
