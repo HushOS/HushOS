@@ -1,6 +1,6 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 is built (#705) and nothing else. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md` (being written). It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 is built (#705) and nothing else. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
