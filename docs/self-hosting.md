@@ -2683,7 +2683,7 @@ To roll back to the previous release:
 - A container of the previous release beside the new ones reads the other new columns as nothing: it walks a frozen item as work again and can't finish that change, takes writes into a frozen folder (and, in a personal drive, under a folder a key change is walking), and confirms a frozen item's repair, which ends the freeze with no new keys. A freeze it makes puts back the key envelope only. Keep the overlap to the minutes of a rolling deploy.
 - To roll back, the columns can stay. Frozen items are then work again for every key change, as before this release.
 
-#### Ended shares and links (`20261222172245_ended_grants`)
+#### Ended shares and links (`20261222184414_ended_grants`)
 
 - A share or link that ends now keeps its ids, who and when. The migration clears the rest from the ones that ended before it: sealed keys, salts, password marks, dates and use counts. That can't be undone.
 - Triggers on `drive_shares` and `drive_links` do the clearing. So it also holds for containers of the previous release, which run beside the new ones unchanged.
