@@ -480,6 +480,12 @@ covered(
     ALONE,
 );
 covered(
+    'a person whose yes is for a year’s share: it covers a photo that goes into that year, and none that goes into another, where a share of somebody else’s opens the folder to them',
+    samSaw,
+    sam(go([SAM], [filled(SHARE_2, SHARE)]), SHARE_2, SHARE),
+    sam(ask(0, seen(SAM, SHARE_2)), SHARE_2),
+);
+covered(
     'a person another device was making a share for: whose this one is, nobody can say',
     { folders: [yeses(SUMMER, { who: SAM, seen: [], sharing: TABLET })] },
     sam(ask(0, seen(SAM, SHARE))),

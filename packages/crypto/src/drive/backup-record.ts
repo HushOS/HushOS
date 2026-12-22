@@ -49,7 +49,11 @@ export type BackupMark = {
     past: string[];
     unread: number | null;
 };
-/* Someone who can open the folder now, as the server's audience spells them, and a person's live shares. */
+/*
+ * Someone who can open the folder the photo goes into (a year's), as the server's audience spells them. A
+ * person's `shares`: the live ones on that folder and those above it, never one on another year, or a yes
+ * for a year's share would cover any share to the same person.
+ */
 export type BackupViewer = { who: string; shares: readonly string[] };
 export type BackupPlace = { space: string; folder: string };
 
@@ -84,7 +88,10 @@ export type BackupReading = {
 /* What a question was shown on: the record, null while there is none, and what was taken back in it by then. */
 export type BackupAsked = { record: string | null; undone: number };
 export type BackupVerdict =
-    /* Back up, naming `audience`. `seen`: changes to save with the next write, not worth waiting for. */
+    /*
+     * Back up, naming `audience`. `seen`: changes to save with the next write, not worth waiting for. Only
+     * from a check of the backup folder itself: a year's own share would lend its yes to one on them all.
+     */
     | { do: 'go'; audience: string[]; seen: BackupChange[] }
     /*
      * Ask. `who`: the ones without a yes. `first`: this device has just met the record, and can't tell an
@@ -155,6 +162,8 @@ const KNOWN = /^(person|link|family):(.*)$/s;
 /* As serde_json refuses it: containers more than 127 deep. */
 const DEPTH = 127;
 
+/* An id as the record holds it. Any other spelling is refused, here and by the core. */
+export const isBackupId = (id: string) => UUID.test(id);
 const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);

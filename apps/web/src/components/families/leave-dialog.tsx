@@ -24,6 +24,8 @@ import {
 import { GroupApiError, groupsApi, lapsedPlansIn } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { wipeGroup } from '@/lib/groups/sync';
+import { backsUp, backupRecord } from '@/lib/drive/backup-here';
+import { driveKeys, groupOfSpace } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
 /* Leaving (route 20): asked once. This device then forgets the family; the settings pin stays a mark. */
@@ -52,6 +54,14 @@ export function LeaveDialog({
     const storage = useQuery(storageQueryOptions);
     const own = storage.data?.pool?.groupId === groupId ? storage.data.own : null;
     const over = own !== null && BigInt(own.usedBytes) > BigInt(own.allowanceBytes);
+    const backup = useQuery({
+        queryKey: [...driveKeys.all, 'backup', 'family', groupId],
+        queryFn: () => backupRecord(userId).inside((space) => groupOfSpace(space) === groupId),
+        enabled: open,
+        staleTime: 0,
+        gcTime: 0,
+        retry: false,
+    }).data;
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
     const planShown = lapsedPlanShown(billing.data, { userId, you: true });
     // The plans the server named when the leave asked (`ends-lapsed`): said, and confirmed by id.
@@ -122,6 +132,14 @@ export function LeaveDialog({
                             : 'You’ll lose the family folders.'}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
+                {backup && backup.length > 0 && (
+                    <p className="text-sm" data-leave-backup>
+                        {backsUp(backup)}{' '}
+                        {alone
+                            ? 'You lose those photos too.'
+                            : 'Those photos stay with the family.'}
+                    </p>
+                )}
                 {ownLine && (
                     <p className="text-sm" data-leave-storage={over ? 'over' : 'fits'}>
                         {ownLine}

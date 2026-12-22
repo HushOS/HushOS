@@ -54,6 +54,9 @@ export const ACCOUNT_DATA = {
             // Where each drive stood when a look at what others' moves replaced left nothing more to
             // do (lib/drive/kept-items.ts): a change number per workspace id.
             'hushos.kept-checked:',
+            // The newest record of the account's photo backup this browser has seen
+            // (lib/drive/backup-here.ts): a version number and random ids, in the clear while locked.
+            'hushos.backup-mark:',
             // Items this browser restored after someone else's change, until seen (lib/drive/restored.ts):
             // item and account ids and a time, as the tree mirror holds them, in the clear while locked.
             'hushos.restored:',
@@ -196,6 +199,7 @@ export const STORAGE_OWNERS: Record<
         ],
     },
     'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
+    'apps/web/src/lib/drive/backup-here.ts': { local: ['hushos.backup-mark:'] },
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
     'apps/web/src/lib/billing/invite.ts': { local: ['hushos.invites-seen:'] },

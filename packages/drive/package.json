@@ -20,6 +20,7 @@
         "./mirror": "./src/mirror.ts",
         "./catalogue": "./src/catalogue.ts",
         "./tags": "./src/tags.ts",
+        "./backup": "./src/backup.ts",
         "./trust": "./src/trust.ts",
         "./downloads": "./src/downloads.ts",
         "./jobs": "./src/jobs.ts",
