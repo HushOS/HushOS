@@ -1,6 +1,6 @@
 # One identity upgrade: larger keys, signed bytes, large files
 
-Status: accepted 2026-12-22. Built so far: the keys, the upgrade and the key replacement of sections 1 and 2, in both crypto libraries. Nothing calls them yet. A prototype of section 2 is on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
+Status: accepted 2026-12-22. Built so far: the keys, the upgrade and the key replacement of sections 1 and 2, in both crypto libraries. Nothing calls them yet. Turning older apps away on a set day (decision 3 of section 12) is still the owner's to decide: where this note speaks of that day, it is a recommendation. A prototype of section 2 is on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
 
 Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures that are hybrid and cover the stored bytes, one upgrade for all apps, and people who compared their twelve words don't do it again. Sign-in (OPAQUE) is not part of it.
 
@@ -144,15 +144,17 @@ The list's form doesn't change. An entry names the ML-DSA and ML-KEM keys by dig
 
 #### An app that doesn't know version 3
 
-Run against the family code of 1.16.0, with one manager upgraded:
+Run against 1.16.0 with one manager upgraded: the web's family code, the iPhone's HushOSKit and the Android app, each with a list really signed by the larger key. All three do the first two of these. The third was run on the web's code alone.
 
 - **A list that names her is accepted.** Digests are all it reads.
 - **The first list she signs with her new key is refused, and every list after it,** also by a device that has kept the family up to then. From there on that app is stuck.
 - **It can't take her new keys into the list itself.** It asks for a check of her instead, and a check fails (section 8).
 
-On the web the person reads "Couldn't check" and the family's name, with "This is not signed by the member it names." and a Try again that never helps. That is from reading the page; I haven't run it, nor looked at what the phones say.
+**What the person sees**, on all three: "Couldn't check" and the family's name, "This is not signed by the member it names.", and a Try again that never helps. The sentence is what each app answered; the title and the button are read from the pages. The family's folders close. On the phones they say "Open the family again, then try again.", which doesn't help either.
 
-**So nobody may upgrade before every app in the family is new enough, and there is no way to do that family by family:** the same old app raises the false alarm about her outside the family too. The lowest versions therefore come first, for everyone, with the `identity` switch. **It is one switch and not two settings:** a server that takes a version 3 identity refuses older apps in the same answer, and none can be set to do the one without the other. The old app then says Update, and never gets to see such a list. What it kept for offline still opens.
+**What isn't lost,** run on both phones, also after a restart in the middle: the kept member list, the account's own mark of it and the device's guard are the same afterwards, still at the last list the app could check. Files kept for offline still open. Shown a list it can check, the app takes the family up again from what it kept, without starting over. So updating the app is all it takes, as long as the new app reads what the old one kept (tests below).
+
+**So an app this old and an upgraded manager can't be in one family, and there is no way round it family by family:** the same old app raises the false alarm about her outside the family too. Whether older apps are turned away, and when, is decision 3 of section 12. What the code holds whatever the answer: **the lowest versions and the `identity` switch are one switch and not two settings.** A server that takes a version 3 identity refuses older apps in the same answer, and none can be set to do the one without the other.
 
 #### A family half upgraded
 
@@ -167,15 +169,19 @@ Every app in it is new by then, so each can check both kinds of signature. What 
 
 - **The member who waits** opens every folder with the old keys, also a new folder key given out meanwhile, because it is sealed to the keys the list has. Sharing and writing go on: what they sign with the new key is followed from the entry through the upgrade link.
 - **Everybody checks everybody.** The entry's keys, the link and the served keys say which key a signature has to hold under. A seal somebody made before upgrading goes on opening after the list has their new keys. Today's walk along replaced keys does that and has to follow upgrade links as well.
+- **What the wait costs.** Until a manager's device has put the new keys in, everything the family seals to that member goes to the old ones: ML-KEM-768 with their old X25519 key. That is the key of every folder given out meanwhile, also the new one after somebody was removed. For a manager whose own device hasn't done it yet, it is the family key too. As far as anyone knows, nobody can open those seals today. What is missing is the larger margin the upgrade is for. It has no end date: if no manager opens HushOS for a year, it lasts a year.
+- **It isn't made good afterwards either.** With the new keys, the member gets the folder keys sealed again to ML-KEM-1024. The seals from before stay on the server for the older identity, and whoever copied the database has them anyway. A folder key that was ever sealed to ML-KEM-768 is as strong as that until the folder's key changes.
+- **No screen may say otherwise.** Today none names a key or a strength. The phones tell the person who waits that a manager's device updates their account the next time it opens the family, and the web says the family still has their old account until then. Both stay true. Where the security page speaks of the larger keys once they are on, it has to name this exception in the same place.
 - **Two managers upgrade at once:** the server takes one list and the other device makes its change again on top.
-- **Everybody's keys change in the same days.** A call carries at most 128 grants, half of today's, and a family may have 50 folders. So a call takes the new keys of two members, not five.
+- **Many people's keys may change at once.** A call carries at most 128 grants, half of today's, and a family may have 50 folders. So a call takes the new keys of two members, not five.
 - **The family key** goes to ML-DSA-87 with an ordinary family key change, made by the first manager whose new keys are in the list. It waits for nobody: managers on version 2 get it sealed to the key they have. The statement of that change goes to version 2 and names the parameter set of both keys. A family made after the switch starts with the larger key.
 
 #### Seals in a family
 
 - **The same pairs as for shares,** with names of their own: version 2 of `hushos/group/key-seal` and `hushos/group/area-grant`. The signer uses the keys the list has for them. Two people on version 2 keep today's form.
 - **The signer's key version isn't named here.** The seal names a member list, and that names the signer's keys.
-- **An older folder key opens with the older identity.** A grant says which key version it was sealed to, and every earlier identity stays with the account. So a grant from before an upgrade opens with the keys from before it. The reader's present version is never compared with it. The server keeps a grant for each of a person's identities, and goes on serving them.
+- **An older folder key opens with the older identity.** A grant says which key version it was sealed to, and every earlier identity stays with the account. So a grant from before an upgrade opens with the keys from before it. The reader's present version is never compared with it. The server keeps a grant for each of a person's identities, and goes on serving them. Only leaving or being removed deletes a person's grants, all of them, as today.
+- **The database fixes a grant's length** (`area_grants_valid`), so the new lengths need a migration, in the server's part.
 - **Opening an earlier folder key by the member list alone** (`openEarlierAreaGrant`) stays as it is and takes the new lengths too. It asks for no signature, only whether the key is the one the list names.
 
 #### What was there before the upgrade
@@ -192,7 +198,7 @@ Every app in it is new by then, so each can check both kinds of signature. What 
 
 - **The person invited upgrades before accepting:** nothing to do. An invitation names an address and no keys.
 - **They upgrade between accepting and being let in:** the manager's device reads their keys when it lets them in, and a pin from before follows the link. If the change that lets them in was already under way (above), they come in with the old keys, open everything with those, and get the new ones into the list like any member.
-- **The inviter upgrades before the person is let in.** Today this loses something: an invitation that makes somebody a manager only counts under the key version the list has for the inviter. The person would come in as a plain member, with nothing said. In the week everybody upgrades that would be common. So the signature also counts under the keys the inviter's **upgrade link** replaced. Under keys they replaced themselves it goes on counting for nothing.
+- **The inviter upgrades before the person is let in.** Today this loses something: an invitation that makes somebody a manager only counts under the key version the list has for the inviter. The person would come in as a plain member, with nothing said. The more people upgrade at once, the more often. So the signature also counts under the keys the inviter's **upgrade link** replaced. Under keys they replaced themselves it goes on counting for nothing.
 - **The inviter upgrades and invites at once:** their device puts its own new keys in the list first, and signs with those.
 - **The manager who lets them in upgrades right after:** the list stays signed by the old key and holds.
 
@@ -200,7 +206,8 @@ Every app in it is new by then, so each can check both kinds of signature. What 
 
 - One family in both languages, over shared cases: a list signed before, at and after each manager's upgrade, checked from the beginning and from a kept list, by a reader on 2 and by one on 3.
 - A list signed by the new key while the entry has the old one, and the reverse: both refused. A link by somebody else, or one the server made up, moves nobody's entry.
-- Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone.
+- Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone. The folder key through a whole session, with the reader's identity upgraded in between: no test does that today.
+- A list, a mark and a guard kept by 1.16.0 that stopped at an upgraded manager's list: the new app goes on from them to the newest list.
 - The two pending changes and the invitation above. An invitation by a key the inviter replaced on purpose gives nothing.
 - A key change with 50 folders and eight members who all upgraded fits its calls.
 
