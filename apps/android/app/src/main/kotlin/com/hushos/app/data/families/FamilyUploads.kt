@@ -1,9 +1,14 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeyChangeConflict
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.olderThan
+import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
@@ -20,9 +25,12 @@ import java.io.File
 object FamilyUploads {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE, iOS's KeyChangeWait.finishing). */
     const val FINISHING = "Finishing a key change…"
-    /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp). */
+    /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp); and one into this person's own drive. */
     const val GAVE_UP = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    const val GAVE_UP_OWN = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     const val GIVE_UP_MS = 30 * 60 * 1000L
+    /* A replacement whose file someone gave a newer version meanwhile (the web's VERSION_MOVED, iOS's KeyChangeWait.versionMoved). */
+    const val VERSION_MOVED = "This file changed before it was uploaded. Upload it again to replace the newer version."
 
     private const val KEY_CHANGE_PENDING = "This folder’s keys changed: the key change has not reached it yet."
     private const val OLDER_WORKSPACE_KEY = "This folder was wrapped under an older workspace key."
@@ -31,7 +39,8 @@ object FamilyUploads {
     /*
      * Whether `error` is a key change not finished yet rather than a failure (iOS's KeyChangeWait.meets): the ledger's
      * key-change refusals (said or raw), the server's 409 `rotating`, a completion refused because a key change reached the
-     * file while it went up (KeyChangeConflict), and its 409 `stale` once the upload has waited. Never a landed upload.
+     * file while it went up (KeyChangeConflict), and once the upload has waited, its 409 `stale` or a file that doesn't open
+     * yet. Never a landed upload.
      */
     fun waits(error: Throwable, waited: Boolean): Boolean {
         val message = error.message.orEmpty()
@@ -40,6 +49,8 @@ object FamilyUploads {
                 message == OLDER_WORKSPACE_KEY || message == OLDER_FOLDER_KEY
         }
         if (error is KeyChangeConflict) return true
+        // Its row doesn't open as the server lists it while a key change is on its way through.
+        if (error is ItemUnreadable) return waited
         if (error is ApiError && error.status == 409) return error.code == "rotating" || (error.code == "stale" && waited)
         return false
     }
@@ -82,31 +93,59 @@ object FamilyUploads {
      * and listed afresh on every look (a key change finishing between looks re-keys it; a row held from an earlier look
      * would be refused for good): where this vault last saw it, else the folder it was queued from, else where the feed
      * puts it (another member moved it, and those folders may be gone or in the trash). A new file goes into its folder.
+     * `chosen` hears the file found before anything is sent (`notMoved`).
      */
     fun upload(vault: Vault, groupId: String, workspaceId: String, file: File, name: String, mime: String?, folderId: String, replacingId: String?,
-               job: String, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
+               job: String, chosen: (Opened) -> Unit = {}, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
         open(vault, groupId, workspaceId, folderId.takeIf { replacingId == null })
         val replacing = replacingId?.let { id ->
             val last = vault.item(workspaceId, id)?.node?.parentId
             listedIn(vault, workspaceId, last, id) ?: listedIn(vault, workspaceId, folderId.takeIf { it != last }, id)
                 ?: relocated(vault, workspaceId, id) ?: throw NotFound("This item no longer exists.")
-        }
+        }?.also(chosen)
         return vault.upload(file, name, mime, folderId, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+    }
+
+    /*
+     * `nodeId`, a file of this account's own (or a share's), as the server serves it now, never the row held here: in `folderId`,
+     * where it was last, else where the change feed has it since (another device moved it), at the version the feed says. A key
+     * change between two looks re-keys it, and the row held would be refused for good.
+     */
+    fun served(vault: Vault, workspaceId: String, nodeId: String, folderId: String?): Opened {
+        val gone = { NotFound("This item no longer exists.") }
+        listedIn(vault, workspaceId, folderId, nodeId)?.let { return it }
+        if (!workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
+        vault.sync()
+        val moved = vault.item(workspaceId, nodeId)?.node?.takeIf { it.parentId != folderId } ?: throw gone()
+        return listedIn(vault, workspaceId, moved.parentId, nodeId)?.also { found -> moved.currentVersion?.id?.let { notMoved(found, it) } } ?: throw gone()
+    }
+
+    /*
+     * Refuses a replacement of any version but the one the person chose to replace: someone's newer one is never written over
+     * unseen. Its own words, never the server's `stale`, which a waiting upload takes for a key change (`waits`).
+     */
+    fun notMoved(found: Opened, chosen: String) {
+        if (found.node.currentVersion?.id != chosen) throw Refused("Something changed", VERSION_MOVED)
     }
 
     /* A folder the server says is gone or in the trash: it holds nothing to look for (never the network's failure). */
     fun folderGone(error: Throwable): Boolean = error is NotFound || (error is ApiError && (error.status == 404 || error.code == "trashed"))
 
-    /* `nodeId` as `folderId`, listed through the ledger now, holds it; null when it doesn't, or the folder is gone or in the trash. */
+    /* `nodeId` as `folderId`, listed by the server now, holds it; null when it doesn't, or the folder is gone or in the trash. */
     private fun listedIn(vault: Vault, workspaceId: String, folderId: String?, nodeId: String): Opened? {
         folderId ?: return null
         val listed = try {
-            vault.listChildren(folderId, workspaceId)
+            // The row just served, never an older one this phone holds in its place: its version is what an upload goes over.
+            vault.list(folderId, workspaceId, fresh = true, served = true)
         } catch (error: Exception) {
             if (folderGone(error)) return null
             throw error
         }
-        return listed.firstOrNull { it.id.equals(nodeId, ignoreCase = true) && it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
+        // There, and not opening here: never said as gone. Unless this phone already holds a newer row of it than the one listed.
+        listed.unread.firstOrNull { it.id.equals(nodeId, ignoreCase = true) }?.let { row ->
+            return vault.item(workspaceId, nodeId)?.takeIf { row.olderThan(it.node) } ?: throw ItemUnreadable()
+        }
+        return listed.rows.firstOrNull { it.id.equals(nodeId, ignoreCase = true) && it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
     }
 
     /*
@@ -116,16 +155,20 @@ object FamilyUploads {
     private fun relocated(vault: Vault, workspaceId: String, nodeId: String): Opened? {
         var cursor = 0
         var parent: String? = null
+        var version: String? = null
         while (true) {
             val page = vault.api.changes(workspaceId, cursor)
             for (change in page.changes) {
                 val node = change.node ?: continue
-                if (node.id.equals(nodeId, ignoreCase = true) && node.workspaceId.equals(workspaceId, ignoreCase = true)) parent = node.parentId.takeIf { node.trashedAt == null }
+                if (node.id.equals(nodeId, ignoreCase = true) && node.workspaceId.equals(workspaceId, ignoreCase = true)) {
+                    parent = node.parentId.takeIf { node.trashedAt == null }
+                    version = node.currentVersion?.id
+                }
             }
             if (!page.hasMore || page.nextCursor <= cursor) break
             cursor = page.nextCursor
         }
-        return listedIn(vault, workspaceId, parent, nodeId)
+        return listedIn(vault, workspaceId, parent, nodeId)?.also { found -> version?.let { notMoved(found, it) } }
     }
 
     /* How long a waiting upload pauses between looks (iOS's and the web's cadence, never growing with the tries). */
@@ -134,9 +177,10 @@ object FamilyUploads {
     /*
      * `attempt` (the family opened and the file uploaded) until it lands, waiting out a key change in the job itself: a
      * look every PAUSE_MS, the family opened again each time, for GIVE_UP_MS from when the wait began (`since`, kept
-     * across runs and process deaths by the caller, `mark` to keep it), then GAVE_UP. Anything else is thrown as it is.
+     * across runs and process deaths by the caller, `mark` to keep it), then `gaveUp`. Anything else is thrown as it is.
      */
-    fun <T> waitingOutKeyChanges(since: () -> Long?, mark: (Long) -> Unit, now: () -> Long, pause: (Long) -> Unit, waiting: () -> Unit, attempt: () -> T): T {
+    fun <T> waitingOutKeyChanges(since: () -> Long?, mark: (Long) -> Unit, now: () -> Long, pause: (Long) -> Unit, waiting: () -> Unit,
+                                 gaveUp: () -> Exception = { Refused(TransferQueue.KEY_CHANGE_TITLE, GAVE_UP) }, attempt: () -> T): T {
         while (true) {
             try {
                 return attempt()
@@ -144,7 +188,7 @@ object FamilyUploads {
                 val began = since()
                 if (!waits(error, waited = began != null)) throw error
                 val start = began ?: now().also(mark)
-                if (now() - start >= GIVE_UP_MS) throw FamilyFailure(GAVE_UP)
+                if (now() - start >= GIVE_UP_MS) throw gaveUp()
                 waiting()
                 pause(PAUSE_MS)
             }

@@ -34,13 +34,13 @@ import {
     type HybridSigningKey,
 } from '../primitives/signatures';
 import {
-    hybridSealBytes,
     openHybrid,
     sealHybrid,
     type GranteeKeys,
     type GranteeSecrets,
     type HybridSealKind,
 } from '../primitives/sealing';
+import { SIZES } from '../primitives/sizes';
 import type { AcceptedRosters } from './group-trust';
 import type { ServedKeys, SuccessionLink } from '../account/identity';
 import { successionPath } from './succession-path';
@@ -60,7 +60,7 @@ import { policyParts, type RosterPolicy } from './policies';
  */
 
 /* 32 bytes of Ed25519 seed, then 32 of ML-DSA-65 key generation seed (ξ). */
-export const GROUP_SEED_BYTES = 64;
+export const GROUP_SEED_BYTES = SIZES.group[1].seed;
 /*
  * The FIPS 204 context of the group key's ML-DSA half. A person's identity
  * signs under `hushos/identity/v1`, so neither key's signature can stand in
@@ -827,8 +827,8 @@ export async function signGroupSuccession(
 const KEY_SEAL_INFO = 'hushos/group/key-seal/v1';
 const AREA_GRANT_INFO = 'hushos/group/area-grant/v1';
 
-export const GROUP_KEY_SEAL_BYTES = hybridSealBytes(GROUP_SEED_BYTES); // 4597
-export const AREA_GRANT_BYTES = hybridSealBytes(32); // 4565
+export const GROUP_KEY_SEAL_BYTES = SIZES.group[1].keySeal;
+export const AREA_GRANT_BYTES = SIZES.group[1].areaGrant;
 
 /*
  * `rosterVersion` and `rosterDigest` name the sealer's latest accepted roster

@@ -2,7 +2,6 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
-import com.hushos.app.data.KeyChangeWaits
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.ApiError
@@ -15,6 +14,7 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.transfers.FailedTransfer
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
+import com.hushos.app.data.transfers.SaveRecord
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
@@ -448,7 +448,7 @@ class FamilyUploadsTest {
     private fun <T> waitingOut(pauses: MutableList<Long>, attempt: () -> T): T {
         var since: Long? = null
         var clock = 0L
-        return FamilyUploads.waitingOutKeyChanges({ since }, { since = it }, { clock }, { ms -> pauses.add(ms); clock += ms }, {}, attempt)
+        return FamilyUploads.waitingOutKeyChanges({ since }, { since = it }, { clock }, { ms -> pauses.add(ms); clock += ms }, {}, attempt = attempt)
     }
 
     /*
@@ -561,6 +561,33 @@ class FamilyUploadsTest {
     }
 
     /*
+     * Another member saves a newer version of a family's file while a replacement of it waits out a key change, and the app is
+     * killed there: the next run never writes over it, and says why. Fails if each look replaces whichever version it finds.
+     */
+    @Test
+    fun aVersionAnotherMemberSavedDuringTheWaitIsNeverReplaced() {
+        val vault = job()
+        val original = upload(vault)
+        val chosen = server.node(original.id).version!!.id
+        val job = UUID.randomUUID().toString()
+        val familyOf = TransferQueue.Family(family.groupId, family.workspaceId)
+        fun replace(vault: Vault, pause: (Long) -> Unit) = TransferQueue.runUpload(app, vault, job, local("Notes.txt", "mine"), "Notes.txt", "text/plain", family.rootId, original.id,
+            familyOf, record(job), pause = pause, waiting = {}, progress = {})
+        answering(1, { method, segments -> method == "POST" && segments == listOf("drive", "uploads") }) {
+            server.newVersion(original.id, "theirs".toByteArray())
+            409 to org.json.JSONObject().put("code", "rotating").put("message", "This folder’s keys are changing. Try again in a moment.")
+        }
+        assertThrows(Killed::class.java) { replace(vault) { throw Killed() } }
+        val theirs = server.node(original.id).version!!.id
+        assertTrue(theirs != chosen)
+        val sent = begins()
+        val error = assertThrows(Exception::class.java) { replace(job()) {} }
+        assertEquals(FamilyUploads.VERSION_MOVED, com.hushos.app.data.platform.Problems.of(error).body)
+        assertEquals("the other member's version was replaced", theirs, server.node(original.id).version!!.id)
+        assertEquals(sent, begins())
+    }
+
+    /*
      * #251 review 6, item 3: the app's sync wiped the family, then the process died before the family's queued uploads
      * ended, so no device record is left and route 2 no longer lists it. The job asks route 5 about its family directly: a
      * dropped route is the network's, not-member ends the upload as a removal, and its reservation settles through the
@@ -653,9 +680,8 @@ class FamilyUploadsTest {
     @Test
     fun aRunEndsAsUploadedRightAfterTheSweepFindsItLanded() {
         val job = UUID.randomUUID().toString()
-        val waits = KeyChangeWaits.of(app)
         fun run() = TransferQueue.runUpload(app, job(), job, local("Notes.txt", "packing list"), "Notes.txt", "text/plain", family.rootId, null,
-            TransferQueue.Family(family.groupId, family.workspaceId), waits, pause = {}, waiting = {}, progress = {})
+            TransferQueue.Family(family.groupId, family.workspaceId), record(job), pause = {}, waiting = {}, progress = {})
         server.dropReply = { method, path -> method == "POST" && path.endsWith("/complete") }
         val lost = runCatching { run() }.exceptionOrNull()
         server.dropReply = null
@@ -680,11 +706,13 @@ class FamilyUploadsTest {
     @Test
     fun aRetriedUploadTakesOverItsLandedRowAndEndsAsUploaded() = retriedAfterALostCompletion(sweptFirst = true)
 
+    /* What the upload keeps of itself on disk (SaveRecord), read again at each run. */
+    private fun record(job: String) = SaveRecord(File(app.cacheDir, "$job.save"))
+
     private fun retriedAfterALostCompletion(sweptFirst: Boolean) {
-        val waits = KeyChangeWaits.of(app)
         val staged = local("Notes.txt", "packing list")
         fun run(job: String) = TransferQueue.runUpload(app, job(), job, staged, "Notes.txt", "text/plain", family.rootId, null,
-            TransferQueue.Family(family.groupId, family.workspaceId), waits, pause = {}, waiting = {}, progress = {})
+            TransferQueue.Family(family.groupId, family.workspaceId), record(job), pause = {}, waiting = {}, progress = {})
         var signedOut = false
         server.dropReply = { method, path -> (method == "POST" && path.endsWith("/complete") && !signedOut).also { if (it) signedOut = true } }
         answering(Int.MAX_VALUE, { method, segments -> signedOut && method == "POST" && segments.lastOrNull() == "complete" }) {

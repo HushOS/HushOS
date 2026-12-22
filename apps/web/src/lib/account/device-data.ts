@@ -57,6 +57,9 @@ export const ACCOUNT_DATA = {
             // Items this browser restored after someone else's change, until seen (lib/drive/restored.ts):
             // item and account ids and a time, as the tree mirror holds them, in the clear while locked.
             'hushos.restored:',
+            // How many invited friends, and how much space from them, Invite friends last showed here
+            // (lib/billing/invite.ts), so a new one arrives once. Counts, in the clear while locked.
+            'hushos.invites-seen:',
         ],
     },
     /* This tab's sessionStorage; other tabs clear theirs when they see the sign-out. */
@@ -195,6 +198,7 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
+    'apps/web/src/lib/billing/invite.ts': { local: ['hushos.invites-seen:'] },
     'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },
     'apps/web/src/lib/groups/store.ts': { databases: ['hushos-groups', 'hushos-drive-mirror:'] },

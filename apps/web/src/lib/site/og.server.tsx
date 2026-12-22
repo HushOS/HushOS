@@ -7,7 +7,8 @@ import { CoverArt } from '@/components/site/cover';
 import { Logo } from '@/components/marks/logo';
 import { getAffiliateOffer } from '@hushos/billing/growth';
 import { comparisons } from '@/lib/site/compare';
-import { formatDate, posts, type CoverTone } from '@/lib/site/content';
+import { posts, type CoverTone } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { describeDiscount, discountAmount, ticketWord } from '@/lib/billing/growth';
 
 /*

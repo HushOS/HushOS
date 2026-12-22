@@ -6,11 +6,12 @@ import type {
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
-const HYBRID_SIGNATURE_BYTES = 3373;
+const HYBRID_SIGNATURE_BYTES = SIZES.identity[2].hybridSignature;
 /* A succession's consent: the old identity's hybrid signature, then the new one's. */
-const SUCCESSION_CONSENT_BYTES = 2 * HYBRID_SIGNATURE_BYTES;
+const SUCCESSION_CONSENT_BYTES = SIZES.identity[2].successionConsent;
 import { SETTINGS_MAX_BYTES, SETTINGS_PAD_STEP } from '@hushos/crypto/contacts';
 import {
     verifyRecoveryReset,
@@ -1942,10 +1943,16 @@ function decodeIdentity(
     if (input.version === 1)
         return {
             ...common,
-            kemPublicKey: input.kem ? decodeField(input.kem.publicKey, 1184) : null,
+            kemPublicKey: input.kem
+                ? decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey)
+                : null,
             kemSeedNonce: input.kem ? decodeField(input.kem.seedNonce, 24) : null,
-            encryptedKemSeed: input.kem ? decodeField(input.kem.encryptedSeed, 80) : null,
-            kemSignature: input.kem?.signature ? decodeField(input.kem.signature, 64) : null,
+            encryptedKemSeed: input.kem
+                ? decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed)
+                : null,
+            kemSignature: input.kem?.signature
+                ? decodeField(input.kem.signature, SIZES.ed25519.signature)
+                : null,
             mlDsaPublicKey: null,
             mlDsaSeedNonce: null,
             encryptedMlDsaSeed: null,
@@ -1956,13 +1963,13 @@ function decodeIdentity(
     const identity = {
         ...common,
         version: 2 as const,
-        kemPublicKey: decodeField(input.kem.publicKey, 1184),
+        kemPublicKey: decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey),
         kemSeedNonce: decodeField(input.kem.seedNonce, 24),
-        encryptedKemSeed: decodeField(input.kem.encryptedSeed, 80),
+        encryptedKemSeed: decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed),
         kemSignature: null,
-        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, 1952),
+        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, SIZES.mlDsa[65].publicKey),
         mlDsaSeedNonce: decodeField(input.mlDsa.seedNonce, 24),
-        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, 48),
+        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, SIZES.mlDsa[65].wrappedSeed),
         keysSignature: decodeField(input.keysSignature, HYBRID_SIGNATURE_BYTES),
     };
     if (!authRepository.identityKeysHold(userId, identity))

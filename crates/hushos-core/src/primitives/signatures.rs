@@ -29,13 +29,14 @@ use crate::drive::drive::{
 use crate::primitives::bytes::{decode, encode, expect_len, KEY_BYTES};
 use crate::primitives::envelope::{context, open, open_key, open_with_opening_key};
 use crate::primitives::error::{input, CoreError, CoreResult};
-use crate::primitives::pq::{ml_dsa_sign, ml_dsa_verify, ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_SIGNATURE_BYTES};
+use crate::primitives::pq::{ml_dsa_sign, ml_dsa_verify, ML_DSA_PUBLIC_KEY_BYTES};
+use crate::primitives::sizes::{ED25519, IDENTITY_2_SIGNATURE};
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-pub(crate) const SIGNATURE_BYTES: usize = 64;
+pub(crate) const SIGNATURE_BYTES: usize = ED25519.signature;
 
 /// What a node is; signed with its metadata, so a folder's name is never a file's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1475,7 +1476,7 @@ pub(crate) fn signing_public_key_of(signing_seed: &[u8]) -> CoreResult<Vec<u8>> 
  * trust: the keys statement, successions and shares. File and folder
  * signatures stay Ed25519.
  */
-pub(crate) const HYBRID_SIGNATURE_BYTES: usize = SIGNATURE_BYTES + ML_DSA_SIGNATURE_BYTES; // 3373
+pub(crate) const HYBRID_SIGNATURE_BYTES: usize = IDENTITY_2_SIGNATURE;
 pub(crate) const IDENTITY_SIGNATURE_CONTEXT: &[u8] = b"hushos/identity/v1";
 
 /// The two public halves a hybrid signature verifies under: Ed25519 (32

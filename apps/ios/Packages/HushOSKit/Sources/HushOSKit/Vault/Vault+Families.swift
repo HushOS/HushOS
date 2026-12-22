@@ -72,10 +72,12 @@ public protocol FamilyJudge: AnyObject, Sendable {
 }
 
 /*
- * An upload into a family folder that met a key change not finished yet (docs/groups-design.md
+ * An upload that met a key change not finished yet, into a family folder (docs/groups-design.md
  * 2.10): the ledger's KEY_CHANGE_PENDING (the folder or the file is reached only through a key the
  * change replaces), the server's 409 `rotating`, or its 409 `stale` once the upload has waited (a
- * walk that reached the folder between the look and the begin). The same wait in every case, as
+ * walk that reached the folder between the look and the begin); or into this person's own drive,
+ * the server's 409 `rotating` while a key change there (another device's walk, or this one's)
+ * hasn't reached the folder or the file, then `stale` as in a family. The same wait in every case, as
  * the web's upload queue waits (packages/drive/src/transfers.ts): looked up again every few
  * seconds and sealed afresh, never failed, until half an hour has passed.
  */
@@ -83,7 +85,10 @@ public enum KeyChangeWait {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE). */
     public static let finishing = "Finishing a key change…"
     public static let gaveUp = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
-    public static let versionMoved = "This file changed while the upload waited for a key change. Upload it again to replace the newer version."
+    /* The same, in this person's own drive. */
+    public static let gaveUpOwn = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    /* A replacement whose file someone gave a newer version meanwhile, whether or not it waited. */
+    public static let versionMoved = "This file changed before it was uploaded. Upload it again to replace the newer version."
     public static let pause: TimeInterval = 5
     public static let giveUp: TimeInterval = 30 * 60
 
@@ -100,6 +105,15 @@ public enum KeyChangeWait {
         if case DriveAPIError.rotating = error { return true }
         if case DriveAPIError.stale = error { return waited }
         return false
+    }
+
+    /* When an upload began waiting, as the closures of its wait tell it: the first word stands. */
+    final class Began: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date: Date?
+        init(_ date: Date?) { self.date = date }
+        func set(_ value: Date) { lock.withLock { if date == nil { date = value } } }
+        var value: Date? { lock.withLock { date } }
     }
 
     /* How an upload waits: when it began waiting (the queue keeps it across launches), the pause between looks, and who is told. */

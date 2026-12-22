@@ -640,7 +640,7 @@ export const REPLACED_GONE = 'The file this was going to replace is gone.';
 export const CHOOSE_AGAIN =
     'A file with this name is already there. Upload it again to choose what to do.';
 export const VERSION_MOVED =
-    'This file changed while the upload waited for a key change. Upload it again to replace the newer version.';
+    'This file changed before it was uploaded. Upload it again to replace the newer version.';
 
 /*
  * An upload's object before the worker has prepared it: suite 3's padded size

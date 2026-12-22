@@ -7,7 +7,7 @@ import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { catalogueQueryOptions } from '@/lib/billing/billing';
 import { familyTierName, yearlyFamilies } from '@/lib/billing/plans';
 import { comparisons } from '@/lib/site/compare';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import {
     familyChecked,
     noFamilyPlan,

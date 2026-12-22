@@ -313,7 +313,7 @@ The image runs the same `bun run db:migrate` command, Drizzle Kit configuration,
 
 - Serialize deployments so only one migration process runs at a time.
 - Failure exits the new container before it becomes ready. Configure the platform to retain the old healthy container until its replacement passes `/api/ready`.
-- Supply `SERVER_SHUTDOWN_TIMEOUT=30` and a container stop grace period longer than 30 seconds, so requests drain.
+- Supply `SERVER_SHUTDOWN_TIMEOUT=30` and a container stop grace period of at least 40 seconds. Requests get 30 seconds to finish, then the notices and pushes they started get 5.
 - Old and new versions overlap, so schema changes must be backward compatible. Add new structures first. Remove obsolete columns or constraints in a later release, after old containers have stopped.
 - A failed application rollout does not undo migrations already applied.
 - Some releases lock tables, need checks first, or must not overlap with older containers. Read [Release migration notes](#release-migration-notes) for every release you move past.

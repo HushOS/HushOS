@@ -1,3 +1,4 @@
+import { SIZES } from '@hushos/crypto/sizes';
 import { sql } from 'drizzle-orm';
 import {
     type AnyPgColumn,
@@ -16,6 +17,7 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
+import { bytes } from './bytes';
 import { bytea, users } from './auth';
 
 /*
@@ -48,13 +50,13 @@ export const GROUP_ROLES: readonly GroupRole[] = [
 export const MAX_GROUP_STATEMENT_BYTES = 4 * 1024 * 1024;
 /* A succession names four keys and a roster: a few kilobytes; this leaves room and no more. */
 export const MAX_SUCCESSION_STATEMENT_BYTES = 16 * 1024;
-export const GROUP_KEY_SEAL_BYTES = 4597;
-export const AREA_GRANT_BYTES = 4565;
+export const GROUP_KEY_SEAL_BYTES = SIZES.group[1].keySeal;
+export const AREA_GRANT_BYTES = SIZES.group[1].areaGrant;
 
 const rolesCheck = (column: AnyPgColumn) =>
     sql`${column} <@ array['billing', 'data_admin', 'guardian', 'members', 'recovery']::text[]`;
 const groupSignatureLengths = (ed25519: AnyPgColumn, mlDsa: AnyPgColumn, signer: AnyPgColumn) =>
-    sql`octet_length(${ed25519}) = 64 and octet_length(${mlDsa}) = 3309 and octet_length(${signer}) = 3373`;
+    sql`octet_length(${ed25519}) = ${bytes(SIZES.ed25519.signature)} and octet_length(${mlDsa}) = ${bytes(SIZES.mlDsa[65].signature)} and octet_length(${signer}) = ${bytes(SIZES.identity[2].hybridSignature)}`;
 
 export const groups = pgTable(
     'groups',
@@ -99,7 +101,7 @@ export const groups = pgTable(
         check('groups_id_seed_valid', sql`${table.idSeed} ~ '^[A-Za-z0-9_-]{22}$'`),
         check(
             'groups_first_keys_valid',
-            sql`octet_length(${table.firstEd25519PublicKey}) = 32 and octet_length(${table.firstMlDsaPublicKey}) = 1952`,
+            sql`octet_length(${table.firstEd25519PublicKey}) = 32 and octet_length(${table.firstMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}`,
         ),
         check(
             'groups_creation_digest_valid',
@@ -225,7 +227,7 @@ export const groupRosters = pgTable(
         ),
         check(
             'group_rosters_statement_valid',
-            sql`octet_length(${table.statement}) between 1 and 4194304 and octet_length(${table.signerMlDsaPublicKey}) = 1952 and ${groupSignatureLengths(table.ed25519Signature, table.mlDsaSignature, table.signerSignature)}`,
+            sql`octet_length(${table.statement}) between 1 and 4194304 and octet_length(${table.signerMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and ${groupSignatureLengths(table.ed25519Signature, table.mlDsaSignature, table.signerSignature)}`,
         ),
     ],
 );
@@ -267,7 +269,7 @@ export const groupKeySuccessions = pgTable(
         ),
         check(
             'group_key_successions_lengths_valid',
-            sql`octet_length(${table.lastRosterDigest}) = 32 and octet_length(${table.digest}) = 32 and octet_length(${table.newEd25519PublicKey}) = 32 and octet_length(${table.newMlDsaPublicKey}) = 1952 and octet_length(${table.signerMlDsaPublicKey}) = 1952 and octet_length(${table.statement}) between 1 and 16384 and ${groupSignatureLengths(table.ed25519Signature, table.mlDsaSignature, table.signerSignature)}`,
+            sql`octet_length(${table.lastRosterDigest}) = 32 and octet_length(${table.digest}) = 32 and octet_length(${table.newEd25519PublicKey}) = 32 and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.signerMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.statement}) between 1 and 16384 and ${groupSignatureLengths(table.ed25519Signature, table.mlDsaSignature, table.signerSignature)}`,
         ),
     ],
 );
@@ -305,7 +307,7 @@ export const groupKeySeals = pgTable(
         }),
         check(
             'group_key_seals_valid',
-            sql`${table.groupKeyVersion} >= 1 and ${table.holderKeyVersion} >= 1 and ${table.rosterVersion} >= 1 and octet_length(${table.rosterDigest}) = 32 and octet_length(${table.envelope}) = 4597`,
+            sql`${table.groupKeyVersion} >= 1 and ${table.holderKeyVersion} >= 1 and ${table.rosterVersion} >= 1 and octet_length(${table.rosterDigest}) = 32 and octet_length(${table.envelope}) = ${bytes(SIZES.group[1].keySeal)}`,
         ),
     ],
 );
@@ -371,7 +373,7 @@ export const groupInvitations = pgTable(
         check('group_invitations_roles_valid', rolesCheck(table.roles)),
         check(
             'group_invitations_statement_valid',
-            sql`(${table.statement} is null) = (${table.signature} is null) and (${table.statement} is null or octet_length(${table.statement}) between 1 and 1024) and (${table.signature} is null or octet_length(${table.signature}) = 3373)`,
+            sql`(${table.statement} is null) = (${table.signature} is null) and (${table.statement} is null or octet_length(${table.statement}) between 1 and 1024) and (${table.signature} is null or octet_length(${table.signature}) = ${bytes(SIZES.identity[2].hybridSignature)})`,
         ),
         check(
             'group_invitations_valid',

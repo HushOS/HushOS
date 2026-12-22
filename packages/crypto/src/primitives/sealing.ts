@@ -6,6 +6,7 @@ import {
     KEM_CIPHERTEXT_BYTES,
     KEM_PUBLIC_KEY_BYTES,
     KEM_SECRET_KEY_BYTES,
+    ML_DSA_PUBLIC_KEY_BYTES,
     kemDecapsulate,
     kemEncapsulate,
 } from './pq';
@@ -16,6 +17,7 @@ import {
     type HybridPublicKey,
     type HybridSigningKey,
 } from './signatures';
+import { hybridSealLength, SIZES } from './sizes';
 
 /*
  * The share suite 4 construction (docs/identity-pq-design.md 3), once, for
@@ -84,7 +86,7 @@ export type HybridSealKind = {
 
 /* An envelope's length for a payload of `payloadBytes`. */
 export function hybridSealBytes(payloadBytes: number) {
-    return 32 + KEM_CIPHERTEXT_BYTES + 24 + payloadBytes + 16 + HYBRID_SIGNATURE_BYTES;
+    return hybridSealLength(SIZES.mlKem[768], payloadBytes, HYBRID_SIGNATURE_BYTES);
 }
 
 /*
@@ -163,7 +165,7 @@ export async function openHybrid(
     for (const sealer of sealers)
         if (
             sealer.signingPublicKey.length === 32 &&
-            sealer.mlDsaPublicKey.length === 1952 &&
+            sealer.mlDsaPublicKey.length === ML_DSA_PUBLIC_KEY_BYTES &&
             (await verifyHybrid(statement, envelope.subarray(signed), sealer))
         ) {
             holds = true;
