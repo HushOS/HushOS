@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { closeDatabase, resetDatabase, signingKeyFromSeed } from '../test/helpers';
 import * as auth from './auth';
 import { db } from './client';
@@ -815,6 +815,38 @@ describe('password proofs a signed-in session makes', () => {
         await auth.releaseRateLimit(other);
         expect(await auth.consumeRateLimit(other, 1, HOUR)).toBe(true);
         expect(await auth.consumeRateLimit(other, 1, HOUR)).toBe(false);
+    });
+
+    test('uses given back at the same moment are all taken off', async () => {
+        const bucket = hash(`shared:${randomUUID()}`);
+        for (let n = 0; n < 8; n++) await auth.consumeRateLimit(bucket, 8, HOUR);
+        await Promise.all(Array.from({ length: 8 }, () => auth.releaseRateLimit(bucket)));
+        // All eight are free again: one left behind would refuse the last of these.
+        const again = [];
+        for (let n = 0; n < 8; n++) again.push(await auth.consumeRateLimit(bucket, 8, HOUR));
+        expect(again).toEqual(Array(8).fill(true));
+    });
+
+    test('a use is taken only where there is room, and given back only in its own window', async () => {
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        onTestFinished(() => void vi.useRealTimers());
+        const bucket = hash(`reserved:${randomUUID()}`);
+        // At the same moment, no more than there is room for; the refused leave no mark.
+        const taken = await Promise.all(
+            Array.from({ length: 6 }, () => auth.reserveRateLimit(bucket, 2, HOUR)),
+        );
+        const windows = taken.filter((window) => window !== null);
+        expect(windows).toHaveLength(2);
+        await auth.releaseRateLimit(bucket, windows[0]);
+        expect(await auth.reserveRateLimit(bucket, 2, HOUR)).toEqual(windows[0]);
+        // The window ends, and somebody else's use starts the next one: theirs is not given back.
+        vi.setSystemTime(Date.now() + HOUR);
+        const next = await auth.reserveRateLimit(bucket, 1, HOUR);
+        expect(next!.getTime()).toBeGreaterThan(windows[0]!.getTime());
+        await auth.releaseRateLimit(bucket, windows[1]);
+        expect(await auth.reserveRateLimit(bucket, 1, HOUR)).toBeNull();
+        await auth.releaseRateLimit(bucket, next!);
+        expect(await auth.reserveRateLimit(bucket, 1, HOUR)).not.toBeNull();
     });
 
     test('a session left on an earlier credential does not count as signed in', async () => {

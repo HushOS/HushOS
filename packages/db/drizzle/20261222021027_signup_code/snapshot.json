@@ -1,0 +1,118 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "6e20dfce-7067-4a2f-9783-1732cd93d1dc",
+    "prevIds": ["16ce0481-6bee-496e-bd0a-13132d9f3083"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "account_enrollments", "code_handle_hash"],
+            "writes": [
+                "s|col|public.account_enrollments.code_handle_hash",
+                "n|col|public.account_enrollments.code_handle_hash",
+                "e|col|public.account_enrollments.code_handle_hash"
+            ],
+            "reads": ["n|tbl|public.account_enrollments", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "account_enrollments", "code_hash"],
+            "writes": [
+                "s|col|public.account_enrollments.code_hash",
+                "n|col|public.account_enrollments.code_hash",
+                "e|col|public.account_enrollments.code_hash"
+            ],
+            "reads": ["n|tbl|public.account_enrollments", "n|sch|public"]
+        },
+        {
+            "statementType": "add_unique",
+            "statementTarget": ["table", "public", "account_enrollments"],
+            "writes": [
+                "s|uq|public.account_enrollments.account_enrollments_code_handle_hash_key",
+                "n|uq|public.account_enrollments.account_enrollments_code_handle_hash_key",
+                "e|uq|public.account_enrollments.account_enrollments_code_handle_hash_key",
+                "n|con|public.account_enrollments.account_enrollments_code_handle_hash_key",
+                "n|rel|public.account_enrollments_code_handle_hash_key"
+            ],
+            "reads": [
+                "n|tbl|public.account_enrollments",
+                "n|sch|public",
+                "n|col|public.account_enrollments.code_handle_hash"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "account_enrollments"],
+            "writes": [
+                "s|ck|public.account_enrollments.account_enrollments_code_valid",
+                "n|ck|public.account_enrollments.account_enrollments_code_valid",
+                "e|ck|public.account_enrollments.account_enrollments_code_valid",
+                "n|con|public.account_enrollments.account_enrollments_code_valid"
+            ],
+            "reads": [
+                "n|tbl|public.account_enrollments",
+                "n|sch|public",
+                "n|col|public.account_enrollments.code_handle_hash",
+                "n|col|public.account_enrollments.code_hash",
+                "n|col|public.account_enrollments.purpose"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_enrollments",
+                "name": "code_handle_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_enrollments",
+                "name": "code_hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_enrollments",
+                "name": "account_enrollments_code_handle_hash_key",
+                "nameExplicit": false,
+                "columns": ["code_handle_hash"],
+                "nullsNotDistinct": false,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_enrollments",
+                "name": "account_enrollments_code_valid",
+                "value": "(\"code_handle_hash\" is null and \"code_hash\" is null) or (\"purpose\" = 'register' and \"code_handle_hash\" is not null and octet_length(\"code_handle_hash\") = 32 and (\"code_hash\" is null or octet_length(\"code_hash\") = 32))",
+                "entityType": "checks"
+            }
+        }
+    ]
+}
