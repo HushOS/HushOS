@@ -405,10 +405,12 @@ class KeptFamilyTest {
         server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
         server.touch(sub)
         server.refuses = setOf(sub)
-        // Taken in the end, so that a walk that never stops sending it fails here.
-        server.beforeRotationSend = { if (server.rotationBatches.size > 9) server.refuses = emptySet() }
         val target = accepted().areas.single().walkTarget()!!
-        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        // Stopped in the end, so that a walk that never lets go of it fails here.
+        var asked = 0
+        assertThrows(WalkStopped::class.java) {
+            phone.sync.walk(family.groupId, target, checkStop = { check(++asked <= 99) { "The walk goes on for ever." } })
+        }
         assertEquals(1, server.rotationBatches.count { sub in it })
         assertTrue(server.running(family.rootId))
         assertFalse(server.node(deep).frozen)

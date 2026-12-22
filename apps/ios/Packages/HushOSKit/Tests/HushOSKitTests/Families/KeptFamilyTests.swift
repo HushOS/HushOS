@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 import Testing
 @testable import HushOSKit
 
@@ -442,10 +443,16 @@ extension OnFakeDrive {
             server.lock.withLock {
                 server.change(docs) { $0["keyEnvelope"] = noise }
                 server.rotations.refuses = [docs]
-                // Taken in the end, so that a walk that never stops sending it fails here.
-                server.rotations.beforeRotationSend = { [unowned server] _ in server.lock.withLock { if server.rotations.sends > 9 { server.rotations.refuses = [] } } }
             }
-            await #expect(throws: (any Error).self) { _ = try await walk(b) }
+            // Stopped in the end, so that a walk that never lets go of it fails here.
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            let asked = OSAllocatedUnfairLock(initialState: 0)
+            await #expect(throws: (any Error).self) {
+                _ = try await b.phone.sync.walk(b.family.groupId, target, checkStop: {
+                    if asked.withLock({ $0 += 1; return $0 }) > 99 { throw CancellationError() }
+                })
+            }
+            #expect(asked.withLock { $0 } <= 99)
             #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 1)
             #expect(server.running(b.family.rootId) && server.node(b.deep.id)?.frozen != true)
         }
