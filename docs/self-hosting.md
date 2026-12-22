@@ -248,7 +248,7 @@ The GitHub Actions workflow runs `bun run check` (lint, format, and typecheck), 
 
 ### Deploy webhook
 
-The optional deployment job calls `DEPLOY_WEBHOOK_URL` with `DEPLOY_WEBHOOK_TOKEN` after `latest` moves to the commit. It then verifies `/api/ready` reports that commit (or a later one).
+The optional deployment job calls `DEPLOY_WEBHOOK_URL` with `DEPLOY_WEBHOOK_TOKEN` after `latest` moves to the commit. It then verifies `/api/ready` reports that commit (or a later one). Last, it asks `/api/health` once a second until thirty answers in a row name that release, and fails after three minutes without that: an older copy your platform never stopped would go on serving pages beside the new one.
 
 - Enable it with the repository variable `DEPLOY_ENABLED=true`, and set `DEPLOY_ORIGIN`.
 - Point the platform at the `latest` tags.
