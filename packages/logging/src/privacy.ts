@@ -86,6 +86,7 @@ const safeAuthFields = new Set([
 const authActions = new Set([
     'register/email',
     'register/verify',
+    'register/code',
     'register',
     'register/start',
     'register/finish',

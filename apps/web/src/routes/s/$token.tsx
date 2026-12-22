@@ -39,6 +39,8 @@ import {
     DownloadIcon,
     EyeIcon,
     FlagIcon,
+    FolderOpenIcon,
+    FolderXIcon,
     Link2Icon,
     RotateCcwIcon,
 } from 'lucide-react';
@@ -568,6 +570,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                         {listing.isPending && <SkeletonRows />}
                         {listing.isError && (
                             <EmptyState
+                                icon={FolderXIcon}
                                 title="This folder couldn’t be opened"
                                 body="Check your connection and try again."
                             >
@@ -578,9 +581,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                             </EmptyState>
                         )}
                         {listing.data && rows.length === 0 && (
-                            <p className="px-5 py-16 text-center text-[15px] text-muted-foreground">
-                                This folder is empty
-                            </p>
+                            <EmptyState icon={FolderOpenIcon} title="This folder is empty" />
                         )}
                         {rows.length > 0 && (
                             <>

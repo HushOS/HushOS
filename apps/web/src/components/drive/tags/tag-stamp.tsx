@@ -5,6 +5,9 @@ import { useState, type CSSProperties } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { tagById, tagInk } from '@/lib/drive/tags';
 
+/* Long enough to be cut where a row has no room; a shorter one is always whole. */
+const isLong = (name: string) => name.length > 6;
+
 /*
  * A tag beside a name: a small chip in the tag's own solid colour with text
  * that reads on it, and a rim a shade deeper than the fill so a pale tag
@@ -28,7 +31,10 @@ export function TagStamp({
                 className,
             )}
         >
-            <span className="max-w-32 truncate">{name}</span>
+            {/* A long one can break anywhere, so it may be cut shorter still where a row is tight. */}
+            <span className={cn('max-w-32', isLong(name) ? 'line-clamp-1 break-all' : 'truncate')}>
+                {name}
+            </span>
         </span>
     );
 }
@@ -47,16 +53,24 @@ function StampLink({ tag, workspaceId }: { tag: Tag; workspaceId: string | null 
             draggable={false}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
-            className="inline-flex outline-none focus-visible:[&>span]:outline-2 focus-visible:[&>span]:outline-solid focus-visible:[&>span]:outline-offset-1 focus-visible:[&>span]:outline-ring hover:[&>span]:-translate-y-px [&>span]:transition-transform [&>span]:duration-100"
+            title={isLong(tag.name) ? tag.name : undefined}
+            className={cn(
+                'inline-flex outline-none focus-visible:[&>span]:outline-2 focus-visible:[&>span]:outline-solid focus-visible:[&>span]:outline-offset-1 focus-visible:[&>span]:outline-ring hover:[&>span]:-translate-y-px [&>span]:transition-transform [&>span]:duration-100',
+                isLong(tag.name) ? 'min-w-12' : 'shrink-0',
+            )}
         >
-            <TagStamp name={tag.name} colour={tag.colour} />
+            <TagStamp
+                name={tag.name}
+                colour={tag.colour}
+                className={isLong(tag.name) ? 'min-w-0 shrink' : undefined}
+            />
         </Link>
     );
 }
 
 /*
- * A row's tags: a few stamps and a count for the rest, so the name always
- * keeps its width. The count opens, on hover, focus or a tap, a note of every
+ * A row's tags: a few stamps and a count for the rest. Beside a name they give up
+ * their room first, long ones cut down to a few letters, before the name is cut. The count opens, on hover, focus or a tap, a note of every
  * tag on the item as a column of stamps, each a link, with a way to change
  * them and a way to the registry. Everything comes from the registry; an id
  * it no longer knows shows nothing.
@@ -88,7 +102,7 @@ export function TagStamps({
     const shown = tags.slice(0, max);
     const rest = tags.slice(max);
     return (
-        <span className={cn('inline-flex shrink-0 items-center gap-1', className)}>
+        <span className={cn('inline-flex max-w-full shrink-[1000] items-center gap-1', className)}>
             {shown.map((tag) => (
                 <StampLink key={tag.id} tag={tag} workspaceId={workspaceId} />
             ))}

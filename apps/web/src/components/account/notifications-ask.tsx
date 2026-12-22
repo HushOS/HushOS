@@ -11,7 +11,8 @@ import {
 
 /*
  * The once-only offer to turn notifications on in this browser (docs/devices-design.md 5,
- * Settings): a line in the app shell with Turn on, which asks the browser's permission from the
+ * Settings): a line on Home under what others shared (components/drive/from-others.tsx), so only once
+ * something has been, with Turn on, which asks the browser's permission from the
  * click (lib/account/web-push.ts turnOnWebPush, as the switch in Settings does), and a close button. Shown only
  * where it can work and nothing was decided (shouldOfferWebPush). Closing it, or a Turn on that
  * fails (a declined prompt, a browser with no push service), puts it away for good on this browser
@@ -65,13 +66,13 @@ export function NotificationsAsk({ userId }: { userId: string }) {
     return (
         <section
             aria-label="Turn on notifications"
-            className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-rule bg-muted py-2 ps-5 pe-2 text-sm sm:ps-8 sm:pe-6"
+            className="flex items-center gap-x-4 py-2 ps-5 pe-3 text-sm sm:ps-8 sm:pe-5"
         >
-            <span className="min-w-0 flex-1">
-                Get notified about new sign-ins and things shared with you
+            <span className="min-w-0 flex-1 text-muted-foreground">
+                Get notified when something is shared with you
             </span>
-            <div className="flex items-center gap-1">
-                {/* Outline, as the release notice's: the page under it keeps its one blue button. */}
+            <div className="flex shrink-0 items-center gap-1">
+                {/* Outline: the page keeps its one blue button. */}
                 <Button size="xs" variant="outline" disabled={busy} onClick={() => void turnOn()}>
                     Turn on
                 </Button>

@@ -234,9 +234,16 @@ export async function moveWithNoise(page: Page, name: string, into: string) {
     return { workspaceId: listing!.folder.workspaceId };
 }
 
-/* Opens the New folder dialog from the folder's Add menu. */
+/* Opens the New folder dialog from the folder's Add menu, or from an empty folder's own button, which stands in for it. */
 export async function newFolder(page: Page) {
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const add = page.getByRole('button', { name: 'Add', exact: true });
+    const first = page.getByRole('button', { name: 'New folder', exact: true });
+    await expect(add.or(first).first()).toBeVisible({ timeout: 60_000 });
+    if (await first.isVisible()) {
+        await first.click();
+        return;
+    }
+    await add.click();
     await page.getByRole('menuitem', { name: /new folder/i }).click();
     // Gone, not only hidden behind the dialog (by role it is, at once): a folder can be made before the menu has
     // faded, and the next press on Add would find this one's items, with its own menu still to open.
@@ -368,6 +375,18 @@ export async function verificationLink(email: string, pathPrefix: string) {
     throw new Error(`No verification email for ${email} arrived in Mailpit.`);
 }
 
+/* Polls Mailpit for the six digits in the newest sign-up email sent to `email`; `after`, those before it. */
+export async function signupCode(email: string, after: string[] = []) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+        for (const { body } of await mailTo(email)) {
+            const code = /^(\d{6})\s*$/m.exec(body)?.[1];
+            if (code && !after.includes(code)) return code;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error(`No sign-up code for ${email} arrived in Mailpit.`);
+}
+
 /*
  * Waits until React has hydrated an element. Pages are server rendered, and text
  * typed into a field before then shows in the box but never reaches the form's
@@ -440,25 +459,22 @@ export async function registerAccount(
     await hydrated(emailField);
     await emailField.fill(email);
     await expect(emailField).toHaveValue(email);
-    await check(signUp.getByRole('checkbox'));
     await signUp.locator('form button[type=submit]').click();
     await page.waitForURL(/\/register\/check-email/);
-    // The URL changes before the router's transition commits; leaving during it
-    // (WebKit reports the commit late) reads as one navigation interrupting another,
-    // so wait for the page's own title, which only the finished transition draws.
-    await expect(page.getByText('Check your inbox')).toBeVisible();
-    const link = await verificationLink(email, '/register/complete');
-    const url = new URL(link);
-    await page.goto(url.pathname + url.search + url.hash, { waitUntil: 'networkidle' });
+    // The URL changes before the router's transition commits, so wait for the page's
+    // own title, which only the finished transition draws.
+    await expect(page.getByRole('heading', { name: 'Enter the code' })).toBeVisible();
+    // The sixth digit sends it: nothing to press.
+    await page.getByLabel('Code from the email').fill(await signupCode(email));
+    await page.waitForURL(/\/register\/complete/, { timeout: 60_000 });
     await hydrated(page.locator('input[autocomplete=name]'));
     await page.locator('input[autocomplete=name]').fill(name);
     await expect(page.locator('input[autocomplete=name]')).toHaveValue(name);
-    const passwords = page.locator('input[autocomplete=new-password]');
-    await passwords.nth(0).fill(PASSWORD);
-    await passwords.nth(1).fill(PASSWORD);
+    const password = page.locator('input[autocomplete=new-password]');
+    await password.fill(PASSWORD);
     // Enter submits: the button animates on press, and WebKit on a slow runner
     // never reports it stable enough to click before the hook's budget is gone.
-    await passwords.nth(1).press('Enter');
+    await password.press('Enter');
     await page.waitForURL(/\/setup\/recovery-key/, { timeout: 120_000 });
     // The 24 words, for a test that later needs the recovery phrase itself.
     const phrase = (await saveKit(page)).join(' ');
@@ -475,8 +491,8 @@ export async function registerAccount(
 }
 
 /*
- * On the recovery kit page: note the words, tick that they are saved, then pick
- * the three asked for back out of them, as a person with the kit in hand would.
+ * On the recovery kit page: note the words, say they are written down, then pick
+ * the three asked for back out of them, as a person with the words in hand would.
  * Returns the words.
  */
 export async function saveKit(page: Page) {
@@ -486,8 +502,13 @@ export async function saveKit(page: Page) {
         item.trim().split(/\s+/).at(-1)!,
     );
     expect(words).toHaveLength(24);
-    await check(page.getByRole('checkbox'));
-    await page.getByRole('button', { name: /^continue$/i }).click();
+    // Nothing to go on with until the words are kept somehow.
+    const next = page.getByRole('button', { name: 'Continue', exact: true });
+    await expect(next).toBeDisabled();
+    await page.getByRole('button', { name: 'Other ways' }).click();
+    await page.getByRole('menuitem', { name: 'I’ll write them down' }).click();
+    await expect(page.locator('[role=menu]')).toHaveCount(0);
+    await next.click();
     const questions = page.locator('fieldset', { hasText: /^Word \d+/ });
     await expect(questions).toHaveCount(3);
     for (const question of await questions.all()) {

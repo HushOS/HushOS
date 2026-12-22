@@ -213,12 +213,16 @@ export const forgottenResponse = t.Object({ forgotten: t.Boolean() });
 /*
  * POST /auth/register/email and /auth/recover/email. The one sentence goes out whether a link
  * was minted or the address only heard where to go instead (it has an account, or has none to
- * recover): one object in the handler, one shape here, so the reply never says which.
+ * recover): one object in the handler, one shape here, so the reply never says which. `handle`
+ * is there when the asking page can take a code and codes are open, again whichever it was.
  */
-export const emailSentResponse = t.Object({ message: t.String() });
+export const emailSentResponse = t.Object({
+    message: t.String(),
+    handle: t.Optional(t.String()),
+});
 
 /*
- * POST /auth/register/verify: the enrollment the link opened. `purpose` stays: both phones refuse
+ * POST /auth/register/verify and /auth/register/code: the enrollment the link opened, or the code. `purpose` stays: both phones refuse
  * a recovery link opened as a sign-up's, and a sign-up's as a recovery's, by reading it.
  */
 export const verifiedEnrollmentResponse = t.Object({

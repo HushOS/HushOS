@@ -11,7 +11,6 @@ export const newPasswordValue = z
     .string()
     .min(PASSWORD_MIN_LENGTH, `Use at least ${PASSWORD_MIN_LENGTH} characters.`)
     .max(PASSWORD_MAX_LENGTH, `Use no more than ${PASSWORD_MAX_LENGTH} characters.`);
-export const agreeValue = z.boolean().refine((value) => value, 'Agree to the terms to carry on.');
 /*
  * An error said as what to do. The server's own words are kept where they are
  * already plain; the few that are not are said again here.

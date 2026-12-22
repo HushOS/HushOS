@@ -22,10 +22,13 @@ export function AuthLayout({
     description,
     wide = false,
     art = 'HUSH',
+    step,
     children,
     footer,
 }: {
     title: string;
+    /* Which of sign-up's four steps this is: the bar over the title. */
+    step?: 1 | 2 | 3 | 4;
     description?: ReactNode;
     /* For the 24 words. */
     wide?: boolean;
@@ -49,6 +52,7 @@ export function AuthLayout({
                             wide ? 'max-w-[600px]' : 'max-w-[420px]',
                         )}
                     >
+                        {step && <StepBar step={step} />}
                         <div className="flex flex-col gap-1.5">
                             <h1
                                 id="auth-title"
@@ -83,6 +87,26 @@ export function AuthLayout({
             >
                 <Cover word={art} tone="blue" seed={art} cols={40} rows={64} dither fill />
             </aside>
+        </div>
+    );
+}
+
+/* Where sign-up is: four bars, filled up to this step. Said in words to a screen reader. */
+function StepBar({ step }: { step: 1 | 2 | 3 | 4 }) {
+    return (
+        <div data-step={step}>
+            <p className="sr-only">Step {step} of 4</p>
+            <div aria-hidden="true" className="flex gap-1.5">
+                {[1, 2, 3, 4].map((each) => (
+                    <span
+                        key={each}
+                        className={cn(
+                            'h-1 flex-1 rounded-full hc:border hc:border-edge',
+                            each <= step ? 'bg-primary' : 'bg-rule hc:bg-transparent',
+                        )}
+                    />
+                ))}
+            </div>
         </div>
     );
 }

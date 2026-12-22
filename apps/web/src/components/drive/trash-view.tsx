@@ -472,9 +472,7 @@ export function TrashView({
     const [said, setSaid] = useState(asking);
     if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
     const words = confirm ? asking : said;
-    // The empty Trash says how long things stay itself, so the header doesn't say it as well.
-    const empty = trash.data && rows.length === 0 && !trash.data.unopened;
-
+    const empty = trash.data !== undefined && rows.length === 0 && !trash.data.unopened;
     return (
         <div
             ref={listRef}
@@ -488,7 +486,11 @@ export function TrashView({
             data-family-trash={place.kind === 'family' || undefined}
         >
             <MarqueeBox marquee={marquee} />
-            <PageHeader title="Trash" description={empty ? undefined : place.words.description}>
+            <PageHeader
+                title="Trash"
+                // Empty, the message in the middle says the same.
+                description={empty ? undefined : place.words.description}
+            >
                 {plan.going.length > 0 && (
                     <Button
                         variant="outline"
@@ -528,16 +530,19 @@ export function TrashView({
             {trash.isPending && <SkeletonRows />}
             {trash.isError && (
                 <EmptyState
+                    icon={Trash2Icon}
                     title="The Trash couldn’t be opened"
                     body={`${trashError(trash.error)} Nothing in it has been deleted.`}
                 >
-                    <Button variant="outline" onClick={() => void trash.refetch()}>
+                    <Button onClick={() => void trash.refetch()}>
                         <RotateCcwIcon />
                         Try again
                     </Button>
                 </EmptyState>
             )}
-            {empty && <EmptyState title="Trash is empty" body={place.words.empty} />}
+            {empty && (
+                <EmptyState icon={Trash2Icon} title="Trash is empty" body={place.words.empty} />
+            )}
             {rows.length > 0 && (
                 <table
                     aria-label={place.words.label}

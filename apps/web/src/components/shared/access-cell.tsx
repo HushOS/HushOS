@@ -1,41 +1,68 @@
+import { cn } from 'cn';
 import { Link2Icon } from 'lucide-react';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 
 /*
- * The "Who can open" cell and sentence, apart from the drive's queries so the
+ * The "Shared with" cell and the "Who can open" sentence, apart from the drive's queries so the
  * public site's demos draw exactly what the app draws. drive/access.tsx
  * re-exports both for the app.
  */
 
 export type Access = { people: { id: string; name: string }[]; links: number };
 
-/* "You, Sam and anyone with the link": who can open it, said in full. */
-function whoCanOpen({ people, links }: Access) {
-    const parts = ['You', ...people.map((person) => person.name)];
+/*
+ * "Sam and anyone with the link": who it is shared with, by name. What a folder above it is
+ * shared with (`inherited`) opens it too, and is said, or the names would read as all of them.
+ */
+function sharedWith({ people, links }: Access, inherited: boolean, first: string[] = []) {
+    const parts = [...first, ...people.map((person) => person.name)];
     if (links > 0) parts.push('anyone with the link');
-    return parts.length === 1 ? 'Only you' : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+    if (inherited) parts.push('everyone its folder is shared with');
+    return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
+const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
+
 /*
- * A row's "Who can open": the people and the link on it, or what it inherits, or
- * only you. In a detail panel (`detail`) it is the whole sentence, wrapping, with
- * no link icon: there is room to say it, and the icon is for rows short of it.
+ * A row's "Shared with": the people on it (one by first name, more by a count) and a link icon when
+ * a link opens it too, or that it opens as its folder does. A private item says nothing, as most
+ * are: only a screen reader hears "Only you". In a detail panel (`detail`) it is the whole
+ * sentence, wrapping, with no link icon: there is room to say it, and the icon is for rows short
+ * of it.
  */
 export function AccessCell({
     access,
     inherited,
     detail = false,
-    alone = 'Only you',
+    alone,
 }: {
     access: Access | undefined;
     inherited: boolean;
     detail?: boolean;
-    /* Who opens an item nothing is shared from: you in My files, the family in its folder; null while that isn't known. */
+    /*
+     * What to show for an item nothing is shared from: the family's name, in its folder; "Only you"
+     * where the cell stands alone (the viewer). Null while who opens it isn't known.
+     */
     alone?: string | null;
 }) {
-    if (access && detail)
-        return <span className="text-[13px] leading-snug text-pretty">{whoCanOpen(access)}</span>;
+    if (detail)
+        return (
+            <span
+                className={cn(
+                    'text-[13px] leading-snug text-pretty',
+                    !access && 'text-muted-foreground',
+                )}
+            >
+                {access
+                    ? sharedWith(access, inherited, ['You'])
+                    : inherited
+                      ? 'Same as folder'
+                      : 'Only you'}
+            </span>
+        );
     if (!access && alone === null) return null;
+    if (!access && !inherited && alone === undefined)
+        return <span className="sr-only">Only you</span>;
     if (!access)
         return (
             <span className="text-[13px] text-muted-foreground">
@@ -44,7 +71,11 @@ export function AccessCell({
         );
     const { people, links } = access;
     return (
-        <span className="flex min-w-0 items-center gap-2 text-[13px]">
+        <span
+            className="flex min-w-0 items-center gap-2 text-[13px]"
+            // Not "You and Sam": in a family's folder the whole family opens it as well.
+            title={people.length > 0 ? `Shared with ${sharedWith(access, inherited)}` : undefined}
+        >
             {people.length > 0 && (
                 <span className="flex shrink-0 -space-x-1.5">
                     {people.slice(0, 3).map((person) => (
@@ -58,6 +89,11 @@ export function AccessCell({
                     ))}
                 </span>
             )}
+            {people.length > 0 && (
+                <span className="min-w-0 truncate text-muted-foreground">
+                    {people.length === 1 ? firstName(people[0]!.name) : `${people.length} people`}
+                </span>
+            )}
             {/* A blue link icon marks "anyone with the link"; the words stay quiet. */}
             {links > 0 && (
                 <Link2Icon
@@ -66,12 +102,15 @@ export function AccessCell({
                     aria-hidden="true"
                 />
             )}
-            <span className="min-w-0 truncate text-muted-foreground">
-                {people.length === 1 && people[0]!.name}
-                {people.length > 1 && `${people.length} people`}
-                {people.length > 0 && links > 0 && ' · '}
-                {links > 0 && (people.length ? 'link' : 'Anyone with the link')}
-            </span>
+            {links > 0 && (
+                <span
+                    className={
+                        people.length > 0 ? 'sr-only' : 'min-w-0 truncate text-muted-foreground'
+                    }
+                >
+                    {people.length > 0 ? 'and anyone with the link' : 'Anyone with the link'}
+                </span>
+            )}
         </span>
     );
 }

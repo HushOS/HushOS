@@ -448,7 +448,7 @@ describe('a device store that does not answer at sign-in', () => {
 
     test('a new account signs in without reading the store', async () => {
         const { auth, reads, finished } = await client([unavailable]);
-        await auth.register('maya@example.com', 'Maya', 'correct horse');
+        await auth.register({ id: 'e1', email: 'maya@example.com' }, 'Maya', 'correct horse');
         expect(reads()).toBe(0);
         expect(finished).toHaveLength(1);
     });
