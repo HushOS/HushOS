@@ -57,13 +57,16 @@ export const getOfferLandingServerFn = createServerFn()
         return getOfferLanding(data.slug, requestAddress(getRequest()));
     });
 
-/* What a code at sign-up stands for, under the same limit. */
+/* What a code at sign-up stands for, for the plan picked if one was, under the same limit. */
 export const getSignupInviteServerFn = createServerFn()
-    .validator(word('code'))
+    .validator((input: { code: string; plan?: string }) => ({
+        ...word('code')(input),
+        ...(input.plan === undefined ? {} : word('plan')(input)),
+    }))
     .handler(async ({ data }): Promise<SignupInviteAnswer> => {
         const { getRequest } = await import('@tanstack/react-start/server');
         const { requestAddress } = await import('@/lib/api/shared.server');
-        return getSignupInvite(data.code, requestAddress(getRequest()));
+        return getSignupInvite(data.code, requestAddress(getRequest()), data.plan);
     });
 
 /* "20%" or "$5.00": the size of a discount, for a headline. */

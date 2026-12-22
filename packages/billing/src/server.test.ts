@@ -189,6 +189,8 @@ const polar = {
     cutFailures: 0,
     /* Runs once as Polar takes the next cut: an admission landing mid-flight. */
     beforeCut: null as (() => Promise<void>) | null,
+    /* Discounts cannot be read (a token without discounts:read, an outage). */
+    discountsFail: false,
     /* Orders cannot be read (a token without orders:read, an outage). */
     ordersFail: false,
     /* Runs once as Polar takes the next product change: an admission landing mid-flight. */
@@ -796,6 +798,7 @@ const fakeClient = {
         // Polar's search matches name or code loosely; the caller must pick the exact code.
         async list(query: { query?: string | null }) {
             polar.calls.push(`discounts.list:${query.query}`);
+            if (polar.discountsFail) throw new Error('Polar is down');
             const needle = (query.query ?? '').toUpperCase();
             return {
                 items: polar.discounts
@@ -1237,6 +1240,7 @@ beforeEach(async () => {
     polar.customers.clear();
     polar.subscriptions.clear();
     polar.discounts = [];
+    polar.discountsFail = false;
     polar.checkouts = [];
     polar.sessions = [];
     polar.raiseRefusal = null;
@@ -3529,6 +3533,45 @@ describe('offers made at Polar', () => {
         await growthRepository.rememberCoupon(solo.userId, 'SOLO10');
         await billing.startCheckout({ id: solo.userId, name: 'Solo', email: solo.email }, PRO);
         expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: 'disc_solo10' });
+    });
+
+    test('sign-up promises an offer only where the plan picked gets it at checkout', async () => {
+        polar.discounts.push({
+            code: 'SOLO10',
+            basis_points: 1000,
+            duration: 'once',
+            name: 'Solo',
+            products: [{ id: PRO }],
+        });
+        const terms = { type: 'percentage', percentOff: 10, duration: 'once' };
+        const said = (plan?: string) => growth.getSignupInvite('solo10', '192.0.2.1', plan);
+        expect(await said(PRO)).toMatchObject({ name: 'Solo', coversPlan: true, terms });
+        expect(await said()).toMatchObject({ name: 'Solo', coversPlan: true, terms });
+        // The code goes along all the same: it may be used for another plan later.
+        expect(await said(PRO_FAMILY)).toEqual({
+            kind: 'offer',
+            code: 'SOLO10',
+            name: 'Solo',
+            coversPlan: false,
+            terms: null,
+        });
+    });
+
+    test('while Polar doesn’t answer, a code at sign-up isn’t called unknown, and counts once it does', async () => {
+        polar.discounts.push({ code: 'LATE10', basis_points: 1000, duration: 'once' });
+        polar.discountsFail = true;
+        expect(await growth.getSignupInvite('LATE10', '192.0.2.1')).toBe('busy');
+        // The offer page and the checkout go without, as before.
+        expect(await growth.getOfferLanding('LATE10', '192.0.2.1')).toBeNull();
+        const fan = await createTestAccount();
+        await growthRepository.rememberCoupon(fan.userId, 'LATE10');
+        await billing.startCheckout({ id: fan.userId, name: 'Fan', email: fan.email }, PRO);
+        expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+        polar.discountsFail = false;
+        expect(await growth.getSignupInvite('LATE10', '192.0.2.1')).toMatchObject({
+            code: 'LATE10',
+        });
+        expect(await growth.getSignupInvite('NOSUCH10', '192.0.2.1')).toBe('unknown');
     });
 
     test('a code the operator made at Polar has a page and rides to checkout without an affiliate', async () => {

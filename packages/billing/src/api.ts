@@ -327,8 +327,16 @@ export type SignupInvite =
           /* Whether the inviter gets it too: not once they have earned all they can. */
           both: boolean;
       }
-    | { kind: 'offer'; code: string; name: string; terms: DiscountTerms };
-/* `busy`: this address has asked about too many unknown codes to be told now. */
+    | {
+          kind: 'offer';
+          code: string;
+          name: string;
+          /* Null where checkout would take nothing off: the code still counts for the creator. */
+          terms: DiscountTerms | null;
+          /* False when it is for other plans than the one picked, and `terms` is null for that. */
+          coversPlan: boolean;
+      };
+/* `busy`: it can't be told now, as this address asked too often or the provider didn't answer. */
 export type SignupInviteAnswer = SignupInvite | 'unknown' | 'busy';
 
 export interface GrowthApi {

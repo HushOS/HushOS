@@ -76,7 +76,7 @@ export function EmailStep({
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
     const register = purpose === 'register';
-    const code = useInviteCode(invite);
+    const code = useInviteCode(invite, intent?.plan);
     const form = useForm({
         defaultValues: { email: '' },
         validationLogic: revalidateLogic(),
@@ -90,10 +90,7 @@ export function EmailStep({
                 // Known before the email goes out, so a typo is caught here and not discovered as
                 // missing space after the account exists.
                 const referral = register ? await code.settle() : undefined;
-                if (referral === null) {
-                    code.refuse();
-                    return;
-                }
+                if (referral === null) return;
                 const signup = referral ? { ...intent, referral, source: 'referral' } : intent;
                 const email = value.email.trim();
                 const { handle } = await authClient.requestEmail(email, purpose, signup);

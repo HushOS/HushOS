@@ -116,6 +116,7 @@ test('someone who types the code at sign-up gets the bonus the same way', async 
     await typer
         .getByLabel('Invite code', { exact: true })
         .fill(`${new URL(typer.url()).origin}/r/${code.toUpperCase()}`);
+    await typer.getByLabel('Invite code', { exact: true }).blur();
     await expect(typer.locator('[data-invite=friend]')).toContainText('Ines Inviter invited you');
     await registerAccount(typer, 'Ty Typer', undefined, { viaCurrentPage: true });
     await expect(storageMeter(typer).first()).toBeVisible({ timeout: 60_000 });

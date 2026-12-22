@@ -5,34 +5,42 @@ import { AuthInput } from '@/components/auth/auth-input';
 import { Button } from '@/components/ui/button';
 import { inviteCodeIn } from '@/lib/auth/invite-code';
 import { describeDiscount, getSignupInviteServerFn } from '@/lib/billing/growth';
-import { formatQuota } from '@/lib/platform/format';
+import { formatSpace } from '@/lib/platform/format';
 
 /*
  * The invite on sign-up's first step, one place that is one of three things: a quiet button, the
  * field it turns into, or the line that says whose invite it is and what it gives. A code is
- * checked by itself: after a paste, a pause in typing, or leaving the field. Not on every key,
- * since codes nobody here issued are looked up at Polar, under a limit (`DISCOUNT_LOOKUP_LIMIT`).
+ * checked after a paste, on leaving the field, and at Continue. Never while it is typed: SAVE may
+ * be the start of SAVE20, and codes nobody here issued are looked up at Polar, under a limit
+ * (`DISCOUNT_LOOKUP_LIMIT`).
  */
-const PAUSE_MS = 800;
-/* The shortest code there is; less is still being typed. */
-const SHORTEST = 3;
+
+/* How long an answer holds. An older one is asked again at Continue, as an offer can end. */
+const FRESH_MS = 5 * 60_000;
+
+const ENDED = 'That invite no longer works.';
 
 /* What a link brought: the code as it stood in the address, and what the server said of it. */
 export type LinkInvite = { code: string; answer: SignupInviteAnswer };
 
 function inviteWords(invite: SignupInvite): { who: string; what: string } {
-    if (invite.kind === 'offer') return { who: invite.name, what: describeDiscount(invite.terms) };
+    if (invite.kind === 'offer') {
+        if (!invite.coversPlan) return { who: invite.name, what: 'Not for the plan you picked.' };
+        return { who: invite.name, what: invite.terms ? describeDiscount(invite.terms) : '' };
+    }
     // A server can give nothing for an invite; then the line promises nothing.
     const what =
         Number(invite.bonusBytes) > 0
-            ? `${formatQuota(invite.bonusBytes, 'en-GB')} more for you${invite.both ? ' both' : ''}`
+            ? `${formatSpace(invite.bonusBytes, 'en-GB')} more for you${invite.both ? ' both' : ''}`
             : '';
     return { who: `${invite.inviter} invited you`, what };
 }
 
-export function useInviteCode(link: LinkInvite | null) {
+export function useInviteCode(link: LinkInvite | null, plan?: string) {
     const answer = link?.answer;
-    const [found, setFound] = useState(typeof answer === 'object' ? answer : null);
+    const [found, setFound] = useState(() =>
+        typeof answer === 'object' ? { invite: answer, at: Date.now() } : null,
+    );
     // The link's code, while the server could not say what it is: kept unseen, asked again at Continue.
     const [unsure, setUnsure] = useState(answer === 'busy' ? link!.code : null);
     const [gone, setGone] = useState(answer === 'unknown');
@@ -40,7 +48,7 @@ export function useInviteCode(link: LinkInvite | null) {
     const [text, setText] = useState('');
     const [unknown, setUnknown] = useState(false);
     const [checking, setChecking] = useState(false);
-    // Said to a screen reader when a check finds one; a link's line is read with the page.
+    // Said to a screen reader when a check changes the line; a link's line is read with the page.
     const [said, setSaid] = useState('');
     const field = useRef<HTMLInputElement>(null);
     const add = useRef<HTMLButtonElement>(null);
@@ -52,14 +60,23 @@ export function useInviteCode(link: LinkInvite | null) {
     }, [next]);
 
     const typed = useRef('');
-    const pause = useRef<ReturnType<typeof setTimeout>>(undefined);
-    useEffect(() => () => clearTimeout(pause.current), []);
     // The last code asked about: leaving the field, then Continue, is one question.
-    const asked = useRef<{ code: string; answer: Promise<SignupInviteAnswer> } | null>(null);
+    const asked = useRef<{ code: string; at: number; answer: Promise<SignupInviteAnswer> } | null>(
+        null,
+    );
     async function ask(code: string) {
-        if (asked.current?.code !== code)
-            asked.current = { code, answer: getSignupInviteServerFn({ data: { code } }) };
-        const question = asked.current;
+        const last = asked.current;
+        const question =
+            last?.code === code && Date.now() - last.at < FRESH_MS
+                ? last
+                : {
+                      code,
+                      at: Date.now(),
+                      answer: getSignupInviteServerFn({
+                          data: { code, ...(plan ? { plan } : {}) },
+                      }),
+                  };
+        asked.current = question;
         const forget = () => {
             if (asked.current === question) asked.current = null;
         };
@@ -77,12 +94,11 @@ export function useInviteCode(link: LinkInvite | null) {
         const { who, what } = inviteWords(invite);
         if (document.activeElement === field.current) setNext({ to: 'submit' });
         setSaid(what ? `${who}, ${what}` : who);
-        setFound(invite);
+        setFound({ invite, at: Date.now() });
     }
 
     /* What the field holds, looked up and shown. Null when it has changed since. */
     async function check(value: string): Promise<SignupInviteAnswer | null> {
-        clearTimeout(pause.current);
         const code = inviteCodeIn(value);
         if (!code) {
             setUnknown(true);
@@ -107,14 +123,13 @@ export function useInviteCode(link: LinkInvite | null) {
         setText(value);
         setUnknown(false);
         setChecking(false);
-        clearTimeout(pause.current);
-        if (value.trim().length < SHORTEST) return;
-        if (pasted) checkQuietly(value);
-        else pause.current = setTimeout(() => checkQuietly(value), PAUSE_MS);
+        // Another code, or none, instead of the link's.
+        setUnsure(null);
+        if (pasted && value.trim()) checkQuietly(value);
     }
 
     return {
-        found,
+        found: found?.invite ?? null,
         gone: gone && !open && !found,
         open,
         text,
@@ -136,27 +151,48 @@ export function useInviteCode(link: LinkInvite | null) {
             typed.current = '';
             setText('');
             setFound(null);
+            setUnsure(null);
+            setGone(false);
             setSaid('');
             setOpen(false);
             setNext({ to: 'add' });
         },
         /*
          * The code to sign up with, for Continue: waits for a check under way. Undefined without
-         * one, null when the field holds a code nobody knows and the form has to stop.
+         * one, null when the form has to stop: at a code nobody knows, or at an invite shown here
+         * that has ended since, so nobody signs up believing in it.
          */
         settle: async (): Promise<string | undefined | null> => {
-            if (found) return found.code;
+            if (found) {
+                const { code } = found.invite;
+                if (Date.now() - found.at < FRESH_MS) return code;
+                const answered = await ask(code).catch(() => 'busy' as const);
+                if (answered === 'busy') return code;
+                if (answered !== 'unknown') {
+                    setFound({ invite: answered, at: Date.now() });
+                    return answered.code;
+                }
+                typed.current = '';
+                setText('');
+                setOpen(false);
+                setFound(null);
+                setGone(true);
+                setSaid(ENDED);
+                setNext({ to: 'add' });
+                return null;
+            }
             if (open && text.trim()) {
                 const answered = await check(text);
                 if (typeof answered === 'object' && answered) return answered.code;
-                // Too many asked from here to be told: it goes along, and counts if it is one.
+                // It can't be told now: it goes along, and counts if it is one.
                 if (answered === 'busy') return inviteCodeIn(text) ?? undefined;
+                setNext({ to: 'field' });
                 return null;
             }
             if (!unsure) return undefined;
             const answered = await ask(unsure).catch(() => 'busy' as const);
             if (typeof answered === 'object') {
-                setFound(answered);
+                setFound({ invite: answered, at: Date.now() });
                 return answered.code;
             }
             if (answered === 'busy') return unsure;
@@ -164,7 +200,6 @@ export function useInviteCode(link: LinkInvite | null) {
             setGone(true);
             return undefined;
         },
-        refuse: () => setNext({ to: 'field' }),
     };
 }
 
@@ -209,9 +244,7 @@ export function InviteCode({
                 />
             ) : (
                 <div className="flex flex-col items-start gap-1 text-[13px]">
-                    {invite.gone && (
-                        <p className="text-muted-foreground">That invite no longer works.</p>
-                    )}
+                    {invite.gone && <p className="text-muted-foreground">{ENDED}</p>}
                     <button
                         ref={invite.add}
                         type="button"
