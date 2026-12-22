@@ -1,0 +1,29 @@
+crates/hushos-core/fixtures/family-share-repair.json
+  s_4677cab5ae2f49::t_671f46a1ceb559 14,16,22,24,30,32,50,79,108,144,186,221,255,284,323,352,391,418,445,472,496,530,564,644,673,689,726,763,796,830-875,924
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_1e314dcb42233c 994-996,998-1004
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_6bc55516f3b533 196
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_127cf5e0fdd349 160
+packages/crypto/scripts/family-share-repair-fixtures.ts
+  s_4677cab5ae2f49::t_2be91a84bede54 151-155,425-439
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_a94aba15ead9ac 842-844,847-849
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c45264290eeb222ac7a16fb96edfc825c534d371",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
