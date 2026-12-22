@@ -1,6 +1,6 @@
 import type { SessionUser } from '@hushos/auth/protocol';
 import type { Enrollment } from '@hushos/auth/api';
-import { createFileRoute, Link, useHydrated, useLocation, useRouter } from '@tanstack/react-router';
+import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useState } from 'react';
 import { z } from 'zod';
@@ -37,37 +37,11 @@ function CompletePage() {
         return <SignOutFirst user={user} onSignedOut={() => setSignedOut(true)} />;
     return (
         <VerifiedEmailStep initialEnrollment={initialEnrollment} purpose="register">
-            {(enrollment) => <ThisSignup enrollment={enrollment} />}
+            {(enrollment, onChanged) => (
+                <CompleteForm enrollment={enrollment} onChanged={onChanged} />
+            )}
         </VerifiedEmailStep>
     );
-}
-
-/*
- * One browser has one verified email for all its tabs. Each tab's history keeps which one is its
- * own, from the code step or the link, and the server refuses to make the account for any other; when another
- * tab has verified an address since, this one says so instead of going on with that one.
- */
-function ThisSignup({ enrollment }: { enrollment: Enrollment }) {
-    const verified = useLocation({ select: ({ state }) => state.enrollmentId });
-    // The server renders without the tab's history: the page first shows what it was sent.
-    const hydrated = useHydrated();
-    const [changed, setChanged] = useState(false);
-    if (changed || (hydrated && verified && verified !== enrollment.id))
-        return (
-            <AuthLayout
-                title="Continued in another tab"
-                description="This sign-up was continued elsewhere. Start again to use this tab."
-            >
-                <AuthActions
-                    action={
-                        <Link to="/register" className={buttonVariants({ size: 'lg' })}>
-                            Start again
-                        </Link>
-                    }
-                />
-            </AuthLayout>
-        );
-    return <CompleteForm enrollment={enrollment} onChanged={() => setChanged(true)} />;
 }
 
 function SignOutFirst({ user, onSignedOut }: { user: SessionUser; onSignedOut: () => void }) {

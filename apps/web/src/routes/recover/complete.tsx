@@ -1,3 +1,4 @@
+import type { Enrollment } from '@hushos/auth/api';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { cn } from 'cn';
@@ -30,7 +31,9 @@ export const Route = createFileRoute('/recover/complete')({
     gcTime: 0,
     component: () => (
         <VerifiedEmailStep initialEnrollment={Route.useLoaderData()} purpose="recover">
-            {(enrollment) => <RecoverForm enrollment={enrollment} />}
+            {(enrollment, onChanged) => (
+                <RecoverForm enrollment={enrollment} onChanged={onChanged} />
+            )}
         </VerifiedEmailStep>
     ),
 });
@@ -43,7 +46,7 @@ export const Route = createFileRoute('/recover/complete')({
 
 const wordsOf = (text: string) => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
-function RecoverForm({ enrollment }: { enrollment: { email: string } }) {
+function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChanged: () => void }) {
     const router = useRouter();
     const id = useId();
     const [mode, setMode] = useState<'kit' | 'typing'>('kit');
@@ -113,7 +116,7 @@ function RecoverForm({ enrollment }: { enrollment: { email: string } }) {
         setPending(true);
         setError('');
         try {
-            const reset = await authClient.recover(enrollment.email, password, words.join(' '));
+            const reset = await authClient.recover(enrollment, password, words.join(' '));
             cue('success');
             router.options.context.queryClient.clear();
             if (!reset.user) {
@@ -124,8 +127,11 @@ function RecoverForm({ enrollment }: { enrollment: { email: string } }) {
             await router.navigate({ to: '/setup/recovery-key', replace: true });
         } catch (cause) {
             cue('error');
-            setError(authError(cause));
-            setPending(false);
+            if ((cause as { code?: unknown }).code === 'enrollment-changed') onChanged();
+            else {
+                setError(authError(cause));
+                setPending(false);
+            }
         }
     }
 

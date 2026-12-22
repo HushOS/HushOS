@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link, useHydrated, useLocation } from '@tanstack/react-router';
 import { AuthActions, AuthLayout } from '@/components/auth/auth-layout';
 import { buttonVariants } from '@/components/ui/button';
 import { Spinner } from '@/components/shared/motion';
@@ -9,6 +9,13 @@ import { forgetSent } from '@/lib/auth/link-sent';
 import { cue } from '@/lib/platform/sounds';
 
 type Enrollment = { id: string; email: string };
+
+/*
+ * Between the emailed link and the form it leads to, for sign-up and a password reset. One
+ * browser has one verified email for all its tabs. Each tab's history keeps which one is its
+ * own, from the code step or the link, and the server refuses to act for any other; when another
+ * tab has verified an address since, this one says so instead of going on with that one.
+ */
 export function VerifiedEmailStep({
     initialEnrollment,
     purpose,
@@ -16,13 +23,18 @@ export function VerifiedEmailStep({
 }: {
     initialEnrollment: Enrollment | null;
     purpose: 'register' | 'recover';
-    children: (enrollment: Enrollment) => ReactNode;
+    /* `onChanged`: the server refused with `enrollment-changed`. */
+    children: (enrollment: Enrollment, onChanged: () => void) => ReactNode;
 }) {
     const hash = useLocation({ select: (location) => location.hash });
     const processed = useRef<string | undefined>(undefined);
     const [enrollment, setEnrollment] = useState(initialEnrollment);
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
+    const own = useLocation({ select: ({ state }) => state.enrollmentId });
+    // The server renders without the tab's history: the page first shows what it was sent.
+    const hydrated = useHydrated();
+    const [changed, setChanged] = useState(false);
     useEffect(() => {
         if (processed.current === hash) return;
         processed.current = hash;
@@ -44,7 +56,7 @@ export function VerifiedEmailStep({
                 // The link did its job: the address it was sent to is not kept any longer.
                 forgetSent({ email: enrollment.email, purpose });
                 // Kept with this tab's page, as the code step does: after a reload the browser may
-                // hold what another tab has verified since (routes/register/complete.tsx).
+                // hold what another tab has verified since (above).
                 window.history.replaceState(
                     { ...window.history.state, enrollmentId: enrollment.id },
                     '',
@@ -57,7 +69,11 @@ export function VerifiedEmailStep({
             })
             .finally(() => setPending(false));
     }, [hash, purpose]);
-    if (enrollment && !pending && !error) return children(enrollment);
+    if (enrollment && !pending && !error) {
+        if (changed || (hydrated && own && own !== enrollment.id))
+            return <Elsewhere purpose={purpose} />;
+        return children(enrollment, () => setChanged(true));
+    }
     const otherFlow = error.includes('different account flow');
     // Used, late, or unknown to the server all read the same: it isn't valid any more.
     const expired = /expired|invalid|used|not valid|no longer/i.test(error);
@@ -104,6 +120,27 @@ export function VerifiedEmailStep({
                         className={buttonVariants({ size: 'lg' })}
                     >
                         {purpose === 'register' ? 'Send a new email' : 'Send a new link'}
+                    </Link>
+                }
+            />
+        </AuthLayout>
+    );
+}
+
+function Elsewhere({ purpose }: { purpose: 'register' | 'recover' }) {
+    const register = purpose === 'register';
+    return (
+        <AuthLayout
+            title="Continued in another tab"
+            description={`This ${register ? 'sign-up' : 'password reset'} was continued elsewhere. Start again to use this tab.`}
+        >
+            <AuthActions
+                action={
+                    <Link
+                        to={register ? '/register' : '/recover'}
+                        className={buttonVariants({ size: 'lg' })}
+                    >
+                        Start again
                     </Link>
                 }
             />

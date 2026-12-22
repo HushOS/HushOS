@@ -294,11 +294,15 @@ export const authApi = new Elysia()
     .post(
         '/auth/recover/start',
         {
-            body: t.Object({ registrationRequest: opaqueMessage }),
+            // `enrollmentId`: as at sign-up. The phones name none, and never have to.
+            body: t.Object({
+                registrationRequest: opaqueMessage,
+                enrollmentId: t.Optional(uuidSchema),
+            }),
             response: { 200: recoveryChallengeResponse },
         },
         ({ enrollmentToken, body }) =>
-            auth.startRecovery(enrollmentToken, body.registrationRequest),
+            auth.startRecovery(enrollmentToken, body.registrationRequest, body.enrollmentId),
     )
     .post(
         '/auth/recover/finish',
@@ -311,6 +315,7 @@ export const authApi = new Elysia()
                 envelope: envelopeSchema,
                 recovery: recoverySchema,
                 signature: t.String({ minLength: 86, maxLength: 86 }),
+                enrollmentId: t.Optional(uuidSchema),
             }),
             response: { 200: authUserResponse },
         },

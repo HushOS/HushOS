@@ -457,7 +457,9 @@ describe('a device store that does not answer at sign-in', () => {
         const { auth, calls } = await client([unavailable]);
         // Not an error: the reset was applied, and the page still has the new phrase to show.
         // It is told why this browser was not signed in, to say so beside the words.
-        expect(await auth.recover('maya@example.com', 'new horse', 'words')).toMatchObject({
+        expect(
+            await auth.recover({ id: 'e1', email: 'maya@example.com' }, 'new horse', 'words'),
+        ).toMatchObject({
             user: null,
             applied: true,
             storage: 'this browser’s storage for HushOS can’t be read',
