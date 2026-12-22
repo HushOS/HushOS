@@ -83,6 +83,15 @@ final class ManageStub: @unchecked Sendable {
     var recordHistory: [String: [[String: Any]]] = [:]
     /* Route 24 calls (Replace keys), their bodies. */
     var areaRotationCalls: [Data] = []
+    /* Route 7 answers, one per call (nil: as the server would); then applied as the server would. */
+    var rosterAnswers: [@Sendable () -> (Int, Any)?] = []
+    /* A call that lands puts its folder keys in force too (`landKeys`), and who granted the phone the folder's key then. */
+    var landsKeys = false
+    var granter: String?
+    /* Route 28 calls: the run they name. */
+    var previousRoots: [String] = []
+    /* Route 28's answer: none set, the key is put again. */
+    var previousRootAnswer: (Int, Any)?
     /* Scripted answers for route 24, oldest first (nil: as the server would); then applied as the server would. */
     var areaRotationAnswers: [@Sendable () -> (Int, Any)?] = []
     /* Runs as a document is read, with its kind and how often that kind was read, before it is answered. */
@@ -270,10 +279,19 @@ extension FamilyServer {
         if handled, notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
         switch (method, parts) {
         case ("POST", ["rosters"]):
-            return lock.withLock {
+            let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in
                 manage.rosterCalls.append(body ?? Data())
                 manage.callBodies.append(body ?? Data())
-                return apply(sent, userId: "")
+                return manage.rosterAnswers.isEmpty ? nil : manage.rosterAnswers.removeFirst()
+            }
+            if let answer = scripted?() { return answer }
+            return lock.withLock { apply(sent, userId: "") }
+        case ("PUT", let p) where p.count == 3 && p[0] == "areas" && p[2] == "previous-root":
+            return lock.withLock {
+                manage.previousRoots.append((sent["rotationId"] as? String) ?? "")
+                if let answer = manage.previousRootAnswer { return answer }
+                change(f.rootId) { $0["prevKeyEnvelope"] = sent["previousRootKeyEnvelope"] }
+                return (200, ["changeSeq": areaChangeSeq])
             }
         case ("GET", ["shares"]):
             return lock.withLock { manage.familyListing ?? (200, ["shares": [Any](), "links": [Any]()]) }
@@ -472,12 +490,59 @@ extension FamilyServer {
         guard (body["expectedRevision"] as? NSNumber)?.intValue == chain.count else {
             return (409, ["code": "stale", "message": "Another change to the family landed first."])
         }
-        guard let wire = body["roster"] as? [String: Any], let next = Self.signed(wire), (try? creatorChain(chain + [next])) != nil else {
+        guard let wire = body["roster"] as? [String: Any], let next = Self.signed(wire), let accepted = try? creatorChain(chain + [next]) else {
             return (400, ["code": "invalid", "message": "The change was refused.", "data": ["reason": "roster-chain"]])
         }
+        // Departures come first: no other list lands before one that marks everyone who left.
+        let marked = Set(accepted.roster().members.filter { $0.status == .left }.map { $0.userId.lowercased() })
+        let pending = dueMarkLeft.filter { !marked.contains($0.lowercased()) }
+        guard pending.isEmpty else {
+            return (409, ["code": "left-due", "message": "Someone left the family and must be marked left first.", "data": ["userIds": pending]])
+        }
+        dueMarkLeft = []
         chain += [next]
+        if manage.landsKeys {
+            let rotations = (body["rotations"] as? [[String: Any]] ?? []) + [body["rotation"] as? [String: Any]].compactMap { $0 }
+            for rotation in rotations { landKeys(rotation, grants: body["grants"] as? [[String: Any]] ?? []) }
+        }
         manage.pendingRows.removeAll { ($0["userId"] as? String)?.lowercased() == userId.lowercased() }
         return (200, ["version": chain.count, "digest": rosterDigest(statement: next.statement), "revision": chain.count, "groupKeyVersion": 1, "replayed": false])
+    }
+
+    /*
+     * The folder's new key in force, as the server stores it with the list: the top folder re-keyed under it with its key
+     * before beside it, the phone's own grant and the one its call made for its account, and the walk begun. Under the lock.
+     */
+    private func landKeys(_ rotation: [String: Any], grants: [[String: Any]]) {
+        let f = family
+        guard let version = (rotation["toVersion"] as? NSNumber)?.uint64Value, let target = (rotation["targetEpoch"] as? NSNumber)?.uint64Value,
+              let root = rotation["root"] as? [String: Any], let rotated = root["rotated"] as? [String: Any], let before = tree[f.rootId] else { return }
+        change(f.rootId) { json in
+            json["prevKeyEnvelope"] = rotation["previousRootKeyEnvelope"]
+            json["prevKeyEpoch"] = before.keyEpoch
+            json["prevParentKeyEpoch"] = version
+            json["keyEnvelope"] = root["keyEnvelope"]
+            json["keyEpoch"] = target
+            json["parentKeyEpoch"] = version
+            json["metadataEnvelope"] = rotated["metadataEnvelope"]
+            json["metadataSignature"] = rotated["metadataSignature"]
+            json["metadataSigner"] = ["id": f.member.userId]
+            if let rekey = rotated["metadataRekey"] as? [String: Any] {
+                json["metadataRekey"] = ["origin": ["envelope": before.metadataEnvelope, "signer": before.metadataSigner.map { ["id": $0.id] } ?? NSNull(),
+                                                    "signature": before.metadataSignature ?? "", "keyEnvelope": rekey["originKeyEnvelope"] ?? ""] as [String: Any],
+                                         "signature": rekey["signature"] ?? ""]
+            }
+        }
+        rotations.runs[f.rootId] = RotationStub.Run(id: UUID().uuidString.lowercased(), workspaceId: f.workspaceId, target: target, applied: [f.rootId])
+        areaVersion = version
+        dueRotations = []
+        selfGrant = rotation["selfGrant"] as? [String: Any]
+        if let mine = grants.first(where: { ($0["granteeUserId"] as? String)?.lowercased() == f.member.userId.lowercased() }),
+           let at = (mine["rosterVersion"] as? NSNumber)?.uint64Value, let digest = mine["rosterDigest"] as? String,
+           let envelope = (mine["envelope"] as? String).flatMap({ try? base64urlDecode(value: $0) }) {
+            areaGrant = (at, digest, envelope)
+            manage.granter = f.member.userId
+        }
     }
 
     static func signed(_ wire: [String: Any]) -> SignedGroupStatement? {

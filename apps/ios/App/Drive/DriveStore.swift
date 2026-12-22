@@ -501,6 +501,9 @@ final class DriveStore {
     var familyGrants: [String: WorkspaceGrants] = [:]
     /* What each family check asks for, one pass per family at a time (startRekeys). */
     @ObservationIgnored let familyPasses = FamilyPasses()
+    /* Families whose departures this phone is finishing now, and the refusals said already (finishDue). */
+    var dueRunning: Set<String> = []
+    @ObservationIgnored var dueSaid: Set<String> = []
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]

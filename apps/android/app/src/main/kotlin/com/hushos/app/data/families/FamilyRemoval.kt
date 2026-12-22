@@ -701,7 +701,8 @@ internal fun FamilySync.replaceKeys(summary: GroupSummary, workspaceId: String):
 /*
  * A family folder whose previous top-folder key doesn't open with its current key while its walk runs: one this phone held
  * itself is put again (route 28; the web's repairPreviousRoots), so a member given only the new key reads what the walk
- * hasn't reached. The core decides from route 25's root, and never from a key a served envelope gave.
+ * hasn't reached. The core decides from route 25's root, and never from a key a served envelope gave. One folder's failure
+ * keeps neither the others nor what the pass did before from being told; the next check tries again.
  */
 internal fun FamilySync.repairPreviousRoots(summary: GroupSummary, view: FamilyView): Int {
     var repaired = 0
@@ -714,8 +715,13 @@ internal fun FamilySync.repairPreviousRoots(summary: GroupSummary, view: FamilyV
         val checked = ledger.previousRootRepair(summary.id, area.workspaceId, PreviousRoot(root.id, root.parentKeyEpoch,
             runCatching { base64urlDecode(previous) }.getOrNull(), epoch("prevKeyEpoch"), epoch("prevParentKeyEpoch")))
         if (checked !is PreviousRootRepair.Repair) continue
-        api.putPreviousRoot(summary.id, area.workspaceId, rotation.id!!, base64urlEncode(checked.previousRootKeyEnvelope))
-        repaired++
+        try {
+            api.putPreviousRoot(summary.id, area.workspaceId, rotation.id!!, base64urlEncode(checked.previousRootKeyEnvelope))
+            repaired++
+        } catch (failed: Exception) {
+            if (failed is NotAuthenticated || failed is kotlinx.coroutines.CancellationException || (failed is GroupsApiError && failed.isNotMember)) throw failed
+            runCatching { android.util.Log.w("HushOSFamilies", "a folder’s previous key wasn’t put again: ${failed.javaClass.simpleName}") }
+        }
     }
     return repaired
 }

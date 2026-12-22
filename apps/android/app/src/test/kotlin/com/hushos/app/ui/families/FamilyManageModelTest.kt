@@ -78,6 +78,8 @@ class FamilyManageModelTest {
 
     private lateinit var host: Host
     private lateinit var model: FamiliesModel
+    /* How far the model's clock is ahead: a test moves it past a wait. */
+    @Volatile private var ahead = 0L
 
     @Before
     fun signIn() {
@@ -88,7 +90,7 @@ class FamilyManageModelTest {
         family.waiting(server.grace, "grace@example.org", "Grace Hopper")
         val app = RuntimeEnvironment.getApplication()
         host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
-        model = FamiliesModel(host)
+        model = FamiliesModel(host) { System.currentTimeMillis() + ahead }
         runBlocking { model.refreshFamilies() }
         assertTrue(model.states[family.groupId] is FamilyState.Accepted)
         assertTrue(model.manages(family.groupId))
@@ -117,6 +119,58 @@ class FamilyManageModelTest {
         family.waiting(ada, "ada@example.org", "Ada Lovelace")
         runBlocking { model.refreshPage(family.groupId) }
         assertEquals(setOf(server.grace.id.lowercase(), ada.id.lowercase()), model.waiting[family.groupId]?.map { it.userId.lowercase() }?.toSet())
+    }
+
+    /*
+     * Someone who was let in leaves on their own device: the next check of the family (the app open anywhere, no family page)
+     * marks them left and gives the folder new keys, once. Fails if it waits for a manager to open the family's page, or
+     * goes on replacing keys at every check of a server that still names them.
+     */
+    @Test
+    fun aFamilyCheckFinishesALeavingWithoutThePage() {
+        val grace = family.pendingRows.map(PendingPerson::from).single()
+        assertEquals(LetIn.Landed, host.vault.families.letIn(family.summary, grace))
+        family.dueMarkLeft = listOf(grace.userId.lowercase())
+        settled { model.refreshFamilies(force = true) }
+        val calls = family.rotatingCalls.map { it.first }
+        assertEquals(listOf("rosters"), calls)
+        assertTrue(family.dueMarkLeft.isEmpty())
+        family.dueRotations = listOf(family.workspaceId)
+        settled { model.refreshFamilies(force = true) }
+        assertEquals("new keys again right after", calls, family.rotatingCalls.map { it.first })
+        assertEquals(emptyList<String>(), host.read())
+    }
+
+    /*
+     * The server refuses the marking: said once, and the checks right after sign nothing. A check after the rest tries again
+     * and, refused in the same words, says nothing more. Fails if every check signs new keys for the whole family again, none
+     * ever does, or the same notice comes back for as long as the server refuses.
+     */
+    @Test
+    fun aRefusedLeavingIsNotSignedAgainAtEveryCheck() {
+        val grace = family.pendingRows.map(PendingPerson::from).single()
+        assertEquals(LetIn.Landed, host.vault.families.letIn(family.summary, grace))
+        family.dueMarkLeft = listOf(grace.userId.lowercase())
+        repeat(8) {
+            family.rotatingAnswers.add { _, _ -> 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.") }
+        }
+        settled { model.refreshFamilies(force = true) }
+        val signed = family.rotatingCalls.size
+        assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first }.distinct())
+        repeat(2) { settled { model.refreshFamilies(force = true) } }
+        assertEquals("signed again right after", signed, family.rotatingCalls.size)
+        // Read and closed: one still on screen would hide a second with the same words.
+        assertEquals(1, host.read().size)
+        ahead = 31_000L
+        settled { model.refreshFamilies(force = true) }
+        assertTrue("never tried again", family.rotatingCalls.size > signed)
+        assertEquals("said again after it was read", emptyList<String>(), host.read())
+    }
+
+    /* `work`, then everything it left running in the families' scope. */
+    private fun settled(work: suspend () -> Unit) = runBlocking {
+        work()
+        kotlinx.coroutines.withTimeout(20_000) { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() } }
     }
 
     /*

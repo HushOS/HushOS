@@ -6,6 +6,7 @@ import com.hushos.app.data.drive.sync
 import com.hushos.core.MemberStatus
 import com.hushos.core.MembersRole
 import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
 import com.hushos.core.rosterParse
 import org.json.JSONArray
 import org.json.JSONObject
@@ -257,6 +258,31 @@ class FamilyRemovalTest {
         assertEquals(setOf(samId, mayaId), grantees(body))
         assertTrue(family.dueMarkLeft.isEmpty())
         assertEquals(DueDone(), phone.sync.runDue(summary))
+    }
+
+    /*
+     * After Grace is marked left, the folder's previous key is served as something that doesn't open, and the server refuses
+     * it when this phone puts it again: the pass still ends with its report, and the key goes at the next open. Fails if one
+     * folder's failure throws away what the pass did before it.
+     */
+    @Test
+    fun aPreviousKeyRefusedStillEndsThePassWithItsReport() {
+        val phone = phone()
+        family.dueMarkLeft = listOf(graceId)
+        assertTrue(phone.sync.runDue(summary).markedLeft)
+        val root = server.node(family.rootId)
+        // The key change this phone just started, still to be walked: only while one runs is a previous key put again.
+        server.startRun(root.id, root.keyEpoch)
+        family.run = Triple(java.util.UUID.randomUUID().toString(), root.id, root.keyEpoch)
+        val good = root.previous!!
+        val junk = base64urlEncode(ByteArray(base64urlDecode(good.first).size) { 7 })
+        root.previous = good.copy(first = junk)
+        family.previousRootRefusal = 503 to JSONObject().put("message", "HushOS is temporarily unavailable.")
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(1, family.previousRoots.size)
+        family.previousRootRefusal = null
+        assertEquals(1, phone.sync.runDue(summary).repaired)
+        assertFalse(root.previous!!.first == junk)
     }
 
     /*

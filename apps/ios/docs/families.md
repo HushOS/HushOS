@@ -56,7 +56,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - No answer at all (`FamilySync.unanswered`, `AuthError.unreachable` included) leaves things as they were.
 - A family folder row the server serves differently from what this process opened is opened through the ledger again (`Vault.open`), so a walk's re-key reaches the ledger's lineage.
 - New family folder ([the rules](../../../docs/families-clients.md#new-family-folder)): `FamilySync.createFolder` in `Families/FamilyFolders.swift`. A manager's row at the end of Family folders opens `NewFamilyFolderSheet`, laid out as Drive's New folder prompt (title in the bar, Cancel and Create beside it) but kept open, Create a spinner, while the call is signed and sent. The name is trimmed in the app and checked by the core (`checkName`) before anything is read. Once staged, a failure is `.pending`; a kept one another manager's change overtakes is `FamilyRecords.UnsaidEnd` kind `areas` (`ManageWords.folderNotMade`).
-- Delete family folder is `FamilySync.deleteFolder`, and Replace keys `FamilySync.replaceKeys`. Removing a member is still the web's and Android's.
+- Delete family folder is `FamilySync.deleteFolder`, and Replace keys `FamilySync.replaceKeys`. Removing a member is still the web's and Android's. Marking someone who left is here too: [What someone's leaving leaves due](#what-someones-leaving-leaves-due).
 
 ## Writes in family folders
 
@@ -274,6 +274,20 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - List loads are numbered per family (`ManagedLoads`).
 - Tests: `FamilyManageTests`, `ManageNoticesTests` (stub: `FamilyManageStub.swift`).
 
+## What someone's leaving leaves due
+
+`Families/FamilyDue.swift`, the web's `runDue`, on a manager's phone.
+
+- Asked for after every accepted family check in the foreground (`DriveStore.finishDue`, first in `startRekeys`' pass), when `FamilySync.dueNow` finds any: route 3's `due.markLeft` or `due.rotations`, or a previous top-folder key to put again. Never from the background task.
+- `FamilySync.runDue`, in the family's turn: the kept calls first (nothing is signed over one still kept), then
+    1. `finishDepartures`: the departed marked left (route 7, `mark_left_body`), every live folder (`liveAreas`: the chain's, less its tombstones) given new keys in the same call;
+    2. `due.rotations`, by `replaceKeysInTurn`;
+    3. a previous top-folder key that doesn't open while its walk runs, put again (route 28, `previous_root_repair`).
+- A change the server answers `left-due` is dropped as `stale`, the departures finished there and then, and the change signed again over them by whoever asked for it. One sent again with nobody waiting for it (`saysLater`) is only dropped and told: the due work finishes the leaving, and leaves its own refusal unsaid in that pass, so there is one notice.
+- Another manager's marking first is read again and says nothing. A refusal is said once a session, and only while someone is still due.
+- Once something landed, the family is read again. For 30 seconds (`dueRest`) after a landing or a refusal, checks leave what the server still says is due. A previous key that can't be put again is that folder's alone: what landed before it is still told.
+- Tests: `FamilyDueTests`.
+
 ## Sharing from family folders
 
 [The rules](../../../docs/families-clients.md#sharing-from-family-folders) are shared. Files: `HushOSKit/Families/FamilyShares.swift`, `FamilyPolicies.swift`, `App/Families/FamilySharing.swift`.
@@ -286,7 +300,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - A list written out of turn ([the shared rules](../../../docs/families-clients.md#a-list-written-out-of-turn)): `FamilySharesList.checked` repairs it (`Vault.repairList` over `familySharesRepair`, at most `FamilySharesList.repairs` a read) in every list update, `checkedMark` and `settleList` (before Replace keys reads the folder). A walk's batch goes through `standingCarry`; while the list waits the walk ends as `WalkStopped.listWaits` or `.listWaitsHere` (`waiting`), said with the key change on the family page and tried again in two minutes with no attempt counted; `rekeyFamilyItem` answers `.busy`, and `backgroundPass` ends as done. The repair reads the managers' list as `FamilyLiveShares`, whole or not at all, never the display's `FamilySharesListing`. What a repair left off is kept in `FamilySharesPending` (`tellEnding`); `FamilySharesEnding.notice` only says there is some, and `DriveStore.sayEnding` says it once its family is shown, in `FamilySharingWords.ending`.
 - A marks file that doesn't read is never taken for none, except the number's own file: unreadable, it is no number. Replace keys hands an unreadable mark on as one the core can't judge by (`markForCall`), so the shares end and the new keys land. Nor are the removals owed: a repair signs nothing while their file doesn't read (`FamilySharesPending.owed`).
 - Both are written only while the vault's session stands (`Vault.sharesMarks`/`sharesPending`, `CopySession.whileOpen`).
-- `FamilySync.seeShares` runs at the end of `rekeyDueItems`. Who has left unmarked is `departing`: route 3's `due.markLeft`, or someone the member list still says is in the family whom route 3 no longer lists as active, held to route 3's `head.version`. This app removes nobody and marks nobody left (the web and Android do, and read the lists under the removal's hold).
+- `FamilySync.seeShares` runs at the end of `rekeyDueItems`. Who has left unmarked is `departing`: route 3's `due.markLeft`, or someone the member list still says is in the family whom route 3 no longer lists as active, held to route 3's `head.version`. This app removes nobody (the web and Android do, and read the lists under the removal's hold). Whoever left is marked left before the lists are read (below).
 - What a check asks for (`DriveStore.startRekeys`) runs one pass per family at a time through `FamilyPasses`: asked for while one runs, only the latest is kept and runs once after it, and a session that ended starts neither. Tests: `FamilyPassesTests`.
 - New keys for an item: `Vault.rekeyFamilyItem`, then `walkFamilyFolder`, which starts at a file through its folder. The top folder is `.top`, another change `.busy`. What is due is `FamilySync.rekeyDueItems`, after every family check and in the background pass; an item's change still named is `FamilyArea.itemWalkTarget`.
 - A top folder left due gets Replace keys (`FamilySync.replaceKeys`, FamilyReplaceKeys.swift: route 29's root, an epoch drawn through the family's write gate, the folder's documents and the shares' records in an `AreaRotation`, the core's `area_rotation_body` staged and sent on route 24); the walk from the new top follows as any key change's. One kept for the same folder goes first, and its landing is the change made.

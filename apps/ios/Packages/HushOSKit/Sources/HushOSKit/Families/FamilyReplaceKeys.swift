@@ -20,7 +20,7 @@ extension FamilySync {
         try await exclusive(summary.id) { try await self.replaceKeysInTurn(summary, workspaceId: workspaceId) }
     }
 
-    private func replaceKeysInTurn(_ summary: GroupSummary, workspaceId: String) async throws -> RoleEnd {
+    func replaceKeysInTurn(_ summary: GroupSummary, workspaceId: String) async throws -> RoleEnd {
         let me = userId.lowercased()
         do {
             // One kept for this folder goes first, and landing it is this change made: a second would give the folder new keys twice.

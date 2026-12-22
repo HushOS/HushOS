@@ -1440,7 +1440,7 @@ What limits it:
 
 - **Leaving.**
     - The member calls leave. Their membership becomes `left` at once, and the server stops serving them the group's areas and grants.
-    - The next `members` holder to open the group signs a roster marking them `left` (the server reports it as due).
+    - The next `members` holder to open the group signs a roster marking them `left` (the server reports it as due). On the phones, the app open anywhere is enough: a manager's phone does it by itself after a family check, on the server's word for who left, as the web does when it checks a family.
     - In a family that roster carries the rotation of every area in the same statement (2.4; the core refuses it otherwise).
     - The holder's client uploads it with the rotations and the new keys' grants to every remaining member in one call.
 - **Removal.**
