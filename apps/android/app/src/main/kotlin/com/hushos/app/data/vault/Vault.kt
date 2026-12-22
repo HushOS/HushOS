@@ -2910,6 +2910,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun recents(limit: Int = 60, families: Boolean = false, keep: (Opened) -> Boolean = { true }): Recents {
         catalogueRecents(limit, keep, families)?.let { return it }
         val view = loadWorkspace()
+        val since = mirror.refusals
         val feed = askingDrive(view.workspaceId) { api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400) }
         val latest = LinkedHashMap<String, NodeView>()
         for (change in feed.changes) {
@@ -2944,6 +2945,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (row.node.changeSeq == node.changeSeq && row.node.currentVersion?.id != node.currentVersion?.id) continue
             items.add(row)
         }
+        // The drive refused while its folders were listed, by another request: that is the answer, not a Recent with nothing in it.
+        mirror.refusalSince(since)?.let { throw it }
         return Recents(items, limit, keep) { nodes.find(it)?.node?.parentId ?: parents[it] }
     }
 
