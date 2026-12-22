@@ -1,0 +1,19 @@
+.github/workflows/probe-apps.yml
+  s_cd49898a501515::t_0baa7f5b50fca6 1,4-5,7-9,12-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c8002e6607975b6091b67f05dbc1a7822e5a3a4",
+  "prompts": {},
+  "sessions": {
+    "s_cd49898a501515": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a39f30098802b6ae0",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
