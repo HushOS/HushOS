@@ -1,6 +1,7 @@
 import { Catalogue, type DriveNode } from '@hushos/drive/client';
 import { describe, expect, test } from 'vitest';
 import {
+    addedAcross,
     buildingAcross,
     failedAcross,
     nodeTarget,
@@ -270,5 +271,52 @@ describe('after the people this person trusts changed', () => {
         await recheckAcross(mine, [{ client: family }]);
         expect(ownRechecked).toBe(1);
         expect(verdict()).toBeNull();
+    });
+});
+
+describe('what others added', () => {
+    const DAY = '2026-11-04T10:00:00.000Z';
+    const file = (id: string, over: object) =>
+        ({
+            ...node(id, 'house-root', 'ws-house'),
+            createdAt: DAY,
+            metadataVersion: 1,
+            metadataSigner: { id: 'sam' },
+            currentVersion: { createdAt: DAY, signer: { id: 'sam' } },
+            ...over,
+        }) as unknown as DriveNode;
+    const added = (...files: DriveNode[]) => {
+        const catalogue = new Catalogue();
+        const top = node('house-root', null, 'ws-house', { kind: 'folder' });
+        for (const each of [top, ...files]) catalogue.upsert(each);
+        const space = { ...house(), client: client(catalogue) };
+        const madeBy = (each: DriveNode) => each.metadataSigner?.id ?? null;
+        return addedAcross([space], madeBy, 10).map((entry) => entry.node.id);
+    };
+
+    test('has a large file, whose name was sealed again as its upload ended', () => {
+        expect(added(file('video', { metadataVersion: 2 }))).toEqual(['video']);
+        // The keys changed since, by someone else, who signed both records again.
+        const rekey = { origin: { signer: { id: 'sam' } } };
+        const rekeyed = file('rekeyed', {
+            metadataVersion: 2,
+            metadataSigner: { id: 'kim' },
+            metadataRekey: rekey,
+            currentVersion: { createdAt: DAY, signer: { id: 'kim' }, rekey },
+        });
+        expect(added(rekeyed)).toEqual(['rekeyed']);
+    });
+
+    test('says of nobody that they added what they renamed or saved over', () => {
+        const later = '2026-11-05T10:00:00.000Z';
+        const kim = { metadataVersion: 2, metadataSigner: { id: 'kim' } };
+        const saved = { createdAt: later, signer: { id: 'kim' } };
+        expect(
+            added(file('renamed', kim), file('saved', { ...kim, currentVersion: saved })),
+        ).toEqual([]);
+        // A server from before says no time: it can't be told, so nothing is claimed.
+        const older = { signer: { id: 'sam' } };
+        const untimed = { metadataVersion: 2, currentVersion: older };
+        expect(added(file('untimed', untimed))).toEqual([]);
     });
 });

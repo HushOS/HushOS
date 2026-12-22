@@ -64,6 +64,7 @@ import {
     type ReportCategory,
     type ServedIdentity,
     type SharedWithMeView,
+    type CompletedNameInput,
     type ShareRecordView,
     type ShareRole,
     type MadeNode,
@@ -3466,6 +3467,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
+        const metadata = change(node.metadata ?? { mime: null, size: null, modified: null });
+        const result = await api.rename(
+            node.workspaceId,
+            node.id,
+            await sealRecord(node, metadata),
+        );
+        return (await decorate([result.node]))[0]!;
+    }
+    /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
+    async function sealRecord(
+        node: DriveNode,
+        metadata: NodeMetadata,
+    ): Promise<CompletedNameInput> {
         const ws = node.workspaceId;
         const checked = (await verify([node])).get(node.id);
         // Its name has to have opened too: one that didn't may be under another key than this one.
@@ -3476,18 +3490,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             kind: node.kind,
             keyEpoch: node.keyEpoch,
             metadataVersion: node.metadataVersion + 1,
-            metadata: change(node.metadata ?? { mime: null, size: null, modified: null }),
+            metadata,
             signAs: signatureFormFor(checked?.metadata),
             row,
         });
-        const result = await api.rename(ws, node.id, {
+        return {
             metadataVersion: node.metadataVersion,
             keyEpoch: node.keyEpoch,
             metadataEnvelope,
             metadataSignature,
             ...(seen ? { changeSeq: node.changeSeq! } : {}),
-        });
-        return (await decorate([result.node]))[0]!;
+        };
+    }
+    /*
+     * A replaced file's record with the `photo` value of the version that replaces it, everything else as
+     * it is: goes in with that version (CompletedNameInput). None for a record that did not open, whose
+     * name would be lost.
+     */
+    async function sealPhotoRecord(node: DriveNode, photo: string) {
+        if (!node.metadata) return undefined;
+        const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
+        return sealRecord(node, { ...node.metadata, attributes });
     }
     /*
      * An item's envelope for the worker to open again as a write is prepared, which then names the
@@ -6729,6 +6752,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         rename,
         renameTop,
         recolour,
+        sealPhotoRecord,
         move,
         settleKept,
         changeKeptKeys,

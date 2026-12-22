@@ -202,6 +202,22 @@ describe('attributes when a record is sealed again', () => {
         ]);
     });
 
+    test('a new version’s photo value goes in beside everything else, and never where the name is unread', async () => {
+        const { client, sealed } = await opened();
+        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        const record = await client.sealPhotoRecord(file, 'of the new bytes');
+        expect(record).toMatchObject({ metadataVersion: 1, keyEpoch: file.keyEpoch });
+        expect(sealed.map((each) => each.metadata)).toEqual([
+            {
+                ...file.metadata,
+                attributes: { ...ATTRIBUTES[FILE], photo: 'of the new bytes' },
+            },
+        ]);
+        // Its name, colour and tags would be written over with nothing.
+        expect(await client.sealPhotoRecord({ ...file, metadata: null }, 'x')).toBeUndefined();
+        expect(sealed).toHaveLength(1);
+    });
+
     test('a copy of a file keeps its attributes under the new name', async () => {
         const { client, dest, sealed } = await opened();
         const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;

@@ -136,6 +136,10 @@ describe('link visitors', () => {
         expect(opened.node.workspaceId).toBe(owner.workspaceId);
         expect(listing.children.map((child) => child.id)).toEqual([doc.id]);
         expect(listing.children[0]?.currentVersion?.id).toBe(doc.currentVersion!.id);
+        // When its upload began is for members: a visitor has when it was there to open.
+        expect(own.children[0]?.currentVersion).toHaveProperty('createdAt');
+        for (const version of [listing.children[0]?.currentVersion, download.version])
+            expect(version).not.toHaveProperty('createdAt');
         expect(download.version.id).toBe(doc.currentVersion!.id);
         for (const node of [opened.node, listing.folder, ...listing.children, download.node])
             expect(node.changeSeq).toBeNull();

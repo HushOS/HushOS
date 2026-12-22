@@ -21,7 +21,7 @@ import {
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
-import type { DriveApi, NodeView, PartUrl } from './api';
+import type { CompletedNameInput, DriveApi, NodeView, PartUrl } from './api';
 import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-gate';
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError } from './api';
@@ -307,6 +307,11 @@ export type TransferManagerOptions = {
     /* Without one, every new file's record says of its photo that nothing is known but its hash. */
     readPhoto?: ReadPhoto;
     /*
+     * A replaced file's record with its new version's `photo` value, for the completion (the client's
+     * sealPhotoRecord). Undefined where it can't be sealed; without this one no new version brings one.
+     */
+    sealPhotoRecord?: (node: DriveNode, photo: string) => Promise<CompletedNameInput | undefined>;
+    /*
      * What an upload into `workspaceId` waits for before anything is allocated, held or sealed for
      * it: that workspace's own client ready to write there (DriveClient.ready: the server's
      * workspace and the identity open in the worker), refusing when the server confirmed another
@@ -473,8 +478,15 @@ type Internal = {
     /* An in-memory file's details, read before its bytes move to the worker. */
     details: Omit<PhotoDetails, 'fingerprint'> | undefined;
     /* Its record's sealed `photo` value and the checks its chunks must give (JournalEntry). */
-    photo: string | undefined;
+    photo: string | null | undefined;
     checks: string[] | undefined;
+    /* The worker hashes it as it is encrypted (driveUploadPrepare's `hash`). */
+    hashing: boolean;
+    /*
+     * What the record sent with its completion says (recordAtEnd), kept since prepare; null where none
+     * goes: a file whose first record says it all, or one taken up again after a reload.
+     */
+    ending: { details: Omit<PhotoDetails, 'fingerprint'>; metadata: NodeMetadata } | null;
     /* It changed while it was sent: its record says so little that no change can make it wrong. */
     changing: boolean;
     uploadId: string | null;
@@ -800,6 +812,9 @@ export const FEED_WINDOW_BYTES = 4 * CHUNK_SIZE;
 /* What a fed file says when it would have to be read again from its start. */
 export const FEED_RESTART = 'This couldn’t be restarted. Start it again.';
 
+/* The server's refusals that may be of the record sent with a completion rather than of the upload. */
+const REFUSED_RECORD: ReadonlySet<DriveApiError['code']> = new Set(['bad-signature', 'invalid']);
+
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
 
@@ -809,7 +824,8 @@ type Sealing =
     | 'driveUploadPhoto'
     | 'driveUploadPrepare'
     | 'driveUploadReopen'
-    | 'driveUploadRewrap';
+    | 'driveUploadRewrap'
+    | 'driveSealMetadata';
 
 export function createTransferManager(options: TransferManagerOptions) {
     // The worker itself, by which a walk's holds are kept (walk-holds.ts).
@@ -1788,8 +1804,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         await mintIds(u, workspaceId);
         if (u.generation !== generation) return;
         const seeds = u.seeds!;
-        // A new version keeps its file's record, whose value is about the bytes before it.
-        const details = u.replaces ? null : await describePhoto(u, generation, file);
+        // A session's later save (`amends`) keeps the record as it is: its value no longer opens, and
+        // a document saved every few seconds would otherwise get a new record each time.
+        const amending = !!(u.replaces && u.produced?.editSession?.amends);
+        const details = amending ? null : await describePhoto(u, generation, file);
         if (u.generation !== generation) return;
         const metadata: NodeMetadata = {
             name: u.item.name,
@@ -1798,6 +1816,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             modified: file.lastModified ? new Date(file.lastModified).toISOString() : null,
             ...(u.attributes ? { attributes: u.attributes } : {}),
         };
+        // Hashed as it is encrypted, for a record that goes with the completion (recordAtEnd): every new
+        // version's, whatever it is, and a large new file's. Not a small one's, fed as it is made: a
+        // record there would tell the server so. Nor a run's new file: its clean-up deletes only what
+        // is as it was made, metadata version 1.
+        const hashAsSent =
+            !!details &&
+            !u.changing &&
+            (u.replaces !== undefined || (!u.produced && file.size > PHOTO_READ_MAX));
         // Sealed, then begun; sealed again from a fresh look each time the server says a key
         // change has not reached the folder yet (409 rotating), until it takes it or the wait
         // gives up. Nothing the server refused is sent again: its envelopes are under keys the
@@ -1876,6 +1902,17 @@ export function createTransferManager(options: TransferManagerOptions) {
             let nodeEnvelopes: JournalEntry['node'] = null;
             let prepared: CryptoResults['driveUploadPrepare'];
             try {
+                // With a content key of its own each time round, as the envelopes below have.
+                u.photo =
+                    details &&
+                    (
+                        await seal(u, generation, 'driveUploadPhoto', {
+                            workspaceId,
+                            objectId: u.objectId,
+                            key: 'new',
+                            details,
+                        })
+                    ).photo;
                 if (u.replaces) {
                     // A produced version names the version its work started from, and the server
                     // decides at begin and at completion whether that is still current: never this
@@ -1898,14 +1935,6 @@ export function createTransferManager(options: TransferManagerOptions) {
                     u.keyEpoch = u.replaces.keyEpoch;
                 } else {
                     const from = await takeEpoch(workspaceId);
-                    // With a content key of its own each time round, as the envelopes below have.
-                    const { photo } = await seal(u, generation, 'driveUploadPhoto', {
-                        workspaceId,
-                        objectId: u.objectId,
-                        key: 'new',
-                        details: details!,
-                    });
-                    u.photo = photo;
                     // Never under a key a walk's batch holds pending in the folder (walk-holds.ts).
                     const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
                         seal(u, generation, 'driveCreateNodes', {
@@ -1917,7 +1946,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                                     parentId: parent.id,
                                     parentKeyEpoch: parent.keyEpoch,
                                     keyEpoch: from,
-                                    metadata: withPhoto(metadata, photo),
+                                    metadata: withPhoto(metadata, u.photo!),
                                     // A saved copy is signed by where it came from: saved from a link,
                                     // re-locked when the original did not verify, ordinary when it did.
                                     signAs: u.signAs.metadata,
@@ -1959,6 +1988,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     keyEpoch: u.keyEpoch,
                     plaintextSize: u.item.size,
                     thumbnail: thumbnail?.byteLength ? thumbnail : null,
+                    hash: hashAsSent,
                     signAs: u.signAs.version,
                 });
             } catch (error) {
@@ -1980,6 +2010,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.prepared = true;
             if (u.generation !== generation) return;
             u.checks = prepared.checks ?? undefined;
+            u.hashing = hashAsSent && !u.checks;
+            u.ending = details && (u.replaces || u.hashing) ? { details, metadata } : null;
             // Padded: the object has the chunks of its bucket, which may be more than the file needs.
             set(u, { total: prepared.ciphertextSize, chunkCount: prepared.chunkCount });
             let begun: Awaited<ReturnType<DriveApi['beginUpload']>>;
@@ -2198,7 +2230,10 @@ export function createTransferManager(options: TransferManagerOptions) {
             const before = u.digests.get(part) ?? u.entry?.parts[part]?.digest;
             if (before !== undefined && before !== encrypted.digest) {
                 u.inFlight.delete(part);
-                if (u.generation === generation) await startOver(u);
+                if (u.generation === generation) {
+                    u.changing = true;
+                    await startOver(u);
+                }
                 return;
             }
             // Other bytes than the ones its record names the hash and the details of: sent again as a
@@ -2340,10 +2375,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         u: Internal,
         generation: number,
         parts: { partNumber: number; etag: string }[],
+        record: CompletedNameInput | undefined,
     ) {
         let recorded = false;
         let sent = false;
-        const record = async () => {
+        let name = record;
+        const recordRun = async () => {
             if (!recorded) await u.produced?.beforeComplete?.();
             recorded = true;
         };
@@ -2356,12 +2393,17 @@ export function createTransferManager(options: TransferManagerOptions) {
             for (;;) {
                 try {
                     return await dispatch(
-                        record,
-                        () => api.completeUpload(workspaceOf(u), u.uploadId!, parts),
+                        recordRun,
+                        () => api.completeUpload(workspaceOf(u), u.uploadId!, parts, name),
                         { check },
                     );
                 } catch (error) {
                     sent = !isUnsent(error);
+                    // Its record is never why a file doesn't land: refused, it goes without one.
+                    if (name && error instanceof DriveApiError && REFUSED_RECORD.has(error.code)) {
+                        name = undefined;
+                        continue;
+                    }
                     if (!isBehind(error)) throw error;
                 }
                 if (!(await admitted(u, generation, workspaceOf(u)))) throw new Error('Cancelled.');
@@ -2371,6 +2413,57 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (recorded && !sent) u.produced?.onCompleteUnsent?.();
             throw error;
         }
+    }
+    /*
+     * The file's record with the `photo` value of the bytes that were sent, for the completion to put in
+     * with them. A new file's is its version 2: it was sealed at version 1 before its bytes were read, and
+     * two records of one version would leave the server to choose. None where the first one says as much
+     * already (the hash is not known), and none where it can't be sealed: the file lands all the same.
+     */
+    async function recordAtEnd(u: Internal, generation: number) {
+        const { ending, replaces, photo } = u;
+        if (!ending || !photo) return undefined;
+        try {
+            const workspaceId = workspaceOf(u);
+            const end = u.hashing ? await photoAtEnd(u, generation, ending.details) : null;
+            if (replaces) return await options.sealPhotoRecord?.(replaces, end?.photo ?? photo);
+            if (!end?.hashed) return undefined;
+            const { metadataEnvelope, metadataSignature } = await seal(
+                u,
+                generation,
+                'driveSealMetadata',
+                {
+                    workspaceId,
+                    nodeId: u.nodeId,
+                    kind: 'file',
+                    keyEpoch: u.keyEpoch,
+                    metadataVersion: 2,
+                    metadata: withPhoto(ending.metadata, end.photo),
+                    signAs: u.signAs.metadata,
+                },
+            );
+            return {
+                metadataVersion: 1,
+                keyEpoch: u.keyEpoch,
+                metadataEnvelope,
+                metadataSignature,
+            };
+        } catch {
+            return undefined;
+        }
+    }
+    /* The value once the bytes are in: of what the worker encrypted, its hash too if it is known. */
+    function photoAtEnd(
+        u: Internal,
+        generation: number,
+        details: Omit<PhotoDetails, 'fingerprint'>,
+    ) {
+        return seal(u, generation, 'driveUploadPhoto', {
+            workspaceId: workspaceOf(u),
+            objectId: u.objectId,
+            key: 'held',
+            details,
+        });
     }
     async function complete(u: Internal) {
         const generation = u.generation;
@@ -2382,7 +2475,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         try {
             let result: { node: NodeView | null };
             try {
-                result = await completeWhenCaughtUp(u, generation, parts);
+                const record = await recordAtEnd(u, generation);
+                if (u.generation !== generation) return;
+                result = await completeWhenCaughtUp(u, generation, parts, record);
                 keyChangeOver(u);
             } catch (error) {
                 if (!isConflicted(error)) throw error;
@@ -2584,20 +2679,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.produced || (u.item.shared && entry.newNode)
                 ? u.item.name
                 : conflictCopyName(u.item.name);
-        // The new file's own value goes with it: the object and its key are the same. A new version that
-        // becomes a file of its own was never read for one: it says what kind of file it is.
+        // Its own value goes with it: the object and its key are the same. One hashed as it was sent has
+        // its hash only now, and a session's later save has no value yet: what kind of file it is.
+        const kindOnly =
+            u.ending?.details ??
+            (await options.readPhoto?.({ name, type: u.item.mime ?? '' }, null)) ??
+            UNKNOWN_PHOTO;
         const photo =
-            u.photo ??
-            (
-                await seal(u, generation, 'driveUploadPhoto', {
-                    workspaceId,
-                    objectId: u.objectId,
-                    key: 'held',
-                    details:
-                        (await options.readPhoto?.({ name, type: u.item.mime ?? '' }, null)) ??
-                        UNKNOWN_PHOTO,
-                })
-            ).photo;
+            u.photo && !u.hashing ? u.photo : (await photoAtEnd(u, generation, kindOnly)).photo;
         const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
             seal(u, generation, 'driveCreateNodes', {
                 workspaceId,
@@ -2772,6 +2861,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             details: undefined,
             photo: undefined,
             checks: undefined,
+            hashing: false,
+            ending: null,
             changing: false,
             uploadId: null,
             keyEpoch: 0,
@@ -3048,6 +3139,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.seeds = null;
         u.photo = undefined;
         u.checks = undefined;
+        u.hashing = false;
+        u.ending = null;
         u.versionId = '';
         u.objectId = '';
         if (!u.replaces) u.nodeId = '';

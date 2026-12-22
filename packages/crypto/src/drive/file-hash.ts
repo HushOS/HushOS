@@ -31,6 +31,66 @@ export async function chunkCheck(hash: Uint8Array, contentKey: Uint8Array) {
     }
 }
 
+/*
+ * The hash of a file too large to read before it is sent, or whose bytes come once: taken of each
+ * chunk as it is encrypted, so it is of what was sent. SHA-256 needs the chunks in the file's order,
+ * and several are on their way at once: one ahead of its turn waits here, never more than MOST_AHEAD.
+ * A chunk encrypted again must give the check it gave the first time and is not counted twice. Bytes
+ * that changed in between, or a chunk too far ahead, end it for good: the file's hash is not known,
+ * never the hash of a first reading.
+ */
+const MOST_AHEAD = 8;
+export type SentHash = Awaited<ReturnType<typeof createSentHash>>;
+export async function createSentHash(size: number) {
+    const whole = await createSHA256();
+    whole.init();
+    const checks = new Map<number, string>();
+    const ahead = new Map<number, Uint8Array>();
+    let next = 0;
+    let read = 0;
+    let known = true;
+    let digest: string | null = null;
+    function end() {
+        known = false;
+        for (const chunk of ahead.values()) chunk.fill(0);
+        ahead.clear();
+        checks.clear();
+    }
+    return {
+        end,
+        /* `check`: chunkCheck of these very bytes. The caller may zero `chunk` afterwards. */
+        add(chunk: Uint8Array, index: number, check: string) {
+            if (!known) return;
+            const before = checks.get(index);
+            if (before !== undefined) {
+                if (before !== check) end();
+                return;
+            }
+            checks.set(index, check);
+            if (index !== next) {
+                if (ahead.size >= MOST_AHEAD) return end();
+                ahead.set(index, chunk.slice());
+                return;
+            }
+            whole.update(chunk);
+            read += chunk.byteLength;
+            next++;
+            for (let held = ahead.get(next); held; held = ahead.get(next)) {
+                whole.update(held);
+                read += held.byteLength;
+                held.fill(0);
+                ahead.delete(next++);
+            }
+        },
+        /* SHA-256 of the whole file, base64url; null where it is not known. */
+        fingerprint() {
+            if (!known || !next || read !== size) return null;
+            digest ??= encode(whole.digest('binary'));
+            return digest;
+        },
+    };
+}
+
 export type FileHash = Awaited<ReturnType<typeof createFileHash>>;
 
 export async function createFileHash(size: number) {

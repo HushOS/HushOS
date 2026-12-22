@@ -23,9 +23,10 @@ type Stores = { primary: ObjectStore; replica: ObjectStore | null };
  * Uploads past their expiry are aborted and their reservations released. One
  * stuck completing for an hour is resolved by asking the store: an object present
  * at the reserved size is published as complete's last step would have, anything
- * else is aborted.
+ * else is aborted. A name record an older server left on an ended upload goes with the next run.
  */
 export async function expireUploads({ primary }: Stores, limit = 200) {
+    await driveRepository.clearSettledNames();
     const rows = await driveRepository.listExpiredUploads(limit);
     let aborted = 0;
     let finalised = 0;

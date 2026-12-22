@@ -126,6 +126,11 @@ export type VersionView = {
     /* Suite 1 only; null under suite 2, where the envelope carries it. */
     plaintextSize: string | null;
     ciphertextSize: string;
+    /*
+     * When its upload began: the file's own `createdAt` for the version it was made with. Not in
+     * a report's snapshot.
+     */
+    createdAt?: string;
     readyAt: string | null;
     /* The account that sealed the content-key envelope and its Ed25519 signature; null before signatures. */
     signer: Signer | null;
@@ -255,6 +260,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
         contentNonce: b64(version.contentNonce),
         plaintextSize: version.plaintextSize?.toString() ?? null,
         ciphertextSize: version.ciphertextSize.toString(),
+        createdAt: version.createdAt.toISOString(),
         readyAt: version.readyAt?.toISOString() ?? null,
         signer: version.signer,
         signature: version.signature ? b64(version.signature) : null,
@@ -2562,7 +2568,7 @@ async function limitLink(token: string, address: string) {
  */
 export type VisitorVersionView = Omit<
     VersionView,
-    'signer' | 'signature' | 'rekey' | 'originDropped'
+    'createdAt' | 'signer' | 'signature' | 'rekey' | 'originDropped'
 >;
 export type VisitorNodeView = Omit<
     NodeView,
@@ -2575,6 +2581,7 @@ export type VisitorNodeView = Omit<
 /* A re-keyed record's origin names its writer and carries a signature too: dropped with the rest. */
 function visitorVersion(version: VersionView): VisitorVersionView {
     const {
+        createdAt: _createdAt,
         signer: _signer,
         signature: _signature,
         rekey: _rekey,

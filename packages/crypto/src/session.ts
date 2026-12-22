@@ -53,7 +53,14 @@ import {
     type KeptVerdict,
 } from './drive/kept';
 import { judgeLook, type Looked, type LookInput, type LookVerdict } from './drive/look';
-import { chunkCheck, chunkHash, createFileHash, type FileHash } from './drive/file-hash';
+import {
+    chunkCheck,
+    chunkHash,
+    createFileHash,
+    createSentHash,
+    type FileHash,
+    type SentHash,
+} from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
 import { openShareKey, sealShareKey, type GranteeSecrets, type ShareContext } from './drive/shares';
 import {
@@ -704,6 +711,8 @@ type BaseRequests = {
         plaintextSize: number;
         /* The rendered thumbnail, sealed here as the object's trailer; null or empty for none. */
         thumbnail?: Uint8Array | null;
+        /* Hash the file as it is encrypted, where driveUploadHash did not read it before. */
+        hash?: boolean;
         /* The version statement to sign (see DriveNodeInput): a saved copy signs `saved` or `resealed`. */
         signAs?: SignatureForm;
     };
@@ -724,8 +733,8 @@ type BaseRequests = {
     /*
      * The sealed `photo` value for an upload's object. `new` mints the object's content key, which the
      * next prepare for it takes up, and names the file's hash once all of it was read
-     * (driveUploadHash); `held` is under the key of the upload open here, for a new version that
-     * becomes a file of its own, and names none.
+     * (driveUploadHash); `held` is under the key of the upload open here, for a record sealed when
+     * its bytes are in, and names the hash of what was encrypted (prepare's `hash`), if it is known.
      */
     driveUploadPhoto: {
         workspaceId: string;
@@ -1213,7 +1222,8 @@ type BaseResults = {
         checks: string[] | null;
     };
     driveUploadHash: { hashed: boolean };
-    driveUploadPhoto: { photo: string };
+    /* `hashed`: the value names the file's hash. */
+    driveUploadPhoto: { photo: string; hashed: boolean };
     driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveUploadDigest: { digest: string };
@@ -1624,6 +1634,8 @@ export function createCryptoSession() {
         requests: Map<number, XMLHttpRequest>;
         /* Encrypted, journaled, not yet sent. Bounded by the caller's pool of parts in flight. */
         encrypted: Map<number, Uint8Array<ArrayBuffer>>;
+        /* The file's hash as it is encrypted; null where it was read before, or opened again part-way. */
+        sent: SentHash | null;
     };
     const uploads = new Map<string, Upload>();
     /* New files read before begin (driveUploadHash), by object: kept over every begin of an attempt. */
@@ -1832,6 +1844,7 @@ export function createCryptoSession() {
         for (const request of upload.requests.values()) request.abort();
         for (const chunk of upload.encrypted.values()) chunk.fill(0);
         upload.encrypted.clear();
+        upload.sent?.end();
         upload.thumbnail?.fill(0);
         upload.contentKey.fill(0);
         uploads.delete(objectId);
@@ -3821,6 +3834,8 @@ export function createCryptoSession() {
                     thumbnail,
                     requests: new Map(),
                     encrypted: new Map(),
+                    sent:
+                        message.input.hash && !checks ? await createSentHash(plaintextSize) : null,
                 });
                 return {
                     contentNonce: encode(contentNonce),
@@ -3857,9 +3872,11 @@ export function createCryptoSession() {
                 if (key === 'held') {
                     const upload = uploads.get(objectId);
                     if (!upload) throw new CryptoError('This upload is not open here.');
-                    const known = { ...details, fingerprint: null };
+                    const fingerprint = upload.sent?.fingerprint() ?? null;
+                    const known = { ...details, fingerprint };
                     return {
                         photo: await sealPhoto(known, upload.contentKey, ctx, photoOwner()),
+                        hashed: fingerprint !== null,
                     };
                 }
                 forgetStaged(objectId);
@@ -3867,7 +3884,10 @@ export function createCryptoSession() {
                 staged.set(objectId, contentKey);
                 const fingerprint = hashes.get(objectId)?.fingerprint() ?? null;
                 const known = { ...details, fingerprint };
-                return { photo: await sealPhoto(known, contentKey, ctx, photoOwner()) };
+                return {
+                    photo: await sealPhoto(known, contentKey, ctx, photoOwner()),
+                    hashed: fingerprint !== null,
+                };
             }
             case 'driveOpenPhotos': {
                 const { workspaceId } = message.input;
@@ -4244,6 +4264,8 @@ export function createCryptoSession() {
                     thumbnail,
                     requests: new Map(),
                     encrypted: new Map(),
+                    // The chunks sent before aren't read again, so the file's hash is not known.
+                    sent: null,
                 });
                 return {
                     chunkCount: chunkCount(length),
@@ -4287,6 +4309,7 @@ export function createCryptoSession() {
                         ? null
                         : chunkHash(own).then((hash) => chunkCheck(hash, upload.contentKey)),
                 ]);
+                if (check !== null) upload.sent?.add(own, index, check);
                 plaintext.fill(0);
                 // The last part carries the trailer after the last chunk: one PUT, one range.
                 let ciphertext = chunk as Uint8Array<ArrayBuffer>;

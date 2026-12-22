@@ -750,6 +750,7 @@ const versionColumns = {
     contentNonce: driveObjects.contentNonce,
     contentSuite: driveObjects.contentSuite,
     objectStatus: driveObjects.status,
+    createdAt: fileVersions.createdAt,
     readyAt: fileVersions.readyAt,
     signerId: fileVersions.signerId,
     signature: fileVersions.signature,
@@ -858,6 +859,7 @@ export type VersionRow = {
     contentNonce: Buffer;
     contentSuite: number;
     objectStatus: 'pending' | 'ready' | 'missing';
+    createdAt: Date;
     readyAt: Date | null;
 };
 
@@ -3554,6 +3556,22 @@ export async function listExpiredUploads(limit = 100) {
         .orderBy(asc(driveUploads.expiresAt))
         .limit(limit);
     return rows as UploadRow[];
+}
+
+/*
+ * Drops the name record left on an upload that has ended. This server clears it as the upload ends;
+ * one from before the columns, beside this one during a deploy, ends an upload without knowing of it.
+ */
+export async function clearSettledNames() {
+    await db
+        .update(driveUploads)
+        .set(NO_NAME)
+        .where(
+            and(
+                isNotNull(driveUploads.nameVersion),
+                inArray(driveUploads.status, ['completed', 'aborted']),
+            ),
+        );
 }
 
 /*

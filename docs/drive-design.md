@@ -307,9 +307,9 @@ New plain data goes into `attributes`; a top-level field no client knows is stil
 One attribute is sealed itself and belongs to the bytes, not to the node: `photo`, what the stored bytes say of when and where a picture was taken, with a fingerprint of the file (`packages/crypto/src/drive/photo.ts`, `docs/photos-design.md` 5.2).
 
 - It is under a key made from the version's content key, and bound to the workspace and the stored file. So it opens for whoever can open the file, a copy inside the space keeps a value that opens, and one left on a later version or another file doesn't open and counts as none.
-- The web seals one for every new file, a photo or not, always 230 characters long. A new version keeps the old value, which doesn't open, until the server can take new details together with a version. The phones don't write it yet; they carry it as any attribute.
+- The web seals one for every new file, a photo or not, always 230 characters long. A new version brings one too: its name record is sealed again with the new value and goes in with it ("Complete"). After an editor's later save in the same session, or a resumed upload, the old value stays. It doesn't open and counts as none. The phones don't write it yet; they carry it as any attribute.
 - Where the web saves or moves a file to another space it is encrypted again, so the old value isn't carried: a new one is sealed. What was read from the bytes always wins. Where they weren't read, the kind, the time, a video's length and the edited mark come from the old value, but only if this account sealed that value itself, wherever it lies. From anyone else's nothing is taken: their word would become the person's own. The place, the pair and the fingerprint never come from the old value.
-- A file over 64 MiB is sent without being read first, so its value says only what kind of file it is.
+- A file over 64 MiB is sent without being read first, so its value says only what kind of file it is. It is hashed as it is encrypted, and the name record that goes with the end of the upload names the fingerprint. An upload that was resumed, or whose file changed on the way, brings none, and neither does a new file made by a tool.
 - When a record would be over its limit with the value, it is saved without it.
 
 An attribute named like a field (`name`, `size`) is only an attribute: the record's own fields and their rules are the top-level ones.
@@ -1135,7 +1135,7 @@ The name record goes in with the file's version, in the same transaction and und
 
 - **An app from before it** sends none, and nothing changes for it.
 - **An app that sends one to an older server:** the server ignores it and the file lands under the name it began with. The app can tell from the `metadataVersion` of the file it gets back.
-- **An older server beside the new columns** (during a deploy, or after going back a release) never writes them. It finishes an upload that has a name record without looking at it. The file lands under the name it began with, and the sealed record stays on the finished row, where nothing reads it.
+- **An older server beside the new columns** (during a deploy, or after going back a release) never writes them. It finishes an upload that has a name record without looking at it. The file lands under the name it began with, and the sealed record stays on the finished row, where nothing reads it, until the hourly expiry job of a server with the columns clears it.
 
 The answer is for whoever asks. Someone who completes another's upload and lost the folder while the store worked is refused, in the same transaction, whatever became of the upload.
 

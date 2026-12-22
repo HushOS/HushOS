@@ -135,6 +135,7 @@ function versionRow(overrides: Partial<VersionRow> = {}): VersionRow {
         contentNonce: bytes(16, 2),
         contentSuite: 3,
         objectStatus: 'ready',
+        createdAt: at(8),
         readyAt: at(9),
         ...overrides,
     };
@@ -255,7 +256,7 @@ const nodes = Object.fromEntries(
     Object.entries(rows).map(([name, row]) => [name, nodeView(row)]),
 ) as Record<keyof typeof rows, drive.NodeView>;
 
-/* What a link visitor is served (visitorView in the Drive package): no signer, no sequence. */
+/* What a link visitor is served (visitorView in the Drive package): no signer, no sequence, no time an upload began. */
 function visitor(node: drive.NodeView): drive.VisitorNodeView {
     const {
         metadataSigner: _a,
@@ -266,7 +267,14 @@ function visitor(node: drive.NodeView): drive.VisitorNodeView {
         ...rest
     } = node;
     if (!currentVersion) return { ...rest, changeSeq: null, currentVersion: null };
-    const { signer: _e, signature: _f, rekey: _g, originDropped: _h, ...version } = currentVersion;
+    const {
+        createdAt: _i,
+        signer: _e,
+        signature: _f,
+        rekey: _g,
+        originDropped: _h,
+        ...version
+    } = currentVersion;
     return { ...rest, changeSeq: null, currentVersion: version };
 }
 

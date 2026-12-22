@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import type { CryptoRequests, CryptoResults, UploadPartResult } from '@hushos/crypto';
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
-import { DriveApiError, type DriveApi, type NodeView } from './api';
+import { DriveApiError, type CompletedNameInput, type DriveApi, type NodeView } from './api';
 import type { DriveNode, Rpc } from './client';
 import { scopedId } from '../../db/src/ids';
 import { createMemoryJournal } from './journal';
@@ -136,6 +136,9 @@ export function harness(
         openNodes?: TransferManagerOptions['openNodes'];
         inShare?: TransferManagerOptions['inShare'];
         readPhoto?: TransferManagerOptions['readPhoto'];
+        sealPhotoRecord?: TransferManagerOptions['sealPhotoRecord'];
+        /* The server refuses the record sent with a completion, by this code. */
+        refuseRecord?: 'bad-signature';
         failureWords?: TransferManagerOptions['failureWords'];
         askReplace?: TransferManagerOptions['askReplace'];
         childrenNow?: TransferManagerOptions['childrenNow'];
@@ -248,6 +251,8 @@ export function harness(
     };
     /* What driveUploadHash read of each object, a chunk at a time. */
     const hashed = new Map<string, string[]>();
+    /* What driveUploadEncrypt read of each object prepared with `hash`, by chunk. */
+    const sent = new Map<string, { chunks: number; digests: Map<number, string> }>();
     /* As the worker does: a version is sealed only under the epoch asked for. */
     const refuseOtherEpoch = ({ nodeId, keyEpoch }: { nodeId: string; keyEpoch: number }) => {
         const held = options.heldEpoch?.(nodeId);
@@ -332,9 +337,26 @@ export function harness(
             case 'driveUploadPhoto': {
                 const { objectId, key, details } = input as CryptoRequests['driveUploadPhoto'];
                 // In the clear, for a test to read: what would be sealed, and for which object.
-                const hash = key === 'new' ? (hashed.get(objectId)?.join() ?? null) : null;
+                const asSent = sent.get(objectId);
+                const whole =
+                    asSent && asSent.digests.size === asSent.chunks
+                        ? [...asSent.digests].sort((a, b) => a[0] - b[0]).map((each) => each[1])
+                        : undefined;
+                const hash = (key === 'new' ? hashed.get(objectId) : whole)?.join() ?? null;
                 const photo = JSON.stringify({ objectId, key, details, hash });
-                return { photo } as CryptoResults[K];
+                return { photo, hashed: hash !== null } as CryptoResults[K];
+            }
+            case 'driveSealMetadata': {
+                const { metadata, metadataVersion, keyEpoch, nodeId } =
+                    input as CryptoRequests['driveSealMetadata'];
+                // In the clear, as the photo value above.
+                const metadataEnvelope = JSON.stringify({
+                    metadata,
+                    metadataVersion,
+                    keyEpoch,
+                    nodeId,
+                });
+                return { metadataEnvelope, metadataSignature: 'ms' } as CryptoResults[K];
             }
             case 'driveUploadPrepare':
             case 'driveUploadReopen': {
@@ -352,6 +374,11 @@ export function harness(
                         signAs: (input as CryptoRequests['driveUploadPrepare']).signAs,
                     });
                 const chunks = Math.max(1, Math.ceil(plaintextSize / CHUNK));
+                const { objectId, hash } = input as CryptoRequests['driveUploadPrepare'];
+                // A reopened upload never read what went before.
+                sent.delete(objectId);
+                if (operation === 'driveUploadPrepare' && hash)
+                    sent.set(objectId, { chunks, digests: new Map() });
                 // Every prepare mints a fresh content key, so its envelope is never the same twice.
                 return {
                     contentNonce: 'n',
@@ -369,9 +396,10 @@ export function harness(
                 return { digest: digestOfInput(file, index) } as CryptoResults[K];
             }
             case 'driveUploadEncrypt': {
-                const { file, index } = input as CryptoRequests['driveUploadEncrypt'];
+                const { objectId, file, index } = input as CryptoRequests['driveUploadEncrypt'];
                 await options.encryptHold?.(index);
                 const digest = digestOfInput(file, index);
+                sent.get(objectId)?.digests.set(index, digest);
                 return {
                     digest,
                     // Of the same bytes, by the same name: enough for the engine to tell them apart.
@@ -444,6 +472,8 @@ export function harness(
         >(),
         aborted: [] as string[],
         completed: [] as { id: string; parts: number[] }[],
+        /* The record each completion that landed brought, null where it brought none. */
+        records: [] as (CompletedNameInput | null)[],
         attached: [] as { id: string; input: unknown }[],
         /* How many epochs each allocation asked for. */
         epochs: [] as number[],
@@ -528,7 +558,12 @@ export function harness(
                 })),
             };
         },
-        completeUpload: async (_ws: string, id: string, parts: { partNumber: number }[]) => {
+        completeUpload: async (
+            _ws: string,
+            id: string,
+            parts: { partNumber: number }[],
+            record?: CompletedNameInput,
+        ) => {
             await options.completeHold?.();
             const expected = server.uploads.get(id)?.expectedVersionId;
             if (
@@ -568,6 +603,9 @@ export function harness(
                     },
                 );
             }
+            if (record && options.refuseRecord)
+                throw new DriveApiError('Not signed by your keys.', options.refuseRecord, 400);
+            server.records.push(record ?? null);
             server.completed.push({ id, parts: parts.map((p) => p.partNumber) });
             server.uploads.get(id)!.status = 'completed';
             return {
@@ -607,6 +645,7 @@ export function harness(
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
         inShare: options.inShare,
         readPhoto: options.readPhoto,
+        sealPhotoRecord: options.sealPhotoRecord,
         failureWords: options.failureWords,
         askReplace: options.askReplace,
         childrenNow: options.childrenNow,

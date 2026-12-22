@@ -60,6 +60,8 @@ const visitorVersionFields = {
 /* VersionView: null signer and signature before signatures, null rekey unless a rotation kept one. */
 const versionFields = {
     ...visitorVersionFields,
+    // Not in a report's snapshot.
+    createdAt: t.Optional(t.String()),
     signer: t.Nullable(signer),
     signature: t.Nullable(t.String()),
     rekey,

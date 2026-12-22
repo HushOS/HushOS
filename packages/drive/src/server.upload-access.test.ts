@@ -264,6 +264,33 @@ describe('the expiry job', () => {
             metadataEnvelope: name!.metadataEnvelope,
         });
     });
+
+    test('drops the name record an older server left on an upload that ended, and no other', async () => {
+        const COLUMNS =
+            'name_version, name_key_epoch, name_envelope, name_signature, name_change_seq';
+        const names = async () =>
+            (await db.$client.query(`select status, name_version from drive_uploads`)).rows;
+        await stranded(true);
+        // Finishing, and not yet the job's to settle: the name is still to be published.
+        await db.$client.query('update drive_uploads set completing_at = now()');
+        await run();
+        expect(await names()).toEqual([{ status: 'completing', name_version: 1 }]);
+        // What a server from before the columns does: it settles the upload and leaves them.
+        for (const status of ['completed', 'aborted']) {
+            const held = await db.$client.query(`select ${COLUMNS} from drive_uploads`);
+            await db.$client.query(
+                'update drive_uploads set status = $1, reserved_bytes = 0, completing_at = null',
+                [status],
+            );
+            await run();
+            expect(await names()).toEqual([{ status, name_version: null }]);
+            const values = Object.values(held.rows[0]);
+            await db.$client.query(
+                `update drive_uploads set (${COLUMNS}) = ($1, $2, $3, $4, $5)`,
+                values,
+            );
+        }
+    });
 });
 
 describe('cancelling', () => {
