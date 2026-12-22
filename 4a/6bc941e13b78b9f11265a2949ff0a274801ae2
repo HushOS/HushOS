@@ -1,0 +1,19 @@
+apps/web/src/components/site/family/who-sees.tsx
+  s_d89c4204cf75e4::t_4dc9de70f7309b 3,12-13,18-21,24-27,31-34,38-41,54-55,58-71,73,75,79-83,86,112,122-131,141-144,146-156,158-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4a6bc941e13b78b9f11265a2949ff0a274801ae2",
+  "prompts": {},
+  "sessions": {
+    "s_d89c4204cf75e4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29bd4-7776-7f13-9e57-0b1ef13a74ce",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
