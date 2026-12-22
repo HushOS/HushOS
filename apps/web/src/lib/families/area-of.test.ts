@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
-import { createIndexedDbMirror, type NodeView } from '@hushos/drive/client';
+import type { NodeView } from '@hushos/drive/api';
+import { createIndexedDbMirror } from '@hushos/drive/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { AreaState } from '@/lib/groups/sync';
 import { AREA, AREA_2, GROUP, USER, harness } from '@/lib/groups/test-harness';
