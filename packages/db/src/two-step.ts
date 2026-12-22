@@ -798,6 +798,13 @@ export async function addWebauthnFactor(
         const confirmed = await confirmedFactors(tx, input.userId);
         const turnedOn = confirmed.length === 0;
         if (turnedOn && !codes) return { status: 'codes-required' };
+        // Before the registration is used up: a session refused here can sign in and use it still.
+        // With the change or not at all, so nothing is left to do once the codes are on screen.
+        const others =
+            turnedOn && input.removeOthers
+                ? await revokeOthersIn(tx, input)
+                : { status: 'ok' as const, removed: 0 };
+        if (others.status !== 'ok') return { status: 'session' };
         await tx.delete(twoStepKeyRegistrations).where(registration);
         if (confirmed.filter(({ kind }) => kind === 'webauthn').length >= WEBAUTHN_KEY_LIMIT)
             return { status: 'limit' };
@@ -811,12 +818,6 @@ export async function addWebauthnFactor(
                 ),
             );
         if (same) return { status: 'exists' };
-        // With the change or not at all, so nothing is left to do once the codes are on screen.
-        const others =
-            turnedOn && input.removeOthers
-                ? await revokeOthersIn(tx, input)
-                : { status: 'ok' as const, removed: 0 };
-        if (others.status !== 'ok') return { status: 'session' };
         const now = new Date();
         const [method] = await tx
             .insert(twoStepFactors)
