@@ -1,21 +1,27 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
+    addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    heldByAddLink,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
+import * as addLinks from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import * as reports from './reports';
 import {
+    driveAddLinks,
+    driveLinks,
     driveNodes,
     driveObjectDeletions,
     driveReportItems,
     driveReports,
+    driveShares,
     fileVersions,
     users,
     workspaceKeys,
@@ -470,6 +476,144 @@ describe('holds', () => {
 });
 
 describe('removal', () => {
+    const at = (node: { id: string }) => ({ workspaceId: owner.workspaceId, nodeId: node.id });
+    async function share(node: { id: string; keyEpoch: number }) {
+        const made = await drive.createShare({
+            ...at(node),
+            granterUserId: owner.userId,
+            granteeUserId: guest.userId,
+            role: 'editor',
+            keyEpoch: node.keyEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+    }
+    async function link(node: { id: string; keyEpoch: number }) {
+        const tokenHash = randomBytes(32);
+        const made = await drive.createLink({
+            ...at(node),
+            id: randomUUID(),
+            granterUserId: owner.userId,
+            tokenHash,
+            keyEpoch: node.keyEpoch,
+            linkEnvelope: keyEnvelope(),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+            expiresAt: null,
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+    }
+    async function addLink(node: { id: string }) {
+        const made = await addLinks.createAddLink(
+            addLinkInput({ ...at(node), makerUserId: owner.userId }),
+        );
+        if (made.status !== 'ok') throw new Error(made.status);
+        return made.link.id;
+    }
+    /* The items that still have a live share, and those that still have a link of either kind. */
+    async function open() {
+        const live = async (table: typeof driveShares | typeof driveLinks | typeof driveAddLinks) =>
+            (await db.select({ on: table.nodeId }).from(table).where(isNull(table.revokedAt))).map(
+                ({ on }) => on,
+            );
+        return {
+            shares: (await live(driveShares)).sort(),
+            links: (await live(driveLinks)).sort(),
+            addLinks: (await live(driveAddLinks)).sort(),
+        };
+    }
+
+    test('ends every share and link on what is inside too, at any depth and in the Trash, and none elsewhere', async () => {
+        const top = await folder(rootId, rootEpoch);
+        const project = await folder(top.id, top.keyEpoch);
+        const inner = await folder(project.id, project.keyEpoch);
+        const apart = await folder(project.id, project.keyEpoch);
+        const deep = await folder(apart.id, apart.keyEpoch);
+        const doc = await file(deep.id, deep.keyEpoch);
+        const beside = await folder(top.id, top.keyEpoch);
+        for (const node of [top, project, inner, doc, beside]) {
+            await share(node);
+            await link(node);
+        }
+        const emptied = await addLink(deep);
+        await addLink(beside);
+        await drive.trashNode(at(apart));
+
+        expect(await drive.removeNode(at(project))).toEqual({ status: 'ok', shares: 3, links: 4 });
+        const left = [top.id, beside.id].sort();
+        expect(await open()).toEqual({ shares: left, links: left, addLinks: [beside.id] });
+        expect(await heldByAddLink(emptied)).toEqual([]);
+    });
+
+    test('nothing in it gets another place: every way to one answers as for the removed folder', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const apart = await folder(project.id, project.keyEpoch);
+        const inner = await folder(project.id, project.keyEpoch);
+        const doc = await file(project.id, project.keyEpoch);
+        const other = await folder(rootId, rootEpoch);
+        await drive.trashNode(at(apart));
+        expect((await drive.removeNode(at(project))).status).toBe('ok');
+
+        for (const node of [project, apart, inner, doc]) {
+            const toRoot = { parentKeyEpoch: rootEpoch, keyEnvelope: keyEnvelope() };
+            const place = { parentKeyEpoch: other.keyEpoch, keyEnvelope: keyEnvelope() };
+            expect({
+                restored: (await drive.restoreNode(at(node))).status,
+                toTheTop: (await drive.restoreNode({ ...at(node), toRoot })).status,
+                moved: (await drive.moveNode({ ...at(node), parentId: other.id, ...place })).status,
+            }).toEqual({ restored: 'removed', toTheTop: 'removed', moved: 'trashed' });
+        }
+        const batch = await drive.restoreNodes({
+            workspaceId: owner.workspaceId,
+            nodeIds: [project.id, apart.id],
+            writer: owner.userId,
+        });
+        expect(batch).toEqual([
+            { id: project.id, status: 'refused', reason: 'removed' },
+            { id: apart.id, status: 'refused', reason: 'removed' },
+        ]);
+        const copied = await signed.copyFile({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            sourceNodeId: doc.id,
+            sourceVersionId: doc.currentVersion!.id,
+            node: {
+                id: randomUUID(),
+                parentId: other.id,
+                envelopes: {
+                    keyEpoch: await epoch(),
+                    parentKeyEpoch: other.keyEpoch,
+                    keyEnvelope: keyEnvelope(),
+                    metadataEnvelope: metadataEnvelope(),
+                },
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: keyEnvelope() },
+        });
+        expect(copied.status).toBe('trashed');
+    });
+
+    test('a share of a folder above it, or one inside that is still there, opens none of its files', async () => {
+        const top = await folder(rootId, rootEpoch);
+        const project = await folder(top.id, top.keyEpoch);
+        const doc = await file(project.id, project.keyEpoch);
+        const version = doc.currentVersion!.id;
+        const reads = async () => ({
+            one: (await drive.authorizeVersion(guest.userId, owner.workspaceId, version)) !== null,
+            many: [...(await drive.authorizeVersions(guest.userId, owner.workspaceId, [version]))],
+        });
+        const none = { one: false, many: [] };
+        await share(top);
+        // In the Trash it still opens for them; that rule is not this one.
+        await drive.trashNode(at(project));
+        expect(await reads()).toEqual({ one: true, many: [version] });
+        await drive.removeNode(at(project));
+        expect(await reads()).toEqual(none);
+        // As a removal from before shares inside ended with it left one.
+        await db.update(driveShares).set({ nodeId: doc.id }).where(eq(driveShares.nodeId, top.id));
+        expect(await reads()).toEqual(none);
+    });
+
     test('trashes the node, revokes its shares and links, and refuses the owner’s restore', async () => {
         const project = await folder(rootId, rootEpoch);
         const inner = await folder(project.id, project.keyEpoch);
@@ -503,10 +647,10 @@ describe('removal', () => {
         ).toEqual({
             status: 'ok',
             shares: 1,
-            links: 0,
+            links: 1,
         });
         expect(await drive.authorize(guest.userId, owner.workspaceId, project.id)).toBeNull();
-        // The link sits beneath the removed folder: cut by the trashed ancestor.
+        // The link was on a folder inside it.
         expect(await drive.resolveLink(hash('token'))).toBeNull();
         expect(
             await drive.restoreNode({ workspaceId: owner.workspaceId, nodeId: project.id }),

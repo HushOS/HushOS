@@ -325,19 +325,12 @@ describe('whatever ends one, its row holds nothing after', () => {
 
     test('an operator removes its folder, or one above it', async () => {
         const { outer, on, inside, elsewhere } = await three();
-        // In the Trash by itself already, so it can still be restored to the top afterwards.
+        // In the Trash by itself already.
         const apart = await folder(outer);
-        const deep = await folder(apart);
-        const trashed = await made(deep);
+        const trashed = await made(await folder(apart));
         await drive.trashNode(at(apart));
         expect(await drive.removeNode(at(outer))).toEqual({ status: 'ok', shares: 0, links: 3 });
         for (const { id } of [on, inside, trashed]) expect(await heldByAddLink(id)).toEqual([]);
-        const back = await drive.restoreNode({
-            ...at(apart),
-            toRoot: { parentKeyEpoch: root.keyEpoch, keyEnvelope: randomBytes(72) },
-        });
-        expect(back.status).toBe('ok');
-        expect(await opens(trashed)).toBe(false);
         expect(await opens(elsewhere)).toBe(true);
     });
 

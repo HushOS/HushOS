@@ -1,4 +1,4 @@
-import { and, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import { and, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import type { Tx } from './drive';
 import { driveAddLinks } from './schema';
@@ -20,35 +20,6 @@ export async function endAddLinks(tx: Tx | typeof db, which: SQL) {
         .where(and(isNull(driveAddLinks.revokedAt), which))
         .returning({ id: driveAddLinks.id });
     return ended.length;
-}
-
-/*
- * Ends those on a folder and on everything inside it, for an operator's removal, which marks only
- * the folder. What is inside could come back without it: a folder that was in the Trash by itself
- * before can still be restored to the top.
- *
- * It walks up from the drive's live links, not down through the folder, which can hold any number of
- * items. Under the drive's lock, so none is made or moved meanwhile.
- */
-export async function endAddLinksInside(tx: Tx, workspaceId: string, nodeId: string) {
-    const { rows } = await tx.execute<{ held: string }>(sql`
-        with recursive up as (
-            select distinct node_id as held, node_id as id from drive_add_links
-            where workspace_id = ${workspaceId} and revoked_at is null
-            union
-            select u.held, n.parent_id from up u join drive_nodes n on n.id = u.id
-            where u.id <> ${nodeId} and n.parent_id is not null
-        )
-        select held from up where id = ${nodeId}
-    `);
-    if (rows.length === 0) return 0;
-    return endAddLinks(
-        tx,
-        inArray(
-            driveAddLinks.nodeId,
-            rows.map(({ held }) => held),
-        ),
-    );
 }
 
 /*
