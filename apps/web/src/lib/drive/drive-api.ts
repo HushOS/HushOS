@@ -284,6 +284,8 @@ const serverApi: DriveApi = {
         ),
     kept: (workspaceId, query) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).kept.get({ query })),
+    checkCopies: (workspaceId, input) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).copies.check.post(input)),
     confirmKept: (workspaceId, items) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).kept.confirm.post({ items })),
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),

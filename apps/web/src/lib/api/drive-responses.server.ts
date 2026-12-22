@@ -417,6 +417,24 @@ export const lookResponse = t.Object({
     left: t.Array(t.String()),
 });
 
+/* POST /drive/workspaces/:id/copies/check: each file's answer, in order. */
+export const copiesCheckedResponse = t.Object({
+    results: t.Array(
+        t.Object({
+            id: t.String(),
+            state: t.Union([
+                t.Literal('there'),
+                t.Literal('missing'),
+                t.Literal('set-aside'),
+                t.Literal('replaced'),
+                t.Literal('trashed'),
+                t.Literal('gone'),
+            ]),
+            placed: t.Boolean(),
+        }),
+    ),
+});
+
 /* POST /drive/workspaces/:id/kept/confirm: each item's outcome, in order. */
 export const keptConfirmedResponse = t.Object({
     results: t.Array(
