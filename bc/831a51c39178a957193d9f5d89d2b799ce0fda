@@ -1,0 +1,23 @@
+.github/workflows/ios-release.yml
+  s_4677cab5ae2f49::t_1dcaba17d5adbb 12-15
+apps/ios/scripts/testflight-note.ts
+  s_4677cab5ae2f49::t_df51ae3b0e633f 17-18,33-39,55-57,61-103,114
+docs/release/apple.md
+  s_4677cab5ae2f49::t_487a6633591c55 227,235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc831a51c39178a957193d9f5d89d2b799ce0fda",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
