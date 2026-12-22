@@ -55,8 +55,19 @@ export function rememberSent(value: Sent) {
 }
 
 /*
- * What another email for `from` changes: kept only while this tab still holds `from`. By the
- * time its answer comes the person may have gone on to another address.
+ * Another email was asked for: call with what is held now, then keep its answer with what this
+ * returns. Only the last one asked for is kept, whichever answer comes last and wherever in the
+ * tab it was asked: an older email's handle would make the newest code a wrong one.
+ */
+let asked = 0;
+export function askingAgain(from: Sent) {
+    const mine = ++asked;
+    return (to: Sent) => mine === asked && replaceSent(from, to);
+}
+
+/*
+ * Kept only while this tab still holds `from`: by the time an answer comes the person may have
+ * gone on to another address.
  */
 export function replaceSent(from: Sent, to: Sent) {
     if (readSent() !== JSON.stringify(from)) return false;

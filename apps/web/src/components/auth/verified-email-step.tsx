@@ -43,6 +43,12 @@ export function VerifiedEmailStep({
                 cue('ready');
                 // The link did its job: the address it was sent to is not kept any longer.
                 forgetSent({ email: enrollment.email, purpose });
+                // Kept with this tab's page, as the code step does: after a reload the browser may
+                // hold what another tab has verified since (routes/register/complete.tsx).
+                window.history.replaceState(
+                    { ...window.history.state, enrollmentId: enrollment.id },
+                    '',
+                );
                 setEnrollment(enrollment);
             })
             .catch((error) => {

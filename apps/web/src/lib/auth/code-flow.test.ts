@@ -132,6 +132,34 @@ describe('after Use another email', () => {
     });
 });
 
+describe('left, and come back to', () => {
+    test('the newest email’s handle is the one kept, though the older answer comes first', async () => {
+        const before = open();
+        void before.flow.sendAgain();
+        before.flow.leave();
+        const page = open();
+        void page.flow.sendAgain();
+        before.emails[0]!.resolve({ message: '', handle: 'maya-2' });
+        await settled();
+        page.enter('333333');
+        page.emails[0]!.resolve({ message: '', handle: 'maya-3' });
+        await settled();
+        expect(page.now().resent).toBe(true);
+        expect(page.checks[0]!.sent).toMatchObject({ handle: 'maya-3', code: '333333' });
+    });
+
+    test('an email asked for before leaving is the newest until another is asked for', async () => {
+        const before = open();
+        void before.flow.sendAgain();
+        before.flow.leave();
+        const page = open();
+        before.emails[0]!.resolve({ message: '', handle: 'maya-2' });
+        await settled();
+        page.enter('222222');
+        expect(page.checks[0]!.sent).toMatchObject({ handle: 'maya-2' });
+    });
+});
+
 describe('what an answer asks of the page', () => {
     test('a right code goes on with the enrollment it verified, busy until the next page is there', async () => {
         const page = open();

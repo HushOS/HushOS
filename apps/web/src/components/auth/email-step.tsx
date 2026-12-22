@@ -35,9 +35,9 @@ import {
     localeHintQueryOptions,
 } from '@/lib/billing/queries';
 import {
+    askingAgain,
     readSent,
     rememberSent,
-    replaceSent,
     type Sent,
     sentIn,
     subscribeSent,
@@ -283,12 +283,13 @@ export function CheckEmailStep({
         if (!sent) return;
         setPending(true);
         setError('');
+        const keep = askingAgain(sent);
         try {
             const { handle } = await authClient.requestEmail(sent.email, sent.purpose, sent.intent);
             cue('success');
             setResent(true);
             // Codes are open again: the page that asked for the link becomes the one for the code.
-            if (handle) replaceSent(sent, { ...sent, handle });
+            if (handle) keep({ ...sent, handle });
         } catch (cause) {
             cue('error');
             setError(authError(cause));

@@ -43,8 +43,8 @@ function CompletePage() {
 }
 
 /*
- * One browser has one verified email for all its tabs. A tab that comes from the code step knows
- * which one is its own, and the server refuses to make the account for any other; when another
+ * One browser has one verified email for all its tabs. Each tab's history keeps which one is its
+ * own, from the code step or the link, and the server refuses to make the account for any other; when another
  * tab has verified an address since, this one says so instead of going on with that one.
  */
 function ThisSignup({ enrollment }: { enrollment: Enrollment }) {

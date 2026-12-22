@@ -1,6 +1,6 @@
 import type { AuthApi } from '@hushos/auth/api';
 import { createStore } from 'zustand/vanilla';
-import { replaceSent, type Sent } from '@/lib/auth/link-sent';
+import { askingAgain, type Sent } from '@/lib/auth/link-sent';
 import { authError } from '@/lib/platform/form';
 
 /*
@@ -96,11 +96,12 @@ export function createCodeFlow(page: {
         const sent = page.sent();
         if (state.getState().doing || !sent) return;
         const mine = visit;
+        const keep = askingAgain(sent);
         // The old code's digits go now, so that what the field holds later was typed for the new one.
         set({ doing: 'sending', code: '', wrong: '', failed: '', resent: false });
         try {
             const { handle } = await page.sendAgain(sent);
-            const kept = replaceSent(sent, { ...sent, handle });
+            const kept = keep({ ...sent, handle });
             if (mine !== visit) return;
             set({ doing: null, resent: kept });
             if (!kept) return;
