@@ -1,0 +1,21 @@
+.github/try/run.sh
+  s_4677cab5ae2f49::t_b05a7e18584da1 1-33
+.github/workflows/try.yml
+  s_4677cab5ae2f49::t_d14815889be145 1-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "43f66770f8c6866efe6685cc04327cffbde19aa1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
