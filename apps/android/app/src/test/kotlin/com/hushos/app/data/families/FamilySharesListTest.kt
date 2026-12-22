@@ -460,15 +460,15 @@ class FamilySharesListTest {
     /* What a manager is told of shares a repair left off (the web's endingWords). Fails on any word that differs. */
     @Test
     fun theEndingWordsNameTheItemsOrSaySome() {
-        val again = "Share them again if you still need them."
+        val again = "If someone loses access, share with them again."
         assertEquals(null, endingWords("Family", emptyList()))
-        assertEquals("The shares of “Beach” in “Family” will end. $again", endingWords("Family", listOf("Beach")))
-        assertEquals("The shares of “Beach” and “Tax” in “Family” will end. $again", endingWords("Family", listOf("Beach", "Tax", "Beach")))
-        assertEquals("The shares of “A”, “B” and “C” will end. $again", endingWords(null, listOf("A", "B", "C")))
+        assertEquals("Some shares of “Beach” in “Family” will end. $again", endingWords("Family", listOf("Beach")))
+        assertEquals("Some shares of “Beach” and “Tax” in “Family” will end. $again", endingWords("Family", listOf("Beach", "Tax", "Beach")))
+        assertEquals("Some shares of “A”, “B” and “C” will end. $again", endingWords(null, listOf("A", "B", "C")))
         assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("A", "B", "C", "D")))
         assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("Beach", null)))
         assertEquals("Some shares will end. $again", endingWords(null, listOf(null)))
-        assertEquals("A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.", WalkWaits(false).message)
+        assertEquals("A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here.", WalkWaits(false).message)
         assertEquals("HushOS tries again by itself.", WalkWaits(true).message)
     }
 }

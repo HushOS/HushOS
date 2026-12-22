@@ -578,15 +578,15 @@ object FamilySharesEnding {
 fun endingWords(folder: String?, names: List<String?>): String? {
     if (names.isEmpty()) return null
     val place = folder?.let { " in “$it”" } ?: ""
-    val again = "Share them again if you still need them."
+    val again = "If someone loses access, share with them again."
     val known = names.filterNotNull().distinct()
     if (known.isEmpty() || null in names || known.size > 3) return "Some shares$place will end. $again"
     val listed = if (known.size == 1) "“${known[0]}”" else known.dropLast(1).joinToString(", ") { "“$it”" } + " and “${known.last()}”"
-    return "The shares of $listed$place will end. $again"
+    return "Some shares of $listed$place will end. $again"
 }
 
 /* A key change whose items with a share or link wait for the folder's list of shares (the web's RotationWaitsError words). */
-const val LIST_WAITS = "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device."
+const val LIST_WAITS = "A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here."
 const val LIST_WAITS_HERE = "HushOS tries again by itself."
 
 /*
@@ -798,7 +798,7 @@ internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String
 }
 
 /* An end whose removal from the family's list is still owed. */
-const val END_UNLISTED = "Ended, but your family’s list of shares didn’t update yet. HushOS tries again the next time it checks your family."
+const val END_UNLISTED = "Ended, but your family’s list still shows it. HushOS tries again by itself."
 
 /*
  * A walk's carry of one batch: the folder's list as served when it was built (what a replacement is written over), what it
@@ -1251,11 +1251,11 @@ fun familyShareMark(verified: Boolean?): String? = if (verified == false) "Unver
 
 /* The server's refusals of a family share that are the person's to read (409 `member`, `shared-by-other`). */
 const val SHARE_TO_MEMBER = "They’re in your family, so they can already open this."
-const val SHARED_BY_OTHER = "Someone else in your family already shared this with them. Only they can change it, or a family manager can end it."
+const val SHARED_BY_OTHER = "Someone in your family already shared this with them. Only they or a family manager can change it."
 
 /* The server's caps on one item: 1,000 active shares and 1,000 active links (409 `too-many-shares`, `too-many-links`). */
-const val TOO_MANY_SHARES = "This item is shared with as many people as it can be. Stop sharing with someone to add another."
-const val TOO_MANY_LINKS = "This item has as many links as it can have. Stop a link to make another."
+const val TOO_MANY_SHARES = "It’s shared with as many people as it can be. Stop sharing with someone first."
+const val TOO_MANY_LINKS = "This has as many links as it can have. Turn one off first."
 
 fun familyShareRefusal(error: ApiError): Exception? = when {
     error.status != 409 -> null

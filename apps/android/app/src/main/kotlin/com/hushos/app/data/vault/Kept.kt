@@ -517,7 +517,7 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
  * never says it is the same key. The row as the server has it then.
  */
 private fun Vault.putBack(node: NodeView, key: KeptKeyRepair, page: KeptPage, ws: String): NodeView {
-    val changed = ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+    val changed = ApiError(409, "This item changed. Refresh and try again.", "stale")
     val parent = folderNow((if (key.out) page.top else node.parentId)?.takeIf { it != node.id } ?: throw changed, ws)
     val envelope = if (isFamilyWorkspace(ws)) {
         requireGuardKept(ws)
@@ -556,13 +556,13 @@ private fun Vault.takeAgain(node: NodeView, was: NodeView) {
 
 /* A former name back, by an ordinary rename under the key `node` has now, signed by what its record was: never vouched for as this person's own. */
 private fun Vault.nameBack(version: ULong, item: KeptPage.Item, node: NodeView, metadata: NodeMetadata?, ws: String): NodeView {
-    if (metadata == null) throw ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+    if (metadata == null) throw ApiError(409, "This item changed. Refresh and try again.", "stale")
     val family = isFamilyWorkspace(ws)
     node.parentId?.let { if (nodes.row(ws, it)?.node?.keyEpoch != node.parentKeyEpoch) folderNow(it, ws) }
     val key = if (family) {
         if (!areaLedger.holdsKeyOf(ws, servedKey(node))) areaLedger.forgetNodeKey(ws, node.id)
         areaLedger.openListedNode(ws, servedKey(node))
-        areaLedger.writableNodeKey(ws, node.id)?.key ?: throw ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+        areaLedger.writableNodeKey(ws, node.id)?.key ?: throw ApiError(409, "This item changed. Refresh and try again.", "stale")
     } else {
         nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))
     }

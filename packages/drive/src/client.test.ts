@@ -655,9 +655,7 @@ describe('signatures', () => {
         });
         await client.open('owner');
         const [mount] = await client.mountShares();
-        expect(mount!.error).toBe(
-            'Maya replaced their sharing keys since sharing this. Ask Maya to share it again.',
-        );
+        expect(mount!.error).toBe('Maya’s account changed. Ask them to share it again.');
     });
 
     test('a share is opened against the granter’s current key only', async () => {

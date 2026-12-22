@@ -63,7 +63,7 @@ public enum FamilySharingWords {
      * RotationWaitsError): everything else got its new keys. `listWaits` elsewhere than a manager's device that tried;
      * `listWaitsHere` on one whose repairs kept losing to someone else's write.
      */
-    public static let listWaits = "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device."
+    public static let listWaits = "A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here."
     public static let listWaitsHere = "HushOS tries again by itself."
 
     /*

@@ -1890,7 +1890,7 @@ extension OnFakeDrive {
                 Issue.record("the walk finished without the list")
             } catch let stopped as WalkStopped {
                 #expect(stopped == .listWaits)
-                #expect(stopped.message == "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.")
+                #expect(stopped.message == "A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here.")
             }
             #expect(Set(m.server.rotationBatches.flatMap { $0 }) == [trips.id, plain.id], "\(m.server.rotationBatches)")
             #expect(m.server.running(trips.id))
