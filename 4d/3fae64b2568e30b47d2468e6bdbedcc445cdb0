@@ -1,0 +1,21 @@
+apps/web/scripts/check-server-stops.ts
+  s_2b41926724c181::t_8034e77805d461 11-16,22,25-26,28-34,36-50,53-115,117-120,122-162,165-168,170
+apps/web/server/plugins/database.ts
+  s_2b41926724c181::t_7f7dd02f48bbbc 13-16,24-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d3fae64b2568e30b47d2468e6bdbedcc445cdb0",
+  "prompts": {},
+  "sessions": {
+    "s_2b41926724c181": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a6d3a5ddc59aaa06e",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
