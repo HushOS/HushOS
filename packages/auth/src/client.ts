@@ -98,7 +98,7 @@ export type PasskeyDriver = {
     create(options: KeyCreationOptions): Promise<KeyRegistration>;
 };
 /* Nothing was sent: the sheet was closed, timed out, or found no key it could use. */
-const PASSKEY_UNUSED = 'Your passkey or security key wasn’t used. Try again, or use another way.';
+const PASSKEY_UNUSED = 'That didn’t work. Try again, or use another way.';
 const PASSKEY_NOT_ADDED = 'Your passkey or security key wasn’t added. Try again.';
 const passkeyUnused = (cause: unknown, message = PASSKEY_UNUSED) =>
     // `kept`: refused on this device, before anything was sent, so the step is still there.
@@ -261,7 +261,7 @@ const STEP_HELD_MS = 6 * 60_000;
 /* How long one password exchange may take before the next is let through. */
 export const PASSWORD_EXCHANGE_MS = 60_000;
 const LOST_REPLY =
-    'The server’s answer didn’t arrive, so HushOS can’t tell whether you were signed in. Enter your password again. If you used a code, wait for the next one.';
+    'We couldn’t tell whether you were signed in. Try again, with a new code if you used one.';
 const STEP_OVER = 'This sign-in timed out. Enter your password again.';
 /* The codes a step's refusal carries (docs/two-step-design.md 4), and what each leaves possible. */
 const STEP_CODES: Record<string, StepFailureReason> = {
@@ -348,11 +348,9 @@ export function answeredRefusal(error: unknown) {
 /* What a person is told when the server refused a change that would have replaced something. */
 const NOT_DONE: Record<SecurityAction, string> = {
     password:
-        'Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
-    'master-key':
-        'Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
-    'recovery-key':
-        'Your recovery phrase was not replaced. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
+        'Your password wasn’t changed, and your recovery phrase is still the same. Try again.',
+    'master-key': 'Nothing changed. Your recovery phrase is still the same. Try again.',
+    'recovery-key': 'Nothing changed. Your recovery phrase is still the same. Try again.',
 };
 /*
  * The server's reason, when it gave one of its own, then what that means for the account. Its
@@ -375,9 +373,7 @@ export class LostReply extends Error {
     }
 }
 const lostChange = (what: string) =>
-    new LostReply(
-        `The server’s answer didn’t arrive, so HushOS can’t tell whether ${what}. Check before you try again.`,
-    );
+    new LostReply(`The answer didn’t arrive. Check whether ${what} before you try again.`);
 
 export function createAuthClient(
     createTransport: () => CryptoTransport,

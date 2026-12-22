@@ -1275,7 +1275,7 @@ describe('what the server does about its own faults', () => {
                 // The server's own 503, told from a proxy's by its code.
                 code: 'step-unavailable',
                 message:
-                    'Two-step sign-in is unavailable on this server right now. Use your recovery phrase, or try again later.',
+                    'Two-step sign-in isn’t working right now. Use your recovery phrase, or try later.',
             },
         };
         expect(
@@ -1468,8 +1468,7 @@ describe('a spent code budget', () => {
             status: 429,
             body: {
                 code: 'step-limited',
-                message:
-                    'Too many wrong codes. Try again in 15 minutes, or use your recovery phrase.',
+                message: 'Too many wrong codes. Wait 15 minutes, or use your recovery phrase.',
             },
         });
         expect(await edge.db.select().from(edge.schema.twoStepAttempts)).toMatchObject([

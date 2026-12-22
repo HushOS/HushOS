@@ -200,8 +200,8 @@ export function StepFields({
         const stuck = (
             <p role="alert" className="text-sm text-destructive">
                 {reload
-                    ? 'This page can’t answer this account’s second step. Reload it to get the latest HushOS, then sign in again.'
-                    : 'There is no other way to answer this step from here right now. Start again in a while.'}
+                    ? 'This page is out of date. Reload it, then sign in again.'
+                    : 'No other way works from here right now. Try again later.'}
             </p>
         );
         if (!screen) return stuck;
@@ -312,19 +312,11 @@ export function StepFields({
                 />
             )}
             {/* The code's own field says what was wrong with it. */}
-            {method !== 'totp' &&
-                (error ? (
-                    <p id={describedBy} role="alert" className="text-[13px] text-destructive">
-                        {error}
-                    </p>
-                ) : (
-                    method === 'webauthn' &&
-                    !screen && (
-                        <p className="text-[13px] text-muted-foreground">
-                            Your browser asks for it when you continue.
-                        </p>
-                    )
-                ))}
+            {method !== 'totp' && error && (
+                <p id={describedBy} role="alert" className="text-[13px] text-destructive">
+                    {error}
+                </p>
+            )}
         </div>
     );
     const list = (
@@ -397,9 +389,7 @@ export function StepUpFields({ step, disabled }: { step: StepUp; disabled?: bool
     if (!step.challenge) return null;
     return (
         <div className="flex flex-col gap-2.5" data-step-up>
-            <p className="text-[13px] text-muted-foreground">
-                Two-step sign-in is on, so this needs your second step too.
-            </p>
+            <p className="text-[13px] text-muted-foreground">This needs your second step too.</p>
             <StepFields
                 methods={step.methods}
                 draft={step.draft}

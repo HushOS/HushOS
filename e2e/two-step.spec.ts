@@ -335,7 +335,9 @@ test('changing the password asks for the step in the same dialog, keeps this bro
     await expect(other.getByRole('heading', { name: 'Welcome back' })).toBeVisible({
         timeout: 60_000,
     });
-    await expect(other.getByRole('alert')).toContainText('The server’s answer didn’t arrive');
+    await expect(other.getByRole('alert')).toContainText(
+        'We couldn’t tell whether you were signed in',
+    );
     await expect(other.locator('input[autocomplete=current-password]')).toHaveValue('');
     await other.unroute('**/api/auth/login/two-step');
     await enterPassword(other, email, next);

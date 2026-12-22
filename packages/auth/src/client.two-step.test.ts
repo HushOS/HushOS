@@ -563,7 +563,7 @@ describe('the second step at a security change', () => {
                 .changeSecurity(user, 'password', 'correct horse', 'a new one', twoStep)
                 .catch((error: Error) => error.message);
             expect(said).toBe(
-                `${refused.message} Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.`,
+                `${refused.message} Your password wasn’t changed, and your recovery phrase is still the same. Try again.`,
             );
             expect(busy.cleared()).toBe(0);
         }
@@ -1018,7 +1018,7 @@ describe('a reset with the recovery phrase', () => {
         });
         const said = await reset().catch((error: Error) => error.message);
         expect(said).toBe(
-            'This link has expired. Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
+            'This link has expired. Your password wasn’t changed, and your recovery phrase is still the same. Try again.',
         );
         expect(reached).toEqual([]);
     });
@@ -1147,8 +1147,8 @@ describe.each(['recovery-key', 'master-key'] as const)(
         }
         const notRotated =
             action === 'master-key'
-                ? 'Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.'
-                : 'Your recovery phrase was not replaced. Nothing changed, and your recovery phrase is still the one you have. Please try again.';
+                ? 'Nothing changed. Your recovery phrase is still the same. Try again.'
+                : 'Nothing changed. Your recovery phrase is still the same. Try again.';
 
         test('only a refusal in the server’s own words says nothing changed: then no new words are handed over, and nothing is cleared', async () => {
             const { change, reached } = rotating({
