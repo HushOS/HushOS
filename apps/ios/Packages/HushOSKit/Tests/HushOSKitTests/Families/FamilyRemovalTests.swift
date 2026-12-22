@@ -787,6 +787,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * The kept call lands at the second press, and the family can't be read after it: the sheet says it goes on, and it is on
+         * disk until a read says she is out. Fails if that is said with nothing kept.
+         */
+        @Test func aLandingNobodyCouldReadAfterIsStillKept() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (entry, server) = (try await Self.entry(m), m.server)
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3) + [{ _ in
+                server.lock.withLock { server.rostersFail = true }
+                return nil
+            }])
+            #expect(Self.isPending(try await Self.remove(m, as: entry)))
+            #expect(Self.isPending(try await Self.remove(m, as: entry)))
+            #expect(try m.kept.isEmpty && Self.intents(m).count == 1)
+            server.lock.withLock { server.rostersFail = false }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(try await !Self.isIn(m, on: next.phone))
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
          * A key change runs in the folder over a list of shares nobody can check here: the removal finishes it all the same,
          * ending what the list can't vouch for, and leaves the list as it is. Fails if one unreadable list keeps someone in the
          * family for good.
