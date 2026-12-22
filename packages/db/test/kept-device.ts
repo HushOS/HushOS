@@ -8,11 +8,18 @@ import {
     sealVersion,
     wrapNodeKey,
 } from '@hushos/crypto/drive';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
 import * as keptRepair from '../src/kept-repair';
-import { driveNodes, driveObjects, fileVersions, workspaceKeys } from '../src/schema';
+import {
+    driveNodes,
+    driveObjects,
+    driveReplacedKeys,
+    driveReplacedParts,
+    fileVersions,
+    workspaceKeys,
+} from '../src/schema';
 import { createTestAccount, createTestIdentity } from './helpers';
 import * as signed from './signed';
 
@@ -43,6 +50,36 @@ export async function holdKey(workspaceId: string, userId: string) {
     });
 }
 
+/* What a member's batch replaced of an item, and is kept (kept.ts, keepReplaced). */
+export const partsOf = (nodeId: string) =>
+    db.select().from(driveReplacedParts).where(eq(driveReplacedParts.nodeId, nodeId));
+/* Another record in place of the one kept of an item, its name or a version's. */
+export const putPart = (
+    nodeId: string,
+    kind: 'name' | 'version',
+    part: Partial<typeof driveReplacedParts.$inferInsert>,
+) =>
+    db
+        .update(driveReplacedParts)
+        .set(part)
+        .where(and(eq(driveReplacedParts.nodeId, nodeId), eq(driveReplacedParts.kind, kind)));
+/* The keys kept with it gone, as they would be from a server that lost them. */
+export const dropReplacedKeysOf = (nodeId: string) =>
+    db.delete(driveReplacedKeys).where(eq(driveReplacedKeys.nodeId, nodeId));
+/* The records of an item's versions as they are now. */
+export async function recordRowsOf(nodeId: string) {
+    const rows = await db
+        .select({
+            id: fileVersions.id,
+            objectId: driveObjects.id,
+            suite: driveObjects.contentSuite,
+            envelope: fileVersions.contentKeyEnvelope,
+        })
+        .from(fileVersions)
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready')));
+    return rows.map((row) => ({ ...row, envelope: row.envelope! }));
+}
 export async function rowOf(id: string) {
     const [row] = await db.select().from(driveNodes).where(eq(driveNodes.id, id));
     return row!;

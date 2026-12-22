@@ -2,7 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { generateKey, sealVersion } from '@hushos/crypto/drive';
 import { count, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { closeDatabase, createTestFamily, resetDatabase } from '../test/helpers';
+import { registered, signedIn } from '../test/accounts';
+import {
+    closeDatabase,
+    createTestFamily,
+    createTestIdentity,
+    resetDatabase,
+} from '../test/helpers';
 import {
     account,
     driveOf,
@@ -13,12 +19,15 @@ import {
     type Item,
 } from '../test/kept-device';
 import * as signed from '../test/signed';
+import * as auth from './auth';
 import { db } from './client';
 import * as drive from './drive';
+import { listRekeysDue, rekeyDue } from './family-shares';
 import * as groups from './groups';
 import * as keptRepair from './kept-repair';
 import * as rotations from './rotations';
 import {
+    accountIdentities,
     areaGrants,
     driveNodes,
     driveReplacedKeys,
@@ -249,6 +258,25 @@ describe('a member’s batch', () => {
         expect(await keptRepair.anyReplaced(family.workspaceId, manager.userId)).toBe(false);
     });
 
+    test('starts and ends the change that is due, of anybody’s item, with no manager’s device about', async () => {
+        const folder = await family.folder(top, 'Papers');
+        const file = await family.file(folder, 'Will');
+        await db.transaction((tx) =>
+            rekeyDue(tx, [{ workspaceId: family.workspaceId, nodeId: folder.id }]),
+        );
+        expect(await drive.mayStartRotation(carol.userId, family.workspaceId, folder.id)).toBe(
+            true,
+        );
+        const run = await change(folder);
+        const outer = await run.send(folder, top, carol.userId);
+        const inside = await run.send(file, outer.now, carol.userId);
+        expect([outer.status, inside.status, await run.finish()]).toEqual(['ok', 'ok', true]);
+        expect(await listRekeysDue(family.workspaceId)).toEqual([]);
+        expect(await reads(inside.now)).toBe(1000);
+        // What it replaced is still there for a manager's, whenever that comes.
+        expect((await rows()).parts).toBe(3);
+    });
+
     test('that is right is confirmed by a manager alone, and then nothing is left of it', async () => {
         const file = await family.file(top, 'Will');
         const { item } = await throughAll(file, carol.userId);
@@ -367,7 +395,7 @@ describe('a member’s batch', () => {
         const folder = await family.folder(top, 'Papers');
         const file = await family.file(folder, 'Will');
         // The folder's own new keys, so that each change is wrapped under another key of it.
-        const spoil = async (at: { root: Item; folder: Item }) => {
+        const breaks = async (at: { root: Item; folder: Item }) => {
             const run = await change(top);
             const root = await run.send(at.root, area, manager.userId);
             const inside = await run.send(at.folder, root.now, manager.userId);
@@ -384,17 +412,17 @@ describe('a member’s batch', () => {
                 .orderBy(sql`${driveReplacedParts.versionId} nulls first`),
             steps: await db.select().from(driveReplacedSteps),
         });
-        let at = await spoil({ root: top, folder });
+        let at = await breaks({ root: top, folder });
         const first = await kept();
         // One key, its name and its version, and one step for each folder above it.
         expect(await rows()).toEqual({ keys: 1, parts: 2, steps: 2 });
-        for (let more = 0; more < 4; more++) at = await spoil(at);
+        for (let more = 0; more < 4; more++) at = await breaks(at);
         expect(await kept()).toEqual(first);
 
         const repair = await change(file);
         expect((await repair.putBack(file, at.folder)).status).toBe('ok');
         expect(await repair.finish()).toBe(true);
-        at = await spoil(at);
+        at = await breaks(at);
         expect(await kept()).toEqual(first);
         const again = await change(file);
         const back = await again.putBack(file, at.folder);
@@ -608,7 +636,7 @@ describe('a confirmation', () => {
 });
 
 describe('until it is compared', () => {
-    test('no device is told for certain that the item, or anything in it, is lost', async () => {
+    test('no device is told for certain that the item is lost', async () => {
         const folder = await family.folder(top, 'Papers');
         const file = await family.file(folder, 'Will');
         const other = await family.file(top, 'Photo');
@@ -628,8 +656,14 @@ describe('until it is compared', () => {
             if (page.status !== 'ok') throw new Error(page.status);
             return { ids: page.items.map((item) => item.node.id), cut: page.cut, left: page.left };
         };
-        expect(await look(file, other)).toEqual({ ids: [other.id], cut: false, left: [file.id] });
-        expect(await look(file)).toEqual({ ids: [file.id], cut: true, left: [] });
+        expect(await look(folder, other)).toEqual({
+            ids: [other.id],
+            cut: false,
+            left: [folder.id],
+        });
+        expect(await look(folder)).toEqual({ ids: [folder.id], cut: true, left: [] });
+        // What is in it is shut only for as long as the folder is, which a look sees for itself.
+        expect(await look(file)).toEqual({ ids: [file.id], cut: false, left: [] });
         // One that isn't there makes nothing uncertain.
         expect(await look({ ...file, id: randomUUID() })).toEqual({
             ids: [],
@@ -637,7 +671,7 @@ describe('until it is compared', () => {
             left: [],
         });
         await confirm(folder.id);
-        expect(await look(file)).toMatchObject({ ids: [file.id], cut: false });
+        expect(await look(folder)).toMatchObject({ ids: [folder.id], cut: false });
     });
 
     test('nor is an item inside deleted for one that nothing opens', async () => {
@@ -807,8 +841,24 @@ describe('what goes with it', () => {
     });
 
     test('a member’s account deleted leaves the family’s, as it leaves the family’s files', async () => {
+        const { user, workspaceId } = await registered();
+        await db.delete(accountIdentities).where(eq(accountIdentities.userId, user.id));
+        await createTestIdentity(user.id);
+        await db
+            .update(groupMemberships)
+            .set({ userId: user.id })
+            .where(eq(groupMemberships.userId, carol.userId));
+        carol = { userId: user.id, email: user.email, workspaceId };
+        await holdKey(family.workspaceId, user.id);
         const held = await waiting();
-        await db.delete(users).where(eq(users.id, carol.userId));
+        expect(
+            await auth.deleteAccount({
+                userId: user.id,
+                credentialVersion: 1,
+                sessionTokenHash: await signedIn(user.id),
+            }),
+        ).toBe(true);
+        expect(await db.select().from(users).where(eq(users.id, user.id))).toEqual([]);
         expect(await rows()).toEqual(held);
         const [entry] = (await family.replaced()).items;
         expect(entry!.replaced.parts[0]!.replaced_by).toEqual([carol.userId]);

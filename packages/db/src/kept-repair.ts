@@ -357,25 +357,17 @@ export async function lookAt(input: {
             const walks = await walkAll(tx, asked);
             const there = asked.filter((id) => changeable(walks.get(id) ?? null, workspaceId));
             const left: string[] = [];
-            // Something a batch replaced waits to be compared, of the item or a folder above it: what
-            // opens for nobody now may open once that is done. Answered apart from the others, and
-            // `cut`, so that no device is certain of it and offers to delete it.
+            // What a batch replaced of the item itself waits to be compared: what opens for nobody now
+            // may open once that is done. Answered apart from the others, and `cut`, so that no device
+            // is certain of it and offers to delete it. A folder above that waits says nothing of the
+            // item: whatever it is wrapped under is here, or the look finds that folder shut.
             const { rows: waiting } = await tx.execute<{ id: string }>(sql`
                 select distinct node_id as id from drive_replaced_parts
-                where node_id = any(${idList(
-                    there.flatMap((id) => [
-                        id,
-                        ...walks.get(id)!.ancestors.map((ancestor) => ancestor.id),
-                    ]),
-                )})`);
+                where node_id = any(${idList(there)})`);
             const waits = new Set(waiting.map((row) => row.id));
-            const uncertain = (id: string) =>
-                [id, ...walks.get(id)!.ancestors.map((ancestor) => ancestor.id)].some((each) =>
-                    waits.has(each),
-                );
-            const certain = there.filter((id) => !uncertain(id));
+            const certain = there.filter((id) => !waits.has(id));
             const apart = certain.length > 0 || there.length === 0 ? certain : there;
-            if (apart.length < there.length) left.push(...there.filter(uncertain));
+            if (apart.length < there.length) left.push(...waits);
             let ids = await withinRows(tx, apart, left);
             const had = await stillHad(tx, workspaceId, input.had);
             const wrapped = await wrapsNamed(tx, ids);
@@ -621,13 +613,19 @@ const yours = (node: SQL, workspaceId: string, userId: string) => sql`(exists (
 
 /* Whether listReplaced has anything this person may settle; false for anyone who doesn't manage the family. */
 export async function anyReplaced(workspaceId: string, userId: string) {
+    // Asked with every page of the feed: nothing is kept in most drives, and most people who ask of one
+    // where something is don't manage the family.
+    const some = await db.execute<{ any: boolean }>(sql`
+        select exists (select 1 from drive_replaced_parts where workspace_id = ${workspaceId}) as any
+    `);
+    if (!some.rows[0]!.any || !(await isHolder(db, workspaceId, userId))) return false;
     const found = await db.execute<{ any: boolean }>(sql`
         select exists (
             select 1 from drive_replaced_parts p join drive_nodes n on n.id = p.node_id
             where p.workspace_id = ${workspaceId} and n.purged_at is null
               and not ${yours(sql`p.node_id`, workspaceId, userId)}) as any
     `);
-    return found.rows[0]!.any && (await isHolder(db, workspaceId, userId));
+    return found.rows[0]!.any;
 }
 
 async function replacedPage(
