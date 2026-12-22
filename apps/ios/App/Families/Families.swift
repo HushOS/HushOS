@@ -1292,8 +1292,8 @@ struct FamilyPage: View {
         }
         // A manager's lists: kept calls sent again, then who waits and the open invitations, again whenever the member list moves.
         .task(id: "\(groupId)-\(store.manages(groupId))-\(view?.rosterDigest ?? "")") {
-            guard store.manages(groupId), let summary else { return }
-            await store.loadManaged(summary)
+            guard let summary else { return }
+            if store.manages(groupId) { await store.loadManaged(summary) } else { await store.letGoOfRemovals(summary) }
         }
         .modifier(FamilyManageDialogs(groupId: groupId, part: part, shown: shown))
         .modifier(FamilyRoleDialogs(groupId: groupId, shown: shown && part == .settings))
@@ -1763,6 +1763,7 @@ struct DangerCapsuleStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
                 .foregroundStyle(enabled ? Alpine.onPrimary : Alpine.inkMuted)
                 .padding(.horizontal, 20)
                 .frame(minHeight: Theme.control)

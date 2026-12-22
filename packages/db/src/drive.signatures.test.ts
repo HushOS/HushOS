@@ -240,6 +240,35 @@ describe('creating', () => {
         expect(await nodeRow(id)).toBeNull();
     });
 
+    test('an account on version 3 keys writes with its own, as one on version 2 does', async () => {
+        await resetDatabase();
+        owner = await createTestAccount();
+        ownerKey = await createTestIdentity(owner.userId, {
+            version: 3,
+            kemPublicKey: randomBytes(1568),
+            mlDsaPublicKey: randomBytes(2592),
+            keysSignature: randomBytes(4691),
+        });
+        const write = async (key: Parameters<typeof signMetadata>[0]) => {
+            const id = randomUUID();
+            const envelope = metadataEnvelope();
+            return drive.createRoot({
+                workspaceId: owner.workspaceId,
+                userId: owner.userId,
+                id,
+                envelopes: {
+                    keyEpoch: await epoch(),
+                    parentKeyEpoch: 1,
+                    keyEnvelope: keyEnvelope(),
+                    metadataEnvelope: envelope,
+                    metadataSignature: signMetadata(key, id, 'folder', envelope),
+                },
+            });
+        };
+        expect((await write(otherKey)).status).toBe('bad-signature');
+        expect((await write(ownerKey)).status).toBe('created');
+    });
+
     test('one bad signature refuses the whole folder batch', async () => {
         const good = { id: randomUUID(), envelope: metadataEnvelope() };
         const bad = { id: randomUUID(), envelope: metadataEnvelope() };

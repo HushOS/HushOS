@@ -530,14 +530,14 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
     - `Unreadable` refuses with `GUARD_UNREADABLE`.
 - The core decides how it advances.
     - `ServedAcceptance::Accepted` and `JoinAcceptance::Accepted` carry `guard: Option<GroupPin>`.
-    - `guard_after` (twin of the web's `guardAfter`): `merge_pin(group, guard, pin, opened areas)` when `Merged` and `pin_ahead`, else none. So it never goes down.
+    - `guard_after` (twin of the web's `guardAfter`): `merge_pin(group, guard, pin, history, opened areas)` when `Merged` and `pin_ahead`, else none. So it never goes down.
 - The app's rules for the guard:
     - Write it before the record. No pending record, no wait for the settings save.
     - Store it apart from the chain record.
     - Never delete it on a `not-member` wipe.
     - The store merges and never goes down (`merge_pin`, under the account's lock).
     - Nothing is written under an acceptance until its guard is stored.
-- Wipe a family only through `AreaLedger::forget_group(group, guard, checked_at) -> GroupForget { forgotten, guard, unreadable }`.
+- Wipe a family only through `AreaLedger::forget_group(group, guard, checked_at) -> GroupForget { forgotten, guard, history, unreadable }`.
     - It drops nothing while the held guard does not cover the session's floor. It hands back the guard to store: the held one moved on to the floor with the folders opened here (`guard_after`'s rule, `GuardAfter::Store`). Call it again after the store.
     - An unreadable guard holds it up only over a floor.
     - It forgets only over a held guard equal to the floor at its versions (`GuardAfter::Covered`).
@@ -547,8 +547,10 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
 
 ### Merging pins
 
-- `merge_pin(group_id, current, next, opened: Vec<Arc<OpenedArea>>) -> CoreResult<PinMerge>`: `Merged`, `Behind`, `Conflict`.
+- `merge_pin(group_id, current, next, history: Arc<PinHistory>, opened: Vec<Arc<OpenedArea>>) -> CoreResult<PinMerge>`: `Merged`, `Behind`, `Conflict`.
     - An opened area of another family is refused.
+    - `history` is the accepted chain's digests: every roster's and every group key's, version 1 first. `AcceptedRosters::pin_history()` makes it, and `GroupForget` carries the floor's. One `next` is not the head of is refused.
+    - An earlier `current` the chain does not pass through is a `Conflict`. An acceptance checks only the marks it was given, and another device or process can store one after that. A pin holds digests at its own versions only, so without the history an earlier rival would be written over and nobody warned.
 - `pin_ahead`.
 - Check times compare by UTF-16 code units.
 - `OpenedArea { group_id, workspace_id, version }` is a `uniffi::Object` only `open_area` makes (`AreaOpened::pin_area`).
@@ -565,7 +567,7 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
     - The last two: version 1 settings set nothing, and an unreadable record is the answer before settings are open.
     - Each twin runs the other's records and served chains to the same full outcome, refusal messages and whether it fetched from version 1 included.
 - The app's own records (`stores`).
-- `mergePins` from `fixtures/merge-pin-cases.json` (15 cases).
+- `mergePins` from `fixtures/merge-pin-cases.json` (24 cases).
 - `raceMessages`.
 - Fuzz: kind `device_record` in `pins`.
     - Any JSON sealed as the chain record, served `through` roster 1 to 3, with a `held` chain committed first.

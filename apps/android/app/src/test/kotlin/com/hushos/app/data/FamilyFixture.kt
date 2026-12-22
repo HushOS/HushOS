@@ -6,10 +6,13 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.GroupSummary
+import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.GroupsApi
 import com.hushos.app.data.families.setGroupPin
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyGuardLeft
+import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.core.AcceptedRosters
 import com.hushos.core.AreaGrantContext
 import com.hushos.core.AreaKey
@@ -140,7 +143,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 8's seal of the group key to Maya (a manager), or none. */
     @Volatile var keySeal: JSONObject? = null
     /* Route 16: who waits to be let in, as JSON rows. */
-    val pendingRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val pendingRows = ServedRows()
     /* Every body routes 17 and 18 were sent, in order, byte for byte. */
     val callBodies = java.util.Collections.synchronizedList(ArrayList<String>())
     /* How route 17 answers each call, in turn (empty: apply it as the server would). Each sees the body. */
@@ -150,7 +153,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Every route 11 body, in order (an invitation the server took keeps the id its statement was signed for). */
     val invites = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     /* Route 12: the invitations still open, as JSON rows; route 13 takes one away. */
-    val invitationRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val invitationRows = ServedRows()
     /* Route 12's answer instead of the rows (a failure, a lost session), while set. */
     @Volatile var invitationsAnswer: Pair<Int, JSONObject>? = null
     /*
@@ -216,7 +219,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 28's calls (the run each names), and its answer: null puts the key again. */
     val previousRoots = java.util.Collections.synchronizedList(ArrayList<String>())
     @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
-    val holdRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val holdRows = ServedRows()
     /* Route 27: each hold asked, by whom it holds, and how it is answered while set (else placed). */
     val holdsAsked = java.util.Collections.synchronizedList(ArrayList<String>())
     @Volatile var holdAnswer: Pair<Int, JSONObject>? = null
@@ -256,11 +259,15 @@ class FamilyFixture(val server: FakeDrive) {
         com.hushos.core.DocumentContext(workspaceId, kind, version.toULong()), areaKey, json))
 
     /* Maya's pin over `rosters`, as joining on the web left it. */
-    fun pin(rosters: List<SignedGroupStatement>, checkedAt: String = "2026-10-18T09:00:00.000Z"): GroupPin {
-        val accepted: AcceptedRosters = (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), rosters, emptyList(), signerKeys,
+    fun accepted(rosters: List<SignedGroupStatement>): AcceptedRosters =
+        (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), rosters, emptyList(), signerKeys,
             OwnIdentities(member.id.lowercase(), listOf(member.servedKeys())), null) as RosterChain.Accepted).chain
-        return pinAfter(emptyList(), accepted, checkedAt)
-    }
+
+    fun pin(rosters: List<SignedGroupStatement>, checkedAt: String = "2026-10-18T09:00:00.000Z"): GroupPin =
+        pinAfter(emptyList(), accepted(rosters), checkedAt)
+
+    /* A check of the family that ended without storing its guard (a newer list's, so nothing stored covers it): owed in `vault`'s session. */
+    fun leaveGuardOwed(vault: Vault): GuardDebt = vault.oweFamilyGuard(groupId).also { vault.familyGuardLeft(it, pin(listOf(r1, r2, r3)), accepted(listOf(r1, r2, r3)).pinHistory()) }
 
     /* The family's pin in the stored settings, as another device saved it. */
     fun storePin(pin: GroupPin) = server.editSettings { it.setGroupPin(groupId, pin) }
@@ -650,6 +657,13 @@ class FamilyFixture(val server: FakeDrive) {
         chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
     }
 
+    /* Sam, on his own device, takes managing the family from Maya. */
+    fun samTakesManaging() {
+        val accepted = creatorChain()
+        val members = accepted.roster().members.map { if (it.userId.equals(member.id, ignoreCase = true)) it.copy(roles = emptyList()) else it }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
+    }
+
     /* Sam, on his own device, takes managing from Maya and lets only managers share: what her phone hasn't checked yet. */
     fun samKeepsSharingToManagers() {
         val accepted = creatorChain()
@@ -711,7 +725,7 @@ class FamilyFixture(val server: FakeDrive) {
 
     /* Route 16 serves `invitation` (id, invitedBy, statement, signature) with `person`'s row: the invitation they accepted. */
     fun accepted(person: FakeDrive.Person, invitation: JSONObject) {
-        synchronized(pendingRows) { pendingRows.single { it.optString("userId").equals(person.id, ignoreCase = true) }.put("invitation", invitation) }
+        pendingRows.edit({ it.optString("userId").equals(person.id, ignoreCase = true) }) { it.put("invitation", invitation) }
     }
 
     /* Route 16's invitation from what route 11 was sent, invited by Maya (this phone's account). */

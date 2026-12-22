@@ -1,3 +1,4 @@
+import { SIZES } from '@hushos/crypto/sizes';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { db } from './client';
 import {
@@ -72,6 +73,13 @@ export async function listOperators() {
         .orderBy(asc(users.id));
 }
 
+/*
+ * Whether a report's key is sealed in the suite its operator's keys ask for: 3 for one on version 3
+ * keys (docs/identity-v3-design.md 3), 2 for anybody else.
+ */
+const reportKeyHolds = (operator: { identityVersion: number }, envelope: Buffer) =>
+    envelope.length === (operator.identityVersion < 3 ? SIZES.report[2] : SIZES.reportV3);
+
 export type CreateReport = {
     id: string;
     workspaceId: string;
@@ -138,11 +146,14 @@ export async function createReport(input: CreateReport) {
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         // Every current operator must be able to open it, or the report is not filed.
         const operators = await listOperators();
-        const sealedTo = new Set(input.keys.map((key) => key.operatorUserId));
+        const sealedTo = new Map(input.keys.map((key) => [key.operatorUserId, key.keyEnvelope]));
         if (
             !operators.length ||
             operators.length !== sealedTo.size ||
-            operators.some((operator) => !sealedTo.has(operator.userId))
+            operators.some((operator) => {
+                const envelope = sealedTo.get(operator.userId);
+                return !envelope || !reportKeyHolds(operator, envelope);
+            })
         )
             return { status: 'operators-changed' as const };
         const reporter = input.reporterUserId
@@ -355,8 +366,14 @@ export async function addReportKeys(
         const report = await lockReport(tx, reportId);
         if (!report) return { status: 'not-found' as const };
         if (isReleased(report)) return { status: 'released' as const };
-        const operators = new Set((await listOperators()).map((o) => o.userId));
+        const operators = new Map((await listOperators()).map((o) => [o.userId, o]));
         const accepted = keys.filter((key) => operators.has(key.operatorUserId));
+        if (
+            accepted.some(
+                (key) => !reportKeyHolds(operators.get(key.operatorUserId)!, key.keyEnvelope),
+            )
+        )
+            return { status: 'operators-changed' as const };
         if (!accepted.length) return { status: 'ok' as const, added: 0 };
         const inserted = await tx
             .insert(driveReportKeys)

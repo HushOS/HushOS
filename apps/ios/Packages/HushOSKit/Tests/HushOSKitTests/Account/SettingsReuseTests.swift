@@ -149,6 +149,60 @@ extension OnFakeDrive {
             #expect(try await phone.vault.markerLooked() == "read elsewhere")
         }
 
+        /*
+         * Later settings read by another reader while this one's answer is on its way: that answer is older than the mark
+         * by the time it lands, and isn't the server going back. The later ones are gone on with, in no second question:
+         * a queue of uploads would only lose the race again. Fails if the read is refused, or takes the older ones.
+         */
+        @Test func anAnswerOvertakenByALaterReadGoesOnWithTheLaterOnes() async throws {
+            let (_, server, phone, _) = try await setUp()
+            defer { phone.done() }
+            let vault = phone.vault
+            // The marks are on the phone already: their first record reads the settings itself, for its key.
+            _ = try await vault.markerNow()
+            server.lock.withLock { server.holdsReply = { $0.httpMethod == "GET" && $0.url?.path == "/api/auth/settings" } }
+            let slow = Task { try await vault.markerNow() }
+            #expect(await server.arrived())
+            try server.editSettings { $0.setPin(Self.marker("read elsewhere")) }
+            #expect(try await vault.markerNow() == "read elsewhere")
+            let reads = server.count("/api/auth/settings")
+            server.heldRelease.signal()
+            #expect(try await slow.value == "read elsewhere")
+            #expect(server.count("/api/auth/settings") == reads)
+            #expect(try await vault.markerLooked() == "read elsewhere")
+        }
+
+        /*
+         * The same with the later settings in another vault, whose copy this one doesn't have. A reader that only looks goes
+         * on with what the account held as it asked, that once; one that acts (seals a key, judges a check) never does: the
+         * later ones may have taken back what it goes by. An answer below the mark as it was asked is the server going back.
+         */
+        @Test func anAnswerOvertakenInAnotherVaultServesAReaderThatLooksAndNeverOneThatActs() async throws {
+            let (family, server, phone, _) = try await setUp()
+            defer { phone.done() }
+            let vault = phone.vault
+            let older = server.settingsSnapshot()
+            let other = try await family.phone(server, guards: phone.guards)
+            // The marks are on the phone already, as above; `vault` itself has read nothing yet.
+            _ = try await other.vault.markerNow()
+            func overtaken(_ name: String, _ read: @escaping @Sendable () async throws -> String?) async throws -> String? {
+                server.lock.withLock { server.holdsReply = { $0.httpMethod == "GET" && $0.url?.path == "/api/auth/settings" } }
+                let slow = Task { try await read() }
+                #expect(await server.arrived())
+                try server.editSettings { $0.setPin(Self.marker(name)) }
+                #expect(try await other.vault.markerNow() == name)
+                server.heldRelease.signal()
+                return try await slow.value
+            }
+            #expect(try await overtaken("read elsewhere") { try await vault.markerLooked() } == "first")
+            // Nor are its contacts put back for the push notices and pickers: the later ones may have removed somebody.
+            #expect(await vault.knownPins()["marker"] == nil)
+            #expect(try await vault.markerLooked() == "read elsewhere")
+            #expect(try await overtaken("read elsewhere again") { try await vault.markerNow() } == "read elsewhere again")
+            older()
+            await #expect(throws: (any Error).self) { _ = try await vault.markerNow() }
+        }
+
         /* A rollback: refused by a fresh read, and then by every looking reader too. Fails if the copy hides it. */
         @Test func aRollbackIsRefusedByAFreshReadAndNoCopyOutlivesIt() async throws {
             let (_, server, phone, _) = try await setUp()

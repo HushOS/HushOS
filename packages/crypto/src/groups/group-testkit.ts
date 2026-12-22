@@ -58,6 +58,7 @@ import { decode, encode } from '../primitives/keys';
 import type { GroupPin } from '../trust/pins';
 import { signIdentity } from '../primitives/identity-signatures';
 import { kemKeypair, mlDsaKeypair } from '../primitives/pq';
+import type { SealSigner } from '../primitives/sealing-v3';
 import { kem1024Keypair, mlDsa87Keypair } from '../primitives/pq-v3';
 import {
     digest,
@@ -336,8 +337,8 @@ export async function linkBetween(
 }
 
 /* The group key at `version`, from a fixed seed. */
-export async function groupKeyAt(version: number) {
-    return groupKeyPair(pattern(64, 90 + version), 'ml-dsa-65');
+export async function groupKeyAt(version: number, set: SealSigner = 'ml-dsa-65') {
+    return groupKeyPair(pattern(64, 90 + version), set);
 }
 
 export function sortedMembers(members: RosterMember[]) {
@@ -395,6 +396,8 @@ export async function history(
         groupId?: string;
         areas?: RosterArea[];
         format?: RosterFormat;
+        /* The lattice half of the first group key, and of the next ones until a case switches it. */
+        groupKeySet?: SealSigner;
         /*
          * The keys default rotations give an area (areaKeyAt, rootKeyAt by default): a server
          * test that stores several groups passes its own, so no two groups share a key.
@@ -409,13 +412,15 @@ export async function history(
     const rosters: SignedGroupStatement[] = [];
     const successions: SignedGroupStatement[] = [];
     const statements: Roster[] = [];
-    const keys: GroupKeyPair[] = [await groupKeyAt(1)];
+    const groupKeySet = options.groupKeySet ?? 'ml-dsa-65';
+    const keys: GroupKeyPair[] = [await groupKeyAt(1, groupKeySet)];
     /* Each area's latest key version on the history so far, and the areas it retired. */
     const areaVersions = new Map<string, number>();
     const retired = new Set<string>();
     return {
         /* The format the next roster is signed in (design 2.10); a case may switch it. */
         format: options.format ?? (1 as RosterFormat),
+        groupKeySet: groupKeySet as SealSigner,
         /* The policies a format 3 roster lists (docs/family-sharing-design.md 1); a case may change them. */
         policies: [] as RosterPolicy[],
         groupId,
@@ -511,7 +516,7 @@ export async function history(
         /* Replaces the latest group key, tied to the latest roster. */
         async succession(signer: Person, from = keys.length) {
             const old = keys[from - 1]!;
-            const next = await groupKeyAt(from + 1);
+            const next = await groupKeyAt(from + 1, this.groupKeySet);
             const last = rosters.at(-1)!;
             const signed = await signGroupSuccession(
                 {

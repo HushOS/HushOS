@@ -77,7 +77,8 @@ describe('deleting a family folder', () => {
         expect(Object.keys(synced.view.areas)).toEqual([family]);
         expect(synced.areas.map((area) => area.workspaceId)).toEqual([family]);
         // Bob's removal rotates the family's one live folder, never the deleted one.
-        expect(await removeMember(ctx, groupId, BOB)).toEqual({ status: 'removed' });
+        const confirmed = synced.view.members.find((member) => member.userId === BOB)!;
+        expect(await removeMember(ctx, groupId, { confirmed })).toEqual({ status: 'removed' });
         const [removal] = server.sent('remove');
         expect(rotatedIn(removal!)).toEqual([family]);
         expect(rowsOf(removal!).map((row) => row.workspaceId)).toEqual([family]);

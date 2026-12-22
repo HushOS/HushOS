@@ -44,6 +44,13 @@ export type FamilyArea = {
     mayShare: boolean;
     /* Checks the family again: what a "keys changed" folder needs before it is written. */
     recheck: () => void;
+    /*
+     * Drawn from this device's copy, its family not checked yet: nothing about the folder is asked
+     * of the server, and nothing in it acts (its rows are never settled).
+     */
+    device?: true;
+    /* Drawn from a check made before this page was opened, whose own hasn't answered yet: nothing in it acts. */
+    unchecked?: true;
 };
 
 const FamilyAreaContext = createContext<FamilyArea | null>(null);

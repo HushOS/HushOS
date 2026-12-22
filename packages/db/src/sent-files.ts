@@ -1,11 +1,12 @@
-import { and, asc, eq, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { addLinkOpen } from './add-links';
 import { dropSentFiles } from './add-links-end';
 import type { AddTicket } from './add-ticket';
 import { db } from './client';
 import { adjustStorage, freeBytes, lockForRevocation, type Tx } from './drive';
+import { noteFull, noteReceived } from './link-notices';
 import { GIB, settlingPool } from './pool';
-import { driveAddLinks, driveObjects, driveSentFiles } from './schema';
+import { driveAddLinks, driveObjects, driveSentFiles, fileVersions } from './schema';
 
 /*
  * Files sent through a link that lets people add files (docs/editable-links-design.md 3, 5 and 7),
@@ -16,7 +17,7 @@ import { driveAddLinks, driveObjects, driveSentFiles } from './schema';
  * ends: a link that stopped, changed its password or lost its folder in between takes nothing.
  */
 
-/* The most files of one link that are here at once, whole or on their way. */
+/* The most files of one link that are here at once, on their way, waiting or taken in. */
 export const MAX_SENT_FILES = 1000;
 export const MAX_OPEN_SENDS_PER_LINK = 20;
 export const MAX_OPEN_SENDS_PER_VISIT = 5;
@@ -93,20 +94,37 @@ const ofVisit = (visit: Visit, id: string) =>
         eq(driveSentFiles.visitId, visit.visitId),
     )!;
 
-/* What a link has here, whole or on its way. */
+/*
+ * What a link has brought that is still here: sent and whole or on its way, or taken in and stored,
+ * as an earlier version and in the Trash too. What a person made of it since is theirs (file_versions,
+ * `writer_link`). `whole` leaves out what is on its way.
+ */
 async function held(tx: Tx, linkId: string, visitId: string | null) {
     const unfinished = sql`${driveSentFiles.status} <> 'waiting'`;
-    const [row] = await tx
+    const files = sql<number>`count(*)::int`;
+    const bytes = sql<string>`coalesce(sum(${driveObjects.ciphertextSize}), 0)::text`;
+    const [sent] = await tx
         .select({
-            files: sql<number>`count(*)::int`,
-            bytes: sql<string>`coalesce(sum(${driveObjects.ciphertextSize}), 0)::text`,
+            files,
+            bytes,
+            whole: sql<string>`coalesce(sum(${driveObjects.ciphertextSize}) filter (where not ${unfinished}), 0)::text`,
             open: sql<number>`(count(*) filter (where ${unfinished}))::int`,
             openInVisit: sql<number>`(count(*) filter (where ${unfinished} and ${driveSentFiles.visitId} = ${visitId}))::int`,
         })
         .from(driveSentFiles)
         .innerJoin(driveObjects, eq(driveObjects.id, driveSentFiles.objectId))
         .where(eq(driveSentFiles.linkId, linkId));
-    return { ...row!, bytes: BigInt(row!.bytes) };
+    const [taken] = await tx
+        .select({ files, bytes })
+        .from(fileVersions)
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(and(eq(fileVersions.writerLink, linkId), ne(fileVersions.status, 'purged')));
+    return {
+        ...sent!,
+        files: sent!.files + taken!.files,
+        bytes: BigInt(sent!.bytes) + BigInt(taken!.bytes),
+        whole: BigInt(sent!.whole) + BigInt(taken!.bytes),
+    };
 }
 
 export type BeginSentFile = {
@@ -140,14 +158,16 @@ export async function beginSentFile(input: BeginSentFile) {
             const { link } = found;
             const size = object.ciphertextSize;
             const has = await held(tx, link.id, visit.visitId);
+            const full = async () => {
+                await noteFull(tx, link.id);
+                return { status: 'full' as const };
+            };
             if (has.open >= MAX_OPEN_SENDS_PER_LINK || has.openInVisit >= MAX_OPEN_SENDS_PER_VISIT)
                 return { status: 'busy' as const };
-            if (has.files >= MAX_SENT_FILES) return { status: 'full' as const };
-            if (link.spaceLimit !== null && has.bytes + size > link.spaceLimit)
-                return { status: 'full' as const };
+            if (has.files >= MAX_SENT_FILES) return full();
+            if (link.spaceLimit !== null && has.bytes + size > link.spaceLimit) return full();
             const storage = await freeBytes(tx, link.workspaceId);
-            if (!storage || storage.free - size < reserveOf(storage.allowance))
-                return { status: 'full' as const };
+            if (!storage || storage.free - size < reserveOf(storage.allowance)) return full();
             const [made] = await tx
                 .insert(driveObjects)
                 .values({ ...object, workspaceId: link.workspaceId, status: 'pending' })
@@ -237,8 +257,10 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
         const link = await addLinkOpen(tx, eq(driveAddLinks.id, row.linkId));
         if (!link) return refuse('gone');
         if (link.generation !== row.generation) return refuse('changed');
-        if (link.spaceLimit !== null && (await held(tx, link.id, null)).bytes > link.spaceLimit)
+        if (link.spaceLimit !== null && (await held(tx, link.id, null)).bytes > link.spaceLimit) {
+            await noteFull(tx, link.id);
             return refuse('full');
+        }
         const now = new Date();
         await tx
             .update(driveObjects)
@@ -255,6 +277,7 @@ export async function finishReceiving(at: SentFileRow, storedSize: bigint | null
                 completingAt: null,
             })
             .where(eq(driveSentFiles.objectId, row.objectId));
+        await noteReceived(tx, link, (await held(tx, link.id, null)).whole);
         return { status: 'received' as const };
     });
 }

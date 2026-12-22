@@ -842,7 +842,7 @@ export type ShareView = {
      * ephemeral X25519 key and ML-KEM-768, signed by the granter with Ed25519; 4:
      * the same with the granter's hybrid signature. Only 4 is written or opened.
      */
-    suite: 1 | 2 | 3 | 4;
+    suite: 1 | 2 | 3 | 4 | 5;
     grantee: { id: string; name: string; email: string };
     /* In a family folder: who made the share (it outlives them), or null. */
     sharedById?: string | null;
@@ -861,7 +861,7 @@ export type ShareView = {
 export type ServedIdentity = {
     /* The identity's generation: a succession raises it, and a contact asks for the chain from a pin's. */
     keyVersion: number;
-    identityVersion: 1 | 2;
+    identityVersion: 1 | 2 | 3;
     encryptionPublicKey: string;
     signingPublicKey: string;
     mlDsaPublicKey: string | null;
@@ -880,7 +880,7 @@ export type SharedWithMeView = {
     createdAt: string;
     /* Where the share's feed starts: opaque and sealed, as the feed's own cursor. */
     cursor: string;
-    /* The granter's current identity: the Ed25519 and ML-DSA keys a suite 4 share is checked against. */
+    /* The granter's current identity: the Ed25519 and ML-DSA keys the share is checked against. */
     granter: { id: string; name: string; email: string } & ServedIdentity;
     node: NodeView;
     /*
@@ -935,8 +935,89 @@ export type AddLinkView = {
         salt: string;
         title: string;
         record: string;
+        /* Files that wait to be taken in (WaitingFilesView). */
+        waiting: number;
+        /* All it brought that is still here, those included; bytes as a decimal string. */
+        files: number;
+        bytes: string;
     } | null;
 };
+
+/*
+ * A folder's live links, and what can be undone of any it has or had, for whoever may turn that
+ * link off. Counted at that moment, and looked at again as it is done.
+ */
+export type AddLinksView = {
+    links: AddLinkView[];
+    undo: {
+        linkId: string;
+        madeById: string;
+        /* Null while it is live. */
+        endedAt: string | null;
+        /* Files that would go to the Trash, */
+        files: number;
+        /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
+        changed: number;
+        /* and that wait to be taken in, which are deleted. */
+        waiting: number;
+    }[];
+};
+
+/*
+ * What waits for somebody who made such links, wherever it is: each link that has something, live or
+ * ended, with what opens it, and the files. `after` asks for more, null when there is none.
+ */
+export type WaitingFilesView = {
+    links: {
+        id: string;
+        workspaceId: string;
+        /* The folder it was sent to. */
+        nodeId: string;
+        generation: number;
+        /* The maker's record, sealed under a key of their settings key. */
+        record: string;
+        ended: boolean;
+    }[];
+    files: WaitingFileView[];
+    after: string | null;
+};
+export type WaitingFileView = {
+    id: string;
+    linkId: string;
+    objectId: string;
+    /* The drop's two parts, as the sender's device sealed them. */
+    keyEnvelope: string;
+    body: string;
+    contentSuite: number;
+    chunkSize: number;
+    chunkCount: number;
+    contentNonce: string;
+    ciphertextSize: string;
+    receivedAt: string;
+    /* The object itself, for a while: its last chunk proves the sizes the drop gives. */
+    url: string;
+    urlExpiresAt: string;
+};
+export type TakeInInput = {
+    linkId: string;
+    id: string;
+    audience: AudienceDigest;
+    /* The seeds are needed: the ids are derived from them. */
+    node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopes;
+    versionId: string;
+    versionIdSeed?: string;
+    contentKeyEnvelope: string;
+    versionSignature: string;
+};
+/*
+ * What became of one, `id` the drop's, in the order asked: a file, nothing (`gone`: another device
+ * took it in, or it was deleted), or refused, and it waits on.
+ */
+export type TakenInView =
+    | { id: string; status: 'taken'; node: NodeView }
+    | { id: string; status: 'gone' }
+    | UploadRefusedView;
+
 /* What its token opens, for anyone: sealed, but for whether there is a password. */
 export type OpenAddLinkView = {
     link: {
@@ -1246,7 +1327,7 @@ export interface DriveApi {
         },
     ): Promise<{ share: ShareView; changeSeq?: number }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
-    /* Replaces a live share's envelope at the current epoch with a suite 4 one; 409 for any other suite. */
+    /* Replaces a live share's envelope at the current epoch; 409 `stale` for one the two people's keys no longer ask for, or an older suite's. */
     resealShare(
         workspaceId: string,
         shareId: string,

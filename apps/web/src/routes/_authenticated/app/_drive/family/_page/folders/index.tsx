@@ -14,6 +14,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useDeviceFamily } from '@/lib/families/device-family-state';
 import type { AreaState } from '@/lib/groups/sync';
 import { useFamilySpace } from '@/lib/families/spaces';
 
@@ -31,9 +32,26 @@ function areaLine(area: AreaState): string | null {
     return null;
 }
 
+type FolderRow = {
+    workspaceId: string;
+    /* Its top folder, where its key opened. */
+    rootId: string | null;
+    name: string | null;
+    line?: string | null;
+    write?: AreaState['write'];
+};
+const rowOf = (area: AreaState): FolderRow => ({
+    workspaceId: area.workspaceId,
+    rootId: area.opened ? (area.view.root?.id ?? null) : null,
+    name: area.name,
+    line: areaLine(area),
+    write: area.write,
+});
+
 /* The Folders tab, over what the family's page read; what is wrong with the family is said there. */
 function FoldersTab() {
     const { userId, groupId, summary, detail, sync } = useFamilyPage();
+    const device = useDeviceFamily(userId);
     // The page synced as it opened, maybe a while ago on another tab: a folder renamed since moves
     // no member list, so its new name is only found by asking.
     const { refetch } = sync;
@@ -47,6 +65,7 @@ function FoldersTab() {
             summary={summary}
             detail={detail.data}
             sync={sync}
+            device={device?.groupId === groupId ? device : null}
             alerts={false}
         >
             <FolderList />
@@ -67,7 +86,8 @@ function FolderList() {
     const [deleting, setDeleting] = useState<{ workspaceId: string; name: string } | null>(null);
     const [renaming, setRenaming] = useState<{ workspaceId: string; name: string } | null>(null);
     // A folder whose root did not open has no name to show; it is listed by what it is.
-    const rows = [...space.areas].sort((a, b) =>
+    // Before the family's check answers, the folders as this device last kept them.
+    const rows: FolderRow[] = [...(space.device?.folders ?? space.areas.map(rowOf))].sort((a, b) =>
         (a.name ?? '').localeCompare(b.name ?? '', undefined, { numeric: true }),
     );
     return (
@@ -89,18 +109,16 @@ function FolderList() {
                     aria-label="Family folders"
                     className="-mt-px flex flex-col border-t border-rule"
                 >
-                    {rows.map((area) => {
-                        const root = area.view.root;
+                    {rows.map((area: FolderRow) => {
                         const name = area.name ?? 'Family folder';
-                        const line = areaLine(area);
                         const body = (
                             <>
                                 <FolderMark box={36} />
                                 <span className="flex min-w-0 flex-1 flex-col">
                                     <span className="truncate text-[15px] font-medium">{name}</span>
-                                    {line && (
+                                    {area.line && (
                                         <span className="truncate text-[13px] text-muted-foreground">
-                                            {line}
+                                            {area.line}
                                         </span>
                                     )}
                                 </span>
@@ -113,10 +131,10 @@ function FolderList() {
                                 data-area-write={area.write}
                                 className="flex items-center border-b border-rule hover:bg-hover"
                             >
-                                {root && area.opened ? (
+                                {area.rootId ? (
                                     <Link
                                         to="/app/family/folders/$folderId"
-                                        params={{ folderId: root.id }}
+                                        params={{ folderId: area.rootId }}
                                         className="flex min-h-14 min-w-0 flex-1 items-center gap-3 py-2 pr-5 pl-5 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring sm:pr-8 sm:pl-8"
                                     >
                                         {body}
@@ -147,18 +165,20 @@ function FolderList() {
                                             </DropdownMenuTrigger>
                                             <DropdownMenuContent align="end" className="w-56">
                                                 {/* Only one whose top folder opened here, and that can be written here, has a name to change. */}
-                                                {root && area.write === 'writable' && area.name && (
-                                                    <DropdownMenuItem
-                                                        onClick={() =>
-                                                            setRenaming({
-                                                                workspaceId: area.workspaceId,
-                                                                name: area.name!,
-                                                            })
-                                                        }
-                                                    >
-                                                        Rename
-                                                    </DropdownMenuItem>
-                                                )}
+                                                {area.rootId &&
+                                                    area.write === 'writable' &&
+                                                    area.name && (
+                                                        <DropdownMenuItem
+                                                            onClick={() =>
+                                                                setRenaming({
+                                                                    workspaceId: area.workspaceId,
+                                                                    name: area.name!,
+                                                                })
+                                                            }
+                                                        >
+                                                            Rename
+                                                        </DropdownMenuItem>
+                                                    )}
                                                 <DropdownMenuItem
                                                     variant="destructive"
                                                     onClick={() =>

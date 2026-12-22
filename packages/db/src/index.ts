@@ -2,6 +2,9 @@ export { db, endPools } from './client';
 export * as adminRepository from './admin';
 export * as addLinksRepository from './add-links';
 export * as sentFilesRepository from './sent-files';
+export * as takeInRepository from './take-in';
+export * as undoLinkRepository from './undo-link';
+export { recordLinkNotices } from './link-notices';
 export { endExpiredAddLinks } from './add-links-end';
 export {
     ADD_TICKET_LENGTH,

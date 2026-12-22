@@ -1,14 +1,29 @@
 import type { GroupView } from '@hushos/crypto';
 import { entryCommitment, keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
-import { GroupApiError, isNotMember, lapsedPlansIn, type LapsedPlanNamed } from './api';
+import { GroupApiError, isNotMember, lapsedPlansIn, NO_ANSWER, type LapsedPlanNamed } from './api';
 import type { GroupContext } from './context';
-import { namesInWords, refusalCopy } from './copy';
+import { errorCopy, namesInWords, refusalCopy } from './copy';
+import {
+    activeEntry,
+    demotedEntry,
+    goesOn,
+    holdsTo,
+    keepRemoval,
+    lapsedWords,
+    loadRemovals,
+    removedWords,
+    sameEntry,
+    stoppedWords,
+    type FamilyEntry,
+    type KeptRemoval,
+} from './kept-removals';
 import {
     fillGrants,
     loadOutbox,
     markDepartedLeft,
     renewHold,
     stageChange,
+    type RemovalStage,
     type StageOutcome,
 } from './outbox';
 import { fetchIdentities, syncGroup, type AreaState, type SyncResult } from './sync';
@@ -59,9 +74,9 @@ export type RemovalOutcome =
      * They pay for the family's plans that give nothing (asked first, or route 19 answered
      * `ends-lapsed`): those end at once when they are removed, so the removal waits for the
      * remover to confirm them, by id (`endsLapsed`). Nothing was changed: asked before any
-     * demotion, hold or walk.
+     * demotion, hold or walk. `carried` goes on once they're confirmed.
      */
-    | { status: 'ends-lapsed'; plans: LapsedPlanNamed[] };
+    | { status: 'ends-lapsed'; plans: LapsedPlanNamed[]; carried: KeptRemoval };
 
 const MAX_REBUILDS = 3;
 /* How much of a hold's 15 minutes the reads made under it may take; past it, it is placed and they are made again. */
@@ -83,11 +98,10 @@ async function membersChanged(
     groupId: string,
     userId: string,
 ): Promise<RemovalOutcome> {
-    const synced = await syncGroup(ctx, groupId).catch(() => null);
+    const synced = await syncGroup(ctx, groupId, { own: userId }).catch(() => null);
     if (synced?.status === 'wiped') return { status: 'wiped' };
     if (synced?.status !== 'accepted') return { status: 'moved' };
-    const active = synced.view.members.some((m) => m.userId === userId && m.status === 'active');
-    return active ? { status: 'moved' } : { status: 'changed' };
+    return { status: activeEntry(synced.view, userId) ? 'moved' : 'changed' };
 }
 
 const carriesOn = (family: string) =>
@@ -96,44 +110,44 @@ const carriesOn = (family: string) =>
 /* A stageChange outcome other than landed, as a removal says it (`changed`: a members-changed answer's). */
 async function failure(
     staged: StageOutcome,
-    family: string,
+    turn: Turn,
     changed: () => Promise<RemovalOutcome>,
 ): Promise<RemovalOutcome | null> {
-    if (staged.status === 'not-synced')
-        return staged.sync.status === 'wiped'
-            ? { status: 'wiped' }
-            : {
-                  status: 'failed',
-                  message:
-                      staged.sync.status === 'fork'
-                          ? `${family} looks different on this device.`
-                          : `Couldn’t check ${family}. Try again.`,
-              };
+    const { family } = turn.removal;
+    // The outbox's own reason is a sentence of its own (often the transport's), never spliced in.
+    const later: RemovalOutcome = { status: 'pending', message: carriesOn(family) };
+    if (staged.status === 'not-synced') {
+        if (staged.sync.status === 'wiped') return { status: 'wiped' };
+        turn.undecided = true;
+        return {
+            status: 'failed',
+            message:
+                staged.sync.status === 'fork'
+                    ? `${family} looks different on this device.`
+                    : `Couldn’t check ${family}. Try again.`,
+        };
+    }
     if (staged.status !== 'sent') return { status: 'failed', message: 'Nothing was changed.' };
     const { outcome } = staged;
     switch (outcome.status) {
         case 'landed':
             return null;
         case 'pending':
-            return {
-                status: 'pending',
-                // The outbox's reason is a sentence of its own (often the transport's), never spliced in.
-                message: carriesOn(family),
-            };
+            return later;
         case 'wiped':
             return { status: 'wiped' };
         case 'membership-moved':
-            return outcome.code === 'members-changed'
-                ? await changed()
-                : {
-                      status: 'failed',
-                      message: refusalCopy(outcome.code, outcome.data, { family }),
-                  };
+            return goesOn(outcome.code) ? later : await changed();
         case 'stale':
             return { status: 'failed', message: refusalCopy('stale', outcome.data, { family }) };
         case 'refused': {
             if (outcome.code === 'ends-lapsed')
-                return { status: 'ends-lapsed', plans: lapsedPlansIn(outcome.data) };
+                return {
+                    status: 'ends-lapsed',
+                    plans: lapsedPlansIn(outcome.data),
+                    carried: turn.removal,
+                };
+            if (goesOn(outcome.code)) return later;
             return {
                 status: 'failed',
                 message: refusalCopy(outcome.code, outcome.data, { family }),
@@ -144,35 +158,235 @@ async function failure(
     }
 }
 
-/*
- * Removes `userId` from the family: hold, finish, remove. `demoteFirst` takes
- * `members` from them before the hold (the equal-holders way out: once they no
- * longer manage the family, every hold they placed ends, and they can no
- * longer rewrite a folder's documents to keep the removal stale).
- */
-export async function removeMember(
+/* The member list no longer has them as the manager confirmed: thrown before anything is signed over it. */
+class NotConfirmed extends Error {
+    constructor(readonly present: boolean) {
+        super('Not the membership confirmed.');
+    }
+}
+
+/* No answer, or the server's for now: nothing definite was said. */
+function transient(error: unknown) {
+    const { status, name } = (error ?? {}) as { status?: unknown; name?: unknown };
+    if (typeof status === 'number')
+        return status === 0 || status === 408 || status === 429 || status >= 500;
+    return name === 'TimeoutError' || errorCopy(error) === NO_ANSWER;
+}
+
+type RemovalOptions = {
+    /*
+     * Their entry as the page showed it when the manager confirmed (GroupView's): the removal is
+     * held to exactly that, so somebody who left and was let in again in between stays.
+     */
+    confirmed: FamilyEntry;
+    first?: string;
+    family?: string;
+    /* Take managing the family from them first (see removeInTurn). */
+    demoteFirst?: boolean;
+    /* The lapsed plans (ids) this person pays for that the remover confirmed end. */
+    endsLapsed?: string[];
+    /* The removal `ends-lapsed` handed back: it goes on as it was, with the plans confirmed since. */
+    carried?: KeptRemoval;
+    onStep?: (step: RemovalStep) => void;
+};
+
+/* One removal's turn: it as it was last kept, and whether it failed with nothing said for good. */
+type Turn = { removal: KeptRemoval; pressed: boolean; undecided: boolean };
+
+/* One removal of a family at a time in this browser, whether pressed or going on by itself. */
+const inRemovalTurn = <T>(ctx: GroupContext, groupId: string, work: () => Promise<T>) =>
+    ctx.lock(`removal:${groupId}`, work);
+
+/* Removes `confirmed` from the family (removeInTurn), kept on this device until it ended (removeKept). */
+export function removeMember(
     ctx: GroupContext,
     groupId: string,
-    userId: string,
-    options: {
-        family?: string;
-        demoteFirst?: boolean;
-        /* The lapsed plans (ids) this person pays for that the remover confirmed end. */
-        endsLapsed?: string[];
-        onStep?: (step: RemovalStep) => void;
-    } = {},
+    options: RemovalOptions,
 ): Promise<RemovalOutcome> {
-    const family = options.family ?? 'The family';
+    const { confirmed, carried, endsLapsed = [], onStep } = options;
+    const { userId } = confirmed;
+    return inRemovalTurn(ctx, groupId, async () => {
+        const before = (await loadRemovals(ctx, groupId)).removals.find(
+            (kept) => kept.userId === userId,
+        );
+        const removal: KeptRemoval =
+            carried?.userId === userId
+                ? { ...carried, endsLapsed, outboxId: null }
+                : {
+                      v: 1,
+                      // Pressed again: the call kept for the earlier press is still this removal's,
+                      // and so is the entry its own demotion was to leave.
+                      id: before?.id ?? crypto.randomUUID(),
+                      userId,
+                      first: options.first ?? 'They',
+                      family: options.family ?? 'The family',
+                      endsLapsed,
+                      demote: options.demoteFirst ?? false,
+                      confirmed,
+                      demoted:
+                          before && sameEntry(before.confirmed, confirmed) ? before.demoted : null,
+                      outboxId: before?.outboxId ?? null,
+                  };
+        return removeKept(ctx, groupId, removal, { pressed: true, onStep });
+    });
+}
+
+/*
+ * One removal, kept from before its first question until it ended for good. It stays only where there
+ * was no answer, or while a call of it is unresolved, and is then `pending`, which the sheet says. Any
+ * other end lets go of it: after a "Try again" only a new press removes anyone (`pressed`). One that
+ * went on by itself was said to be kept, so a family that can't be checked leaves it for the next time,
+ * but never for ever: it lapses (lapsedWords), and is said to have been let go of.
+ * An account locked, or a tab closed, part way leaves it too.
+ */
+async function removeKept(
+    ctx: GroupContext,
+    groupId: string,
+    asked: KeptRemoval,
+    { pressed, onStep }: { pressed: boolean; onStep?: (step: RemovalStep) => void },
+): Promise<RemovalOutcome> {
+    const began = ctx.session?.();
+    // Counted from the press; one kept without a time from now, as one a clock set back since put ahead.
+    const now = ctx.now().getTime();
+    const at = pressed ? now : Math.min(asked.at ?? now, now);
+    const turn: Turn = { removal: { ...asked, at }, pressed, undecided: false };
+    await keepRemoval(ctx, groupId, turn.removal);
+    const later: RemovalOutcome = { status: 'pending', message: carriesOn(asked.family) };
+    let outcome: RemovalOutcome;
+    try {
+        outcome = await removeInTurn(ctx, groupId, turn, onStep);
+        if (turn.undecided && !pressed) outcome = later;
+    } catch (error) {
+        if (error instanceof NotConfirmed)
+            outcome = { status: error.present ? 'moved' : 'changed' };
+        else if (isNotMember(error)) {
+            await syncGroup(ctx, groupId);
+            return { status: 'wiped' };
+        } else if (ctx.session?.() !== began) throw error;
+        else if (transient(error) || (await unresolved(ctx, groupId, turn.removal)))
+            outcome = later;
+        else if (pressed) {
+            await ctx.store.deleteRemoval(asked.id);
+            throw error;
+        } else outcome = { status: 'failed', message: errorCopy(error, { family: asked.family }) };
+    }
+    if (outcome.status !== 'pending') await ctx.store.deleteRemoval(asked.id);
+    return outcome;
+}
+
+/* Whether a call of this removal is still kept: it may have landed, and is sent again as it is. What can't be read counts. */
+async function unresolved(ctx: GroupContext, groupId: string, removal: KeptRemoval) {
+    try {
+        return (await loadOutbox(ctx, groupId)).entries.some(
+            ({ id, route }) =>
+                id === removal.outboxId ||
+                (route.kind === 'remove' && route.userId === removal.userId),
+        );
+    } catch {
+        return true;
+    }
+}
+
+/*
+ * The removals that stopped part way, each as it was confirmed, after a sync on the device that kept
+ * them (lib/families/family-work.ts), a manager's still or not: one of someone who isn't any more is
+ * let go of there. True when one ended, so the family is read again.
+ */
+export async function continueRemovals(
+    ctx: GroupContext,
+    groupId: string,
+    family: string,
+): Promise<boolean> {
+    if (!ctx.rotations || (await ctx.store.removals(ctx.userId, groupId)).length === 0)
+        return false;
+    return inRemovalTurn(ctx, groupId, async () => {
+        const { removals, lost } = await loadRemovals(ctx, groupId);
+        if (lost > 0) ctx.removalEnded?.(stoppedWords({ first: '', family }, 'lost', null), false);
+        let ended = false;
+        for (const removal of removals) {
+            const outcome = await removeKept(ctx, groupId, removal, { pressed: false });
+            if (outcome.status === 'pending' || outcome.status === 'wiped') break;
+            ended = true;
+            const words = continuedWords(outcome, removal);
+            if (words) ctx.removalEnded?.(words, outcome.status === 'removed');
+        }
+        return ended;
+    });
+}
+
+/* How one that went on by itself ended; null for someone found gone already. */
+function continuedWords(outcome: RemovalOutcome, removal: KeptRemoval) {
+    const { first, family } = removal;
+    switch (outcome.status) {
+        case 'removed':
+            return removedWords(first, family);
+        case 'failed':
+            return outcome.message;
+        case 'moved':
+            return stoppedWords(removal, 'members-changed', null);
+        case 'ends-lapsed':
+            return stoppedWords(removal, 'ends-lapsed', null);
+        case 'held':
+            return heldWords(first, family);
+        default:
+            return null;
+    }
+}
+
+/*
+ * Hold, finish, remove, held at every step to the membership confirmed. A removal's `demote` takes
+ * `members` from them before the hold (the equal-holders way out: once they no longer manage the
+ * family, every hold they placed ends, and they can no longer rewrite a folder's documents to keep
+ * the removal stale).
+ */
+async function removeInTurn(
+    ctx: GroupContext,
+    groupId: string,
+    turn: Turn,
+    onStep?: (step: RemovalStep) => void,
+): Promise<RemovalOutcome> {
+    const { userId, family, demote, endsLapsed } = turn.removal;
+    const own = userId;
     const changed = () => membersChanged(ctx, groupId, userId);
+    const later: RemovalOutcome = { status: 'pending', message: carriesOn(family) };
     const rotations = ctx.rotations;
     if (!rotations)
         return { status: 'failed', message: 'Open the family’s folders, then try again.' };
-    let synced = await syncGroup(ctx, groupId);
+    const unsure = (message: string): RemovalOutcome => {
+        turn.undecided = true;
+        return { status: 'failed', message };
+    };
+    const couldntCheck = () => unsure(`Couldn’t check ${family}. Try again.`);
+    const note = async (change: Partial<KeptRemoval>) => {
+        turn.removal = { ...turn.removal, ...change };
+        await keepRemoval(ctx, groupId, turn.removal);
+    };
+    const requireConfirmed = (view: GroupView) => {
+        const now = activeEntry(view, userId);
+        if (!now || !holdsTo(turn.removal, now)) throw new NotConfirmed(Boolean(now));
+        return now;
+    };
+    /* Every call this turn signs: over the member list confirmed, and noted with the removal before it is kept. */
+    const stage: RemovalStage = {
+        userId,
+        over: async (view) => void requireConfirmed(view),
+        link: (outboxId) => note({ outboxId }),
+    };
+
+    const earlier = await unresolved(ctx, groupId, turn.removal);
+    let synced = await syncGroup(ctx, groupId, { own });
     if (synced.status === 'wiped') return { status: 'wiped' };
-    if (synced.status !== 'accepted')
-        return { status: 'failed', message: `Couldn’t check ${family}. Try again.` };
-    if (!synced.view.members.some((m) => m.userId === userId && m.status === 'active'))
-        return { status: 'changed' };
+    if (synced.status !== 'accepted') return couldntCheck();
+    // A call kept for an earlier press went with that sync: its landing is this removal's too.
+    if (earlier && !activeEntry(synced.view, userId)) return { status: 'removed' };
+    const waiting = await unresolved(ctx, groupId, turn.removal);
+    if (!turn.pressed && !waiting && activeEntry(synced.view, userId)) {
+        const lapsed = lapsedWords(ctx, turn.removal, synced.view);
+        if (lapsed) return { status: 'failed', message: lapsed };
+    }
+    requireConfirmed(synced.view);
+    // Still no answer to it: nothing new is signed beside it.
+    if (waiting) return later;
 
     // Asked first, before anything changes (a demotion, a hold, a walk): the plans they pay for
     // that give nothing, which removing them ends. One not yet confirmed stops here; a plan that
@@ -181,55 +395,46 @@ export async function removeMember(
     try {
         preview = await ctx.api.removalPreview(groupId, userId);
     } catch (error) {
-        if (isNotMember(error)) {
-            await syncGroup(ctx, groupId);
-            return { status: 'wiped' };
-        }
         if (error instanceof GroupApiError && error.code === 'payer')
             return { status: 'failed', message: error.message };
         throw error;
     }
-    const confirmed = new Set(options.endsLapsed ?? []);
-    if (preview.plans.some((plan) => !confirmed.has(plan.id)))
-        return { status: 'ends-lapsed', plans: preview.plans };
+    const agreed = new Set(endsLapsed);
+    if (preview.plans.some((plan) => !agreed.has(plan.id)))
+        return { status: 'ends-lapsed', plans: preview.plans, carried: turn.removal };
 
-    if (options.demoteFirst && manages(synced.view, userId)) {
-        options.onStep?.('demote');
-        const entry = synced.view.members.find((member) => member.userId === userId)!;
-        const demoted = await stageChange(ctx, groupId, {
-            kind: 'roles',
-            userId,
-            roles: entry.roles.filter((role) => role !== 'members'),
-        });
-        const stopped = await failure(demoted, family, changed);
+    if (demote && manages(synced.view, userId)) {
+        onStep?.('demote');
+        const entry = activeEntry(synced.view, userId)!;
+        const demoted = await stageChange(
+            ctx,
+            groupId,
+            {
+                kind: 'roles',
+                userId,
+                roles: entry.roles.filter((role) => role !== 'members'),
+            },
+            {
+                removal: {
+                    ...stage,
+                    // The entry this leaves if it lands, kept before it is signed.
+                    over: async (view) =>
+                        note({ demoted: demotedEntry(requireConfirmed(view), view.rosterVersion) }),
+                },
+            },
+        );
+        const stopped = await failure(demoted, turn, changed);
         if (stopped) return stopped;
         // Read again: the view from before the demotion would still say they manage the family.
-        synced = await syncGroup(ctx, groupId);
+        synced = await syncGroup(ctx, groupId, { own });
         if (synced.status === 'wiped') return { status: 'wiped' };
-        if (synced.status !== 'accepted')
-            return { status: 'failed', message: `Couldn’t check ${family}. Try again.` };
+        if (synced.status !== 'accepted') return couldntCheck();
+        requireConfirmed(synced.view);
     }
 
-    options.onStep?.('hold');
-    try {
-        await ctx.api.hold(groupId, userId);
-    } catch (error) {
-        if (isNotMember(error)) {
-            await syncGroup(ctx, groupId);
-            return { status: 'wiped' };
-        }
-        if (error instanceof GroupApiError && error.code === 'held')
-            return {
-                status: 'held',
-                heldBy: await whoHolds(ctx, groupId),
-                targetManages: manages(synced.view, userId),
-            };
-        if (error instanceof GroupApiError && error.code === 'members-changed') return changed();
-        throw error;
-    }
-
-    /* The hold placed again; a refusal ends the removal with what it means. */
-    const holdAgain = async (): Promise<RemovalOutcome | null> => {
+    onStep?.('hold');
+    /* The hold placed, or placed again; a refusal ends the removal with what it means. */
+    const hold = async (): Promise<RemovalOutcome | null> => {
         const refused = await renewHold(ctx, groupId, userId);
         if (!refused) return null;
         if (refused.code === 'held')
@@ -239,27 +444,30 @@ export async function removeMember(
                 targetManages: synced.status === 'accepted' && manages(synced.view, userId),
             };
         if (refused.code === 'members-changed') return changed();
+        if (transient(refused)) return later;
         return {
             status: 'failed',
             message: refusalCopy(refused.code ?? '', refused.data, { family }),
         };
     };
+    const paused = await hold();
+    if (paused) return paused;
 
     // Finish: a walk running in a folder would make the removal answer `rotating`, and one that
     // re-keyed anything cannot be taken over (groups-server 8). Said as a step only when a walk
     // was running: otherwise nothing was finished.
-    synced = await syncGroup(ctx, groupId);
+    synced = await syncGroup(ctx, groupId, { own });
     if (synced.status === 'wiped') return { status: 'wiped' };
-    if (synced.status !== 'accepted')
-        return { status: 'failed', message: `Couldn’t check ${family}. Try again.` };
+    if (synced.status !== 'accepted') return couldntCheck();
+    requireConfirmed(synced.view);
     let finishing = false;
     for (const area of synced.areas) {
         const running = area.view.rotation;
         if (!running) continue;
-        if (!finishing) options.onStep?.('finish');
+        if (!finishing) onStep?.('finish');
         finishing = true;
         // Placed again before each folder's walk: walks of large folders add up past 15 minutes.
-        const lapsed = await holdAgain();
+        const lapsed = await hold();
         if (lapsed) return lapsed;
         // The walk keeps every writer's record re-keyed, the person being removed included:
         // their records never come back as the walker's, whatever the committed chain says.
@@ -273,38 +481,32 @@ export async function removeMember(
 
     /* The family as it is now, for the next try; what the removal came to when it needs none. */
     const resynced = async (): Promise<RemovalOutcome | null> => {
-        const again = await syncGroup(ctx, groupId);
+        const again = await syncGroup(ctx, groupId, { own });
         if (again.status !== 'accepted')
-            return failure({ status: 'not-synced', sync: again }, family, changed);
+            return failure({ status: 'not-synced', sync: again }, turn, changed);
         synced = again;
-        return synced.view.members.some((m) => m.userId === userId && m.status === 'active')
-            ? null
-            : { status: 'removed' };
+        if (!activeEntry(synced.view, userId)) return { status: 'removed' };
+        requireConfirmed(synced.view);
+        return null;
     };
     /*
      * Marked left first (with every folder rotated), then the removal again; if they left
      * themselves meanwhile, marking them left is the whole removal.
      */
     const markedLeft = async (departed: string[]): Promise<RemovalOutcome | null> => {
-        const here = synced.status === 'accepted' ? synced.view.members : [];
-        const still = departed.filter((id) =>
-            here.some((member) => member.userId === id && member.status === 'active'),
-        );
+        const here = synced.status === 'accepted' ? synced.view : null;
+        const still = departed.filter((id) => here && activeEntry(here, id));
         // Another manager's device marked them meanwhile: nothing to write, only the family to read.
         if (still.length === 0) return resynced();
-        const marked = await markDepartedLeft(ctx, groupId, still);
+        const marked = await markDepartedLeft(ctx, groupId, still, stage);
         if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
-            const stopped = await failure(marked as StageOutcome, family, changed);
+            const stopped = await failure(marked as StageOutcome, turn, changed);
             return stopped ?? { status: 'failed', message: 'Nothing was changed.' };
         }
         return departed.includes(userId) ? { status: 'removed' } : resynced();
     };
 
-    const keptRemoval = async () =>
-        (await loadOutbox(ctx, groupId)).entries.some(
-            ({ route }) => route.kind === 'remove' && route.userId === userId,
-        );
-    options.onStep?.('remove');
+    onStep?.('remove');
     for (let attempt = 0; attempt < MAX_REBUILDS; attempt++) {
         const areas = Object.keys(synced.view.areas).map((workspaceId) => ({
             workspaceId,
@@ -325,7 +527,7 @@ export async function removeMember(
         for (let reads = 0; reads < MAX_REBUILDS; reads++) {
             // Counted from before it is asked: the server's own count starts before its answer gets here.
             const placed = Date.now();
-            const lapsed = await holdAgain();
+            const lapsed = await hold();
             if (lapsed) return lapsed;
             // Read past the hold, they count for nothing and stop nothing, as with no answer.
             const holds = () => Date.now() - placed <= HOLD_TRUSTED_MS;
@@ -338,28 +540,22 @@ export async function removeMember(
             if (ended) return ended;
             continue;
         }
-        const sent = stageChange(
+        const staged = await stageChange(
             ctx,
             groupId,
             {
                 kind: 'remove',
                 userId,
                 rotations: await rotations.read(groupId, areas),
-                ...(options.endsLapsed?.length ? { endsLapsed: options.endsLapsed } : {}),
+                ...(endsLapsed.length ? { endsLapsed } : {}),
             },
             {
                 writers: await rotations.writers(groupId),
                 // The server answered `rotating`: a walk that started meanwhile is finished first.
-                walking: (running) => options.onStep?.(running ? 'finish' : 'remove'),
+                walking: (running) => onStep?.(running ? 'finish' : 'remove'),
+                removal: stage,
             },
         );
-        // A failure on the way to a rebuild leaves the call kept, and it is sent again by itself: said
-        // as that, never as a failure to try again.
-        const staged = await sent.catch(async (error: unknown) => {
-            if (isNotMember(error) || !(await keptRemoval())) throw error;
-            return null;
-        });
-        if (!staged) return { status: 'pending', message: carriesOn(family) };
         if (staged.status === 'sent' && staged.outcome.status === 'membership-moved') {
             if (staged.outcome.code === 'left-due') {
                 const ended = await markedLeft(leftDue(staged.outcome.data));
@@ -369,14 +565,20 @@ export async function removeMember(
         } else if (staged.status === 'sent' && staged.outcome.status === 'stale') {
             // Another manager's change landed first: built again on top of it.
         } else {
-            const stopped = await failure(staged, family, changed);
+            const stopped = await failure(staged, turn, changed);
             return stopped ?? { status: 'removed' };
         }
         const ended = await resynced();
         if (ended) return ended;
     }
-    return { status: 'failed', message: `${family} kept changing. Try again in a moment.` };
+    return unsure(`${family} kept changing. Try again in a moment.`);
 }
+
+/* Who paused this manager, so `first` wasn't removed; nobody is named on a guess. */
+export const heldWords = (first: string, family: string, holder?: string | null) =>
+    holder
+        ? `${holder} paused your changes in ${family}, so ${first} wasn’t removed. Ask ${holder}, or try later.`
+        : `Your changes in ${family} are paused, so ${first} wasn’t removed. Ask another manager, or try later.`;
 
 /* Who holds this person, from route 3's `due.holds` (listed to every holder); null when unknown. */
 async function whoHolds(ctx: GroupContext, groupId: string) {

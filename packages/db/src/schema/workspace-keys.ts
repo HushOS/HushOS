@@ -11,7 +11,7 @@ import {
     timestamp,
     uuid,
 } from 'drizzle-orm/pg-core';
-import { bytes } from './bytes';
+import { oneOf } from './bytes';
 import { bytea, users } from './auth';
 import { groupRosters, groups } from './groups';
 import { workspaces } from './workspaces';
@@ -104,7 +104,7 @@ export const areaGrants = pgTable(
         }),
         check(
             'area_grants_valid',
-            sql`${table.workspaceKeyVersion} >= 1 and ${table.granteeKeyVersion} >= 1 and ${table.rosterVersion} >= 1 and octet_length(${table.rosterDigest}) = 32 and octet_length(${table.envelope}) = ${bytes(SIZES.group[1].areaGrant)}`,
+            sql`${table.workspaceKeyVersion} >= 1 and ${table.granteeKeyVersion} >= 1 and ${table.rosterVersion} >= 1 and octet_length(${table.rosterDigest}) = 32 and octet_length(${table.envelope}) ${oneOf(SIZES.group[1].areaGrant, ...Object.values(SIZES.groupV2.areaGrant))}`,
         ),
     ],
 );

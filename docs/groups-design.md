@@ -824,6 +824,7 @@ groups: { [groupId]: { firstEd25519PublicKey, firstMlDsaPublicKeyDigest, checked
 
 - Acceptance returns the guard to keep (`groupAccept`'s `guard`, Rust `ServedAcceptance::Accepted`'s and `JoinAcceptance::Accepted`'s).
 - That guard is the held one merged with the accepted pin and the folders opened on the device (`mergePin`).
+- Every merge, into the settings pin or the guard, takes the accepted chain's digests (`PinHistory`). A stored mark that is earlier must be on that chain. Another device or tab may have stored it after the acceptance read its marks, so it was never checked. If it isn't on the chain it is a conflict: nothing is written over it, and acceptance runs again with it as a mark.
 - It is returned only when that records anything new (`pinAhead`). None is returned when it is behind or conflicts, so it never goes down.
 - The app writes it before the device record, without waiting for the settings save. So a crash leaves it at or above the record and never below.
 

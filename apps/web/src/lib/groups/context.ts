@@ -5,6 +5,7 @@ import type {
     GroupPin,
     GroupView,
     GroupWriter,
+    PinHistory,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
 import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact-guard';
@@ -54,6 +55,11 @@ export type GroupOperation =
     | 'groupInvitedRoles'
     /* The family guard an acceptance handed back is stored: writes into the family go on again. */
     | 'groupGuardKept'
+    /* A folder's key sealed for this device to keep, and the family read back from it at a launch. */
+    | 'groupKeepArea'
+    | 'groupOpenDevice'
+    | 'groupReadDevice'
+    | 'groupCloseDevice'
     | 'groupStoreSeal'
     | 'groupStoreOpen'
     | 'identityConsent'
@@ -98,21 +104,21 @@ export type GroupSettings = LoadedSettings['settings'] & { groups?: Record<strin
  * This device's family guard (docs/optional-verification.md 2.8): the latest
  * pin it accepted for each family, kept apart from the device record and the
  * settings, never cleared by anything the server answers. `read` throws when
- * it could not be read (never "none"); `keep` merges a pin in, never lower,
+ * it could not be read (never "none"); `keep` merges a pin in, by its chain's digests, never lower,
  * and throws when nothing was written.
  */
 export type FamilyGuard = {
     read(groupId: string): Promise<GroupPin | null>;
-    keep(groupId: string, pin: GroupPin): Promise<GroupPin>;
+    keep(groupId: string, pin: GroupPin, history: PinHistory): Promise<GroupPin>;
 };
 /* One account's family guard, from the store that keeps every account's (lib/trust/contact-guard.ts). */
 export function familyGuardOf(store: () => FamilyGuardStore, userId: string): FamilyGuard {
     return {
         read: (groupId) => store().family(userId, groupId),
-        keep: (groupId, pin) => {
+        keep: (groupId, pin, history) => {
             // Best-effort storage may be cleared by the browser: the loss residual of 2.8.
             void askPersistentStorage();
-            return store().keepFamily(userId, groupId, pin);
+            return store().keepFamily(userId, groupId, pin, history);
         },
     };
 }
@@ -212,6 +218,11 @@ export type GroupContext = {
      */
     mirrored?(named: readonly string[]): Promise<string[]>;
     rotations: RotationSource | null;
+    /*
+     * A removal kept on this device ended with nobody waiting on it, in its words, said wherever the
+     * person is. `removed`: they're out; else it stopped for good, and only a new press removes them.
+     */
+    removalEnded?(words: string, removed: boolean): void;
 };
 
 /*

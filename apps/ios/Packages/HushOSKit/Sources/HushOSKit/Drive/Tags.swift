@@ -318,11 +318,11 @@ extension Vault {
             var attempt = 0
             while true {
                 // Refused before anything is read or sent: a folder this device may not write in takes no tag.
-                _ = try familyTarget(workspaceId)
+                _ = try await familyTarget(workspaceId)
                 var (registry, version) = try await tags(in: workspaceId)
                 try change(&registry)
                 let sealed = try areaLedger.sealDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: UInt64(version + 1), json: try registry.json())
-                try sendingIntoFamily(workspaceId)
+                try await sendingIntoFamily(workspaceId)
                 do {
                     _ = try await api.putDocument(workspaceId: workspaceId, kind: Self.tagsKind, version: version, envelope: base64urlEncode(bytes: sealed.envelope),
                                                   keyVersion: sealed.keyVersion)

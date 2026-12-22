@@ -565,12 +565,17 @@ export function FolderView({ folderId }: { folderId: string }) {
     const queryClient = useQueryClient();
     // Drawn from the device as soon as it holds the folder; the server's listing follows.
     const caughtUp = useFolderFirst(folderId, area?.workspaceId);
-    const listing = useQuery(deviceFolderQueryOptions(folderId, area?.workspaceId));
+    const listing = useQuery({
+        ...deviceFolderQueryOptions(folderId, area?.workspaceId),
+        // A family folder whose family isn't checked yet: only what the device drew.
+        enabled: !area?.device,
+    });
     // Rows drawn from the device's copy before this session's pull has reached the server's head
     // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,
     // drop or upload into the folder) until then, or until the server's listing replaces them, a
     // moment after the page opens. The rest of the tree may still be opening by then.
-    const fromDevice = listing.isPlaceholderData && !caughtUp;
+    // Nor on a family folder's while the page's own check of the family is out.
+    const fromDevice = (listing.isPlaceholderData && !caughtUp) || area?.unchecked === true;
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     // The list's table, to tell when the column it is sorted by is hidden for room.
@@ -643,7 +648,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     // The place's own tag list: My files', or a family folder's, which the family shares (a
     // read-only one's tags show, unchanged from here). Items shared with this person carry none.
     const tagsIn = area?.workspaceId ?? null;
-    const registry = useQuery(placeTagsQueryOptions(tagsIn)).data ?? null;
+    const registry =
+        useQuery({ ...placeTagsQueryOptions(tagsIn), enabled: !area?.device }).data ?? null;
     const [trashing, setTrashing] = useState(false);
     const paletteOpen = usePaletteOpen();
     // The viewer's state lives in the URL: opening a file pushes an entry, the
@@ -902,7 +908,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     // shared means everything here is open to the same people. A family folder is open to
     // the family, which its space page says.
     const ownIndex = useAccessIndex(ownAccess);
-    const familyAccess = useFamilyAccessIndex(area && showAccess ? area.workspaceId : null);
+    const familyAccess = useFamilyAccessIndex(
+        area && !area.device && showAccess ? area.workspaceId : null,
+    );
     const access = area ? familyAccess.index : ownIndex;
     const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
     const sharedBy = shared

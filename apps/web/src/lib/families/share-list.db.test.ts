@@ -26,6 +26,7 @@ import type { GroupContext } from '@/lib/groups/context';
 import { familyGuardOf } from '@/lib/groups/context';
 import { joinStatus } from '@/lib/groups/join';
 import { createFamily, stageChange } from '@/lib/groups/outbox';
+import { activeEntry } from '@/lib/groups/kept-removals';
 import { removeMember, runDue } from '@/lib/groups/removal';
 import { createRotationSource } from '@/lib/groups/rotations';
 import { createMemoryGroupStore } from '@/lib/groups/store';
@@ -341,6 +342,14 @@ async function family() {
     return { groupId, a, b, m, carol, dave, alice, bob, mallory };
 }
 
+/* Mallory removed on Alice's device, pressed on the member list as it is now. */
+async function removeMallory({ a, groupId, mallory }: Awaited<ReturnType<typeof family>>) {
+    const synced = await syncGroup(a.ctx, groupId);
+    if (synced.status !== 'accepted') throw new Error(synced.status);
+    const confirmed = activeEntry(synced.view, mallory.userId)!;
+    return removeMember(a.ctx, groupId, { confirmed, family: 'L' });
+}
+
 /* A folder inside the family's folder, as `device` makes it. */
 async function folderIn(at: Awaited<ReturnType<Device['open']>>, name: string) {
     const { folder } = await at.client.listFolder(at.rootId);
@@ -563,7 +572,7 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
             ...Array.from({ length: listVersion + 1 }, () => []),
             entries,
         ]);
-        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+        expect(await removeMallory(f)).toEqual({
             status: 'removed',
         });
         // Bob's device: everything it may re-key without the list, then it waits, as nothing failed.
@@ -578,7 +587,7 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
 
     test('an item set aside keeps its share, so the folder’s key change isn’t told as all there is', async () => {
         const { f, one, two, ws } = await shared();
-        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+        expect(await removeMallory(f)).toEqual({
             status: 'removed',
         });
         // One's key opens for nobody any more; a device that never opened One can't know its old one.
@@ -602,7 +611,7 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
             (await m.client.share(await nodeOn(m, three.id), contact(f.dave), 'viewer')).listed,
         ).toBe(true);
         (await (await f.a.open(f.groupId)).client.seenFamilyShares(ws)).keep();
-        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+        expect(await removeMallory(f)).toEqual({
             status: 'removed',
         });
         // Bob's device is new here: it can't tell whether she listed it before she was removed.
@@ -616,7 +625,7 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
     test('the folder’s key change is told whole, with no shares in it and its listing out of reach at first', async () => {
         const f = await family();
         const one = await folderIn(await f.a.open(f.groupId), 'One');
-        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+        expect(await removeMallory(f)).toEqual({
             status: 'removed',
         });
         const at = await f.a.open(f.groupId);
@@ -641,7 +650,7 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
         (await a.client.seenFamilyShares(ws)).keep();
         const { entries, listVersion } = await listOf(f.m, ws);
         await writeOwnList(f.m, ws, [...Array.from({ length: listVersion }, () => []), entries]);
-        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+        expect(await removeMallory(f)).toEqual({
             status: 'removed',
         });
         // Repaired before the member list sealed it again: the top folder's share is carried.

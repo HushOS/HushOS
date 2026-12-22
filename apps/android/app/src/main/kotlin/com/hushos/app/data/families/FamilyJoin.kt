@@ -212,9 +212,9 @@ private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: 
                 try {
                     try {
                         vault.holdAsFamilyWorkspaces(result.chain.areaKeys().keys, groupId)
-                        result.guard?.let { vault.keepFamilyGuard(groupId, it) }
+                        result.guard?.let { vault.keepFamilyGuard(groupId, it, result.chain.pinHistory()) }
                     } catch (error: Exception) {
-                        result.guard?.let { vault.familyGuardLeft(debt, it) } ?: vault.familyGuardKept(debt)
+                        result.guard?.let { vault.familyGuardLeft(debt, it, result.chain.pinHistory()) } ?: vault.familyGuardKept(debt)
                         throw error
                     }
                     vault.familyGuardKept(debt)

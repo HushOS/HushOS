@@ -5,7 +5,7 @@ import { openPhoto, sealPhoto } from '@hushos/crypto/photo';
 import { DriveApiError, type DriveApi, type VersionView } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { CHUNK, fakeFile, fakeStash, harness, node, settle } from './transfers.harness';
-import type { MemoryFile, ReadPhoto } from './transfers';
+import type { MemoryFile, OwedPhoto, OwedPhotos, ReadPhoto } from './transfers';
 import { UploadFeed } from './upload-feed';
 
 /*
@@ -42,7 +42,11 @@ const source: PhotoDetails = {
 };
 /* Says a picture was taken where its first byte is 1, and that it names no place where it is 2. */
 const readPhoto: ReadPhoto = async (file, bytes) => {
-    const kind = file.type.startsWith('image/') ? 'picture' : 'other';
+    const kind = file.type.startsWith('image/')
+        ? 'picture'
+        : file.type.startsWith('video/')
+          ? 'video'
+          : 'other';
     const first = bytes?.[0]?.[0];
     if (first === 1) return { ...unknown, kind, taken, place };
     return { ...unknown, kind, ...(first === 2 && { place: { state: 'none' } as const }) };
@@ -443,13 +447,38 @@ describe('the record sent with a completion', () => {
         }
     });
 
-    test('isn’t there for a session’s later save, which comes every few seconds', async () => {
+    test('goes with a picture’s or a video’s later save in a session as with its first', async () => {
+        const { asked, sealPhotoRecord } = sealer();
+        const h = harness({ readPhoto, sealPhotoRecord });
+        // Cropped first, the place still in it; then its details removed, before the editor closes.
+        for (const [first, amends] of [
+            [1, null],
+            [2, 'v1'],
+        ] as const) {
+            const produced = { startedFrom: 'v1', editSession: { id: 's', amends } };
+            const file = memory(first);
+            h.manager.enqueue([
+                { file, parent: node('root', null), replaces: replaced(), produced },
+            ]);
+            await settle(3_000);
+        }
+        const places = asked.map(({ photo }) => (JSON.parse(photo) as Said).details.place.state);
+        expect(places.at(-1)).toBe('none');
+        expect(h.server.records).toHaveLength(2);
+        expect(h.server.records[1]!.metadataEnvelope).toBe(asked.at(-1)!.photo);
+        const produced = { startedFrom: 'v1', editSession: { id: 's', amends: 'v1' } };
+        const file = memory(1, CHUNK, 'video/mp4');
+        h.manager.enqueue([{ file, parent: node('root', null), replaces: replaced(), produced }]);
+        await settle(3_000);
+        expect(h.server.records[2]).not.toBeNull();
+    });
+
+    test('isn’t there for a document’s later save, which comes every few seconds', async () => {
         const { asked, sealPhotoRecord } = sealer();
         const h = harness({ readPhoto, sealPhotoRecord });
         const produced = { startedFrom: 'v1', editSession: { id: 's', amends: 'v1' } };
-        h.manager.enqueue([
-            { file: memory(1), parent: node('root', null), replaces: replaced(), produced },
-        ]);
+        const file = memory(1, CHUNK, 'text/plain');
+        h.manager.enqueue([{ file, parent: node('root', null), replaces: replaced(), produced }]);
         await settle(3_000);
         expect(recordOf(h)).toBeNull();
         expect(asked).toEqual([]);
@@ -480,6 +509,181 @@ describe('the record sent with a completion', () => {
             expect(h.manager.getState().uploads[0]!.status).toBe('done');
             expect(recordOf(h)).toBeNull();
         }
+    });
+
+    /* What the device keeps for later, and a save by the image editor of a photo whose record names a place. */
+    function owing() {
+        const kept: OwedPhoto[] = [];
+        const owedPhotos: OwedPhotos = {
+            add(owed) {
+                const before = kept.findIndex((each) => each.nodeId === owed.nodeId);
+                kept.splice(before < 0 ? kept.length : before, 1, owed);
+            },
+            drop: (owed) => void kept.splice(kept.indexOf(owed), 1),
+            has: (nodeId) => kept.some((owed) => owed.nodeId === nodeId),
+        };
+        const takesOut = async (_node: DriveNode, said: { place: { state: string } }) =>
+            said.place.state !== 'at';
+        const save = (h: ReturnType<typeof harness>, first: number, type = 'image/jpeg') => {
+            const [id] = h.manager.enqueue([
+                {
+                    file: memory(first, CHUNK, type),
+                    parent: node('root', null),
+                    replaces: replaced(),
+                    produced: { startedFrom: 'v1' },
+                },
+            ]);
+            return id!;
+        };
+        return { kept, owedPhotos, takesOut, save };
+    }
+    const unsure = async () => {
+        throw new Error('HushOS couldn’t load the people you trust. Try again.');
+    };
+
+    test('a save that takes the place out is refused before anything is sent when its record can’t be sealed', async () => {
+        const { kept, owedPhotos, takesOut, save } = owing();
+        const h = harness({ readPhoto, sealPhotoRecord: unsure, takesOut, owedPhotos });
+        const id = save(h, 2);
+        await settle(5_000);
+        expect(h.item(id)).toMatchObject({
+            status: 'failed',
+            error: 'HushOS couldn’t check who wrote this. Try again later.',
+        });
+        expect(h.server.begins).toEqual([]);
+        expect(kept).toEqual([]);
+    });
+
+    test('and isn’t published when that is found out only once its bytes are in', async () => {
+        const { kept, owedPhotos, takesOut, save } = owing();
+        let asked = 0;
+        const { sealPhotoRecord: sealed } = sealer();
+        const sealPhotoRecord = (of: DriveNode, photo: string) =>
+            asked++ ? unsure() : sealed(of, photo);
+        const h = harness({ readPhoto, sealPhotoRecord, takesOut, owedPhotos });
+        const id = save(h, 2);
+        await settle(5_000);
+        expect(h.item(id).status).toBe('failed');
+        expect(h.server.begins).toHaveLength(1);
+        expect(h.server.completed).toEqual([]);
+        expect(kept).toEqual([]);
+    });
+
+    test('nor where the device can’t keep the note', async () => {
+        const { takesOut, save } = owing();
+        const { sealPhotoRecord } = sealer();
+        const full = () => {
+            throw new Error('Storage is full.');
+        };
+        const owedPhotos = { add: full, drop: () => {}, has: () => false };
+        const h = harness({ readPhoto, sealPhotoRecord, takesOut, owedPhotos });
+        const id = save(h, 2);
+        await settle(5_000);
+        expect(h.item(id).status).toBe('failed');
+        expect(h.server.completed).toEqual([]);
+    });
+
+    test('nor under a new key it met on the way, where it would go without its record', async () => {
+        for (const [first, attached] of [
+            [2, 0],
+            [1, 1],
+        ] as const) {
+            const { kept, owedPhotos, takesOut, save } = owing();
+            const { sealPhotoRecord } = sealer();
+            // Its version the same, its key a new one.
+            const now = { ...replaced(), keyEpoch: 9, currentVersion: { id: 'v1' } } as DriveNode;
+            const h = harness({
+                readPhoto,
+                sealPhotoRecord,
+                takesOut,
+                owedPhotos,
+                openNodes: async () => ({ parent: node('root', null), replaces: now }),
+            });
+            vi.spyOn(h.api, 'completeUpload').mockImplementation(async (_ws, uploadId) => {
+                h.server.uploads.get(uploadId)!.status = 'conflicted';
+                const data = { conflicted: true, currentVersionId: 'v1' };
+                throw new DriveApiError('This file changed.', 'conflict', 409, data);
+            });
+            const id = save(h, first);
+            await settle(8_000);
+            expect(h.server.attached).toHaveLength(attached);
+            expect(h.item(id).status).toBe(attached ? 'done' : 'failed');
+            // Nothing landed, so nothing is owed; what did land is.
+            expect(kept).toHaveLength(attached);
+        }
+    });
+
+    test('any other save lands without it, and is owed the value sealed for its own version', async () => {
+        const { kept, owedPhotos, takesOut, save } = owing();
+        const h = harness({ readPhoto, sealPhotoRecord: unsure, takesOut, owedPhotos });
+        const id = save(h, 1);
+        await settle(5_000);
+        expect(h.item(id).status).toBe('done');
+        expect(recordOf(h)).toBeNull();
+        const { versionId, objectId } = h.server.begins[0]!;
+        expect(kept).toMatchObject([{ nodeId: 'doc', versionId }]);
+        const value = JSON.parse(kept[0]!.photo) as Said;
+        expect(value).toMatchObject({ objectId, details: { place } });
+        expect(value.hash).not.toBeNull();
+    });
+
+    test('a file put in another’s place is owed it too, never refused: nothing was taken out of a photo', async () => {
+        const { kept, owedPhotos, takesOut } = owing();
+        const h = harness({ readPhoto, sealPhotoRecord: unsure, takesOut, owedPhotos });
+        const parent = node('root', null);
+        const [id] = h.manager.enqueue([{ file: memory(2), parent, replaces: replaced() }]);
+        await settle(5_000);
+        expect(h.item(id!)).toMatchObject({ status: 'done', error: null });
+        expect(kept).toHaveLength(1);
+    });
+
+    test('what was taken out is noted before it lands, until the server’s answer has the record', async () => {
+        const { kept, owedPhotos, takesOut, save } = owing();
+        const { sealPhotoRecord } = sealer();
+        for (const [seal, leavesRecord, left] of [
+            [sealPhotoRecord, false, 0],
+            // A name somebody else sealed: the server leaves the record, or none is made for it.
+            [sealPhotoRecord, true, 1],
+            [async () => undefined, false, 1],
+        ] as const) {
+            kept.length = 0;
+            const h = harness({
+                readPhoto,
+                sealPhotoRecord: seal,
+                takesOut,
+                owedPhotos,
+                leavesRecord,
+            });
+            const complete = h.api.completeUpload;
+            let before = 0;
+            vi.spyOn(h.api, 'completeUpload').mockImplementation((...args) => {
+                before = kept.length;
+                return complete(...args);
+            });
+            const id = save(h, 2);
+            await settle(5_000);
+            expect(h.item(id).status).toBe('done');
+            expect(before).toBe(1);
+            expect(kept).toHaveLength(left);
+        }
+    });
+
+    test('a document still owed its record takes it along with the session’s next save', async () => {
+        const { kept, owedPhotos } = owing();
+        const { sealPhotoRecord } = sealer();
+        kept.push({
+            workspaceId: 'ws',
+            nodeId: 'doc',
+            parentId: 'root',
+            versionId: 'v1',
+            photo: 'x',
+        });
+        const h = harness({ readPhoto, sealPhotoRecord, owedPhotos });
+        const produced = { startedFrom: 'v1', editSession: { id: 's', amends: 'v1' } };
+        const file = memory(1, CHUNK, 'text/plain');
+        h.manager.enqueue([{ file, parent: node('root', null), replaces: replaced(), produced }]);
+        await settle(5_000);
+        expect(recordOf(h)).not.toBeNull();
     });
 
     test('is made of the bytes that were sent for the copy a conflict makes, too', async () => {

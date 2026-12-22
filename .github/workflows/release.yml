@@ -224,12 +224,23 @@ jobs:
                       fi
                       echo "::warning title=Version tags replaced::$IMAGE:$VERSION was $existing; run by hand, so it now follows sha-$SHA ($digest)."
                   fi
+                  # The digest a tag names. The registry may not know a tag for a moment after it was pushed: asked again for
+                  # up to a minute while there is none. A digest that is there is answered at once, whatever it is.
+                  digest_of() {
+                      local digest='' end=$((SECONDS + 60))
+                      while true; do
+                          digest=$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty') || digest=''
+                          if [[ -n "$digest" || $SECONDS -ge $end ]]; then break; fi
+                          sleep 5
+                      done
+                      echo "$digest"
+                  }
                   args=()
                   for tag in $TAGS; do args+=(--tag "$IMAGE:$tag"); done
                   docker buildx imagetools create "${args[@]}" "$IMAGE@$digest"
                   for tag in $TAGS; do
-                      copied=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | jq -r .digest)
-                      [[ "$copied" == "$digest" ]] || { echo "::error::$IMAGE:$tag is $copied, not $digest"; exit 1; }
+                      copied=$(digest_of "$IMAGE:$tag")
+                      [[ "$copied" == "$digest" ]] || { echo "::error::$IMAGE:$tag is ${copied:-nothing}, not $digest"; exit 1; }
                       echo "$IMAGE:$tag -> $digest"
                   done
 

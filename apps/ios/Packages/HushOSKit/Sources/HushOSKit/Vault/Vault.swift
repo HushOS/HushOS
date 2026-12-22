@@ -157,11 +157,15 @@ public actor Vault {
     /* Tests: runs right after each family guard write, so a test can stop there as a crash would. */
     var afterFamilyGuard: (@Sendable () throws -> Void)?
     /*
-     * Families whose acceptance may hand back a guard not stored yet (the web worker's `guardsOwed`
-     * and `ledger.owes`): raised before an acceptance commits, released once its guard is stored
-     * (or it had none to store). While raised, every write into the family is refused (FamilyGuard.swift).
+     * The guards owed, each acceptance's its own (GuardDebt; the web worker's `guardsOwed` and
+     * `ledger.owes`): raised before an acceptance commits, gone once its guard is stored (or it had
+     * none to store). A write into the family waits for the checks still running (`guardsStored`)
+     * and is refused while any debt is left.
      */
-    var familyGuardOwed: Set<String> = []
+    var familyGuardDebts: [GuardDebt: GuardDebt.Standing] = [:]
+    var familyGuardOwed: Set<String> { Set(familyGuardDebts.keys.map(\.groupId)) }
+    /* How long a write waits so, before it is refused as late; a test's may be shorter. */
+    var guardWait = Duration.seconds(10)
     /* Each family folder route 25 named this session, lowercased, to its family. */
     var familyAreaGroup: [String: String] = [:]
     /*
@@ -267,6 +271,12 @@ public actor Vault {
     var catalogueWithdrawn = false
     /* Moves on with every withdrawal (`withdrawCatalogue`): a build or pull under way checks it before it says ready. */
     var catalogueWithdrawals: UInt64 = 0
+    /* Moves on with every refusal of the own drive (`letGoOfRefused`), and the last one: a feed session under way ends with it. */
+    var driveRefusals: UInt64 = 0
+    var lastRefusal: Error?
+    /* The copy of a refused drive that the disk didn't let go of: tried again before the copy is read or written over. */
+    private var refusedCopy: RefusedCopy?
+    private struct RefusedCopy { let workspaceId: String? }
     /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
     var catalogueRedrawOwed = false
     /*
@@ -322,6 +332,8 @@ public actor Vault {
     var feedClientWorkspace: String?
     /* The crate's feed has built its tree: it answers for the own workspace from then on. */
     var feedHasTree = false
+    /* The tree went with a refused drive (`letGoOfRefused`), while rows opened from it stay here: brought to the head before a write, as the tree's are. */
+    var rowsOutlivedTree = false
     /* Why the catalogue can't be built that no retry mends (a server too old for this app): the screens say it once. */
     public internal(set) var catalogueBlocked: String?
     /*
@@ -350,6 +362,8 @@ public actor Vault {
     /* One settings read for the readers that only look (`settingsToLook`, Settings.swift), and what drops it. */
     var settingsCopy: SettingsCopy?
     var settingsWrites: UInt64 = 0
+    /* The latest settings this vault read or saved, however long ago: what a read whose answer came after them goes on with. */
+    var latestSettings: Settings?
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
@@ -577,12 +591,17 @@ public actor Vault {
         // Kept sealed in the mirror, so a start without network still opens the drive.
         let key = "workspace:\(session.userId)"
         let view: WorkspaceView
+        let refusals = driveRefusals
+        // A copy still to go from an earlier refusal goes first: left for later, it would take what is saved here with it.
+        _ = refusedCopyGone()
+        // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
+        let asked = mirror?.driveRefusals
         do {
             view = try await api.workspace()
-        } catch let error where Self.ends(error) && (savedWorkspace != nil || feedHasTree) {
-            // Refused, or the session ended: the copy kept here and what was drawn from it go, wherever the read came from (the
-            // screens' confirmation, a sync, a write).
-            withdrawCatalogue(because: error)
+        } catch let error where Self.ends(error) {
+            // Refused, or the session ended: what was drawn from the copy kept here goes, wherever the read came from (the
+            // screens' confirmation, a sync, a write); refused, the copy itself too, also where nothing was drawn from it.
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
             throw error
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
@@ -597,26 +616,34 @@ public actor Vault {
         }
         guard let grant = view.grant else {
             let refused = DriveAPIError.server(404, "No workspace grant")
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) }
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
             throw refused
         }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
-        keepWorkspace(view, as: key)
+        keepWorkspace(view, as: key, asked: asked)
         workspaceKey = opened
         // An account that never opened Drive has no top folder yet: made here, once, for the app,
         // the Files app and background transfers alike, as the web makes it on first open.
         let ready = try await ensureRoot(view)
-        if ready.root != view.root { keepWorkspace(ready, as: key) }
+        // Refused while either was out, by another request (its feed): what is here is from before, and isn't opened from.
+        do { try refuseRefused(since: refusals) } catch {
+            workspaceKey = nil
+            throw error
+        }
+        if ready.root != view.root { keepWorkspace(ready, as: key, asked: asked) }
         workspace = ready
         confirmed(ready, key: opened)
         return ready
     }
 
-    /* Kept for the next start, only while this account's session stands, here and in every other process. */
-    private func keepWorkspace(_ view: WorkspaceView, as key: String) {
-        guard let data = try? JSONEncoder().encode(view) else { return }
-        try? mirror?.putDocument(key, data, gate: copyGate(familyWorkspace: nil))
+    /*
+     * Kept for the next start, only while this account's session stands and the drive wasn't refused since `asked`, here and in
+     * every other process, and not beside a refused copy the disk still holds.
+     */
+    private func keepWorkspace(_ view: WorkspaceView, as key: String, asked: Int?) {
+        guard refusedCopy == nil, let data = try? JSONEncoder().encode(view) else { return }
+        try? mirror?.putWorkspace(key, data, gate: copyGate(familyWorkspace: nil), asked: asked)
     }
 
     /*
@@ -634,8 +661,40 @@ public actor Vault {
         return try await loadWorkspace()
     }
 
+    /*
+     * The server's own refusal of the drive (this account no longer has it, or it is gone) takes the copy kept here off the
+     * disk, and out of this vault with it: left on disk, the next build, or the next start without a network, would show it
+     * again. The disk first, in one step, so a process stopped in between starts without it. `workspaceId` is the drive
+     * refused, nil for whichever this account had. No answer, a session's end and a server too old take nothing from the disk
+     * (`failure`; a sign-out wipes it all), nor does a vault whose session ended here: the copy is the next session's by then.
+     * Files kept offline are not of this copy, and go by their own rules (Offline).
+     */
+    func letGoOfRefused(_ workspaceId: String?, because error: Error) {
+        guard Self.failure(error) == .refused else { return }
+        driveRefusals &+= 1
+        lastRefusal = error
+        refusedCopy = RefusedCopy(workspaceId: workspaceId)
+        _ = refusedCopyGone()
+        func of(_ other: String?) -> Bool { workspaceId == nil || other?.lowercased() == workspaceId?.lowercased() }
+        if of(savedWorkspace?.workspaceId) { (savedWorkspace, savedWorkspaceKey) = (nil, nil) }
+        if of(workspace?.workspaceId) { (workspace, workspaceKey) = (nil, nil) }
+        if of(feedClientWorkspace) {
+            if feedHasTree { rowsOutlivedTree = true }
+            (feedClient, feedClientWorkspace, feedHasTree, catalogueWhole) = (nil, nil, false, false)
+        }
+    }
+
+    /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk was busy. */
+    func refusedCopyGone() -> Bool {
+        guard let refused = refusedCopy, let mirror else { return true }
+        guard copySession.whileOpen({ mirror.forgetDrive(refused.workspaceId, document: "workspace:\(session.userId)") }) != false else { return false }
+        refusedCopy = nil
+        return true
+    }
+
     /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
     private func savedCopy() -> WorkspaceView? {
+        guard refusedCopyGone() else { return nil }
         let key = "workspace:\(session.userId)"
         guard !SessionVerdicts.isOut(session), let data = mirror?.document(key), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data),
               kept.root != nil, let grant = kept.grant,
@@ -1568,7 +1627,9 @@ public actor Vault {
         let workspace = try await loadWorkspace()
         let seq = workspace.changeSeq ?? 0
         try refuseEndedSession()
-        let feed = try await api.changes(workspaceId: workspace.workspaceId, since: max(0, seq - 400), limit: 400)
+        // The drive refused while folders are listed below, by another request: the read ends with that, never with rows of it.
+        let refusals = driveRefusals
+        let feed = try await ownChanges(workspace.workspaceId, since: max(0, seq - 400), limit: 400)
         try refuseEndedSession()
         var latest: [String: NodeView] = [:]
         for change in feed.changes where change.kind == "node" {
@@ -1589,6 +1650,7 @@ public actor Vault {
         for node in latest.values {
             // Out while an earlier row was resolved: nothing more is asked.
             try refuseEndedSession()
+            try refuseRefused(since: refusals)
             // Its folder by the change itself, or by a row held here that is newer; never by the index, which a listing that was
             // late may have set back meanwhile.
             let held = opened[node.ref]?.node
@@ -1611,6 +1673,7 @@ public actor Vault {
                   row.node.changeSeq != node.changeSeq || row.node.currentVersion?.id == node.currentVersion?.id else { continue }
             items.append(row)
         }
+        try refuseRefused(since: refusals)
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }
 

@@ -19,6 +19,10 @@ import { previewKind } from '@/lib/viewers/previews';
 
 /* Large enough for a grid tile on a dense screen; the encoder steps down until the result fits the sealed size cap. */
 const THUMBNAIL_EDGE = 512;
+/* The long edges a picture may be scaled down to, here and in thumbnail.worker.ts; any other is its own size. */
+export const THUMBNAIL_EDGES = [1, 0.75, 0.5, 0.375, 0.25].map((step) =>
+    Math.round(THUMBNAIL_EDGE * step),
+);
 const RENDER_TIMEOUT_MS = 30_000;
 const RENDER_CONCURRENCY = 2;
 
@@ -92,9 +96,7 @@ async function limited<T>(work: () => Promise<T>): Promise<T> {
 async function encode(source: CanvasImageSource, width: number, height: number) {
     if (!width || !height) return null;
     // Size first, then quality: a sharp picture a little smaller beats a large smeared one.
-    for (const edge of [1, 0.75, 0.5, 0.375, 0.25].map((step) =>
-        Math.round(THUMBNAIL_EDGE * step),
-    )) {
+    for (const edge of THUMBNAIL_EDGES) {
         const scale = Math.min(1, edge / Math.max(width, height));
         const canvas = new OffscreenCanvas(
             Math.max(1, Math.round(width * scale)),
@@ -324,15 +326,20 @@ function subscribe(listener: () => void) {
     return () => listeners.delete(listener);
 }
 
-/* The decoded thumbnail's blob URL, once it has arrived; null before, or when there is none. */
-export function useThumbnail(node: DriveNode | null) {
+/* The thumbnail's blob URL while it is held here, without asking for one that isn't. */
+export function useHeldThumbnail(node: DriveNode | null) {
     const versionId = node?.currentVersion?.id ?? null;
     const snapshot = () => {
         if (!versionId) return null;
         const entry = cache.get(versionId);
         return entry && 'url' in entry ? entry.url : null;
     };
-    const url = useSyncExternalStore(subscribe, snapshot, () => null);
+    return useSyncExternalStore(subscribe, snapshot, () => null);
+}
+
+/* The decoded thumbnail's blob URL, once it has arrived; null before, or when there is none. */
+export function useThumbnail(node: DriveNode | null) {
+    const url = useHeldThumbnail(node);
     if (node && url === null && hasThumbnail(node)) requestThumbnail(node);
     return url;
 }

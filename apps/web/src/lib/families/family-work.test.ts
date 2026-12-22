@@ -8,10 +8,12 @@ import { beforeEach, expect, test, vi } from 'vitest';
  */
 
 const runDue = vi.fn();
+const continueRemovals = vi.fn(async (..._args: unknown[]) => false);
 const seeFamilyShares = vi.fn(async () => 'seen');
 vi.mock('@/lib/groups/removal', () => ({
     runDue: (...args: unknown[]) => runDue(...args),
     replaceKeys: vi.fn(),
+    continueRemovals: (...args: unknown[]) => continueRemovals(...args),
 }));
 vi.mock('@/lib/families/families', () => ({ familyContext: () => ({}) }));
 vi.mock('@/lib/families/spaces', () => ({
@@ -31,10 +33,11 @@ const { startFamilyWork } = await import('./family-work');
 
 const areas = [{ workspaceId: 'w1', write: 'read-only', view: {} }];
 const view = { members: [] };
-async function check(manager: boolean) {
+async function check(manager: boolean, onChanged = () => {}) {
     startFamilyWork('maya', 'g1', { status: 'accepted', areas, view } as never, {
         manager,
-        onChanged: () => {},
+        family: 'Berg',
+        onChanged,
     });
     await vi.waitFor(() => expect(work.set).toHaveBeenLastCalledWith('g1', { running: false }));
 }
@@ -53,6 +56,20 @@ test('every check sees every folder’s list, a manager’s and a member’s', a
     }
 });
 
+test('a removal that stopped part way goes on after what was due, and the page reads the family again; a former manager’s device is asked too, to let go of its own', async () => {
+    continueRemovals.mockImplementationOnce(async () => {
+        expect(runDue).toHaveBeenCalledTimes(1);
+        return true;
+    });
+    const onChanged = vi.fn();
+    await check(true, onChanged);
+    expect(continueRemovals).toHaveBeenCalledWith({}, 'g1', 'Berg');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    continueRemovals.mockClear();
+    await check(false, onChanged);
+    expect(continueRemovals).toHaveBeenCalledTimes(1);
+});
+
 test('a check that comes while a list is still being read is not dropped: its own work runs next, once, from the latest', async () => {
     let finish: () => void = () => {};
     seeFamilyShares.mockImplementationOnce(
@@ -64,6 +81,7 @@ test('a check that comes while a list is still being read is not dropped: its ow
     const start = (of: unknown) =>
         startFamilyWork('maya', 'g1', { status: 'accepted', areas, view: of } as never, {
             manager: true,
+            family: 'Berg',
             onChanged: () => {},
         });
     start(view);

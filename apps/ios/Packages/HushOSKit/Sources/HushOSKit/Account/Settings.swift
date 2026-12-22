@@ -475,12 +475,25 @@ extension Vault {
      * reproduces): it reads as empty settings, and the next save starts afresh at version 2.
      */
     func loadSettings() async throws -> Settings {
+        // What acts reads here: a key sealed, a check judged, a save. Never settings another process of this phone has
+        // overtaken, which may have taken back what the act goes by: those are read again.
+        for _ in 0 ..< Self.settingsAsks {
+            let (settings, late) = try await readSettingsNow()
+            if !late { return settings }
+        }
+        throw ContactError.moved
+    }
+    private static let settingsAsks = 4
+
+    /* The settings as served now; `late` when later ones are known on this phone, which this vault hasn't read itself. */
+    private func readSettingsNow() async throws -> (Settings, late: Bool) {
         // Taken before the read: a guard write or a save while it runs leaves its copy unused (settingsToLook).
         let generation = settingsCopyGeneration()
         do {
-            let settings = try await readSettingsNow()
-            settingsCopy = SettingsCopy(generation: generation, at: settingsNow(), settings: settings)
-            return settings
+            let (settings, late) = try await readServedSettings()
+            // Late ones are never kept for the next reader that looks.
+            if !late { settingsCopy = SettingsCopy(generation: generation, at: settingsNow(), settings: settings) }
+            return (settings, late)
         } catch {
             // Refused (a rollback) or unreadable: no reader goes on with an earlier copy, each reads, and is refused, itself.
             settingsCopy = nil
@@ -507,7 +520,8 @@ extension Vault {
            try await RollbackMarkStore.shared(session: session.token).read(userId: session.userId, keys: marksKeys(served: held.settings.keyEnvelope)).settings <= held.settings.version {
             return held.settings
         }
-        return try await loadSettings()
+        // Late ones will do here (readServedSettings): the answer is what the account held as the question left.
+        return try await readSettingsNow().0
     }
 
     /* A save or a guard write: the next looking reader reads the settings again. */
@@ -524,13 +538,24 @@ extension Vault {
         SettingsCopy.Generation(writes: settingsWrites, guardWrites: contactGuard.generation.value)
     }
 
-    private func readSettingsNow() async throws -> Settings {
+    /*
+     * The settings as served, opened, and whether they came late.
+     *
+     * They are held to this phone's marks as the question left: anything below those is the server going back, and is
+     * refused. Settings at or above them but below what another read or save on this phone (a transfer's, the Files
+     * app's) has marked since are only late: what the account held as this question was asked, and no more out of date
+     * than if the answer had come at once. This vault's later ones are then gone on with where it has them, since the
+     * family ledger refuses anything older than it opened. Otherwise a reader that only looks goes on with the late
+     * ones, and one that acts reads again (`loadSettings`).
+     */
+    private func readServedSettings() async throws -> (Settings, late: Bool) {
         let marks = RollbackMarkStore.shared(session: session.token)
+        let asked = try await marks.read(userId: session.userId, keys: marksKeys())
         let reply = try await Auth.settings(as: session)
         let document = reply.envelope?.version == 2
         // The stored sequence decides, document or not: below the mark is a rollback, a version 1 row included;
         // and once a version 2 document was seen here, anything else is.
-        try SettingsMarks.check(try await marks.read(userId: session.userId, keys: marksKeys(served: reply.key)), served: reply.version, document: document)
+        try SettingsMarks.check(asked, served: reply.version, document: document)
         var settings: Settings
         if let envelope = reply.envelope {
             guard envelope.settingsVersion == reply.version else { throw ContactError.message("Your settings didn’t add up. Try again later.") }
@@ -547,16 +572,20 @@ extension Vault {
         }
         settings.keyEnvelope = reply.key
         settings.served = reply.envelope
-        // Taken only with its mark kept: a later visit could not tell an older copy from it otherwise. Checked
-        // again against what the write found, for a newer sequence another read recorded meanwhile.
+        // Taken only with its mark kept: a later visit could not tell an older copy from it otherwise. No document
+        // once this phone has seen one is refused whenever that was: it would drop every pin.
         let kept = try await marks.raise(userId: session.userId, to: RollbackMarks(settings: reply.version, settingsDocument: document, identity: 0, identityVersion: 0), keys: marksKeys(served: reply.key))
-        try SettingsMarks.check(kept, served: reply.version, document: document)
+        guard document || !kept.settingsDocument else { throw ContactError.message(SettingsMarks.rolledBack) }
+        if let latestSettings, latestSettings.version > reply.version { return (latestSettings, latestSettings.version < kept.settings) }
+        latestSettings = settings
+        // Late: the later ones, which another process read, may have removed somebody. Their names and pins aren't put back.
+        if reply.version < kept.settings { return (settings, late: true) }
         lastPins = settings.contacts
         // The names a push's notice may give a sharer, for the Notification Service Extension (PushContactNames).
         PushContactNames.remember(settings.contacts.values, session: session)
         // The area ledger takes the families' marks from every settings read, as the web's worker does.
         try? useForFamilies(settings)
-        return settings
+        return (settings, late: false)
     }
 
     /*
@@ -586,6 +615,8 @@ extension Vault {
                 settings.version = stored
                 settings.envelopeVersion = sealed.version
                 settings.served = sealed
+                if settings.keyEnvelope == nil { settings.keyEnvelope = settingsKeyEnvelope }
+                if settings.version > latestSettings?.version ?? 0 { latestSettings = settings }
                 forgetSigners()
                 return settings
             } catch AuthError.conflict where attempt < 2 {

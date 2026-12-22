@@ -44,7 +44,7 @@ extension Vault {
         return try await writing {
             _ = try await loadWorkspace()
             let parent = try await find()
-            let family = try familyTarget(parent.node.workspaceId)
+            let family = try await familyTarget(parent.node.workspaceId)
             // Shared folders belong to the granter's workspace; an editor writes there.
             let workspace = Target(workspaceId: parent.node.workspaceId)
             let keyEpoch = try await newNodeEpoch(in: workspace.workspaceId, family: family)
@@ -57,7 +57,7 @@ extension Vault {
                 let signature = try await signMetadata(workspaceId: workspace.workspaceId, nodeId: id, kind: .folder, version: 1, envelope: sealed, signing: signing)
                 try onMinted(id)
                 // Right before it leaves: a sync may have committed while this awaited (FamilyGuard.swift).
-                try sendingIntoFamily(workspace.workspaceId)
+                try await sendingIntoFamily(workspace.workspaceId)
                 let nodes = try await api.createFolders(workspaceId: workspace.workspaceId, folders: [[
                     "id": id, "idSeed": made.seed, "parentId": parent.node.id, "keyEpoch": keyEpoch, "parentKeyEpoch": parent.node.keyEpoch,
                     "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed), "metadataSignature": signature,
@@ -96,7 +96,7 @@ extension Vault {
             // commit or drop (FamilyLocks.keys).
             return try await FamilyLocks.keys.holding(workspaceId) {
                 // The choke point every new family node passes: never a key made under an acceptance whose guard is owed.
-                try requireGuardKept(workspaceId)
+                try await requireGuardKept(workspaceId)
                 let made = try areaLedger.newNodeKey(workspaceId: workspaceId, nodeId: id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch,
                                                      keyEpoch: keyEpoch)
                 return (made.key, made.keyEnvelope)
@@ -219,10 +219,10 @@ extension Vault {
 
     private func sealRecord(_ item: Opened, _ metadata: NodeMetadata, named: Bool = true) async throws -> Opened {
         let nodeId = item.id
-        let family = try familyTarget(item.node.workspaceId)
+        let family = try await familyTarget(item.node.workspaceId)
         let key: Data
         if family {
-            key = try writableKey(of: item)
+            key = try await writableKey(of: item)
         } else {
             guard let opened = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
             key = opened
@@ -236,7 +236,7 @@ extension Vault {
         let prior = try await priorMetadata(of: item.node, family: family)
         let signature = try await signMetadata(workspaceId: item.node.workspaceId, nodeId: nodeId, kind: item.isFolder ? .folder : .file,
                                                version: item.node.metadataVersion + 1, envelope: sealed, signing: .after(prior))
-        try sendingIntoFamily(item.node.workspaceId)
+        try await sendingIntoFamily(item.node.workspaceId)
         let node = try await api.rename(
             nodeId: nodeId, workspaceId: item.node.workspaceId, metadataVersion: item.node.metadataVersion,
             keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature,
@@ -260,10 +260,10 @@ extension Vault {
             throw DriveAPIError.server(400, "Items can only move within one drive.")
         }
         // A family folder's item is re-wrapped by the ledger, under a parent rooted at the folder's current key only.
-        if try familyTarget(item.node.workspaceId) {
+        if try await familyTarget(item.node.workspaceId) {
             // Never under a walk's pending key (see newKey).
             return try await FamilyLocks.keys.holding(item.node.workspaceId) {
-                try requireGuardKept(parent.node.workspaceId)
+                try await requireGuardKept(parent.node.workspaceId)
                 // The ledger wraps a key only at the epoch it is named at, the item's and the parent's.
                 return wrapped(try areaLedger.rewrapNode(workspaceId: item.node.workspaceId, nodeId: item.id, parentId: parent.id,
                                                          parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch))
@@ -355,7 +355,7 @@ extension Vault {
                 throw DriveAPIError.server(400, Self.shareMoveRefused)
             }
             // A family folder that may not be written now gives nothing up: checked before anything is read out of it.
-            _ = try familyTarget(source.node.workspaceId)
+            _ = try await familyTarget(source.node.workspaceId)
             // The server deletes it once its copy lands, so what is copied is its row as served now, never one held from before.
             if let above = source.node.parentId {
                 let rows = try await listChildren(of: above, in: source.node.workspaceId).children
@@ -513,11 +513,11 @@ extension Vault {
         let item = try await resolve(nodeId)
         let parent = try await resolve(parentId)
         // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
-        _ = try familyTarget(item.node.workspaceId)
-        _ = try familyTarget(parent.node.workspaceId)
+        _ = try await familyTarget(item.node.workspaceId)
+        _ = try await familyTarget(parent.node.workspaceId)
         guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
-        try sendingIntoFamily(item.node.workspaceId)
-        try sendingIntoFamily(parent.node.workspaceId)
+        try await sendingIntoFamily(item.node.workspaceId)
+        try await sendingIntoFamily(parent.node.workspaceId)
         let node = try await api.move(
             nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent, named: named)
         )
@@ -540,7 +540,7 @@ extension Vault {
             // A family folder's records are judged by its member list, not the personal trust set; the server copies
             // within one workspace, so a family folder's item is copied in place only within that folder.
             let sourceFamily = isFamilyWorkspace(source.node.workspaceId)
-            let family = try familyTarget(parent.node.workspaceId)
+            let family = try await familyTarget(parent.node.workspaceId)
             if sourceFamily || family, source.node.workspaceId.lowercased() != parent.node.workspaceId.lowercased() {
                 throw DriveAPIError.server(400, "Items can only be copied within one drive here.")
             }
@@ -590,7 +590,7 @@ extension Vault {
             let versionSignature = try await signVersion(workspaceId: workspace.workspaceId, nodeId: id, versionId: versionId, objectId: version.objectId,
                                                          suite: version.contentSuite, envelope: contentKeyEnvelope,
                                                          signing: .copy(versionPrior))
-            try sendingIntoFamily(workspace.workspaceId)
+            try await sendingIntoFamily(workspace.workspaceId)
             let node = try await api.copy(sourceNodeId: source.id, workspaceId: workspace.workspaceId, body: [
                 "sourceVersionId": version.id,
                 "node": ["id": id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
@@ -617,7 +617,7 @@ extension Vault {
     private func sendTrash(_ nodeId: String) async throws {
         let item = try await resolve(nodeId)
         // Nothing is sealed, but a family folder takes it only while this device may write there.
-        _ = try familyTarget(item.node.workspaceId)
+        _ = try await familyTarget(item.node.workspaceId)
         _ = try await api.trash(nodeId: nodeId, workspaceId: item.node.workspaceId)
     }
 
@@ -628,7 +628,7 @@ extension Vault {
     @discardableResult
     public func trash(_ item: UnreadableItem) async throws -> NodeView {
         try await writing {
-            _ = try familyTarget(item.id.workspaceId)
+            _ = try await familyTarget(item.id.workspaceId)
             let now = try await api.trash(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
             remove(item.id, as: .trashed)
             return now
@@ -637,7 +637,7 @@ extension Vault {
 
     public func restore(_ item: UnreadableItem) async throws {
         try await writing {
-            _ = try familyTarget(item.id.workspaceId)
+            _ = try await familyTarget(item.id.workspaceId)
             _ = try await api.restore(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId, toRoot: nil)
             removedRows.remove(item.id)
             unhideWrite(item.id)
@@ -691,7 +691,7 @@ extension Vault {
     }
 
     private func sendTrashBatch(_ workspace: String, _ ids: [String]) async throws -> [TrashBatch.Answer] {
-        _ = try familyTarget(workspace)
+        _ = try await familyTarget(workspace)
         return try await api.trashBatch(workspaceId: workspace, ids: ids)
     }
 
@@ -738,7 +738,7 @@ extension Vault {
     }
 
     private func sendRestoreBatch(_ workspace: String, _ ids: [String], given: [String: Opened]) async throws -> [TrashBatch.Answer] {
-        if isFamilyWorkspace(workspace) { _ = try familyTarget(workspace) }
+        if isFamilyWorkspace(workspace) { _ = try await familyTarget(workspace) }
         let answers = try await api.restoreBatch(workspaceId: workspace, ids: ids)
         for case .restored(let id, let changeSeq) in answers {
             guard let item = given[id], let key = nodeKey(of: item) else { continue }
@@ -773,7 +773,7 @@ extension Vault {
             let family = isFamilyWorkspace(item.node.workspaceId)
             if family {
                 if parentTrashed, top == nil { throw FamilyWriteError.unavailable }
-                _ = try familyTarget(item.node.workspaceId)
+                _ = try await familyTarget(item.node.workspaceId)
             }
             guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
             var toRoot: DriveAPI.Rewrapped? = nil
@@ -781,7 +781,7 @@ extension Vault {
                 let root = family ? try await familyTop(top ?? "", in: item.node.workspaceId) : try await resolve(try rootId())
                 toRoot = try await rewrap(item, under: root)
             }
-            try sendingIntoFamily(item.node.workspaceId)
+            try await sendingIntoFamily(item.node.workspaceId)
             let node = try await SendPermit.$current.withValue(allowed) {
                 try await api.restore(nodeId: item.id, workspaceId: item.node.workspaceId, toRoot: toRoot)
             }
@@ -822,8 +822,8 @@ extension Vault {
         try await writing {
             let workspaceId = item.node.workspaceId
             try await requireIn(place, item)
-            _ = try familyTarget(workspaceId)
-            try sendingIntoFamily(workspaceId)
+            _ = try await familyTarget(workspaceId)
+            try await sendingIntoFamily(workspaceId)
             try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId) }
             remove(item.id, in: workspaceId)
         }
@@ -860,9 +860,9 @@ extension Vault {
     public func restoreVersion(_ version: VersionListView, of ref: NodeRef) async throws -> Opened {
         return try await writing {
             let item = try await exactRow(ref)
-            _ = try familyTarget(item.node.workspaceId)
+            _ = try await familyTarget(item.node.workspaceId)
             guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
-            try sendingIntoFamily(item.node.workspaceId)
+            try await sendingIntoFamily(item.node.workspaceId)
             let node = try await api.restoreVersion(version.id, workspaceId: item.node.workspaceId)
             return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
         }
@@ -872,8 +872,8 @@ extension Vault {
     /* `whileCurrent`: only while that version is still the file's current one (Replace and delete's purge). */
     public func discardVersion(_ version: VersionListView, of item: Opened, whileCurrent: String? = nil) async throws {
         try await writing {
-            _ = try familyTarget(item.node.workspaceId)
-            try sendingIntoFamily(item.node.workspaceId)
+            _ = try await familyTarget(item.node.workspaceId)
+            try await sendingIntoFamily(item.node.workspaceId)
             try await api.discardVersion(version.id, workspaceId: item.node.workspaceId, whileCurrent: whileCurrent)
         }
     }
@@ -888,8 +888,8 @@ extension Vault {
         await Task {
             do {
                 try await writing {
-                    _ = try familyTarget(copy.node.workspaceId)
-                    try sendingIntoFamily(copy.node.workspaceId)
+                    _ = try await familyTarget(copy.node.workspaceId)
+                    try await sendingIntoFamily(copy.node.workspaceId)
                     // Not there any more: nothing is left of it. Only this request's answer says so, never one to the pull before it.
                     do {
                         try await api.removeFile(copy.id, whileOnly: versionId, savedInto: folder, workspaceId: copy.node.workspaceId)
@@ -1035,7 +1035,7 @@ extension Vault {
         // The drive the parent (or the file replaced) lives in: a shared folder's is the granter's.
         let workspace: Target
         if let replacing { workspace = Target(workspaceId: replacing.node.workspaceId) } else { workspace = Target(workspaceId: try await destination().node.workspaceId) }
-        let family = try familyTarget(workspace.workspaceId)
+        let family = try await familyTarget(workspace.workspaceId)
         if family || waited {
             // Looked up afresh before a node or a content key is made: the folder (and the file replaced) as the server serves
             // them now, which a walk may have re-keyed since they were listed (the web's openNodes before every seal). In this
@@ -1075,7 +1075,7 @@ extension Vault {
             nodeId = replacing.id
             // In a family folder the file's key only as the ledger holds it rooted at the folder's current key (KEY_CHANGE_PENDING otherwise).
             if family {
-                nodeKey = try writableKey(of: replacing)
+                nodeKey = try await writableKey(of: replacing)
             } else {
                 guard let key = self.nodeKey(of: replacing) else { throw DriveAPIError.server(500, "Node not opened") }
                 nodeKey = key
@@ -1128,7 +1128,7 @@ extension Vault {
         let layout = try contentLayout(suite: suite, plaintextSize: plaintextSize, thumbnailBytes: thumbnailBytes)
         let versionSignature = try await signVersion(workspaceId: workspace.workspaceId, nodeId: nodeId, versionId: versionId, objectId: objectId,
                                                      suite: suite, envelope: version.envelope, signing: signing.version)
-        try sendingIntoFamily(workspace.workspaceId)
+        try await sendingIntoFamily(workspace.workspaceId)
         var body: [String: Any] = [
             "node": nodeInput, "versionId": versionId, "versionIdSeed": madeVersion.seed, "objectId": objectId, "objectIdSeed": madeObject.seed,
             "contentKeyEnvelope": base64urlEncode(bytes: version.envelope), "versionSignature": versionSignature,
@@ -1172,15 +1172,16 @@ extension Vault {
         let parts: [[String: Any]] = etags.keys.sorted().map { ["partNumber": $0, "etag": etags[$0]!] }
         // A family folder's replacement is checked before the version goes live: the file's key as the ledger holds it and the
         // family's judgement of the name it carries over, so a key change or a refusal never leaves a version without its metadata.
-        let family = replacing ? try familyTarget(workspaceId) : false
+        let family = replacing ? try await familyTarget(workspaceId) : false
         // A new file's completion is a write into the family too: never while its guard is owed (FamilyGuard.swift).
-        if isFamilyWorkspace(workspaceId) { try requireGuardKept(workspaceId) }
+        if isFamilyWorkspace(workspaceId) { try await requireGuardKept(workspaceId) }
         var familyName: (key: Data, prior: Integrity)?
         if replacing, family {
             let item = try await resolve(nodeId)
-            familyName = (try known?.key ?? writableKey(of: item), try await priorMetadata(of: item.node, family: true))
+            let key = if let known { known.key } else { try await writableKey(of: item) }
+            familyName = (key, try await priorMetadata(of: item.node, family: true))
         }
-        try sendingIntoFamily(workspaceId)
+        try await sendingIntoFamily(workspaceId)
         let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts)
         guard let node = completed.node else { throw DriveAPIError.server(500, "Upload completed without a node") }
         // The reply must name the item written, in its workspace (Android's checkWritten): another is never adopted under
@@ -1725,9 +1726,9 @@ extension Vault {
     func repairLanded(nodeId: String, workspaceId: String, final: NodeMetadata, published: Published) async throws -> Bool {
         let item = try await resolve(nodeId)
         guard item.node.metadataVersion == published.metadataVersion, item.node.currentVersion?.id == published.versionId else { return false }
-        let family = try familyTarget(workspaceId)
+        let family = try await familyTarget(workspaceId)
         let ref = NodeRef(workspaceId: workspaceId, nodeId: nodeId)
-        guard let nodeKey = family ? try writableKey(of: item) : nodeKeys[ref] else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw DriveAPIError.server(500, "Node not opened") }
         let prior = try await priorMetadata(of: item.node, family: family)
         _ = try await resignLanded(item.node, nodeKey: nodeKey, epoch: item.node.keyEpoch, prior: prior, final: final)
         return true
@@ -1747,7 +1748,7 @@ extension Vault {
         )
         let signature = try await signMetadata(workspaceId: node.workspaceId, nodeId: node.id, kind: .file, version: node.metadataVersion + 1, envelope: sealed,
                                                signing: .after(prior))
-        try sendingIntoFamily(node.workspaceId)
+        try await sendingIntoFamily(node.workspaceId)
         let renamed = try await api.rename(nodeId: node.id, workspaceId: node.workspaceId, metadataVersion: node.metadataVersion, keyEpoch: node.keyEpoch,
                                            metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature, changeSeq: seen(node, under: nodeKey))
         return try adopt(renamed.keeping(node.currentVersion), nodeKey: nodeKey, metadata: final, in: node.workspaceId)
@@ -1770,7 +1771,7 @@ extension Vault {
     public func changes(since cursor: Int) async throws -> Changes? {
         let workspace = try await loadWorkspace()
         let workspaceId = workspace.workspaceId
-        let feed = try await api.changes(workspaceId: workspace.workspaceId, since: cursor)
+        let feed = try await ownChanges(workspace.workspaceId, since: cursor)
         if feed.resync { return nil }
         var updated: [Opened] = []
         var deleted: [String] = []

@@ -1,6 +1,6 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first part of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first three parts of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
@@ -274,7 +274,7 @@ What it doesn't cover: a link that began as a view link had its secret under the
 What then keeps one link from filling the drive unnoticed:
 
 1. **No link takes the last of the space.** A link of any amount stops when a tenth of the owner's or the family's storage, 10 GB at most, would be left free. So the owner's own uploads and backup go on, and there is room to act. Visitors read "There’s no more room here".
-2. **Notices that can't be missed.** The maker hears when what one link brought first passes a quarter of the storage, and again at half of it, once each per link; and when a link stops for want of room, its own or the drive's. In a family the managers hear it too, since the space is everyone's. These come even if notices about shares are off, and the ordinary one about new files (section 10) comes besides. The server can send them: sizes are what it counts.
+2. **Notices that can't be missed.** The maker hears when what one link brought first passes a quarter of the storage, and again at half of it, once each per link; and when a link stops for want of room, its own or the drive's. In a family the managers hear it too, since the space is everyone's. These come even if notices about shares are off, and the ordinary one about new files (section 10) comes besides. A link given another amount says it again when that runs out. The server can send them: sizes are what it counts.
 3. **What holds for every link:** it ends within a year, brings 1,000 items at most, and starts 600 uploads an hour at most.
 
 - Limits are checked per address first, then per visit, then per link. Today one visitor can use up a link's shared 120 requests a minute for everyone else; writes must not copy that.
@@ -314,9 +314,11 @@ A visitor makes a folder. The owner likes it and puts their own files in. If "ma
 - nobody else has done anything to it since: moved, renamed, saved, restored, coloured, shared it or made a link to it, and
 - the same is true of everything in it, down to the last folder, what is in the Trash and uploads still under way included.
 
+**A tag doesn't count.** Tags are kept in a document only the person's devices can read, so the server can't tell that somebody tagged a file. A file they only tagged, opened or downloaded is still the link's alone, and undo moves it to the Trash.
+
 "Nobody else" means any account, the owner, a family member or someone it is shared with, **and any other link**.
 
-The second point needs a new column. `created_link` and `writer_link` can't show a move: `moveNode` changes neither writer. Nor can they show another link's save, once the first link has saved again on top. So `drive_nodes` gets `others_seq`, the change number of the last write to the item by anyone but the link that created it. Every function that writes sets it, whether for an account or a link, unless the writer is `created_link`. Key changes don't, nor does the maker's device publishing a sent file. `created_link` and `writer_link` stay through a key change, though the signature is then the walking device's.
+The second point needs a new column. `created_link` and `writer_link` can't show a move: `moveNode` changes neither writer. Nor can they show another link's save, once the first link has saved again on top. So `drive_nodes` gets `others_seq`, the change number of the last write to the item by anyone but the link that created it. Every write sets it, whether for an account or a link, unless the writer is `created_link`. Key changes don't, nor does the maker's device publishing a sent file. `created_link` and `writer_link` stay through a key change, though the signature is then the walking device's.
 
 The check runs under the drive's lock, in the transaction that acts. All writes to a drive take that lock, so nothing can be put into a folder between the look and the Trash: a move that comes after finds the folder in the Trash and is refused, as today. The walk goes only into folders that pass, so it is never longer than what the link itself added, 1,000 items.
 
@@ -373,11 +375,11 @@ A person's version is never replaced by one a link wrote and a person merely mov
 
 So there is no "30 days after turning off". A link that ruined a file on day 1 and is turned off on day 40 can't give that file back, because its version went on day 31. Keeping such versions for as long as the link lives would hold them for up to a year, over the plan's size. Instead:
 
-- **Undo is offered from what is there at that moment, counted by the server, never from a date.** The confirm says how many things go to the Trash, how many files are put back, and how many can't be: "3 files changed over 30 days ago can’t be put back." Each is checked again when it is done.
+- **Undo is offered from what is there at that moment, counted by the server, never from a date.** The confirm says how many things go to the Trash, how many files are put back, and how many can't be: "3 files changed over 30 days ago can’t be put back." Each is checked again when it is done. **It never says that files people worked on stay**: the server doesn't see everything a person does (a tag, above). It names what it does see, "2 files stay, because they were renamed, moved, shared or saved since", and says that the rest go to the Trash and can be restored for 30 days.
 - If nothing can be undone, only "Turn off" is offered. After turning off, "Undo its changes" stays on the link's row for as long as something can be.
 - **The owner hears about changes in time.** A link's first change to a person's file in a day gives the maker the notice of section 10, so 30 days isn't something to find out about on day 40.
 
-Things people changed since stay, and are counted. Undo runs in batches, picks up where it stopped, and doing it twice does nothing more.
+What people renamed, moved, coloured, shared, made a link to or saved since stays, and is counted. Undo runs in batches, picks up where it stopped, and doing it twice does nothing more.
 
 The server decides which rows a link wrote. A dishonest one could leave some out or add some. What goes to the Trash stays there 30 days, and a file put back keeps the version it had.
 
@@ -437,7 +439,7 @@ Downloading a file that came through a link and can run asks: "Someone with the 
 
 All of these follow the rules for text in the apps: one idea, and nothing about keys.
 
-While files are taken in, the folder shows "Adding 3 files". The maker gets a notice, at most one an hour per link: "New files came through a link", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name; the app shows it once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are a second kind, always on: "A link has used half of your storage", "A link has no more room".
+While files are taken in, the folder shows "Adding 3 files". The maker gets a notice, at most one a day per link: "New files came through a link.", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name, and never says who sent or what: a stranger typed those. The app shows them once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are always on: "A link has used half of the storage.", "A link had no room for a file."
 
 The iPhone, Android and Mac apps make, change, stop and undo links, take files in, and show "By link". All arrive with the web's (one PR per step covers every client).
 
@@ -555,9 +557,10 @@ Each fails on something a person, an operator or an attacker would notice.
 2. **Add files, keys:** the box, the secret, the pass, the maker's record, the title, the drop and the sender's name, in TypeScript and Rust, with fixtures (section 17). It needs the pieces of report suite 3 from the identity work (ML-KEM-1024, `agreeX25519`, `sealBodyKey`), which turn nothing on.
 3. **Add files, server:** the link's kind, tickets, waiting files, space, the reserve and its notices, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
 
-    In four PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), and the notices, reports and what operators do (3d).
+    In five PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), undoing it (`created_link`, `others_seq`, section 8), and the notices, reports and what operators do (3d).
 
     **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until step 4. While it is off its routes aren't there.
+    - **What the released apps sign over a file a link brought** had to be known first, since the server refuses a copy, a move, a new name or a key change of one that is signed as somebody's own writing (3c). None of them does. Read from the code at the tags, v1.0.0 to v1.16.0, for the web, iPhone, Android and the Mac; no old app was run. Each of them signs a record made from another by what that one was: a saved one as saved, one that is locked again, unsigned or signed under a key the app doesn't hold as locked again. What an app couldn't check it sends as locked again or not at all. So nothing they do with such a file is refused.
     - The table is `drive_add_links`. A trigger empties a row in the statement that ends it, whatever ends it: box, title, salt, the token's and the pass's hashes, the maker's record, the space, the end date and the counts. What stays is which link it was, where, whose, and when it ended.
     - Files sent before it ended are an exception since 3b, below.
     - An end date refuses at once, on the server's clock and in the query itself. The row is emptied later: the worker looks once a minute for links past theirs. While the worker is down such a link is refused all the same, but its row keeps what it held until the worker is back. One past its date can't be given a new one.
@@ -578,9 +581,34 @@ Each fails on something a person, an operator or an attacker would notice.
     - Files begun are counted by the hour, 300 for a visit and 600 for the link, and only those that did begin. A refusal says when the hour is over, in words and in seconds. Tries that begin nothing are counted for the address instead, 120 a minute.
     - **What is counted for a visit binds nobody who has the pass**: another visit is one request. It keeps one page from using up the link by accident. What protects the owner is the link's own: 20 uploads at once, 600 files an hour, 1,000 files and its space, besides the tenth no link takes. So somebody with the address can fill a link and shut it for the others, for as long as an upload may stay open. The maker's answer is a new password or a new link.
     - Deleting an account leaves its families first, as leaving does, and that lets go of what its links brought there. In its own drive everything goes.
-    - Space counts what is here now: files that wait and uploads on their way. The files taken in, their earlier versions and the Trash join it with 3c.
 
-    **3c, taking in**, has to show the maker what waits by who made the link, not by whether it is live: files that outlived theirs, stopped by hand, by its date or by a family's setting, are still theirs to take in.
+    **3c, taking in**, as built, behind the same switch.
+    - The maker's device asks what waits in every drive at once, 50 files at a time: each link that has something, with the record that opens it, and the files. It goes by **who made the link**, not by whether it is live, so what outlived a link stopped by hand, by its date or by a family's setting is there too. Nobody else is shown any of it, a family's manager included.
+    - Pages go by the object's id, not by date: a file that can't be taken in stays, and must not keep those after it out of reach.
+    - Up to 50 files a request, each in its own transaction, so one that is refused holds up none beside it. The server asks again, as the file goes in: that the link is this maker's, that they may still write there, that the folder is there, outside the Trash, not frozen or in a key change, and has the key the device sealed under. Whatever the refusal, the file goes on waiting. The device names a folder, so it can name another one in the same drive.
+    - Both records are signed as saved from a link, and the server takes no other form, so nobody in the folder reads the file as the maker's own writing. Nor can a copy of it, a move to another drive, a new name or a key change be signed as somebody's own, nor a copy of that copy (docs/integrity-design.md, "What the server enforces").
+    - **Who can open the folder** is part of the request, as for an upload. If somebody the device didn't know of can, it is refused with the list, and the device asks its person.
+    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, hears what it was told before, known by the version's id.
+    - No byte moves and none is charged: they have counted since the file was sent. So a full drive can still take in what waits.
+    - `file_versions.writer_link` says which link a version came through. The account beside it is the maker's, whose device signed. A copy of the file, and what a person saves on top, is a person's and has none.
+    - **The link's space and its 1,000 files count everything it brought that is stored**: on its way, waiting, taken in, an earlier version, in the Trash. Only deleting it for good gives room again.
+    - Deleting one that waits is the maker's alone too, for good, without the Trash.
+    - The device gets an address for each object with the list, to read the last piece and check the sizes the sender gave (section 17). The server can't.
+
+    **Undo**, as built, behind the same switch.
+    - `created_link` is set as a file is taken in, `others_seq` by triggers on the item, its shares and its links. Not by each function that writes, as section 8 first had it: a function added later could forget it, and so would a server from before. A new name or colour, a move, the Trash and back, another version, a share and a link count. A key change doesn't, and neither does a tag, which the server can't read.
+    - **One request** turns the link off and undoes it, for its maker or a manager of the family; one a manager has paused can only turn theirs off. It deletes what waits and moves to the Trash what is still the link's alone, 200 files a transaction. Each looks again under the drive's lock, then holds each file and asks once more, so a writer that took no lock on the drive doesn't lose theirs. One that is cut off goes on when asked again, and asking twice does nothing more.
+    - The folder's list of links says what each has to undo: files that would go, files somebody has changed since, and files that wait. It has ended links too, for as long as one has something, also after its maker left the family.
+    - A file with a new version on its way stays. So does one in a folder that is in the Trash, which would come back with that folder: it can be undone once the folder is back.
+    - A copy is its maker's and stays. So does a file moved to another drive, which is a new one there.
+    - An "add files" link makes no folders and changes no file, so the walk into folders, and putting a version back (section 8), come with step 6.
+
+    **Notices**, as built, behind the same switch: `link-files`, `link-quarter`, `link-half` and `link-full`.
+    - What is to be said is noted on the link with the act itself: a file that came whole, or one refused for want of room. It is recorded and pushed after the reply, so a sender doesn't wait for it. If the process stops in between, or the worker is what finished the file, it goes out when somebody next sends through any link, also when the link has ended and the file still waits. With notifications off nothing is noted.
+    - A quarter and a half count what came whole, waiting or taken in, not what is on its way. A file that takes a link past both says half alone.
+    - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
+    - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.
+    - A phone from before step 4 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
 
     What is there to start from since this note was written:
     - **#788** (uploads in batches) has the shape taking in needs: up to 50 files a request, each in its own transaction and safe to repeat. Sent files still need their own table. They are left out of the 72 hours after which a refused upload is dropped, since the sender is gone and can't send again. The store drops unfinished uploads after 3 days, which is longer than a visit.

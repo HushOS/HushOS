@@ -127,10 +127,16 @@ fn a_folder_opened_here_raises_the_guard_an_acceptance_hands_back() {
     assert_eq!(raised, guard);
     // The wipe, with that raised guard never stored. Over the floor an unreadable guard drops
     // nothing and hands back the floor's guard; a held guard that is no pin is refused.
-    let forget = |held: FamilyGuard| ledger.forget_group(f.group_id.clone(), held, CHECKED.into());
+    let forget = |held: FamilyGuard| {
+        let mut done = ledger.forget_group(f.group_id.clone(), held, CHECKED.into())?;
+        // A guard to store comes with the digests it is merged by, and nothing to store with none.
+        assert_eq!(done.history.take().is_some(), done.guard.is_some());
+        Ok::<_, hushos_core::CoreError>(done)
+    };
     let store_first = |guard: &GroupPin, unreadable| GroupForget {
         forgotten: false,
         guard: Some(guard.clone()),
+        history: None,
         unreadable,
     };
     assert_eq!(forget(FamilyGuard::Unreadable).unwrap(), store_first(&guard, true));
@@ -142,9 +148,9 @@ fn a_folder_opened_here_raises_the_guard_an_acceptance_hands_back() {
     assert_eq!(forget(FamilyGuard::Held { pin: plain }).unwrap(), store_first(&guard, false));
     assert_eq!(
         forget(FamilyGuard::Held { pin: guard.clone() }).unwrap(),
-        GroupForget { forgotten: true, guard: None, unreadable: false }
+        GroupForget { forgotten: true, guard: None, history: None, unreadable: false }
     );
-    let gone = GroupForget { forgotten: false, guard: None, unreadable: false };
+    let gone = GroupForget { forgotten: false, guard: None, history: None, unreadable: false };
     assert_eq!(forget(FamilyGuard::Absent).unwrap(), gone);
     // With no floor an unreadable guard does not hold the wipe up; one that is no pin is refused.
     assert_eq!(forget(FamilyGuard::Unreadable).unwrap(), gone);

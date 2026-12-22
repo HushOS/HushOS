@@ -35,6 +35,7 @@ vi.mock('@/lib/billing/queries', () => ({
 vi.mock('@/lib/families/families-shell', () => ({
     activeFamily: () => undefined,
     canManage: () => false,
+    capabilitiesQueryOptions: { queryKey: ['capabilities'], enabled: false },
     familiesQueryOptions: () => ({ queryKey: ['families'], enabled: false }),
     familyItemActive: () => false,
     useGroupsEnabled: () => false,

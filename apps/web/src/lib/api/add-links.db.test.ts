@@ -1,6 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { newId } from '@hushos/crypto/ids';
+import {
+    generateKey,
+    openMetadata,
+    openVersion,
+    sealMetadata,
+    sealVersion,
+    wrapNodeKey,
+} from '@hushos/crypto/drive';
 import { linkKeyFrom, passwordKey } from '@hushos/crypto/links';
+import { metadataSavedStatement, versionSavedStatement } from '@hushos/crypto/signatures';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import * as addFiles from '../../../../../packages/crypto/src/drive/add-files';
 import type { driveRepository, openAddTicket } from '@hushos/db';
@@ -23,6 +32,7 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         abortMultipart: async () => {},
         completeMultipart: async () => ({ size: 1_048_576 }),
         presignPart: async (key: string) => `https://store.test/${key}`,
+        presignGet: async (key: string) => `https://store.test/${key}`,
     }),
 }));
 
@@ -33,7 +43,7 @@ let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
 
 beforeAll(async () => {
-    edge = await loadEdge();
+    edge = await loadEdge({ NOTIFICATIONS_ENABLED: 'true', PUSH_RELAY_URL: RELAY });
     // After loadEdge: these open the database it chose.
     ({ driveRepository: drive, openAddTicket: openTicket } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
@@ -49,6 +59,7 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'base64url'));
 const headers = { 'hushos-client': 'web/99.0.0' };
 const PASSWORD = 'a password for senders';
+const RELAY = 'https://relay.hush.example';
 
 type Person = Awaited<ReturnType<typeof someone>>;
 /* Someone signed in, with a folder in their drive. */
@@ -76,7 +87,16 @@ async function someone() {
     if (root.status !== 'created') throw new Error(root.status);
     const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: object) =>
         edge.call(method, path, body, { cookie, api: '/api/drive', headers });
-    return { userId: who.userId, workspaceId, folder: root.root.id, call };
+    return {
+        userId: who.userId,
+        workspaceId,
+        folder: root.root.id,
+        folderKeyEpoch: root.root.keyEpoch,
+        // Only this test's: the server is given nothing that says what it is.
+        folderKey: generateKey(),
+        call,
+        cookie,
+    };
 }
 
 /* Everything a password goes into, sealed as the maker's device does (docs/editable-links-design.md 17). */
@@ -195,9 +215,12 @@ test('a stranger with the address and the password opens what the maker’s devi
     });
 });
 
-test('what a stranger sends waits sealed, and opens for the maker with what they kept', async () => {
-    const who = await someone();
-    const { link, settingsKey, secret, token } = await madeBy(who);
+/* A file of 1 MB sent through the link by a stranger who has the password. */
+async function sentThrough(
+    who: Person,
+    { link, secret, token }: Awaited<ReturnType<typeof madeBy>>,
+    dropId = randomUUID(),
+) {
     const visitors = visitor(token);
     const opened = await page(await visitors.open(), secret, PASSWORD);
     const { ticket } = (await visitors.visit(opened.pass)).body;
@@ -205,7 +228,7 @@ test('what a stranger sends waits sealed, and opens for the maker with what they
     const ctx = {
         workspaceId: who.workspaceId,
         linkId: link.id,
-        dropId: randomUUID(),
+        dropId,
         objectId: object.id,
     };
     // The longest a name and a sender's can be, so that no length is refused on the way.
@@ -244,24 +267,279 @@ test('what a stranger sends waits sealed, and opens for the maker with what they
     const whole = await visitors.send('POST', `/${ctx.dropId}/complete`, { ticket: again, parts });
     expect(whole).toMatchObject({ status: 200, body: { received: true } });
     expect((await visitors.send('DELETE', `/${ctx.dropId}`, { ticket })).status).toBe(409);
+    return { ctx, details, record };
+}
 
-    // Stopped, the link still keeps what opens it.
-    await who.call('DELETE', `/add-links/${link.id}`, { workspaceId: who.workspaceId });
-    const [row] = await edge.db.select().from(edge.schema.driveAddLinks);
-    const [file] = await edge.db.select().from(edge.schema.driveSentFiles);
-    const { seed } = await addFiles.openMakerRecord(row!.makerRecord!, settingsKey, {
-        userId: who.userId,
-        workspaceId: who.workspaceId,
-        nodeId: who.folder,
-        linkId: link.id,
-        generation: row!.generation,
-    });
-    const received = await addFiles.openDrop(
-        { keyEnvelope: file!.keyEnvelope, bodyEnvelope: file!.body },
-        await addFiles.addFilesKeys(seed, link.id),
-        ctx,
+/* Everything that waits for `who`, opened as one of their devices opens it, from the server's word alone. */
+async function openedBy(who: Person, settingsKey: Uint8Array) {
+    const { status, body } = await who.call('GET', '/add-links/waiting');
+    expect(status).toBe(200);
+    expect(body.after).toBeNull();
+    return Promise.all(
+        body.files.map(async (file: any) => {
+            const link = body.links.find(({ id }: any) => id === file.linkId);
+            const { seed } = await addFiles.openMakerRecord(bytes(link.record), settingsKey, {
+                userId: who.userId,
+                workspaceId: link.workspaceId,
+                nodeId: link.nodeId,
+                linkId: link.id,
+                generation: link.generation,
+            });
+            const opened = await addFiles.openDrop(
+                { keyEnvelope: bytes(file.keyEnvelope), bodyEnvelope: bytes(file.body) },
+                await addFiles.addFilesKeys(seed, link.id),
+                {
+                    workspaceId: link.workspaceId,
+                    linkId: link.id,
+                    dropId: file.id,
+                    objectId: file.objectId,
+                },
+            );
+            return { file, ended: link.ended as boolean, ...opened };
+        }),
     );
-    expect(received).toMatchObject({ details, record });
+}
+
+/* One of them as its maker's device asks for it: sealed anew under a key of the folder, and signed. */
+async function sealedFor(who: Person, { file, record, details }: any) {
+    const [node, version] = [
+        await newId('node', who.workspaceId),
+        await newId('version', who.workspaceId),
+    ];
+    const { workspaceId } = who;
+    const at = { workspaceId, nodeId: node.id };
+    const keyEpoch = (await drive.allocateKeyEpochs(workspaceId, 1))!.from;
+    const epochs = { keyEpoch, parentKeyEpoch: who.folderKeyEpoch };
+    const nodeKey = generateKey();
+    const metadata = await sealMetadata(
+        {
+            name: details.name,
+            mime: details.mime,
+            modified: details.modified,
+            size: record.plaintextSize,
+        },
+        nodeKey,
+        { ...at, metadataVersion: 1 },
+    );
+    const of = { ...at, versionId: version.id, objectId: file.objectId };
+    const content = await sealVersion(record, nodeKey, { ...of, suite: file.contentSuite });
+    const sign = async (statement: Promise<Uint8Array>) =>
+        b64(helpers.signerFor(who.userId).sign(Buffer.from(await statement)));
+    return {
+        nodeKey,
+        asked: {
+            linkId: file.linkId,
+            id: file.id,
+            audience: b64(drive.audienceDigest([])),
+            node: {
+                id: node.id,
+                idSeed: node.seed,
+                parentId: who.folder,
+                ...epochs,
+                keyEnvelope: b64(
+                    await wrapNodeKey(nodeKey, who.folderKey, {
+                        ...at,
+                        ...epochs,
+                        parentId: who.folder,
+                    }),
+                ),
+                metadataEnvelope: b64(metadata),
+                metadataSignature: await sign(
+                    metadataSavedStatement({ ...at, kind: 'file', metadataVersion: 1 }, metadata),
+                ),
+            },
+            versionId: version.id,
+            versionIdSeed: version.seed,
+            contentKeyEnvelope: b64(content),
+            versionSignature: await sign(
+                versionSavedStatement({ ...of, contentSuite: file.contentSuite }, content),
+            ),
+        },
+    };
+}
+
+test('what a stranger sends waits sealed, opens for the maker alone, and becomes a file of theirs', async () => {
+    const [who, other] = [await someone(), await someone()];
+    const made = await madeBy(who);
+    const { ctx, details, record } = await sentThrough(who, made);
+    // Stopped, the link still keeps what opens it.
+    await who.call('DELETE', `/add-links/${made.link.id}`, { workspaceId: who.workspaceId });
+    const [waits, ...none] = await openedBy(who, made.settingsKey);
+    expect(none).toEqual([]);
+    expect(waits).toMatchObject({
+        ended: true,
+        details,
+        record,
+        file: { id: ctx.dropId, url: expect.stringContaining(ctx.objectId) },
+    });
+
+    const { asked, nodeKey } = await sealedFor(who, waits);
+    const body = { workspaceId: who.workspaceId, files: [asked] };
+    const path = '/add-links/waiting/take-in';
+    // Somebody else, who knows every id of it.
+    expect(await other.call('GET', '/add-links/waiting')).toMatchObject({
+        body: { links: [], files: [] },
+    });
+    expect((await other.call('POST', path, body)).status).toBe(404);
+    const file = `/add-links/${made.link.id}/waiting/${ctx.dropId}`;
+    const deleted = (by: Person, { workspaceId }: Person) =>
+        by.call('DELETE', file, { workspaceId });
+    expect((await deleted(other, who)).status).toBe(404);
+    expect((await deleted(other, other)).body).toEqual({ deleted: false });
+
+    for (let asks = 0; asks < 2; asks++) {
+        const { status, body: said } = await who.call('POST', path, body);
+        expect(status).toBe(200);
+        expect(said.results).toMatchObject([
+            { id: ctx.dropId, status: 'taken', node: { id: asked.node.id } },
+        ]);
+    }
+    const listing = await who.call(
+        'GET',
+        `/nodes/${who.folder}/children?workspaceId=${who.workspaceId}`,
+    );
+    const [node] = listing.body.children;
+    const at = { workspaceId: who.workspaceId, nodeId: node.id };
+    const name = await openMetadata(bytes(node.metadataEnvelope), nodeKey, {
+        ...at,
+        metadataVersion: node.metadataVersion,
+    });
+    expect(name.name).toBe(details.name);
+    const { id: versionId, objectId, contentSuite, contentKeyEnvelope } = node.currentVersion;
+    expect(
+        await openVersion(bytes(contentKeyEnvelope), nodeKey, {
+            ...at,
+            versionId,
+            objectId,
+            suite: contentSuite,
+        }),
+    ).toEqual(record);
+    expect(objectId).toBe(ctx.objectId);
+    expect((await who.call('GET', '/add-links/waiting')).body).toMatchObject({ files: [] });
+    expect((await deleted(who, who)).body).toEqual({ deleted: false });
+});
+
+test('its maker’s device is told that files came, by ids alone, and nobody else’s is', async () => {
+    const [who, other] = [await someone(), await someone()];
+    const pings: { handle: string; id: string; class: string }[] = [];
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+        if (String(url) !== `${RELAY}/v1/ping`) throw new Error(`Unexpected request to ${url}.`);
+        pings.push(JSON.parse(init?.body as string));
+        return new Response(null, { status: 202 });
+    });
+    try {
+        const notified = (by: Person, method: 'GET' | 'PUT', path: string, body?: unknown) =>
+            edge.call(method, path, body, { cookie: by.cookie, api: '/api/notifications' });
+        const registered = async (by: Person) => {
+            const handle = randomBytes(32).toString('base64url');
+            const target = { kind: 'relay', handle };
+            expect((await notified(by, 'PUT', '/registration', target)).status).toBe(200);
+            return handle;
+        };
+        const [handle] = [await registered(who), await registered(other)];
+        const made = await madeBy(who);
+        const { link } = made;
+        /* What their device is told after the only ping since the last. */
+        const told = async () => {
+            await edge.quiet();
+            expect(pings).toEqual([{ handle, id: expect.any(String), class: 'other' }]);
+            const { id } = pings.pop()!;
+            const { status, body } = await notified(who, 'GET', '');
+            expect(status).toBe(200);
+            const [event, ...others] = body.notifications;
+            expect(others).toEqual([]);
+            const { workspaceId, folder: nodeId } = who;
+            expect(event).toMatchObject({ id, data: { workspaceId, nodeId, linkId: link.id } });
+            expect(Object.keys(event.data)).toHaveLength(3);
+            return event.kind;
+        };
+        await sentThrough(who, made);
+        expect(await told()).toBe('link-files');
+        await sentThrough(who, made);
+        await edge.quiet();
+        expect(pings).toEqual([]);
+
+        // No room for another: its begin is refused.
+        const { driveAddLinks } = edge.schema;
+        await edge.db.update(driveAddLinks).set({ spaceLimit: 2n << 20n });
+        await expect(sentThrough(who, made)).rejects.toThrow();
+        expect(await told()).toBe('link-full');
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
+test('one that is refused, or gone, says so and holds up none beside it', async () => {
+    const who = await someone();
+    const made = await madeBy(who);
+    for (let i = 0; i < 3; i++) await sentThrough(who, made);
+    const waits = await openedBy(who, made.settingsKey);
+    const [first, second, third] = (
+        await Promise.all(waits.map((file) => sealedFor(who, file)))
+    ).map(({ asked }) => asked);
+    await who.call('DELETE', `/add-links/${made.link.id}/waiting/${second!.id}`, {
+        workspaceId: who.workspaceId,
+    });
+    const files = [
+        { ...first!, audience: b64(drive.audienceDigest([`person:${who.userId}`])) },
+        second!,
+        third!,
+    ];
+    const { body } = await who.call('POST', '/add-links/waiting/take-in', {
+        workspaceId: who.workspaceId,
+        files,
+    });
+    expect(body.results).toMatchObject([
+        { id: first!.id, status: 'refused', code: 'audience-changed' },
+        { id: second!.id, status: 'gone' },
+        { id: third!.id, status: 'taken' },
+    ]);
+    const left = await openedBy(who, made.settingsKey);
+    expect(left.map(({ file }) => file.id)).toEqual([first!.id]);
+    const list = `/nodes/${who.folder}/add-links?workspaceId=${who.workspaceId}`;
+    const { links, undo } = (await who.call('GET', list)).body;
+    expect(links[0].maker).toMatchObject({ waiting: 1, files: 2, bytes: String(2 * 1_048_576) });
+    // The one that waits deleted, the one taken in to the Trash, and the link over.
+    const { id: linkId } = made.link;
+    expect(undo).toEqual([
+        { linkId, madeById: who.userId, endedAt: null, files: 1, changed: 0, waiting: 1 },
+    ]);
+    const undone = await who.call('POST', `/add-links/${linkId}/undo`, {
+        workspaceId: who.workspaceId,
+    });
+    expect(undone).toMatchObject({ status: 200, body: { trashed: 1, deleted: 1 } });
+    expect((await who.call('GET', list)).body).toEqual({ links: [], undo: [] });
+    expect((await visitor(made.token).open()).status).toBe(404);
+});
+
+test('two links’ senders who chose the same id for a file don’t hold each other up', async () => {
+    const who = await someone();
+    const [first, second] = [await madeBy(who), await madeBy(who)];
+    const { ctx } = await sentThrough(who, first);
+    await sentThrough(who, second, ctx.dropId);
+    // Each link's record opens with its own settings key here, so one is opened at a time.
+    const { files } = (await who.call('GET', '/add-links/waiting')).body;
+    const asked = await Promise.all(
+        files.map(
+            async (file: any) =>
+                (
+                    await sealedFor(who, {
+                        file,
+                        details: { name: 'a.jpg', mime: null, modified: null },
+                        record: {
+                            contentKey: generateKey(),
+                            plaintextSize: 1,
+                            thumbnailBytes: 0,
+                        },
+                    })
+                ).asked,
+        ),
+    );
+    const { body } = await who.call('POST', '/add-links/waiting/take-in', {
+        workspaceId: who.workspaceId,
+        files: asked,
+    });
+    expect(body.results).toMatchObject([{ status: 'taken' }, { status: 'taken' }]);
 });
 
 test('a new password keeps the address, and the old one opens nothing more', async () => {
@@ -338,12 +616,16 @@ test('someone else signed in can do nothing with it by its id', async () => {
         for (const [method, path, body] of [
             ['PATCH', `/add-links/${link.id}`, { workspaceId, generation: 1, spaceLimit: null }],
             ['DELETE', `/add-links/${link.id}`, { workspaceId }],
+            ['POST', `/add-links/${link.id}/undo`, { workspaceId }],
         ] as const)
             expect((await other.call(method, path, body)).status, `${method} ${path}`).toBe(404);
     }
     const list = `/nodes/${who.folder}/add-links?workspaceId=`;
     expect((await other.call('GET', list + who.workspaceId)).status).toBe(404);
-    expect((await other.call('GET', list + other.workspaceId)).body).toEqual({ links: [] });
+    expect((await other.call('GET', list + other.workspaceId)).body).toEqual({
+        links: [],
+        undo: [],
+    });
     // Nor put one of their own on a folder that isn't theirs.
     const theirs = await madeBy({ ...who, call: other.call });
     expect(theirs.reply.status).toBe(404);

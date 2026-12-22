@@ -3,6 +3,7 @@ package com.hushos.app.data.transfers
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.trust.GuardLate
 import java.io.IOException
 
 /*
@@ -33,11 +34,11 @@ object UploadFinish {
 
     /*
      * The server answered, and the answer says the complete didn't land (every refusal but a timeout, 429 or 5xx), or the
-     * complete was never sent. A 404 too (DriveApi's NotFound): access to someone else's folder ended while the parts went up,
+     * complete was never sent (GuardLate among them). A 404 too (DriveApi's NotFound): access to someone else's folder ended while the parts went up,
      * and the room held there is its owner's, which whoever began the upload may still let go. Never a family manager's pause:
      * nothing ended, and the upload completes once it lifts.
      */
-    fun definite(error: Throwable): Boolean = error is RefusedHere || error is NotFound ||
+    fun definite(error: Throwable): Boolean = error is RefusedHere || error is GuardLate || error is NotFound ||
         (error is ApiError && !error.held && error.status in 400..499 && error.status != 408 && error.status != 429)
 
     /*
@@ -57,6 +58,8 @@ object UploadFinish {
                     continue
                 }
                 attempt++
+                // Never sent: a check of the family was still running after the wait. The parts are up, so it is asked again at once.
+                if (error is GuardLate && attempt < ATTEMPTS) continue
                 if (unknown(error) && attempt < ATTEMPTS) {
                     sleep(1_000L shl (attempt - 1))
                     continue

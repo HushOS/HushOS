@@ -1,3 +1,4 @@
+import { upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
 import type * as drive from '@hushos/drive/server';
@@ -113,7 +114,7 @@ const visitorNode = t.Object({ ...visitorNodeFields, currentVersion: t.Nullable(
 /* Someone's public identity (publicIdentity): a version 1 identity has no ML-DSA key or statement. */
 export const servedIdentityFields = {
     keyVersion: t.Integer(),
-    identityVersion: t.Union([t.Literal(1), t.Literal(2)]),
+    identityVersion: t.Union([t.Literal(1), t.Literal(2), t.Literal(3)]),
     encryptionPublicKey: t.String(),
     signingPublicKey: t.String(),
     mlDsaPublicKey: t.Nullable(t.String()),
@@ -155,7 +156,7 @@ const shareFields = {
     role,
     keyEpoch: t.Integer(),
     createdAt: t.String(),
-    suite: t.Union([t.Literal(1), t.Literal(2), t.Literal(3), t.Literal(4)]),
+    suite: t.Union([t.Literal(1), t.Literal(2), t.Literal(3), t.Literal(4), t.Literal(5)]),
     grantee: t.Object({ id: t.String(), name: t.String(), email: t.String() }),
     // In a family folder: who made it (docs/family-sharing-design.md 5).
     sharedById: t.Optional(t.Nullable(t.String())),
@@ -234,27 +235,30 @@ export const spacesResponse = t.Object({
     ),
 });
 
+const receivedShareFields = {
+    id: t.String(),
+    workspaceId: t.String(),
+    role,
+    keyEpoch: t.Integer(),
+    shareEnvelope: t.String(),
+    // Set together while a rotation in flight replaced an envelope that still opens, null otherwise.
+    prevShareEnvelope: t.Nullable(t.String()),
+    prevKeyEpoch: t.Nullable(t.Integer()),
+    createdAt: t.String(),
+    cursor: t.String(),
+    node,
+};
 /* GET /drive/shares: each share received, its node a root of its own seen as a grantee. */
 export const sharedWithMeResponse = t.Object({
     shares: t.Array(
         t.Object({
-            id: t.String(),
-            workspaceId: t.String(),
-            role,
-            keyEpoch: t.Integer(),
-            shareEnvelope: t.String(),
-            // Set together while a rotation in flight replaced a suite 4 envelope, null otherwise.
-            prevShareEnvelope: t.Nullable(t.String()),
-            prevKeyEpoch: t.Nullable(t.Integer()),
-            createdAt: t.String(),
-            cursor: t.String(),
+            ...receivedShareFields,
             granter: t.Object({
                 id: t.String(),
                 name: t.String(),
                 email: t.String(),
                 ...servedIdentityFields,
             }),
-            node,
             // A family share: the family's name, its maker and their record (family sharing, 5).
             family: t.Optional(
                 t.Nullable(
@@ -280,6 +284,42 @@ export const sharedWithMeResponse = t.Object({
 export const sharedByMeResponse = t.Object({
     shares: t.Array(t.Object({ ...shareFields, node, granteeIdentity: servedIdentity })),
     links: t.Array(t.Object({ ...linkFields, node })),
+});
+
+/* Everybody in one of the two lists below, once, with their keys and the link that brought them there. */
+const people = t.Array(
+    t.Object({
+        id: t.String(),
+        name: t.String(),
+        email: t.String(),
+        ...servedIdentityFields,
+        // Only for somebody whose keys now came by the upgrade to version 3.
+        upgrade: t.Optional(upgradeLink),
+    }),
+);
+/* GET /drive/shares/received: GET /drive/shares, with everybody listed once and named by id. */
+export const sharesReceivedResponse = t.Object({
+    shares: t.Array(
+        t.Object({
+            ...receivedShareFields,
+            granterId: t.String(),
+            family: t.Nullable(
+                t.Object({
+                    name: t.String(),
+                    sharedById: t.Nullable(t.String()),
+                    record: shareRecord,
+                }),
+            ),
+        }),
+    ),
+    people,
+});
+/* GET /drive/shares/given: GET /drive/shares/mine, the same way. */
+const { grantee: _grantee, ...givenShareFields } = shareFields;
+export const sharesGivenResponse = t.Object({
+    shares: t.Array(t.Object({ ...givenShareFields, node, granteeId: t.String() })),
+    links: t.Array(t.Object({ ...linkFields, node })),
+    people,
 });
 
 /* GET /drive/nodes/:id/children: a page of a folder; nodes as a grantee sees them through a share. */
@@ -650,6 +690,9 @@ export const capabilitiesResponse = t.Object({
     tombstoneDays: t.Integer(),
     trashRetentionDays: t.Integer(),
     groups: t.Optional(t.Boolean()),
+    // Absent while off, so that an app from before them is told nothing new.
+    identityV3: t.Optional(t.Literal(true)),
+    filesV4: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -915,13 +958,30 @@ const addLink = t.Object({
             salt: t.String(),
             title: t.String(),
             record: t.String(),
+            waiting: t.Integer(),
+            files: t.Integer(),
+            bytes: t.String(),
         }),
     ),
 });
 /* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
 export const addLinkResponse = t.Object({ link: addLink });
 /* GET /drive/nodes/:id/add-links. */
-export const addLinksResponse = t.Object({ links: t.Array(addLink) });
+export const addLinksResponse = t.Object({
+    links: t.Array(addLink),
+    undo: t.Array(
+        t.Object({
+            linkId: t.String(),
+            madeById: t.String(),
+            endedAt: t.Nullable(t.String()),
+            files: t.Integer(),
+            changed: t.Integer(),
+            waiting: t.Integer(),
+        }),
+    ),
+});
+/* POST /drive/add-links/:id/undo. */
+export const undoneResponse = t.Object({ trashed: t.Integer(), deleted: t.Integer() });
 
 /* GET /drive/add-links/open: what a token names, to whoever has it. Nothing of the folder or its maker. */
 export const openAddLinkResponse = t.Object({
@@ -946,6 +1006,49 @@ export const beginSentFileResponse = t.Object({
 export const receivedResponse = t.Object({ received: t.Boolean() });
 /* DELETE /drive/add-links/files/:id. */
 export const cancelledResponse = t.Object({ cancelled: t.Boolean() });
+/* GET /drive/add-links/waiting: what waits for this account, with what opens it. */
+export const waitingFilesResponse = t.Object({
+    links: t.Array(
+        t.Object({
+            id: t.String(),
+            workspaceId: t.String(),
+            nodeId: t.String(),
+            generation: t.Integer(),
+            record: t.String(),
+            ended: t.Boolean(),
+        }),
+    ),
+    files: t.Array(
+        t.Object({
+            id: t.String(),
+            linkId: t.String(),
+            objectId: t.String(),
+            keyEnvelope: t.String(),
+            body: t.String(),
+            contentSuite: t.Integer(),
+            chunkSize: t.Integer(),
+            chunkCount: t.Integer(),
+            contentNonce: t.String(),
+            ciphertextSize: t.String(),
+            receivedAt: t.String(),
+            url: t.String(),
+            urlExpiresAt: t.String(),
+        }),
+    ),
+    after: t.Nullable(t.String()),
+});
+/* POST /drive/add-links/waiting/take-in: what became of each, in order. */
+export const takenInResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('taken'), node }),
+            t.Object({ id: t.String(), status: t.Literal('gone') }),
+            uploadRefused,
+        ]),
+    ),
+});
+/* DELETE /drive/add-links/:id/waiting/:fileId. */
+export const deletedWaitingResponse = t.Object({ deleted: t.Boolean() });
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
 export const putDocumentResponse = t.Object({

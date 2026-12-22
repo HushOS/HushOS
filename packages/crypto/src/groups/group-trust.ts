@@ -45,7 +45,8 @@ import {
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { decode, encode } from '../primitives/keys';
-import { checkGroupPin, checkTime, pinTrust, type GroupPin } from '../trust/pins';
+import { SPLIT_CHAIN } from '../protocol';
+import { checkGroupPin, checkTime, pinTrust, type GroupPin, type PinHistory } from '../trust/pins';
 import { successionPath } from './succession-path';
 import {
     decodeKemPublicKey,
@@ -749,6 +750,40 @@ export async function acceptRosters(input: AcceptInput): Promise<RosterChain> {
         return asAccepted((await accept(input)).body);
     } catch (error) {
         if (error instanceof Fork) return error.fork;
+        throw error;
+    }
+}
+
+/*
+ * The chain a device kept, with nothing served: what it may be read by before the server is asked
+ * (docs/family-fast-open-design.md 3.2). Its cache was verified when it was written, and is held to
+ * every mark in `pins` as an acceptance holds a served chain: one that disagrees is a fork, one that
+ * doesn't reach a mark's member list or group key an older chain, and either is refused.
+ */
+export async function acceptKept(input: {
+    groupId: string;
+    cache: GroupChainCache;
+    pins: GroupPin[];
+}): Promise<AcceptedRosters> {
+    const cache = await checkCache(uuid(input.groupId, 'group id'), input.cache, false);
+    // One from before areaRoots existed can't say which top folder is a family folder's.
+    if (input.cache.cacheVersion !== CACHE_VERSION)
+        throw new CryptoError('Invalid member list cache.');
+    try {
+        const { body } = await accept({
+            groupId: input.groupId,
+            firstKeys: cache.groupKeys[0]!,
+            anchor: null,
+            pins: input.pins,
+            rosters: [],
+            successions: [],
+            mlDsaKeys: {},
+            me: null,
+            cache: input.cache,
+        });
+        return asAccepted(body);
+    } catch (error) {
+        if (error instanceof Fork) throw new CryptoError(SPLIT_CHAIN);
         throw error;
     }
 }
@@ -1895,6 +1930,16 @@ export async function pinAfter(
         rosterVersion: chain.roster.rosterVersion,
         rosterDigest: chain.rosterDigest,
         areas,
+    };
+}
+
+/* The digests a pin of this chain is merged by (pins.ts, mergePin). */
+export async function pinHistoryOf(chain: AcceptedRosters): Promise<PinHistory> {
+    requireAccepted(chain);
+    return {
+        groupId: chain.groupId,
+        rosterDigests: chain.rosterDigests,
+        groupKeyDigests: await Promise.all(chain.groupKeys.map((key) => groupKeyDigest(key))),
     };
 }
 

@@ -30,7 +30,9 @@ const IDENTITY_CONTEXT = new TextEncoder().encode('hushos/identity/v1');
  * creates; `resealed` says only "I re-locked this; I don't vouch for who
  * wrote it", and is what rotation and copy sign over a record they could not
  * check (docs/integrity-design.md, round 3 and "Saved copies"). The server
- * accepts any of the three on every signed write; readers tell them apart.
+ * takes the ordinary one for nothing that is made from a saved or a re-sealed
+ * record (drive.ts, overclaims), but in a key change, where most are taken and
+ * counted (rotations.ts, overclaimed); readers tell them apart.
  */
 export type StatementForm = 'ordinary' | 'saved' | 'resealed';
 const FORMS: readonly StatementForm[] = ['ordinary', 'saved', 'resealed'];

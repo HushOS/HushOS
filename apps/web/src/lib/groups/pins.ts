@@ -19,7 +19,8 @@ import { withFamilyChecks } from './family-checks';
  *   between, the newer settings may carry a higher mark: they are read (the
  *   worker takes their pins as marks on the read), acceptance runs again, and
  *   only that pin is saved. A pin is never merged blind into settings this
- *   device did not accept against.
+ *   device did not accept against: a mark saved meanwhile must be on the
+ *   accepted chain (its digests, `history`), or acceptance runs again.
  * - **Areas only from opened grants.** An area enters `areas` only as
  *   groupOpenArea's `pinArea`, after the worker checked the area belongs to
  *   the group (areaOf) and opened its key; the chain's or the server's list of
@@ -33,7 +34,7 @@ import { withFamilyChecks } from './family-checks';
 
 type Accepted = Extract<CryptoResults['groupAccept'], { status: 'accepted' }>;
 type Fork = Extract<CryptoResults['groupAccept'], { status: 'fork' }>;
-export type Reaccepted = Pick<Accepted, 'pin'> | Fork;
+export type Reaccepted = Pick<Accepted, 'pin' | 'history'> | Fork;
 
 /*
  * mergePin and pinAhead live in @hushos/crypto/pins (pure, with a Rust twin,
@@ -63,7 +64,7 @@ export type Vouched = Pick<Accepted, 'checked'> & { created?: boolean };
 export async function settlePin(
     ctx: GroupContext,
     groupId: string,
-    accepted: Pick<Accepted, 'pin'> & Partial<Vouched>,
+    accepted: Pick<Accepted, 'pin' | 'history'> & Partial<Vouched>,
     options: {
         /* The areas opened under the acceptance settled so far: asked again after each `reaccept`. */
         opened?: () => readonly OpenedArea[];
@@ -73,11 +74,11 @@ export async function settlePin(
     const checked = accepted.created
         ? { how: 'created' as const, rosterVersion: 1 }
         : (accepted.checked ?? null);
-    let pin = accepted.pin;
+    let { pin, history } = accepted;
     const again = async () => {
         const result = await options.reaccept();
         if ('status' in result && result.status === 'fork') return result;
-        pin = (result as Pick<Accepted, 'pin'>).pin;
+        ({ pin, history } = result as Pick<Accepted, 'pin' | 'history'>);
         return null;
     };
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -86,9 +87,9 @@ export async function settlePin(
         const current = settings.groups?.[groupId] ?? null;
         // An acceptance that wrote no pin has none to save.
         if (!pin) return { status: 'settled', pin: current };
-        const merged = mergePin(groupId, current, pin, options.opened?.());
+        const merged = mergePin(groupId, current, pin, history, options.opened?.());
         if (merged === null || merged === 'conflict') {
-            // Another device holds a higher or another mark: accept again against it.
+            // Another device holds a higher mark, or one not on this chain: accept again against it.
             const fork = await again();
             if (fork) return fork;
             continue;

@@ -83,6 +83,11 @@ const pin = {
     rosterDigest: 'A'.repeat(43),
     areas: {},
 } as never;
+const pinHistory = {
+    groupId: GROUP,
+    rosterDigests: ['A'.repeat(43)],
+    groupKeyDigests: ['A'.repeat(43)],
+};
 const act = { target: 'keys', revision: 0, at: '2026-12-19' };
 
 /* Each store as the app makes it, and a write of this account's that waits for the worker. */
@@ -109,7 +114,7 @@ const stores: [string, (name: string) => () => Promise<unknown>][] = [
         'the family guard',
         (name) => {
             const store = createIndexedDbFamilyGuard(guardSealer, name, session);
-            return () => store.keepFamily(ME, GROUP, pin);
+            return () => store.keepFamily(ME, GROUP, pin, pinHistory);
         },
     ],
     [

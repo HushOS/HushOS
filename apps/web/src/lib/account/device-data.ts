@@ -60,6 +60,9 @@ export const ACCOUNT_DATA = {
             // Items this browser restored after someone else's change, until seen (lib/drive/restored.ts):
             // item and account ids and a time, as the tree mirror holds them, in the clear while locked.
             'hushos.restored:',
+            // What a file's record is still owed of a new version (lib/drive/owed-photos.ts): random ids, a
+            // time, and the `photo` value sealed under that version's key. In the clear while locked.
+            'hushos.photo-owed:',
             // How many invited friends, and how much space from them, Invite friends last showed here
             // (lib/billing/invite.ts), so a new one arrives once. Counts, in the clear while locked.
             'hushos.invites-seen:',
@@ -202,6 +205,7 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/drive/backup-here.ts': { local: ['hushos.backup-mark:'] },
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
+    'apps/web/src/lib/drive/owed-photos.ts': { local: ['hushos.photo-owed:'] },
     'apps/web/src/lib/billing/invite.ts': { local: ['hushos.invites-seen:'] },
     'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },

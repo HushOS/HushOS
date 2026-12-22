@@ -248,7 +248,7 @@ The GitHub Actions workflow runs `bun run check` (lint, format, and typecheck), 
 
 ### Deploy webhook
 
-The optional deployment job calls `DEPLOY_WEBHOOK_URL` with `DEPLOY_WEBHOOK_TOKEN` after `latest` moves to the commit. It then verifies `/api/ready` reports that commit (or a later one).
+The optional deployment job calls `DEPLOY_WEBHOOK_URL` with `DEPLOY_WEBHOOK_TOKEN` after `latest` moves to the commit. It then verifies `/api/ready` reports that commit (or a later one). Last, it asks `/api/health` once a second until thirty answers in a row name that release, and fails after three minutes without that: an older copy your platform never stopped would go on serving pages beside the new one.
 
 - Enable it with the repository variable `DEPLOY_ENABLED=true`, and set `DEPLOY_ORIGIN`.
 - Point the platform at the `latest` tags.
@@ -2607,6 +2607,25 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Notices about links that aren't offered yet (`20261222230828_link_notices`)
+
+- Adds three columns to `drive_add_links`, empty, with an index, and lets `notification_events.kind` be `link-files`, `link-quarter`, `link-half` or `link-full`. No such event is made unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- Notifications recorded or fetched meanwhile wait while the check on `notification_events` reads it once (30 days of events at most): milliseconds. Each lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave all of it while the switch was never on.
+
+#### What a link brought, undone (`20261222221158_others_seq`)
+
+- Adds the columns `created_link` and `others_seq` to `drive_nodes`, empty for every item there is, two functions, and triggers on `drive_nodes`, `drive_shares` and `drive_links`. Nothing writes to the columns unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- No row is read or rewritten. It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave the columns and the triggers: they do nothing to an item no link brought.
+
+#### Which link a file came through (`20261222203957_taken_in`)
+
+- Adds the column `writer_link` to `file_versions`, empty for every version there is, with an index of those that have one, and an index on `drive_add_links`. Nothing writes to the column unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app takes in what is sent yet.
+- **Nothing can list, open or save a file until the run commits**, the whole build of the index included. Drizzle applies all pending migrations in one transaction, where an index can't be built while the table is in use. That reads `file_versions` once and rewrites nothing. A million versions (a table of 313 MB, in memory) took 0.17 seconds at most, in five runs on an Apple laptop. A table that isn't in memory takes as long as your disk needs to read it: `SELECT pg_size_pretty(pg_table_size('file_versions'));` says how much that is.
+- It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave the column: the previous release doesn't read it.
 
 #### Files sent through links that aren't offered yet (`20261222194603_sent_files`)
 

@@ -111,6 +111,28 @@ const link = {
     consent: b64(3373, 6),
 };
 
+/* The upgrade to identity version 3, and keys made anew after it. */
+const upgrade = {
+    kind: 'upgrade' as const,
+    oldKeyVersion: 2,
+    newKeyVersion: 3,
+    signingPublicKey: b64(32, 6),
+    oldEncryptionPublicKey: b64(32, 5),
+    oldMlDsaPublicKey: b64(1952, 5),
+    newEncryptionPublicKey: b64(32, 7),
+    newMlDsaPublicKey: b64(2592, 7),
+    newKemPublicKey: b64(1568, 7),
+    signature: b64(8000, 7),
+};
+const { consent: _consent, ...succession } = link;
+const replacement = {
+    ...succession,
+    kind: 'replacement' as const,
+    newMlDsaPublicKey: b64(2592, 8),
+    newKemPublicKey: b64(1568, 8),
+    signature: b64(9382, 8),
+};
+
 type Detail = Reply<typeof groups.getGroup>;
 const managerView: Detail = {
     group: family,
@@ -332,6 +354,7 @@ const cases: Record<string, Case> = {
                     },
                     // An account that is gone: no identity, no links.
                     { userId: member, identity: null, links: [] },
+                    { userId: newcomer, identity: identity(3), links: [upgrade, replacement] },
                 ],
                 next: member,
             } satisfies Reply<typeof groups.getIdentities>,

@@ -29,6 +29,7 @@ import {
     settleAfterWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
+import { owedPhotos } from '@/lib/drive/owed-photos';
 import { noteSaved } from '@/lib/drive/saved-here';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
@@ -288,6 +289,8 @@ export const transfers = createTransferManager({
     thumbnail: (file, mime) => renderThumbnail(file, mime),
     readPhoto,
     sealPhotoRecord: (node, photo) => clientFor(node.workspaceId).sealPhotoRecord(node, photo),
+    takesOut: (node, said) => clientFor(node.workspaceId).takesOut(node, said),
+    owedPhotos,
     onPublished: (node, parentId) => {
         markUpload('upload:complete');
         if (!queryClient) return;

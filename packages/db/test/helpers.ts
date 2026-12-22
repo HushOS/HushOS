@@ -17,6 +17,7 @@ import type { BeginSentFile } from '../src/sent-files';
 import {
     accountKeys,
     accountIdentities,
+    accountIdentityHistory,
     driveAddLinks,
     driveLinks,
     driveShares,
@@ -269,6 +270,51 @@ export async function createTestIdentity(
 }
 
 /*
+ * Moves an account createTestIdentity gave its keys to the larger ones, as the upgrade does
+ * (docs/identity-v3-design.md 2): the same signing key, the old identity in the history, and a link
+ * beside it that only has the length of one.
+ */
+export const onVersion3 = (userId: string) => nextIdentity(userId, 8000);
+/* And replaces those by hand, signing key and all, with the longer link that takes. */
+export const replacedVersion3 = (userId: string) =>
+    nextIdentity(userId, 9382, { signingPublicKey: randomBytes(32) });
+async function nextIdentity(
+    userId: string,
+    linkBytes: number,
+    signing: { signingPublicKey?: Buffer } = {},
+) {
+    const [old] = await db
+        .select()
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    const next = {
+        encryptionPublicKey: randomBytes(32),
+        kemPublicKey: randomBytes(1568),
+        mlDsaPublicKey: randomBytes(2592),
+    };
+    await db.insert(accountIdentityHistory).values({
+        ...old!,
+        replacedByKeyVersion: old!.keyVersion + 1,
+        newEncryptionPublicKey: next.encryptionPublicKey,
+        newSigningPublicKey: signing.signingPublicKey ?? old!.signingPublicKey,
+        newKemPublicKey: next.kemPublicKey,
+        newMlDsaPublicKey: next.mlDsaPublicKey,
+        successionSignature: randomBytes(linkBytes),
+    });
+    await db
+        .update(accountIdentities)
+        .set({
+            ...next,
+            ...signing,
+            version: 3,
+            keyVersion: old!.keyVersion + 1,
+            keysSignature: randomBytes(4691),
+            kemSignature: null,
+        })
+        .where(eq(accountIdentities.userId, userId));
+}
+
+/*
  * Stores an identity whose public halves are real: the keys and keys
  * statement a client made (the group testkit's `person(n, version, { userId })`
  * makes them for a stored account), so the crypto core's checks hold over what
@@ -289,7 +335,8 @@ export async function storeTestIdentity(
     const b = (value: string) => Buffer.from(value, 'base64url');
     await db.insert(accountIdentities).values({
         userId,
-        version: 2,
+        // The larger keys are version 3's.
+        version: b(served.kemPublicKey).length === 1568 ? 3 : 2,
         keyVersion: served.keyVersion,
         wrappingSalt: randomBytes(32),
         encryptionPublicKey: b(served.encryptionPublicKey),
@@ -553,5 +600,7 @@ export async function heldByAddLink(id: string) {
     };
     for (const kept of ['id', 'workspaceId', 'nodeId', 'makerUserId', 'revokedAt'])
         delete says[kept];
-    return Object.keys(says).filter((name) => says[name]);
+    return Object.keys(says).filter((name) =>
+        Array.isArray(says[name]) ? says[name].length : says[name],
+    );
 }

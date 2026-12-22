@@ -381,11 +381,12 @@ public final class DriveAPI: Sendable {
         return try await perform(try mutation("/workspaces/\(workspaceId)/kept/confirm", body: ["items": wire]), as: Answer.self).results
     }
 
-    public func changes(workspaceId: String, since: Int, limit: Int = 500) async throws -> ChangeFeed {
+    /* `certain`: a no takes this device's copy, so any 404 but the server's own is no answer (as `children`). */
+    public func changes(workspaceId: String, since: Int, limit: Int = 500, certain: Bool = false) async throws -> ChangeFeed {
         try await perform(try request("/workspaces/\(workspaceId)/changes", query: [
             URLQueryItem(name: "since", value: String(since)),
             URLQueryItem(name: "limit", value: String(limit)),
-        ]), as: ChangeFeed.self)
+        ]), as: ChangeFeed.self, certain: certain)
     }
 
     public func thumbnails(workspaceId: String, versionIds: [String]) async throws -> ThumbnailUrls {

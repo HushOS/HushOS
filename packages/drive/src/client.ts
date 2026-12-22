@@ -12,6 +12,7 @@ import type {
     NodeAttributes,
     NodeMetadata,
     ServedRekey,
+    PhotoDetails,
 } from '@hushos/crypto';
 import { checkName, DRIVE_ENVELOPE_SUITE, PHOTO_ATTRIBUTE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
@@ -41,6 +42,7 @@ import {
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
+import type { OwedPhoto } from './transfers';
 import { foldersOver, openersOf, type Noted, type Opener } from './openers';
 import {
     TAGS_DOCUMENT,
@@ -433,9 +435,14 @@ export type DriveClientOptions = {
      * Checks who wrote what is listed, in place of driveVerify against the
      * personal trust set: a family folder's records are judged by the
      * family's member list (groupVerify). It must fail closed, as driveVerify
-     * does: a check that throws reads `unchecked`.
+     * does: a check that throws reads `unchecked`. `sure`: a record is signed again by the answer,
+     * so it must throw as well where what it judges by isn't loaded.
      */
-    verify?: (workspaceId: string, nodes: DriveSignedNode[]) => Promise<VerifiedRecords>;
+    verify?: (
+        workspaceId: string,
+        nodes: DriveSignedNode[],
+        sure?: boolean,
+    ) => Promise<VerifiedRecords>;
     /*
      * The workspace `open` loads is this account's personal drive: there the server hands out 1
      * to n to anyone who asks, whatever its counter, and takes any epoch up to its cap on a
@@ -450,6 +457,13 @@ export type DriveClientOptions = {
      * list as last accepted here. Unsaid, it doesn't.
      */
     manages?: () => boolean;
+    /*
+     * For a family folder's client (`view`): whether the family's latest check on this device was
+     * accepted and settled, and opened this folder's current key and top folder. Only the rows of a
+     * pull that began while it was are marked so in the mirror (`TreeMirror.confirmed`), which is
+     * all a later launch draws before its own check.
+     */
+    confirms?: () => boolean;
     /*
      * Where this device keeps the workspace's tree as the server serves it, so
      * the catalogue (names, tags, search) rebuilds without the network and an
@@ -1253,8 +1267,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * against the keys this person trusts. Nothing is checked for a link
      * visitor. Checking fails closed: without signers, or when loading them or
      * the check fails, every record is `unchecked`, never left unmarked.
+     * `sure`: throws instead where the check couldn't run, for a record signed
+     * again by what it says. `unchecked` is then what the check itself found,
+     * and would find again.
      */
-    async function verify(nodes: NodeView[]) {
+    async function verify(nodes: NodeView[], sure = false) {
         const out = new Map<string, NodeIntegrity>();
         if (!nodes.length || linkWorkspaces.has(nodes[0]!.workspaceId)) return out;
         try {
@@ -1263,6 +1280,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 nodes.map((node) =>
                     signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []),
                 ),
+                sure,
             );
             for (const [index, node] of nodes.entries()) {
                 // Matched by id as well as place: a verifier that answers out of order checks nothing.
@@ -1301,6 +1319,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         } catch (error) {
             // Not a check that failed: the drive it was asked of isn't confirmed (`ready`).
             if (error instanceof Object && notReady.has(error)) throw error;
+            if (sure) throw error;
             for (const node of nodes)
                 out.set(node.id, {
                     metadata: 'unchecked',
@@ -1321,8 +1340,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             void settleVerdicts(due.slice(index, index + OPEN_BATCH), startedIn);
     }
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
-    async function checkRecords(workspaceId: string, nodes: DriveSignedNode[]) {
-        if (options.verify) return options.verify(workspaceId, nodes);
+    async function checkRecords(workspaceId: string, nodes: DriveSignedNode[], sure = false) {
+        if (options.verify) return options.verify(workspaceId, nodes, sure);
         // Whom this person trusts: a failure is said at once, whatever the drive waits for, and they
         // are asked for again once nothing is left to wait for. Someone removed while the drive was
         // still being confirmed would otherwise vouch for what they wrote.
@@ -1756,6 +1775,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const arrived: NodeChange[] = [];
             let refile = false;
             if (generation !== startedIn) return { arrived, cursor: 0, refile };
+            // Asked now and again as the head is written: a check that failed in between is heard.
+            const confirming = options.confirms?.() === true;
             // The one mirror this whole pull is for: deleted meanwhile, the pull ends there.
             const database = await mirror.database();
             let mirrored = await mirror.cursor(workspaceId);
@@ -1806,6 +1827,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         page.changes,
                         page.nextCursor,
                         database,
+                        !page.hasMore && confirming && options.confirms?.() === true,
                     ))
                 ) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));
@@ -3522,33 +3544,45 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function reseal(
         node: DriveNode,
         change: (metadata: Omit<NodeMetadata, 'name'> & { name?: string }) => NodeMetadata,
+        unasked = false,
     ) {
         try {
-            return await resealOnce(node, change);
+            return await resealOnce(node, change, unasked);
         } catch (error) {
             if (!keyMoved(error)) throw error;
             const now = await lookAgain(node).catch(() => undefined);
             if (now?.metadataVersion !== node.metadataVersion) throw error;
             if (node.metadata && !now.metadata) throw error;
-            return resealOnce(now, change);
+            return resealOnce(now, change, unasked);
         }
     }
-    async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
+    async function resealOnce(
+        node: DriveNode,
+        change: Parameters<typeof reseal>[1],
+        unasked: boolean,
+    ) {
         const metadata = change(node.metadata ?? { mime: null, size: null, modified: null });
         const result = await api.rename(
             node.workspaceId,
             node.id,
-            await sealRecord(node, metadata),
+            await sealRecord(node, metadata, unasked),
         );
         return (await decorate([result.node]))[0]!;
     }
-    /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
+    /*
+     * The record as a rename sends it, or a new version's completion: checked, sealed and signed alike.
+     * `unasked`: nobody asked for this record to be written, it goes with a file's new bytes. It is then
+     * refused where the check couldn't run just now (whom this person trusts, or the family's member list,
+     * didn't load): signed as re-sealed for that, the file would keep the mark for good. A record the check
+     * itself can't settle is signed so, as ever.
+     */
     async function sealRecord(
         node: DriveNode,
         metadata: NodeMetadata,
+        unasked: boolean,
     ): Promise<CompletedNameInput> {
         const ws = node.workspaceId;
-        const checked = (await verify([node])).get(node.id);
+        const checked = (await verify([node], unasked)).get(node.id);
         // Its name has to have opened too: one that didn't may be under another key than this one.
         const row = node.metadata ? seenRow(node) : undefined;
         const { metadataEnvelope, metadataSignature, seen } = await rpc('driveSealMetadata', {
@@ -3570,24 +3604,30 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
     }
     /*
+     * Whether this account's word on a file's photo goes into its record: it owns the drive, manages the
+     * family, or sealed the name there now. The server ignores anyone else's with a new version
+     * (nameToPublish in packages/db/src/drive.ts). It keeps each name they would replace, for the owner's
+     * device to look into, and a hundred at most: two people taking turns at one file would use them up,
+     * and then neither could rename it. Decided by who saves and who sealed the name, so that it says
+     * nothing of what the file is.
+     */
+    function saysPhoto(node: DriveNode) {
+        const holder = options.view
+            ? options.manages?.() === true
+            : node.workspaceId === ownWorkspaceId();
+        return holder || (currentUserId !== undefined && node.metadataSigner?.id === currentUserId);
+    }
+    /*
      * A replaced file's record with the `photo` value of the version that replaces it, everything else as
      * it is: goes in with that version (CompletedNameInput). None for a record that did not open, whose
      * name would be lost.
      *
-     * None either unless this account owns the drive, manages the family, or sealed the name there
-     * now: the server ignores anyone else's (nameToPublish in packages/db/src/drive.ts). It keeps
-     * each name they would replace, for the owner's device to look into, and a hundred at most: two
-     * people taking turns at one file would use them up, and then neither could rename it. Decided
-     * by who saves and who sealed the name, so that it says nothing of what the file is.
+     * None either where it isn't this person's to say (`saysPhoto`).
      */
     async function sealPhotoRecord(node: DriveNode, photo: string) {
-        const holder = options.view
-            ? options.manages?.() === true
-            : node.workspaceId === ownWorkspaceId();
-        const theirs = currentUserId !== undefined && node.metadataSigner?.id === currentUserId;
-        if (!(holder || theirs) || !node.metadata) return undefined;
+        if (!saysPhoto(node) || !node.metadata) return undefined;
         const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
-        return sealRecord(node, { ...node.metadata, attributes });
+        return sealRecord(node, { ...node.metadata, attributes }, true);
     }
     /*
      * An item's envelope for the worker to open again as a write is prepared, which then names the
@@ -3605,7 +3645,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * `listings`, a folder already listed for it is taken from there (one listing for a download's files).
      */
     async function lookAgain(
-        node: DriveNode,
+        node: Pick<DriveNode, 'workspaceId' | 'id' | 'parentId' | 'kind'>,
         listings?: Map<string, Promise<FolderListing>>,
     ): Promise<DriveNode | undefined> {
         // A file shared on its own has no folder here to list: its share says what it is now.
@@ -3989,6 +4029,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * whoever may write to the file could have written anything into theirs (@hushos/crypto/photo).
      */
     async function photoOf(node: DriveNode) {
+        const photo = await openPhotoOf(node);
+        return photo?.state === 'open' && photo.own ? photo.details : null;
+    }
+    async function openPhotoOf(node: DriveNode) {
         const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
         const version = node.currentVersion;
         if (!photo || !version) return null;
@@ -3996,7 +4040,53 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             workspaceId: node.workspaceId,
             files: [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }],
         });
-        return photos[0]?.state === 'open' && photos[0].own ? photos[0].details : null;
+        return photos[0] ?? null;
+    }
+    /*
+     * Whether a file's record says when or where its photo was taken and `said`, of the bytes that are to
+     * replace it, doesn't: "Remove location and camera details". The record's value may be one that
+     * doesn't open, of a version before (payPhoto): then it is for any photo or video that has neither.
+     */
+    async function takesOut(node: DriveNode, said: Pick<PhotoDetails, 'kind' | 'taken' | 'place'>) {
+        if (node.metadata && !node.metadata.attributes?.[PHOTO_ATTRIBUTE]) return false;
+        const old = await openPhotoOf(node);
+        const where = ({ place }: Pick<PhotoDetails, 'place'>) =>
+            place.state === 'at' ? `${place.latitudeE6},${place.longitudeE6}` : null;
+        const when = ({ taken }: Pick<PhotoDetails, 'taken'>) =>
+            'at' in taken
+                ? [taken.state, taken.at, 'offsetMinutes' in taken && taken.offsetMinutes].join()
+                : null;
+        const [place, time] = [where(said), when(said)];
+        if (old?.state !== 'open')
+            return (said.kind === 'picture' || said.kind === 'video') && !place && !time;
+        const [placeThen, timeThen] = [where(old.details), when(old.details)];
+        return (
+            (placeThen !== null && placeThen !== place) || (timeThen !== null && timeThen !== time)
+        );
+    }
+    /*
+     * The record a new version was owed (OwedPhoto in ./transfers.ts), sealed over the file as the server
+     * has it now. `other`: that version isn't there. The file has another one, or is no longer in its
+     * folder, so it owes nothing; or the one that is owed is still on its way. `refused`: the record isn't
+     * this person's to write (`saysPhoto`).
+     */
+    async function payPhoto(owed: OwedPhoto): Promise<'paid' | 'other' | 'refused' | 'waits'> {
+        await ready(owed.workspaceId);
+        const now = await lookAgain({ ...owed, id: owed.nodeId, kind: 'file' }).catch(
+            (error: unknown) => {
+                // Its folder, or the share it came from, is gone.
+                if (error instanceof DriveApiError && error.status === 404) return undefined;
+                throw error;
+            },
+        );
+        if (now?.currentVersion?.id !== owed.versionId) return 'other';
+        if (!saysPhoto(now)) return 'refused';
+        const { metadata } = now;
+        if (!metadata) return 'waits';
+        if (metadata.attributes?.[PHOTO_ATTRIBUTE] === owed.photo) return 'paid';
+        const attributes = { ...metadata.attributes, [PHOTO_ATTRIBUTE]: owed.photo };
+        await reseal(now, () => ({ ...metadata, attributes }), true);
+        return 'paid';
     }
 
     /*
@@ -6629,10 +6719,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!currentUserId) return Promise.reject(new Error('Open Drive first.'));
         if (refresh || explicit !== undefined) mounts = undefined;
         mounts ??= (async () => {
-            // Opening a share may pin its granter (trustGranters): never for a drive the server
-            // hasn't confirmed.
+            // Asked for beside what `ready` waits for, and looked at only after it: opening a share
+            // may pin its granter (trustGranters), never for a drive the server hasn't confirmed,
+            // and never for the session after the one that asked.
+            const listing = api.sharedWithMe();
+            listing.catch(() => {});
             await ready();
-            const { shares } = await api.sharedWithMe();
+            const { shares } = await listing;
             const granteeUserId = currentUserId;
             // Everybody's granter first, together: the settings are read once for the whole list.
             const trusted = await granterKeys(
@@ -7078,6 +7171,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         opensNowhere,
         copyFile,
         photoOf,
+        takesOut,
+        payPhoto,
         copyTree,
         versions,
         restoreVersion,

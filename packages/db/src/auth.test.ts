@@ -652,7 +652,7 @@ describe('the upgrade to a version 2 identity', () => {
         const { user, signer, sessionTokenHash } = await v1Account('upgrade@hushos.test');
         const before = (await auth.getIdentity(user.id))!;
         const identity = await upgradeOf(user.id, signer);
-        expect(auth.identityKeysHold(user.id, identity)).toBe(true);
+        expect(await auth.identityKeysHold(user.id, identity)).toBe(true);
         expect(
             await auth.upgradeIdentity({
                 userId: user.id,
@@ -755,25 +755,25 @@ describe('the upgrade to a version 2 identity', () => {
         const user = await registered('keys@hushos.test');
         const signer = hybridSignerFromSeed(seedOf('keys'));
         const identity = freshV2(user.id, signer, 1);
-        expect(auth.identityKeysHold(user.id, identity)).toBe(true);
-        expect(auth.identityKeysHold(randomUUID(), identity)).toBe(false);
-        expect(auth.identityKeysHold(user.id, { ...identity, keyVersion: 2 })).toBe(false);
-        expect(auth.identityKeysHold(user.id, { ...identity, kemPublicKey: bytes(1184) })).toBe(
-            false,
-        );
+        expect(await auth.identityKeysHold(user.id, identity)).toBe(true);
+        expect(await auth.identityKeysHold(randomUUID(), identity)).toBe(false);
+        expect(await auth.identityKeysHold(user.id, { ...identity, keyVersion: 2 })).toBe(false);
         expect(
-            auth.identityKeysHold(user.id, {
+            await auth.identityKeysHold(user.id, { ...identity, kemPublicKey: bytes(1184) }),
+        ).toBe(false);
+        expect(
+            await auth.identityKeysHold(user.id, {
                 ...identity,
                 mlDsaPublicKey: hybridSignerFromSeed(seedOf('other')).mlDsaPublicKey,
             }),
         ).toBe(false);
         // Its Ed25519 half alone, padded to length or not, is not the statement's signature.
         const classical = signer.signClassical(keysStatement({ userId: user.id, ...identity }));
-        expect(auth.identityKeysHold(user.id, { ...identity, keysSignature: classical })).toBe(
-            false,
-        );
         expect(
-            auth.identityKeysHold(user.id, {
+            await auth.identityKeysHold(user.id, { ...identity, keysSignature: classical }),
+        ).toBe(false);
+        expect(
+            await auth.identityKeysHold(user.id, {
                 ...identity,
                 keysSignature: Buffer.concat([classical, Buffer.alloc(3309)]),
             }),

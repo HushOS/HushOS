@@ -198,6 +198,7 @@ export function FamilyPage({
     if (tab === 'plan' && billing.data && !planTab) return <Navigate to="/app/family" replace />;
 
     const names = firstNames(detail.data);
+    const unchecked = sync.data?.fromPass === true;
     const view = result?.status === 'accepted' ? result.view : null;
     const areas = result?.status === 'accepted' ? result.areas : [];
     const markLeft = detail.data?.due?.markLeft ?? [];
@@ -240,7 +241,7 @@ export function FamilyPage({
                 back={<PersonAvatar name={family} seed={groupId} className="mr-2" />}
                 title={family}
             >
-                {tab === 'folders' && offered && view && (
+                {tab === 'folders' && offered && view && !unchecked && (
                     <Button
                         variant={waiting > 0 ? 'outline' : 'default'}
                         onClick={() => setMaking(true)}
@@ -341,7 +342,7 @@ export function FamilyPage({
                 )}
             >
                 <div className="flex flex-col gap-2 empty:hidden">
-                    {sync.isPlaceholderData && result?.status === 'accepted' && (
+                    {sync.isPlaceholderData && !unchecked && result?.status === 'accepted' && (
                         <CheckingLine family={family} />
                     )}
                     {result?.status === 'fork' && (

@@ -101,10 +101,12 @@ import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.transfers.trashEach
 import com.hushos.app.data.trust.Contact
 import com.hushos.app.data.trust.ContactGuard
+import com.hushos.app.data.trust.ContactMoved
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.ContactProblem
 import com.hushos.app.data.trust.GranterTrust
 import com.hushos.app.data.trust.GuardUnreadable
+import com.hushos.app.data.trust.GuardLate
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.MountPass
 import com.hushos.app.data.trust.OwnedShare
@@ -560,6 +562,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyGuardDebts: java.util.concurrent.ConcurrentHashMap<String, MutableSet<GuardDebt>> get() = familyState.guardDebts
     /* Tests: whether the family guard can be written (a full disk when not), and a stop right after each write, as a crash would. */
     internal var familyGuardWrites: () -> Boolean = { true }
+
+    /* How long a write waits for a check of its family to store its guard, before it is refused as late (awaitingGuards); a test's may be shorter. */
+    internal var guardWaitMs: Long
+        get() = familyState.guardWaitMs
+        set(value) { familyState.guardWaitMs = value }
     internal var afterFamilyGuard: (() -> Unit)? = null
     /* Tests: runs right after the ledger opened a family node's key, before it is kept (a forget landing there). */
     internal var afterFamilyOpen: (() -> Unit)? = null
@@ -630,6 +637,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
         /* How long one settings read serves the readers that only look (settingsToLook): one open, one family sync. */
         const val SETTINGS_REUSE_MS = 10_000L
+        const val SETTINGS_ASKS = 4
 
         /* A new node's key epoch in this account's own drive (newEpoch). */
         const val OWN_DRIVE_EPOCH: ULong = 1uL
@@ -1209,28 +1217,46 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun loadSettings(): Settings = settingsServed().first
 
-    /* The settings as loadSettings reads them, with what the server served them in (the area ledger opens those itself). */
+    /*
+     * The settings as loadSettings reads them, with what the server served them in (the area ledger opens those itself).
+     * What acts: a key sealed, a check judged, a save. Never settings another process or vault of this phone has overtaken,
+     * which may have taken back what the act goes by: those are read again.
+     */
     internal fun settingsServed(): Pair<Settings, Auth.StoredSettings> {
+        repeat(SETTINGS_ASKS) {
+            val (settings, served, late) = readSettingsNow()
+            if (!late) return settings to served
+        }
+        throw ContactMoved()
+    }
+
+    /* The settings as served now; `late` when later ones are known on this phone, which this vault hasn't read itself. */
+    private data class ReadNow(val settings: Settings, val served: Auth.StoredSettings, val late: Boolean)
+
+    private fun readSettingsNow(): ReadNow {
         // Taken before the read: a guard write or a save while it runs leaves its copy unused (settingsToLook).
         val generation = memory.generation.get()
         val read = try {
             val userId = api.session.userId
             val identity = identityKeys()
-            val stored = Auth.settings(context, api.session)
-            val mark = marks(stored)
             // A mark an earlier app kept per identity carries over first, so the per-account one never starts lower.
-            mark.adopt(userId, listOf(identity.encryptionPublicKey))
-            readServedSettings(userId, stored.envelope, stored.sequence, mark) {
+            marks().adopt(userId, listOf(identity.encryptionPublicKey))
+            // What this phone had seen as the question left: what is served is held to that (readServedSettings).
+            val asked = marks().read(userId)
+            val stored = Auth.settings(context, api.session)
+            val read = readServedSettings(userId, stored.envelope, stored.sequence, asked, marks(stored)) {
                 openSettingsKey(stored) ?: throw AuthFailure("Your settings key is missing. Sign in again.")
-            } to stored
+            }
+            val (settings, served) = latest(read.settings, stored)
+            ReadNow(settings, served, late = settings.version < read.seen)
         } catch (failed: Exception) {
             // Any read that didn't finish (no answer, the identity or the marks unreadable, a rollback refused): no reader
             // goes on with an earlier copy; each reads, and fails or is refused, itself.
             settingsCopy = null
             throw failed
         }
-        val (settings, stored) = read
-        settingsCopy = SettingsCopy(generation, memory.clock(), settings.json.toString(), settings.version, stored)
+        // Late ones are never kept for the next reader that looks.
+        if (!read.late) settingsCopy = SettingsCopy(generation, memory.clock(), read.settings.json.toString(), read.settings.version, read.served)
         return read
     }
 
@@ -1248,12 +1274,26 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private class SettingsCopy(val generation: Long, val at: Long, val json: String, val version: ULong, val served: Auth.StoredSettings)
     @Volatile private var settingsCopy: SettingsCopy? = null
 
+    /*
+     * The latest settings this vault read or saved, however long ago: what a read goes on with when its own answer comes
+     * after them (readSettingsNow). The family ledger refuses anything older than it opened, so it needs these too.
+     */
+    private val latestSettings = java.util.concurrent.atomic.AtomicReference<SettingsCopy?>()
+
+    /* Those settings, or these when they are as late or later. */
+    private fun latest(settings: Settings, served: Auth.StoredSettings): Pair<Settings, Auth.StoredSettings> {
+        val these = SettingsCopy(0, 0, settings.json.toString(), settings.version, served)
+        val held = latestSettings.updateAndGet { if (it != null && it.version > these.version) it else these }!!
+        return if (held === these) settings to served else Settings(JSONObject(held.json), held.version) to held.served
+    }
+
     internal fun settingsToLook(): Pair<Settings, Auth.StoredSettings> {
         val held = settingsCopy
         if (held != null && held.generation == memory.generation.get() && memory.clock() - held.at in 0 until SETTINGS_REUSE_MS &&
             marks(held.served).read(api.session.userId).settings <= held.version
         ) return Settings(JSONObject(held.json), held.version) to held.served
-        return settingsServed()
+        // Late ones will do here (readServedSettings): the answer is what the account held as the question left.
+        return readSettingsNow().let { it.settings to it.served }
     }
 
     /*
@@ -1276,10 +1316,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
             try {
                 // Always version 2, under the settings key: a version 1 document is moved over by its first save here.
                 // Named over the stored sequence and sealed at one above it, the version the server stores it at.
-                Auth.putSettings(context, settings.version, settingsSeal(api.session.userId, key, next, settings.text()), api.session)
+                val sealed = settingsSeal(api.session.userId, key, next, settings.text())
+                Auth.putSettings(context, settings.version, sealed, api.session)
                 // Always version 2: from here on, no document at all is a rollback.
                 marks().recordSettings(api.session.userId, next, sealedV2 = true)
-                return Settings(settings.json, next)
+                return Settings(settings.json, next).also { latest(it, Auth.StoredSettings(sealed, settingsKeyEnvelope, next)) }
             } catch (error: AuthFailure) {
                 if (error.status != 409 || ++attempt >= 3) throw error
             } finally {
@@ -2234,6 +2275,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun <T> refusedHere(body: () -> T): T = try {
         body()
     } catch (refused: Exception) {
+        // A check of the family still running: nothing was refused, and the parts wait for it (UploadFinish).
+        if (refused is GuardLate) throw refused
         if (refused is GuardUnsaved || refused is FamilyFailure || refused is FamilyUnavailable || refused is SessionEnded) throw UploadFinish.RefusedHere(refused)
         throw refused
     }
@@ -2912,6 +2955,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun recents(limit: Int = 60, families: Boolean = false, keep: (Opened) -> Boolean = { true }): Recents {
         catalogueRecents(limit, keep, families)?.let { return it }
         val view = loadWorkspace()
+        val since = mirror.refusals
         val feed = askingDrive(view.workspaceId) { api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400) }
         val latest = LinkedHashMap<String, NodeView>()
         for (change in feed.changes) {
@@ -2946,6 +2990,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (row.node.changeSeq == node.changeSeq && row.node.currentVersion?.id != node.currentVersion?.id) continue
             items.add(row)
         }
+        // The drive refused while its folders were listed, by another request: that is the answer, not a Recent with nothing in it.
+        mirror.refusalSince(since)?.let { throw it }
         return Recents(items, limit, keep) { nodes.find(it)?.node?.parentId ?: parents[it] }
     }
 
@@ -3842,6 +3888,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } catch (refused: UploadFinish.RefusedHere) {
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
             throw refused.cause!!
+        } catch (late: GuardLate) {
+            madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
+            throw late
         } catch (conflict: ApiError) {
             // A key change reached the file or its folder while the parts went up: aborted (UploadFinish), sealed afresh
             // after the wait. Someone else's newer version of a replaced file stays the conflict it is.

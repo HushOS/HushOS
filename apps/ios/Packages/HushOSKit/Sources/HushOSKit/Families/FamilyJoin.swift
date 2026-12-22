@@ -246,16 +246,16 @@ extension FamilySync {
         var overtaken = 0
         while true {
             // The write barrier, as for a sync's acceptance (FamilySync.accept).
-            let owedBefore = await vault.oweFamilyGuard(groupId)
+            let debt = await vault.oweFamilyGuard(groupId)
             let result: JoinAcceptance
             do {
                 result = try ledger.acceptJoining(me: me, groupId: groupId, record: records.read(userId: userId, groupId: groupId)?.envelope,
                                                   served: served, matched: matched, guard: await vault.heldFamilyGuard(groupId))
             } catch {
-                if !owedBefore { await vault.familyGuardKept(groupId) }
+                await vault.familyGuardKept(debt)
                 throw error
             }
-            if case .accepted = result {} else if !owedBefore { await vault.familyGuardKept(groupId) }
+            if case .accepted = result {} else { await vault.familyGuardKept(debt) }
             switch result {
             case .recordUnreadable:
                 await dropUnreadableRecord(groupId)
@@ -280,8 +280,15 @@ extension FamilySync {
                     // Its folders held for the barrier before the guard is stored, as a sync's acceptance holds them: a guard that
                     // can't be stored keeps writes into them (a share mounted there) refused. Never a family folder by it.
                     await vault.holdAsFamilyWorkspaces(Array(chain.areaKeys().keys), of: groupId)
-                    if let guardPin { try await vault.keepFamilyGuard(groupId, guardPin) }
-                    await vault.familyGuardKept(groupId)
+                    if let guardPin {
+                        do {
+                            try await vault.keepFamilyGuard(groupId, guardPin, of: chain.pinHistory())
+                        } catch {
+                            try await vault.familyGuardLeft(debt, guardPin, of: chain.pinHistory())
+                            throw error
+                        }
+                    }
+                    await vault.familyGuardKept(debt)
                     try records.put(userId: userId, groupId: groupId, FamilyRecords.Row(envelope: record, rosterVersion: chain.roster().rosterVersion,
                                                                                         areas: keptAreas(groupId, of: Array(chain.areaKeys().keys)),
                                                                                         areasProven: true))

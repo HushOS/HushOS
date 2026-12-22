@@ -15,6 +15,14 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
+import {
+    keysStatementV3,
+    replacementStatement,
+    upgradeStatement,
+    verifyHybridV3,
+    verifyUpgradeSignature,
+} from '@hushos/crypto/signatures-v3';
+import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
 import { departAllForDeletion } from './groups';
 import { ownStorage, poolName, storageFigures } from './pool';
@@ -44,6 +52,7 @@ import {
     successionConsentHolds,
     successionStatement,
     verifyHybrid,
+    type SuccessionStatementInput,
 } from './signatures';
 import {
     PENDING_FACTOR_SECONDS,
@@ -1873,6 +1882,40 @@ export async function getIdentity(userId: string) {
     return row ?? null;
 }
 
+const isUpgradeLink = and(
+    eq(accountIdentityHistory.version, 2),
+    sql`octet_length(${accountIdentityHistory.successionSignature}) = ${SIZES.identity[3].upgrade}`,
+);
+/*
+ * The link that brought an account to the version 3 keys it has now, or null: on version 2, on
+ * version 3 from the start, and once those keys were replaced, when the links are walked instead
+ * (successionChain). Served beside the identity, for asking for it would tell the server whom a device
+ * has pinned (docs/identity-v3-design.md 2).
+ */
+export async function upgradeLinkOf(userId: string, keyVersion: number) {
+    const [link] = await db
+        .select(linkFields)
+        .from(accountIdentityHistory)
+        .where(
+            and(
+                eq(accountIdentityHistory.userId, userId),
+                eq(accountIdentityHistory.replacedByKeyVersion, keyVersion),
+                isUpgradeLink,
+            ),
+        );
+    return link ?? null;
+}
+
+/* The upgrade's link of everybody among these who has one, by their id, also where those keys were replaced since. */
+export async function upgradeLinksOf(userIds: string[]) {
+    if (!userIds.length) return new Map<string, never>();
+    const rows = await db
+        .select({ userId: accountIdentityHistory.userId, ...linkFields })
+        .from(accountIdentityHistory)
+        .where(and(inArray(accountIdentityHistory.userId, userIds), isUpgradeLink));
+    return new Map(rows.map(({ userId, ...link }) => [userId, link]));
+}
+
 /* Another person's public identity, by email: what a share is sealed to. */
 export async function lookupIdentity(normalizedEmail: string) {
     const [row] = await db
@@ -1908,10 +1951,13 @@ export type SuccessionResult =
       };
 
 /*
- * The most earlier identities an account keeps. A master-key rotation carries
- * every one of them re-wrapped in a single request, which is capped to match.
+ * The most earlier identities an account can come to by replacing its keys, and
+ * the most it keeps: the upgrade to version 3 is never refused for want of room.
+ * A master-key rotation carries every one of them re-wrapped in a single
+ * request, which is capped to match.
  */
 export const IDENTITY_HISTORY_LIMIT = 1000;
+export const IDENTITY_HISTORY_MOST = IDENTITY_HISTORY_LIMIT + 1;
 
 /* A version 2 identity as it is stored: every column, the lattice halves present. */
 export type IdentityV2 = Omit<typeof accountIdentities.$inferInsert, 'userId'> & {
@@ -1921,14 +1967,29 @@ export type IdentityV2 = Omit<typeof accountIdentities.$inferInsert, 'userId'> &
     mlDsaPublicKey: Buffer;
     keysSignature: Buffer;
 };
+/* The same columns with the larger keys (docs/identity-v3-design.md 1). */
+export type IdentityV3 = Omit<IdentityV2, 'version'> & { version: 3 };
 
 /*
- * Whether a version 2 identity's keys statement holds for `userId`: both
- * halves of its hybrid signature, under the keys it names, over its four
- * public keys and its key version. The server checks it before storing any
- * identity, so a stored one always verifies; clients check again.
+ * Whether an identity's keys statement holds for `userId`: both halves of its
+ * hybrid signature, under the keys it names, over its four public keys and its
+ * key version. The server checks it before storing any identity, so a stored
+ * one always verifies; clients check again.
  */
-export function identityKeysHold(userId: string, identity: IdentityV2) {
+export async function identityKeysHold(userId: string, identity: IdentityV2 | IdentityV3) {
+    if (identity.version === 3)
+        return verifyHybridV3(
+            await keysStatementV3({
+                userId,
+                keyVersion: identity.keyVersion,
+                encryptionPublicKey: b64(identity.encryptionPublicKey),
+                signingPublicKey: b64(identity.signingPublicKey),
+                mlDsaPublicKey: b64(identity.mlDsaPublicKey),
+                kemPublicKey: b64(identity.kemPublicKey),
+            }),
+            identity.keysSignature,
+            identity,
+        );
     return verifyHybrid(
         { signingPublicKey: identity.signingPublicKey, mlDsaPublicKey: identity.mlDsaPublicKey },
         keysStatement({
@@ -1943,6 +2004,8 @@ export function identityKeysHold(userId: string, identity: IdentityV2) {
     );
 }
 
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+
 /*
  * Replaces an account's identity with one minted at the next key version and
  * vouched for by the current identity's hybrid signature
@@ -1953,15 +2016,21 @@ export function identityKeysHold(userId: string, identity: IdentityV2) {
  * under both current signing keys, and every key must actually change. The
  * replaced identity moves to the history whole, still sealed, with the
  * succession that replaced it.
+ *
+ * Version 3 keys are replaced by version 3 keys in the same way, with one
+ * signature by the old identity and the new one (docs/identity-v3-design.md 1).
+ * Going from 2 to 3 is no replacement but an upgrade (upgradeToV3), and nothing
+ * goes back from 3 to 2.
  */
 export async function succeedIdentity(input: {
     userId: string;
     credentialVersion: number;
     sessionTokenHash: Buffer;
     /* The new identity, its keys statement already checked. */
-    identity: IdentityV2;
+    identity: IdentityV2 | IdentityV3;
     signature: Buffer;
     /*
+     * Version 2 only: version 3's signature has the new identity's part in it.
      * The successor's consent, both halves (6746 bytes). Optional until every
      * client sends it (docs/groups-server.md 5); one that is sent must hold.
      */
@@ -1979,7 +2048,8 @@ export async function succeedIdentity(input: {
             .from(accountIdentities)
             .where(eq(accountIdentities.userId, user.id));
         if (!current) return { status: 'no-identity' };
-        if (current.version !== 2 || !current.mlDsaPublicKey) return { status: 'not-upgraded' };
+        if (current.version !== input.identity.version || !current.mlDsaPublicKey)
+            return { status: 'not-upgraded' };
         if (input.identity.keyVersion !== current.keyVersion + 1) return { status: 'stale' };
         const [earlier] = await tx
             .select({ count: count() })
@@ -2005,37 +2075,167 @@ export async function succeedIdentity(input: {
             newMlDsaPublicKey: input.identity.mlDsaPublicKey,
             newKemPublicKey: input.identity.kemPublicKey,
         };
-        if (
-            !verifyHybrid(
-                {
-                    signingPublicKey: current.signingPublicKey,
-                    mlDsaPublicKey: current.mlDsaPublicKey,
-                },
-                successionStatement(link),
-                input.signature,
+        if (current.version === 3) {
+            if (input.consent != null || !(await replacementHolds(link, input.signature)))
+                return { status: 'bad-signature' };
+        } else {
+            if (
+                !verifyHybrid(
+                    {
+                        signingPublicKey: current.signingPublicKey,
+                        mlDsaPublicKey: current.mlDsaPublicKey,
+                    },
+                    successionStatement(link),
+                    input.signature,
+                )
             )
+                return { status: 'bad-signature' };
+            // Consent, when sent, must hold in both halves: the current keys as "old", the new as "new".
+            if (input.consent != null && !successionConsentHolds(link, input.consent))
+                return { status: 'bad-signature' };
+        }
+        await moveIdentityOn(tx, current, input.identity, input.signature, input.consent ?? null);
+        return { status: 'ok', keyVersion: input.identity.keyVersion };
+    });
+}
+
+/* The current identity goes to the history, whole and still sealed, with the link that replaced it. */
+async function moveIdentityOn(
+    tx: Tx,
+    current: typeof accountIdentities.$inferSelect,
+    next: IdentityV2 | IdentityV3,
+    signature: Buffer,
+    consent: Buffer | null,
+) {
+    await tx.insert(accountIdentityHistory).values({
+        ...current,
+        replacedByKeyVersion: next.keyVersion,
+        newEncryptionPublicKey: next.encryptionPublicKey,
+        newSigningPublicKey: next.signingPublicKey,
+        newKemPublicKey: next.kemPublicKey,
+        newMlDsaPublicKey: next.mlDsaPublicKey,
+        successionSignature: signature,
+        successionConsent: consent,
+    });
+    await tx
+        .update(accountIdentities)
+        .set({ ...next, kemSignature: null, createdAt: new Date() })
+        .where(eq(accountIdentities.userId, current.userId));
+}
+
+/* Whether a replacement of version 3 keys holds under the old identity's keys and the new one's. */
+async function replacementHolds(link: SuccessionStatementInput, signature: Uint8Array) {
+    const half = SIZES.identity[3].hybridSignature;
+    if (signature.length !== SIZES.identity[3].replacement) return false;
+    const message = await replacementStatement({
+        userId: link.userId,
+        oldKeyVersion: link.oldKeyVersion,
+        newKeyVersion: link.newKeyVersion,
+        oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
+        oldSigningPublicKey: b64(link.oldSigningPublicKey),
+        oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey),
+        newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
+        newSigningPublicKey: b64(link.newSigningPublicKey),
+        newMlDsaPublicKey: b64(link.newMlDsaPublicKey),
+        newKemPublicKey: b64(link.newKemPublicKey),
+    });
+    return (
+        (await verifyHybridV3(message, signature.subarray(0, half), {
+            signingPublicKey: link.oldSigningPublicKey,
+            mlDsaPublicKey: link.oldMlDsaPublicKey,
+        })) &&
+        verifyHybridV3(message, signature.subarray(half), {
+            signingPublicKey: link.newSigningPublicKey,
+            mlDsaPublicKey: link.newMlDsaPublicKey,
+        })
+    );
+}
+
+export type UpgradeToV3Result =
+    /* The account has these keys now: from this request, or from another device's that was first. */
+    | { status: 'ok'; current: typeof accountIdentities.$inferSelect }
+    | {
+          status:
+              | 'session'
+              | 'no-identity'
+              | 'not-upgraded'
+              | 'stale'
+              | 'mismatch'
+              | 'bad-signature';
+      };
+
+/*
+ * The upgrade from version 2 to version 3 (docs/identity-v3-design.md 2): the
+ * same Ed25519 key, the other three made anew from the old seeds, at the next
+ * key version, and one link signed by Ed25519, the old ML-DSA key and the new
+ * one. The old identity goes to the history like a replaced one.
+ *
+ * Every device makes the same keys, so a second one that asks for what is
+ * already there is told it is done and handed what is stored: its own copy is
+ * wrapped under other nonces, and only one can be kept. Under the account's
+ * row lock, like every other change of an identity.
+ */
+export async function upgradeToV3(input: {
+    userId: string;
+    credentialVersion: number;
+    sessionTokenHash: Buffer;
+    /* Its keys statement already checked. */
+    identity: IdentityV3;
+    signature: Buffer;
+}): Promise<UpgradeToV3Result> {
+    return db.transaction(async (tx) => {
+        const [user] = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.id, input.userId))
+            .for('update');
+        if (!user || !(await sessionIsCurrent(tx, input))) return { status: 'session' };
+        const [current] = await tx
+            .select()
+            .from(accountIdentities)
+            .where(eq(accountIdentities.userId, user.id));
+        if (!current) return { status: 'no-identity' };
+        const next = input.identity;
+        if (current.version === 3)
+            return current.keyVersion === next.keyVersion &&
+                current.encryptionPublicKey.equals(next.encryptionPublicKey) &&
+                current.signingPublicKey.equals(next.signingPublicKey) &&
+                current.kemPublicKey?.equals(next.kemPublicKey) &&
+                current.mlDsaPublicKey?.equals(next.mlDsaPublicKey)
+                ? { status: 'ok', current }
+                : { status: 'stale' };
+        if (current.version !== 2 || !current.mlDsaPublicKey) return { status: 'not-upgraded' };
+        if (next.keyVersion !== current.keyVersion + 1) return { status: 'stale' };
+        if (
+            !next.signingPublicKey.equals(current.signingPublicKey) ||
+            next.encryptionPublicKey.equals(current.encryptionPublicKey)
+        )
+            return { status: 'mismatch' };
+        const statement = await upgradeStatement({
+            userId: user.id,
+            oldKeyVersion: current.keyVersion,
+            newKeyVersion: next.keyVersion,
+            signingPublicKey: b64(current.signingPublicKey),
+            oldEncryptionPublicKey: b64(current.encryptionPublicKey),
+            oldMlDsaPublicKey: b64(current.mlDsaPublicKey),
+            newEncryptionPublicKey: b64(next.encryptionPublicKey),
+            newMlDsaPublicKey: b64(next.mlDsaPublicKey),
+            newKemPublicKey: b64(next.kemPublicKey),
+        });
+        if (
+            !(await verifyUpgradeSignature(statement, input.signature, {
+                signingPublicKey: current.signingPublicKey,
+                oldMlDsaPublicKey: current.mlDsaPublicKey,
+                newMlDsaPublicKey: next.mlDsaPublicKey,
+            }))
         )
             return { status: 'bad-signature' };
-        // Consent, when sent, must hold in both halves: the current keys as "old", the new as "new".
-        if (input.consent != null && !successionConsentHolds(link, input.consent))
-            return { status: 'bad-signature' };
-        const { userId: _userId, ...old } = current;
-        await tx.insert(accountIdentityHistory).values({
-            ...old,
-            userId: user.id,
-            replacedByKeyVersion: input.identity.keyVersion,
-            newEncryptionPublicKey: input.identity.encryptionPublicKey,
-            newSigningPublicKey: input.identity.signingPublicKey,
-            newKemPublicKey: input.identity.kemPublicKey,
-            newMlDsaPublicKey: input.identity.mlDsaPublicKey,
-            successionSignature: input.signature,
-            successionConsent: input.consent ?? null,
-        });
-        await tx
-            .update(accountIdentities)
-            .set({ ...input.identity, kemSignature: null, createdAt: new Date() })
+        await moveIdentityOn(tx, current, next, input.signature, null);
+        const [stored] = await tx
+            .select()
+            .from(accountIdentities)
             .where(eq(accountIdentities.userId, user.id));
-        return { status: 'ok', keyVersion: input.identity.keyVersion };
+        return { status: 'ok', current: stored! };
     });
 }
 
@@ -2143,7 +2343,7 @@ export async function upgradeIdentity(input: {
             .from(accountIdentities)
             .where(eq(accountIdentities.userId, user.id));
         if (!current) return { status: 'no-identity' };
-        if (current.version === 2) return { status: 'stale', current };
+        if (current.version >= 2) return { status: 'stale', current };
         // Everything the upgrade keeps must be byte for byte what is stored: the public keys
         // and the wrapped private keys with their salt and nonces. A client that sent new
         // wraps of the same public keys could leave the account unable to open its keys.
@@ -2194,6 +2394,22 @@ export async function listIdentityHistory(userId: string) {
         .orderBy(asc(accountIdentityHistory.keyVersion));
 }
 
+const linkFields = {
+    oldKeyVersion: accountIdentityHistory.keyVersion,
+    newKeyVersion: accountIdentityHistory.replacedByKeyVersion,
+    oldEncryptionPublicKey: accountIdentityHistory.encryptionPublicKey,
+    oldSigningPublicKey: accountIdentityHistory.signingPublicKey,
+    oldMlDsaPublicKey: accountIdentityHistory.mlDsaPublicKey,
+    newEncryptionPublicKey: accountIdentityHistory.newEncryptionPublicKey,
+    newSigningPublicKey: accountIdentityHistory.newSigningPublicKey,
+    newMlDsaPublicKey: accountIdentityHistory.newMlDsaPublicKey,
+    newKemPublicKey: accountIdentityHistory.newKemPublicKey,
+    signature: accountIdentityHistory.successionSignature,
+    consent: accountIdentityHistory.successionConsent,
+    replacedAt: accountIdentityHistory.replacedAt,
+};
+export type IdentityLinkRow = NonNullable<Awaited<ReturnType<typeof successionChain>>>[number];
+
 /*
  * The succession links of an account from key version `from` on, in order:
  * each names the identity it replaced, the one that replaced it, and the old
@@ -2206,20 +2422,7 @@ export async function successionChain(userId: string, from: number) {
         .where(eq(accountIdentities.userId, userId));
     if (!identity) return null;
     return db
-        .select({
-            oldKeyVersion: accountIdentityHistory.keyVersion,
-            newKeyVersion: accountIdentityHistory.replacedByKeyVersion,
-            oldEncryptionPublicKey: accountIdentityHistory.encryptionPublicKey,
-            oldSigningPublicKey: accountIdentityHistory.signingPublicKey,
-            oldMlDsaPublicKey: accountIdentityHistory.mlDsaPublicKey,
-            newEncryptionPublicKey: accountIdentityHistory.newEncryptionPublicKey,
-            newSigningPublicKey: accountIdentityHistory.newSigningPublicKey,
-            newMlDsaPublicKey: accountIdentityHistory.newMlDsaPublicKey,
-            newKemPublicKey: accountIdentityHistory.newKemPublicKey,
-            signature: accountIdentityHistory.successionSignature,
-            consent: accountIdentityHistory.successionConsent,
-            replacedAt: accountIdentityHistory.replacedAt,
-        })
+        .select(linkFields)
         .from(accountIdentityHistory)
         .where(
             and(

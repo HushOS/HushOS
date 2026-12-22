@@ -154,6 +154,8 @@ describe('the device record', () => {
         await store.putJoin(at);
         await store.putHolds(at);
         await store.putOutbox({ ...at, id: 'o' });
+        await store.putRemoval({ ...at, id: 'r' });
+        await store.putRemoval({ ...at, id: 's', groupId: 'other' });
         await store.putHolds({ ...at, groupId: 'other' });
         await store.putState('u', 'g', async () => ({ folders: [], envelope: 'x' }));
         await store.forgetGroup('u', 'g');
@@ -163,8 +165,35 @@ describe('the device record', () => {
             await store.holds('u', 'g'),
             await store.state('u', 'g'),
             ...(await store.outbox('u', 'g')),
+            ...(await store.removals('u', 'g')),
         ]).toEqual([null, null, null, null]);
         expect(await store.holds('u', 'other')).not.toBeNull();
+        expect(await store.removals('u', 'other')).toHaveLength(1);
+    });
+
+    /* The browsers that already hold families: their database is the version before removals were kept. */
+    test('a database from before gains the removals and keeps every row', async () => {
+        const name = `hushos-groups-test-${Math.random()}`;
+        const before = await openDB(name, 3, {
+            upgrade: (db) => {
+                db.createObjectStore('chains', { keyPath: 'key' });
+                db.createObjectStore('outbox', { keyPath: 'id' }).createIndex('group', 'group');
+                db.createObjectStore('joins', { keyPath: 'key' });
+                db.createObjectStore('holds', { keyPath: 'key' });
+                db.createObjectStore('states', { keyPath: 'key' });
+            },
+        });
+        const at = { userId: 'u', groupId: 'g', envelope: 'x' };
+        await before.put('outbox', { ...at, id: 'o', group: 'u:g' });
+        const state = { userId: 'u', groupId: 'g', folders: ['a'], envelope: 'y' };
+        await before.put('states', { ...state, key: 'u:g' });
+        before.close();
+        const store = createIndexedDbGroupStore(name);
+        await store.putRemoval({ ...at, id: 'r' });
+        expect(await store.removals('u', 'g')).toEqual([{ ...at, id: 'r' }]);
+        expect(await store.removals('someone-else', 'g')).toEqual([]);
+        expect((await store.outbox('u')).map((row) => row.id)).toEqual(['o']);
+        expect(await store.state('u', 'g')).toEqual(state);
     });
 
     test('one made by an earlier version keeps its records, and takes the states beside them', async () => {

@@ -1158,11 +1158,15 @@ struct FamilyFixture {
     }
 
     /* The member's settings pin over `rosters`, as joining on the web left it. */
-    func pin(through rosters: [SignedGroupStatement], checkedAt: String = "2026-10-18T09:00:00.000Z") throws -> GroupPin {
+    func chain(through rosters: [SignedGroupStatement]) throws -> AcceptedRosters {
         guard case .accepted(let chain) = try acceptRosters(groupId: groupId, firstKeys: try firstKeys, anchor: .created, pins: [], rosters: rosters,
                                                            successions: [], mlDsaKeys: try signerKeys, me: member.own, cache: nil)
         else { throw FamilyFailure(message: "the member's chain didn't accept") }
-        return try pinAfter(pins: [], chain: chain, checkedAt: checkedAt)
+        return chain
+    }
+
+    func pin(through rosters: [SignedGroupStatement], checkedAt: String = "2026-10-18T09:00:00.000Z") throws -> GroupPin {
+        try pinAfter(pins: [], chain: try chain(through: rosters), checkedAt: checkedAt)
     }
 
     func server(chain: [SignedGroupStatement], pin: GroupPin) -> FamilyServer {

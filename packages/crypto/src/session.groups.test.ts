@@ -1127,6 +1127,7 @@ describe('the join code a newcomer compares (groupJoinPreview)', () => {
         await expect(carol.call('groupForget', { groupId, checkedAt: CHECKED })).resolves.toEqual({
             forgotten: false,
             guard: null,
+            history: null,
             unreadable: false,
         });
         await expect(
@@ -1221,7 +1222,7 @@ describe('the join code a newcomer compares (groupJoinPreview)', () => {
         ).rejects.toThrow(/not signed by the group key/);
         await expect(
             other.call('groupForget', { groupId: f.groupId, checkedAt: CHECKED }),
-        ).resolves.toEqual({ forgotten: false, guard: null, unreadable: false });
+        ).resolves.toEqual({ forgotten: false, guard: null, history: null, unreadable: false });
     });
 
     test('rosters re-signed under made-up first keys give a code that is not Alice’s, and her code then forks', async () => {
@@ -1427,7 +1428,7 @@ describe('the join code a newcomer compares (groupJoinPreview)', () => {
         });
         // The preview set no fork: nothing to forget.
         await expect(another.call('groupForget', { groupId, checkedAt: CHECKED })).resolves.toEqual(
-            { forgotten: false, guard: null, unreadable: false },
+            { forgotten: false, guard: null, history: null, unreadable: false },
         );
     });
 });
@@ -3645,15 +3646,17 @@ describe('group verdicts', () => {
     test('verified through the family, through one’s own check, a key conflict, and a bad signature only when the links loaded', async () => {
         const f = await family();
         const folderOf = await bobsFolder(f);
-        const verify = async (who: GroupWriter, node = folderOf.signed) =>
-            (
-                await f.alice.call('groupVerify', {
-                    groupId: f.groupId,
-                    workspaceId: f.ws,
-                    writers: [who],
-                    nodes: [node],
-                })
-            ).nodes[0]!;
+        const answer = (who: GroupWriter, node = folderOf.signed) =>
+            f.alice.call('groupVerify', {
+                groupId: f.groupId,
+                workspaceId: f.ws,
+                writers: [who],
+                nodes: [node],
+            });
+        const verify = async (...asked: Parameters<typeof answer>) =>
+            (await answer(...asked)).nodes[0]!;
+        const loaded = async () =>
+            (await answer(writer({ served: null, links: null }, f.bob.served))).loaded;
         await expect(verify(writer({}, f.bob.served))).resolves.toMatchObject({
             metadata: 'verified',
             via: f.groupId,
@@ -3690,6 +3693,7 @@ describe('group verdicts', () => {
         await expect(
             verify(writer({ served: null, links: null }, f.bob.served), tampered),
         ).resolves.toMatchObject({ metadata: 'unchecked' });
+        await expect(loaded()).resolves.toBe(true);
         // A member list that did not verify vouches for nobody.
         await expect(
             f.alice.call('groupAccept', {
@@ -3706,6 +3710,8 @@ describe('group verdicts', () => {
         await expect(verify(writer({}, f.bob.served))).resolves.toMatchObject({
             metadata: 'unchecked',
         });
+        // Said apart from an “unchecked” that a loaded list gives: only the first is over once it loads.
+        await expect(loaded()).resolves.toBe(false);
         // But a stripped signature is unsigned whatever did not load: never hidden as unchecked.
         await expect(
             verify(writer({}, f.bob.served), { ...folderOf.signed, metadataSignature: '' }),
@@ -4738,7 +4744,7 @@ describe('trusting and forgetting', () => {
         expect(first.guard).not.toBeNull();
         await expect(
             alice.call('groupForget', { groupId, guard: first.guard, checkedAt: CHECKED }),
-        ).resolves.toEqual({ forgotten: true, guard: null, unreadable: false });
+        ).resolves.toEqual({ forgotten: true, guard: null, history: null, unreadable: false });
         await expect(
             alice.call('driveOpenNodes', { workspaceId: ws, nodes: [f.rootListing] }),
         ).resolves.toMatchObject({ nodes: [{ error: expect.stringMatching(/Open Drive again/) }] });
@@ -4776,6 +4782,20 @@ describe('the device store and the lock', () => {
         await expect(
             alice.call('groupStoreOpen', { userId: ALICE, groupId, store: 'outbox', envelope }),
         ).resolves.toEqual({ value: { id: 'x', body: { roster: 1 } } });
+        // A removal kept beside the calls is its own store's: neither opens as the other.
+        const removal = await alice.call('groupStoreSeal', {
+            userId: ALICE,
+            groupId,
+            store: 'removals',
+            value: { v: 1 },
+        });
+        for (const [store, sealed] of [
+            ['outbox', removal.envelope],
+            ['removals', envelope],
+        ] as const)
+            await expect(
+                alice.call('groupStoreOpen', { userId: ALICE, groupId, store, envelope: sealed }),
+            ).resolves.toEqual({ unreadable: true });
         const otherGroup = f.created.body.area.workspaceId; // any other uuid
         await expect(
             alice.call('groupStoreOpen', {
@@ -5944,11 +5964,13 @@ describe('joining on first use (docs/optional-verification.md 3.2, 3.3, 2.8)', (
         await expect(forget(wiped.guard)).resolves.toEqual({
             forgotten: true,
             guard: null,
+            history: null,
             unreadable: false,
         });
         await expect(forget('unreadable')).resolves.toEqual({
             forgotten: false,
             guard: null,
+            history: null,
             unreadable: false,
         });
         // A held guard that is no pin is refused with no floor too.
@@ -6084,5 +6106,254 @@ describe('joining on first use (docs/optional-verification.md 3.2, 3.3, 2.8)', (
         await expect(
             fresh.call('groupPairCode', { groupId: f.groupId, userId: BOB, rosters }),
         ).rejects.toThrow(/Check the family’s member list first/);
+    });
+});
+
+/*
+ * docs/family-fast-open-design.md, section 3: at the next launch a family folder is read from what
+ * this device kept, before the server is asked. The worker only opens it when what it kept agrees
+ * with the family guard, and nothing it opens so can be written under.
+ */
+describe('a family folder read from what this device kept', () => {
+    /* What Bob's device keeps of the family, and what it reads of it after a launch. */
+    async function keeping(f: Family) {
+        const { bob, groupId, ws, marks } = f;
+        const kept = async (device: Device = bob) => {
+            const area = await device.call('groupKeepArea', {
+                userId: BOB,
+                groupId,
+                workspaceId: ws,
+                family: 'Lindqvist',
+            });
+            return { workspaceId: ws, ...area };
+        };
+        const open = (
+            device: Device,
+            over: Partial<CryptoRequests['groupOpenDevice']> & {
+                area: CryptoRequests['groupOpenDevice']['areas'][number];
+            },
+        ) => {
+            const { area, ...rest } = over;
+            return device.call('groupOpenDevice', {
+                userId: BOB,
+                groupId,
+                record: marks.bob.record!,
+                guard: bob.settings.groups[groupId]!,
+                areas: [area],
+                ...rest,
+            });
+        };
+        const read = (device: Device, nodes: CryptoRequests['groupReadDevice']['nodes']) =>
+            device.call('groupReadDevice', { groupId, workspaceId: ws, nodes });
+        return { kept, open, read };
+    }
+    /* Bob's side of a rotation: the new key opened from the grant he was sent. */
+    async function openRotated(f: Family, r: Awaited<ReturnType<typeof rotated>>) {
+        await f.bob.call('groupOpenArea', {
+            groupId: f.groupId,
+            workspaceId: f.ws,
+            idSeed: f.area.idSeed,
+            servedVersion: 2,
+            grant: r.grantTo(BOB),
+            granterMlDsaPublicKey: f.alice.served.mlDsaPublicKey,
+            selfGrant: null,
+        });
+    }
+
+    test('a new launch reads its items with nothing served, and can write nothing under them', async () => {
+        const f = await family();
+        const { groupId, ws, rootListing } = f;
+        const { kept, open, read } = await keeping(f);
+        const area = await kept();
+        const launched = await f.bob.device();
+        await expect(open(launched, { area })).resolves.toEqual({
+            areas: [{ workspaceId: ws, family: 'Lindqvist' }],
+        });
+        const { nodes } = await read(launched, [rootListing]);
+        expect(nodes[0]).toMatchObject({ id: rootListing.id, metadata: { name: 'Family' } });
+        // The session itself holds nothing of the family: its own reads and writes wait for the server.
+        await expect(
+            launched.call('driveOpenNodes', { workspaceId: ws, nodes: [rootListing] }),
+        ).resolves.toMatchObject({ nodes: [{ error: expect.stringMatching(/Open Drive again/) }] });
+        await expect(
+            launched.call('driveCreateNodes', newFolder(ws, rootListing.id, 1)),
+        ).rejects.toThrow();
+        await expect(
+            launched.call('groupKeepArea', { userId: BOB, groupId, workspaceId: ws, family: 'x' }),
+        ).rejects.toThrow(/Check the family’s member list first/);
+    });
+
+    test('a kept key from before a key change opens nothing, whatever version it is said to be', async () => {
+        const f = await family();
+        const { bob, groupId } = f;
+        const { kept, open, read } = await keeping(f);
+        const before = { area: await kept(), record: f.marks.bob.record! };
+        const guardBefore = bob.settings.groups[groupId]!;
+        const r = await rotated(f);
+        await openRotated(f, r);
+        const area = await kept();
+        expect(area.keyVersion).toBe(2);
+        const launched = await f.bob.device();
+        await expect(open(launched, { area: before.area })).resolves.toEqual({ areas: [] });
+        await expect(open(launched, { area: { ...before.area, keyVersion: 2 } })).resolves.toEqual({
+            areas: [],
+        });
+        // The whole of what was kept before, put back: the guard has moved past its member list.
+        await expect(open(launched, { area: before.area, record: before.record })).rejects.toThrow(
+            /older/i,
+        );
+        await expect(read(launched, [f.rootListing])).rejects.toThrow(/isn’t open/);
+        // Only the guard says so: under the old one, the old list and its key do open.
+        await expect(open(launched, { ...before, guard: guardBefore })).resolves.toMatchObject({
+            areas: [{ workspaceId: f.ws }],
+        });
+        // And what is current reads what the key change wrote.
+        await open(launched, { area });
+        const { nodes } = await read(launched, [r.rotatedRoot(false)]);
+        expect(nodes[0]).toMatchObject({ metadata: { name: 'Family' } });
+    });
+
+    test('a kept record that disagrees with the guard, or a guard that can’t be read, opens nothing', async () => {
+        const f = await family();
+        const { bob, groupId } = f;
+        const { kept, open } = await keeping(f);
+        const area = await kept();
+        const launched = await f.bob.device();
+        const guard = bob.settings.groups[groupId]!;
+        await expect(
+            open(launched, { area, guard: { ...guard, rosterDigest: '0'.repeat(64) } }),
+        ).rejects.toThrow();
+        await expect(open(launched, { area, guard: null as never })).rejects.toThrow();
+        await expect(open(launched, { area, guard: 'unreadable' as never })).rejects.toThrow();
+        // A guard that says a later key of the folder was seen: the kept one is behind it.
+        await expect(
+            open(launched, { area, guard: { ...guard, areas: { [f.ws]: 2 } } }),
+        ).resolves.toEqual({ areas: [] });
+    });
+
+    test('a kept key opens only for its own account, family, folder and version', async () => {
+        const f = await family();
+        const { alice, groupId, ws, marks } = f;
+        const { kept, open } = await keeping(f);
+        const area = await kept();
+        const launched = await f.bob.device();
+        const bytes = decode(area.envelope);
+        bytes[40]! ^= 1;
+        await expect(
+            open(launched, { area: { ...area, envelope: encode(bytes) } }),
+        ).resolves.toEqual({ areas: [] });
+        // Alice's device, with her own record of the same family.
+        await expect(
+            alice.call('groupOpenDevice', {
+                userId: ALICE,
+                groupId,
+                record: marks.alice.record!,
+                guard: alice.settings.groups[groupId]!,
+                areas: [area],
+            }),
+        ).resolves.toEqual({ areas: [] });
+        await expect(open(launched, { area: { ...area, workspaceId: OTHER_WS } })).resolves.toEqual(
+            { areas: [] },
+        );
+        await expect(open(launched, { area })).resolves.toMatchObject({
+            areas: [{ workspaceId: ws }],
+        });
+    });
+
+    test('someone the member list no longer has reads nothing from it', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws } = f;
+        const { kept, open } = await keeping(f);
+        const area = await kept();
+        const record = (await openDeviceRecord(
+            bob.root,
+            BOB,
+            groupId,
+            'chains',
+            f.marks.bob.record!,
+        )) as {
+            v: 1;
+            cache: GroupChainCache;
+            pin: GroupPin;
+        };
+        // Alice's chain of the family once Bob is out of it, as Bob's device would have kept it.
+        const out = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: 2,
+            op: {
+                kind: 'remove',
+                userId: BOB,
+                rotations: [
+                    {
+                        workspaceId: ws,
+                        targetEpoch: 5,
+                        root: f.rootInput(),
+                        documents: [],
+                    },
+                ],
+            },
+            kems: {},
+            writers: [],
+        });
+        if (out.outboxId === null) throw new Error('nothing staged');
+        await alice.call('groupDrop', { outboxId: out.outboxId });
+        f.server.store(out.body);
+        await f.sync(alice, f.marks.alice);
+        const after = (await openDeviceRecord(
+            alice.root,
+            ALICE,
+            groupId,
+            'chains',
+            f.marks.alice.record!,
+        )) as typeof record;
+        const kicked = await sealDeviceRecord(bob.root, BOB, groupId, 'chains', after);
+        const launched = await f.bob.device();
+        await expect(open(launched, { area, record: kicked, guard: after.pin })).rejects.toThrow(
+            /Check the family’s member list first/,
+        );
+    });
+
+    test('a lock, a let-go and a refused list each close it, also while it is being opened or read', async () => {
+        const f = await family();
+        const { groupId, rootListing } = f;
+        const { kept, open, read } = await keeping(f);
+        const area = await kept();
+        const launched = await f.bob.device();
+        await open(launched, { area });
+        await launched.call('groupCloseDevice', { groupId });
+        await expect(read(launched, [rootListing])).rejects.toThrow(/isn’t open/);
+
+        await open(launched, { area });
+        await launched.call('groupForget', { groupId, checkedAt: CHECKED });
+        await expect(read(launched, [rootListing])).rejects.toThrow(/isn’t open/);
+
+        await open(launched, { area });
+        const reading = read(launched, Array(60).fill(rootListing));
+        const opening = open(launched, { area });
+        launched.session.reset();
+        await expect(reading).rejects.toThrow();
+        await expect(opening).rejects.toThrow();
+        await launched.restore();
+        await expect(read(launched, [rootListing])).rejects.toThrow(/isn’t open/);
+
+        // A list the server made up: what the device opened goes with the refusal.
+        const refusing = await f.bob.device();
+        await open(refusing, { area });
+        const served = f.server.served();
+        const last = served.rosters.at(-1)!;
+        served.rosters[served.rosters.length - 1] = {
+            ...last,
+            signature: { ...last.signature, ed25519: encode(new Uint8Array(64)) },
+        };
+        await expect(
+            refusing.call('groupAccept', {
+                userId: BOB,
+                groupId,
+                served,
+                record: f.marks.bob.record,
+                checkedAt: CHECKED,
+            }),
+        ).rejects.toThrow(/not signed by the group key/);
+        await expect(read(refusing, [rootListing])).rejects.toThrow(/isn’t open/);
     });
 });

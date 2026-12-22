@@ -101,7 +101,7 @@ export type {
     RosterChain,
     RosterFork,
 } from './groups/group-trust';
-export type { GroupPin } from './trust/pins';
+export type { GroupPin, PinHistory } from './trust/pins';
 export type {
     FamilySharesMark,
     SignedShareRecord,

@@ -386,11 +386,12 @@ extension OnFakeDrive {
                 let next = try await Self.relaunched(m)
                 defer { next.phone.done() }
                 #expect(Array(next.ends.values) == [.landed])
-                #expect(next.said.isEmpty)
+                #expect(next.said == ["Grace is no longer in \(m.summary.name)."])
                 #expect(try await !Self.isIn(m, on: next.phone))
             } else {
                 #expect(try await Self.remove(m, plans: ["plan-1"]) == .removed)
                 #expect(try await !Self.isIn(m))
+                #expect(try await m.phone.sync.keptEnds().isEmpty, "said again behind the sheet that says it")
             }
             #expect(Self.raw(m).count == 4 && Set(Self.raw(m)).count == 1)
             #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
@@ -484,6 +485,93 @@ extension OnFakeDrive {
             #expect(try await next.phone.sync.keptEnds().count == 1)
             #expect(Set(Self.raw(m)).count == 2)
             #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * Kept with nothing signed, and nobody opened the family for three days: let go of at the next opening and said once.
+         * Until then it goes on, and a signed one without an answer is asked about however old it is. Fails if someone is
+         * removed weeks after the press, or a signed removal is given up on.
+         */
+        @Test(arguments: [(0, false, true), (2, false, true), (4, false, false), (30, true, true)])
+        func aKeptRemovalGoesOnForThreeDays(days: Double, signed: Bool, made: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            if signed {
+                Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            } else {
+                m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "HushOS is temporarily unavailable."]) }
+            }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            let later = Date().addingTimeInterval(days * 24 * 60 * 60 + 60)
+            let next = try await FamilySync.$clock.withValue({ later }) { try await Self.relaunched(m) }
+            defer { next.phone.done() }
+            let family = m.summary.name
+            #expect(next.said == [made ? "Grace is no longer in \(family)." : "Grace wasn’t removed from \(family). Remove them again if you still want to."])
+            #expect(try await Self.isIn(m, on: next.phone) == !made)
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * One kept without a time, by a build from before: its three days count from the first look, and stopping again doesn't
+         * start them anew. Fails if it is let go of unseen, or goes on for ever.
+         */
+        @Test func aRemovalKeptWithoutATimeCountsFromTheFirstLook() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let unavailable: (Int, [String: Any]) = (503, ["message": "HushOS is temporarily unavailable."])
+            m.server.lock.withLock { m.server.manage.previewAnswer = unavailable }
+            #expect(Self.isPending(try await Self.remove(m)))
+            var old = try #require(try Self.intents(m).first)
+            old.at = nil
+            try m.phone.records.keepRemoval(userId: m.me, groupId: m.family.groupId, old)
+            let start = Date()
+            for (day, kept) in [(10.0, true), (12.0, true), (14.0, false)] {
+                let at = start.addingTimeInterval(day * 24 * 60 * 60)
+                let next = try await FamilySync.$clock.withValue({ at }) { try await Self.relaunched(m) }
+                next.phone.done()
+                #expect(try Self.intents(m).isEmpty == !kept)
+                #expect(next.said.count == (kept ? 0 : 1))
+            }
+            #expect(Self.raw(m).isEmpty)
+        }
+
+        /*
+         * Whoever confirmed it stops managing the family: let go of on the family's page and said once. Fails if it waits unseen, to
+         * remove her when they manage it again.
+         */
+        @Test func aRemovalOfSomeoneWhoManagesNoMoreIsLetGoOf() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "HushOS is temporarily unavailable."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            // Still managing it: the page's look changes nothing.
+            try await m.phone.sync.letGoOfRemovals(m.summary)
+            #expect(try Self.intents(m).count == 1)
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            try await m.phone.sync.letGoOfRemovals(m.summary)
+            #expect(try await m.phone.sync.keptEnds().compactMap(\.cleared) == ["Grace wasn’t removed from \(m.summary.name)."])
+            #expect(try Self.intents(m).isEmpty && Self.raw(m).isEmpty)
+            #expect(try await Self.isIn(m, on: m.phone))
+            // Said once: the next look finds nothing kept.
+            try await m.phone.sync.letGoOfRemovals(m.summary)
+            #expect(try await m.phone.sync.keptEnds().count == 1)
+        }
+
+        /*
+         * The same, with the removal signed and no answer to it: it may have landed, so it stays to be asked about. Fails if it is
+         * said not to have happened.
+         */
+        @Test func aSignedRemovalOutlastsManaging() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m)))
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            try await m.phone.sync.letGoOfRemovals(m.summary)
+            #expect(try await m.phone.sync.keptEnds().isEmpty)
+            #expect(try m.kept.count == 1 && Self.intents(m).count == 1)
         }
 
         /*

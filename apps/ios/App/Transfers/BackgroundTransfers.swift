@@ -566,8 +566,8 @@ final class BackgroundTransfers {
         }
     }
 
-    /* Refused for the session or for the app's version, which the server looks at before anything else. */
-    private func refusedOutright(_ error: Error) -> Bool { endsSession(error) || AppUpdate.needed(error) }
+    /* Refused for the session or for the app's version, which the server looks at before anything else, or here, by a check of the family still running. */
+    private func refusedOutright(_ error: Error) -> Bool { endsSession(error) || AppUpdate.needed(error) || (error as? GuardError) == .late }
 
     /* An upload the server closed before it landed, begun again from its file by the next pass. */
     private func startAgain(_ record: Record) async {
@@ -629,7 +629,7 @@ final class BackgroundTransfers {
             guard self.record(id) != nil, !Task.isCancelled else { return }
             // Its answer came: nothing had landed by then.
             switch step {
-            case .retry(let error) where !asked && !Resumable.retryable(error) && !(error is UploadLanded): update(id) { $0.asked = nil }
+            case .retry(let error) where !asked && (!Resumable.retryable(error) || refusedOutright(error)) && !(error is UploadLanded): update(id) { $0.asked = nil }
             case .failed(let error) where !asked && refusedOutright(error): update(id) { $0.asked = nil }
             default: break
             }

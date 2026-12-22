@@ -72,6 +72,23 @@ const makers = {
     salt: sql<Buffer>`${driveAddLinks.salt}`,
     title: sql<Buffer>`${driveAddLinks.title}`,
     makerRecord: sql<Buffer>`${driveAddLinks.makerRecord}`,
+    waiting: driveAddLinks.waiting,
+    // What it brought and is still here, as its limits count it but for what is on its way. The
+    // table by its name: Drizzle leaves that out in a RETURNING, and `id` would be the inner one's.
+    files: sql<number>`(drive_add_links.waiting + (
+        select count(*) from file_versions v
+        where v.writer_link = drive_add_links.id and v.status <> 'purged'
+    ))::int`,
+    bytes: sql<string>`(
+        select coalesce(sum(o.ciphertext_size), 0) from drive_objects o
+        where o.id in (
+            select v.object_id from file_versions v
+            where v.writer_link = drive_add_links.id and v.status <> 'purged'
+            union all
+            select s.object_id from drive_sent_files s
+            where s.link_id = drive_add_links.id and s.status = 'waiting'
+        )
+    )::text`,
 };
 
 /*
@@ -131,9 +148,12 @@ export async function listAddLinks(workspaceId: string, nodeId: string, userId: 
             ),
         )
         .orderBy(asc(driveAddLinks.createdAt));
-    return rows.map(({ generation, salt, title, makerRecord, ...link }) => ({
+    return rows.map(({ generation, salt, title, makerRecord, waiting, files, bytes, ...link }) => ({
         ...link,
-        maker: link.makerUserId === userId ? { generation, salt, title, makerRecord } : null,
+        maker:
+            link.makerUserId === userId
+                ? { generation, salt, title, makerRecord, waiting, files, bytes }
+                : null,
     }));
 }
 
@@ -164,6 +184,7 @@ export async function updateAddLink(input: {
             .select({
                 makerUserId: driveAddLinks.makerUserId,
                 generation: driveAddLinks.generation,
+                spaceLimit: driveAddLinks.spaceLimit,
             })
             .from(driveAddLinks)
             .where(
@@ -184,6 +205,12 @@ export async function updateAddLink(input: {
                 ...(input.seal ? { ...input.seal, generation: link.generation + 1 } : {}),
                 ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
                 ...(input.spaceLimit !== undefined ? { spaceLimit: input.spaceLimit } : {}),
+                // With other room than it had, that it has none is news again.
+                ...(input.spaceLimit !== undefined && input.spaceLimit !== link.spaceLimit
+                    ? {
+                          noticesTold: sql`array_remove(${driveAddLinks.noticesTold}, 'link-full')`,
+                      }
+                    : {}),
             })
             .where(eq(driveAddLinks.id, input.linkId))
             .returning({ ...listed, ...makers });
