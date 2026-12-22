@@ -1,0 +1,45 @@
+apps/web/src/content/security.mdx
+  s_4677cab5ae2f49::t_cd66cc8238bca5 524
+docs/drive-design.md
+  s_4677cab5ae2f49::t_19871905b30ea4 801,927-941
+docs/families-clients.md
+  s_4677cab5ae2f49::t_34bb00078cc0c0 157
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_4923bde4d24f5d 78,181
+packages/db/src/drive.frozen.test.ts
+  s_4677cab5ae2f49::t_c3b1a8ff030554 791,893-897,900-901,969-970,1013-1015,1045,1066,1128,1143,1187,1230,1258
+packages/db/src/drive.rekeyed.test.ts
+  s_4677cab5ae2f49::t_ab7b0666bbc801 807,817
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_586e5c16bcd568 495-503
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_8abcaede31c274 338,342,765,767-770,772,775,777-778,780-782,895,1114
+packages/db/src/kept.ts
+  s_4677cab5ae2f49::t_6a42c614fc9c80 319-321
+packages/db/src/rotations.member.test.ts
+  s_4677cab5ae2f49::t_0a5b1387418585 1-197
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_0f1ad15789df27 29,814-833,899
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_0c3dd84ccd5dcc 51-55
+packages/drive/src/client.family-rotation.test.ts
+  s_4677cab5ae2f49::t_ae52e7b198a873 21
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_21833bf6927a2d 10,153-156,174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "65f0cb938581d3ab97d1e87db06da32e157dd41e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
