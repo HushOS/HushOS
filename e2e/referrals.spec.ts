@@ -134,6 +134,19 @@ test('where a server gives nothing for an invite, the page promises nothing', as
     await inviter.unroute('**/api/billing/referrals');
 });
 
+test('where the browser refuses to copy, one click selects the whole address', async () => {
+    const url = 'https://drive.example:8443/r/abcdefgh';
+    await inviter.route('**/api/billing/referrals', async (route) => {
+        const answer = await route.fetch();
+        await route.fulfill({ response: answer, json: { ...(await answer.json()), url } });
+    });
+    await inviter.goto('/app/referrals', { waitUntil: 'networkidle' });
+    await inviter.locator('[data-invite=link] .font-mono').click();
+    // Without https:// an address with a port isn't a link to whoever it is pasted for.
+    expect(await inviter.evaluate(() => getSelection()?.toString())).toBe(url);
+    await inviter.unroute('**/api/billing/referrals');
+});
+
 test('an invite link that resolves to nobody says so and still offers sign-up', async ({
     browser,
 }) => {

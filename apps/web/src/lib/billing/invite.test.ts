@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'vitest';
-import { rewardProgress, rewardStanding, seatsOf } from './invite';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { readInvitesSeen, rewardProgress, rewardStanding, seatsOf, seeInvites } from './invite';
 
 /*
  * What the page promises follows the server's settings, which a self-hosted server sets as it
@@ -42,13 +42,50 @@ describe('an invite’s reward', () => {
     });
 
     test('keeps a seat for each friend who can bring space, between 2 and 10 of them', () => {
-        expect(seatsOf(reward(0, GIB, 5 * GIB))).toEqual({ taken: 0, total: 5 });
-        expect(seatsOf(reward(4 * GIB, 2 * GIB, 5 * GIB))).toEqual({ taken: 2, total: 2 });
-        expect(seatsOf(reward(0, GIB, 10 * GIB))).toEqual({ taken: 0, total: 10 });
-        expect(seatsOf(reward(0, GIB, 11 * GIB))).toBeNull();
-        expect(seatsOf(reward(0, GIB, GIB))).toBeNull();
-        // Off, and earned at a bonus the server has changed since: no whole seat to show.
-        expect(seatsOf(reward(2 * GIB, 0, 5 * GIB))).toBeNull();
-        expect(seatsOf(reward(3 * GIB, 2 * GIB, 9 * GIB))).toBeNull();
+        expect(seatsOf(reward(0, GIB, 5 * GIB), 0)).toEqual({ taken: 0, total: 5 });
+        expect(seatsOf(reward(4 * GIB, 2 * GIB, 5 * GIB), 2)).toEqual({ taken: 2, total: 2 });
+        expect(seatsOf(reward(0, GIB, 10 * GIB), 0)).toEqual({ taken: 0, total: 10 });
+        expect(seatsOf(reward(0, GIB, 11 * GIB), 0)).toBeNull();
+        expect(seatsOf(reward(0, GIB, GIB), 0)).toBeNull();
+        expect(seatsOf(reward(2 * GIB, 0, 5 * GIB), 2)).toBeNull();
+    });
+
+    test('never seats more or fewer friends than joined after the server changed its bonus', () => {
+        // One friend at 2 GB, then a bonus of 1 GB: not two friends.
+        expect(seatsOf(reward(2 * GIB, GIB, 5 * GIB), 1)).toBeNull();
+        // Two friends at 1 GB, then a bonus of 2 GB: not one.
+        expect(seatsOf(reward(2 * GIB, 2 * GIB, 10 * GIB), 2)).toBeNull();
+        expect(seatsOf(reward(3 * GIB, 2 * GIB, 9 * GIB), 3)).toBeNull();
+    });
+});
+
+describe('the figures seen last', () => {
+    const figures = (joined: number, at: number) => ({
+        joined,
+        signupCount: joined,
+        signupBytes: String(joined * GIB),
+        paidCount: 0,
+        paidBytes: '0',
+        at,
+    });
+    beforeEach(() => {
+        localStorage.clear();
+        vi.useFakeTimers({ now: 10_000 });
+        return () => vi.useRealTimers();
+    });
+
+    test('an older tab neither shows nor keeps fewer friends than a newer one did', () => {
+        seeInvites('ines', figures(3, 9_000));
+        expect(seeInvites('ines', figures(2, 5_000)).joined).toBe(3);
+        expect(readInvitesSeen('ines')?.joined).toBe(3);
+        // Its next answer is newer, so a friend who joined since is new once.
+        expect(seeInvites('ines', figures(4, 9_500)).joined).toBe(4);
+        expect(readInvitesSeen('ines')?.joined).toBe(4);
+    });
+
+    test('a clock set back doesn’t hold old figures on screen', () => {
+        seeInvites('ines', figures(1, 900_000));
+        expect(seeInvites('ines', figures(2, 9_000)).joined).toBe(2);
+        expect(readInvitesSeen('ines')?.joined).toBe(2);
     });
 });

@@ -12,12 +12,11 @@ import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { describeCommission, describeDiscount, referralsQueryOptions } from '@/lib/billing/growth';
 import {
-    linkText,
     readInvitesSeen,
     rewardProgress,
     rewardStanding,
     seatsOf,
-    writeInvitesSeen,
+    seeInvites,
     type InviteFigures,
 } from '@/lib/billing/invite';
 import { storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
@@ -57,7 +56,31 @@ function Referrals() {
                 </div>
             </div>
         );
-    return <Invite key={user.id} userId={user.id} data={summary.data} />;
+    return (
+        <Invite
+            key={user.id}
+            userId={user.id}
+            data={summary.data}
+            at={summary.dataUpdatedAt}
+            stale={
+                summary.isError && (
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                        <output className="text-sm text-muted-foreground">
+                            This page couldn’t be updated.
+                        </output>
+                        <Button
+                            variant="outline"
+                            disabled={summary.isFetching}
+                            onClick={() => void summary.refetch()}
+                        >
+                            <RotateCcwIcon />
+                            Try again
+                        </Button>
+                    </div>
+                )
+            }
+        />
+    );
 }
 
 /*
@@ -66,32 +89,43 @@ function Referrals() {
  * background paints no frame, so there it waits until it is looked at. With nothing to compare
  * with, or nothing new, nothing moves.
  */
-function useFigures(userId: string, data: ReferralSummary) {
+function useFigures(userId: string, data: ReferralSummary, at: number) {
     const now = useMemo<InviteFigures>(
         () => ({
             joined: data.joined,
+            signupCount: data.signup.count,
             signupBytes: data.signup.bytes,
             paidCount: data.paid.count,
             paidBytes: data.paid.bytes,
+            at,
         }),
-        [data],
+        [data, at],
     );
     const [shown, setShown] = useState(() => readInvitesSeen(userId) ?? now);
     useEffect(() => {
-        const frame = requestAnimationFrame(() => {
-            setShown(now);
-            writeInvitesSeen(userId, now);
-        });
+        const frame = requestAnimationFrame(() => setShown(seeInvites(userId, now)));
         return () => cancelAnimationFrame(frame);
     }, [userId, now]);
     return shown;
 }
 
-function Invite({ userId, data }: { userId: string; data: ReferralSummary }) {
+function Invite({
+    userId,
+    data,
+    at,
+    stale,
+}: {
+    userId: string;
+    data: ReferralSummary;
+    /* When the server gave `data`. */
+    at: number;
+    /* Said above everything when a later answer didn't come. */
+    stale: ReactNode;
+}) {
     const phone = useIsMobile();
     const sells = useBillingEnabled();
     const { data: storage } = useQuery(storageQueryOptions);
-    const figures = useFigures(userId, data);
+    const figures = useFigures(userId, data, at);
 
     const signup = rewardStanding({ ...data.signup, bytes: figures.signupBytes });
     const paid = rewardStanding({ ...data.paid, bytes: figures.paidBytes });
@@ -101,7 +135,7 @@ function Invite({ userId, data }: { userId: string; data: ReferralSummary }) {
     const showPaid = plansPay || paid.earned > 0n;
     const bonus = formatSpace(data.signup.bonusBytes);
 
-    const seats = seatsOf(signup);
+    const seats = seatsOf(signup, figures.signupCount);
 
     const joined = !showSignup && (
         <Fact label="Friends who joined" earned="signup">
@@ -123,6 +157,7 @@ function Invite({ userId, data }: { userId: string; data: ReferralSummary }) {
         <SettingsPage className="flex-1 pb-10">
             <PageHeader title="Invite friends" />
             <div className="flex flex-col gap-8 px-5 [--setting-label:100%] sm:px-8 md:[--setting-label:12.5rem]">
+                {stale}
                 <div className="flex flex-col gap-4">
                     <SettingsGroup outlined>
                         <Setting
@@ -144,7 +179,7 @@ function Invite({ userId, data }: { userId: string; data: ReferralSummary }) {
                                 )
                             }
                         >
-                            <Mono>{linkText(data.url)}</Mono>
+                            <Mono>{data.url}</Mono>
                         </Setting>
                         <Setting
                             label="Your code"
@@ -271,10 +306,20 @@ function Fact({
     );
 }
 
-/* A link or a code: one click selects the whole of it, for a browser that refuses to copy. */
-const Mono = ({ children }: { children: string }) => (
-    <span className="font-mono text-sm wrap-anywhere select-all">{children}</span>
-);
+/*
+ * A link or a code: one click selects the whole of it, for a browser that refuses to copy. A
+ * link's https:// takes no room but is there to be selected, since a pasted address without it
+ * may not open (one with a port never does).
+ */
+function Mono({ children }: { children: string }) {
+    const secure = children.startsWith('https://');
+    return (
+        <span className="font-mono text-sm wrap-anywhere select-all">
+            {secure && <span className="text-[0px]">https://</span>}
+            {secure ? children.slice('https://'.length) : children}
+        </span>
+    );
+}
 
 /* The device's own share sheet, where it has one; `otherwise` where it doesn't. */
 function ShareButton({
@@ -329,7 +374,7 @@ const SEAT_TONES = [
 function Seats({ taken, total }: { taken: number; total: number }) {
     const [before] = useState(taken);
     return (
-        <span className="flex shrink-0 gap-1">
+        <span className="flex flex-wrap gap-1">
             <span className="sr-only">{`${taken} of ${total} seats taken`}</span>
             {Array.from({ length: total }, (_, seat) =>
                 seat < taken ? (
@@ -412,7 +457,7 @@ function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
                 label="Your page"
                 action={<CopyRowButton value={affiliate.url} label="your page’s address" />}
             >
-                <Mono>{linkText(affiliate.url)}</Mono>
+                <Mono>{affiliate.url}</Mono>
             </Setting>
             <Setting
                 label="Code"
