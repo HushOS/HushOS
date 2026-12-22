@@ -220,6 +220,16 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             openElsewhere(context, reading.uri, reading.mime, model, reading.name)
         })
     }
+    state.olderAsk?.let { copy ->
+        val context = LocalContext.current
+        AlertDialog(
+            onDismissRequest = model::closeOlderAsk,
+            title = { Text("Open “${copy.name}”?") },
+            text = { Text(OLDER_COPY) },
+            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.mime, model, copy.name) }) { Text("Open") } },
+            dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
+        )
+    }
     // The editors after the viewers: a rebuilt activity shows its dialogs in this order, and an editor is opened over a viewer.
     state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }
     state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->

@@ -83,6 +83,7 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.NoKeyboardLearning
+import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.account.PasswordField
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.FolderMark
@@ -173,6 +174,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
         BackHandler(onBack = ::back)
         Scaffold(containerColor = alpine.ground, topBar = { DestinationBar(item.name, onBack = ::back) }) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
+                if (item.older) OfflineCapsule(older = true)
                 val failure = browse.failure
                 when {
                     failure != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
