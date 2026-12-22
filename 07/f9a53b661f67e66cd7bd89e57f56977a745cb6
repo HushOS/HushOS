@@ -1,0 +1,14 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TypedPasswordTests.swift
+  h_f7ba60a6997566 12,19-20,22,24,59,155-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "07f9a53b661f67e66cd7bd89e57f56977a745cb6",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
