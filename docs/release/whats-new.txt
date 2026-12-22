@@ -1,0 +1,10 @@
+1.16.0
+
+- Your recovery phrase is shown only after Face ID, Touch ID or your passcode.
+- Selecting files is simpler: the actions sit at the bottom, and swipes are easy to read.
+- Grid view, row heights and dark mode look right everywhere.
+- An upload interrupted for a day or more starts again by itself.
+- If a recovery word is wrong, HushOS says which one.
+- If something in a folder can't be opened, it says so, and you can try again.
+- Fewer words on every screen.
+- Uploads and downloads are encrypted faster.
