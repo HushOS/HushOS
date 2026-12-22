@@ -209,41 +209,65 @@ fn keys_of<'a>(writer: &RecordWriter, trusted: Option<&'a TrustedWriter>) -> Opt
     trusted.retired.iter().find(|keys| keys.writer.same(writer)).map(|keys| (keys, true))
 }
 
-/// What the Ed25519 half says, which is what a row shows as it is listed: the words of [`Integrity`], for a statement
-/// of version 2. A writer whose keys at that version the reader doesn't hold is an unknown signer.
-pub fn record_integrity(
-    record: SignedRecord,
-    form: RecordForm,
-    writer: RecordWriter,
-    signature: Option<Vec<u8>>,
-    trusted: Option<TrustedWriter>,
-) -> Integrity {
-    listed(&record, &form, &writer, signature.as_deref(), trusted.as_ref())
+/// What a record of version 2 reads as: the words of [`Integrity`], and two more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedVerdict {
+    Of(Integrity),
+    /// Whoever locked the record again signed that, with keys the reader knows. It says nothing of who wrote it:
+    /// [`kept_integrity`] does.
+    Rekeyed,
+    /// It is in a form that came after this app. Nobody is blamed, and HushOS has to be updated. The word for a writer
+    /// of an unknown kind too ([`crate::record_writer_read`]'s `None`).
+    NewerApp,
 }
 
-fn listed(
+/* A file in a suite that came after this app: it can't build the statement, so it can't say that a signature is wrong. */
+fn is_newer(record: &SignedRecord) -> bool {
+    matches!(record, SignedRecord::Version { statement, .. } if statement.content_suite > SIGNED_CONTENT_SUITE)
+}
+
+/* The lattice half, asked for or not. `Proof(None)`: the server gave none, which can't be told from it having withheld one. */
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    Not,
+    Proof(Option<&'a BatchProof>),
+}
+
+/* Whose word the statement is, and in which form, as far as it was asked. It never says `Rekeyed`. */
+fn signer_verdict(
     record: &SignedRecord,
     form: &RecordForm,
     writer: &RecordWriter,
     signature: Option<&[u8]>,
+    asked: Asked,
     trusted: Option<&TrustedWriter>,
-) -> Integrity {
+) -> SignedVerdict {
+    if is_newer(record) {
+        return SignedVerdict::NewerApp;
+    }
+    let of = SignedVerdict::Of;
     let Some(signature) = signature else {
-        return Integrity::Unsigned;
+        return of(Integrity::Unsigned);
     };
     let Some((keys, retired)) = keys_of(writer, trusted) else {
-        return Integrity::UnknownSigner;
+        return of(Integrity::UnknownSigner);
     };
-    match message(record, form, writer) {
-        Ok(message) if verify(&keys.signing_public_key, &message, signature) => {}
-        _ => return Integrity::BadSignature,
+    let message = match message(record, form, writer) {
+        Ok(message) if verify(&keys.signing_public_key, &message, signature) => message,
+        _ => return of(Integrity::BadSignature),
+    };
+    match asked {
+        Asked::Not => {}
+        Asked::Proof(None) => return of(Integrity::Unchecked),
+        Asked::Proof(Some(proof)) if batch_verify(writer, &keys.ml_dsa_public_key, &message, proof) => {}
+        Asked::Proof(Some(_)) => return of(Integrity::BadSignature),
     }
-    match form {
+    of(match form {
         _ if retired => Integrity::RetiredKey,
         RecordForm::Saved => Integrity::SavedFromLink,
         RecordForm::Resealed => Integrity::Resealed,
         RecordForm::Written | RecordForm::Rekeyed { .. } => good(trusted),
-    }
+    })
 }
 
 fn good(trusted: Option<&TrustedWriter>) -> Integrity {
@@ -253,30 +277,42 @@ fn good(trusted: Option<&TrustedWriter>) -> Integrity {
     }
 }
 
-/// The verdict once the lattice half was asked for, for a row on screen and before a file is opened. `proof` `None`:
-/// the server gave none, which can't be told from it having withheld one, so the record is unchecked. It never makes
-/// a verdict better than the Ed25519 half's (`listed`).
+/* A good signature on a record locked again is its signer's word for the locking alone. */
+fn of_record(form: &RecordForm, verdict: SignedVerdict) -> SignedVerdict {
+    match (form, verdict) {
+        (
+            RecordForm::Rekeyed { .. },
+            SignedVerdict::Of(Integrity::Verified | Integrity::Seen | Integrity::RetiredKey),
+        ) => SignedVerdict::Rekeyed,
+        _ => verdict,
+    }
+}
+
+/// What the Ed25519 half says, which is what a row shows as it is listed. A writer whose keys at that version the
+/// reader doesn't hold, or who can't be named, is an unknown signer.
+pub fn record_integrity(
+    record: SignedRecord,
+    form: RecordForm,
+    writer: RecordWriter,
+    signature: Option<Vec<u8>>,
+    trusted: Option<TrustedWriter>,
+) -> SignedVerdict {
+    let signature = signature.as_deref();
+    of_record(&form, signer_verdict(&record, &form, &writer, signature, Asked::Not, trusted.as_ref()))
+}
+
+/// What both halves say, for a row on screen and before a file is opened. Each is checked here, so nothing said about
+/// the record before counts. `proof` `None`: the server gave none, and the record is unchecked.
 pub fn whole_integrity(
     record: SignedRecord,
     form: RecordForm,
     writer: RecordWriter,
-    listed: Integrity,
+    signature: Option<Vec<u8>>,
     proof: Option<BatchProof>,
     trusted: Option<TrustedWriter>,
-) -> Integrity {
-    if matches!(listed, Integrity::Unsigned | Integrity::UnknownSigner | Integrity::BadSignature) {
-        return listed;
-    }
-    let Some(proof) = proof else {
-        return Integrity::Unchecked;
-    };
-    let Some((keys, _)) = keys_of(&writer, trusted.as_ref()) else {
-        return Integrity::UnknownSigner;
-    };
-    match message(&record, &form, &writer) {
-        Ok(message) if batch_verify(&writer, &keys.ml_dsa_public_key, &message, &proof) => listed,
-        _ => Integrity::BadSignature,
-    }
+) -> SignedVerdict {
+    let (signature, asked) = (signature.as_deref(), Asked::Proof(proof.as_ref()));
+    of_record(&form, signer_verdict(&record, &form, &writer, signature, asked, trusted.as_ref()))
 }
 
 /// How a kept record's writer signed it. `VersionOne` says no more than what `signatures.rs` makes of it.
@@ -288,20 +324,98 @@ pub enum KeptForm {
     Resealed,
 }
 
-/// Whether the kept record holds the same bytes as the present one, read with the node's key: `None` where that
-/// couldn't be found out. `attested`: the device that made the change signed for it, and that holds.
-pub fn kept_origin_bound(
-    record: SignedRecord,
-    origin: KeptOrigin,
-    node_key: Vec<u8>,
-    attested: bool,
-) -> Option<bool> {
-    let node_key = Zeroizing::new(node_key);
+/// The lattice halves of a record a key change locked again, `None` where the server gave none. A version 1 signature
+/// has none to give.
+#[derive(Debug, Clone)]
+pub struct KeptProofs {
+    pub rekeyer: Option<BatchProof>,
+    pub origin: Option<BatchProof>,
+}
+
+/// A record a key change locked again, as it is served: the present record and what its signer said, with the writer's
+/// kept beside it.
+#[derive(Debug, Clone)]
+pub struct RekeyedRow {
+    pub record: SignedRecord,
+    pub writer: RecordWriter,
+    pub signature: Option<Vec<u8>>,
+    pub origin: KeptOrigin,
+    pub form: KeptForm,
+    /// For a row on screen and before a file is opened. `None` for a row that is only listed: they weren't asked for.
+    pub proofs: Option<KeptProofs>,
+}
+
+/// Whose keys a reader goes by for the two people of a record locked again.
+#[derive(Debug, Clone)]
+pub struct KeptTrust {
+    pub rekeyer: Option<TrustedWriter>,
+    pub origin: Option<TrustedWriter>,
+}
+
+/// What a reader shows for a record a key change locked again, in the three answers of [`crate::RekeyedVerdict`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginVerdicts {
+    /// Who wrote it. The kept record's own verdict if it holds the same bytes as the present one, `BadSignature` if it
+    /// holds others, and `Unchecked` if that couldn't be found out.
+    pub origin: SignedVerdict,
+    /// Whoever locked it again, for the details alone.
+    pub rekeyer: SignedVerdict,
+    /// Whether both hold the same bytes, read with the node's key.
+    pub bound: Option<bool>,
+}
+
+/// The three answers, joined here and nowhere else. `node_key` `None`: the reader doesn't hold it. `trust` `None`: what
+/// the reader trusts did not load. Either missing is `Unchecked`.
+pub fn kept_integrity(
+    row: RekeyedRow,
+    node_key: Option<Vec<u8>>,
+    trust: Option<KeptTrust>,
+) -> OriginVerdicts {
+    let node_key = node_key.map(Zeroizing::new);
+    let neither = |verdict| OriginVerdicts { origin: verdict, rekeyer: verdict, bound: None };
+    let RekeyedRow { record, writer, signature, origin, form, proofs } = row;
+    if is_newer(&record) {
+        return neither(SignedVerdict::NewerApp);
+    }
+    let of = SignedVerdict::Of;
+    let (Some(node_key), Some(trust)) = (node_key, trust) else {
+        return neither(of(Integrity::Unchecked));
+    };
+    let (by_rekeyer, by_origin) = match &proofs {
+        None => (Asked::Not, Asked::Not),
+        Some(proofs) => (Asked::Proof(proofs.rekeyer.as_ref()), Asked::Proof(proofs.origin.as_ref())),
+    };
+    let change = RecordForm::Rekeyed { origin: origin.clone() };
+    let rekeyer =
+        signer_verdict(&record, &change, &writer, signature.as_deref(), by_rekeyer, trust.rekeyer.as_ref());
+    // Only a present key's word blames somebody for a kept record that doesn't open.
+    let attested = matches!(rekeyer, SignedVerdict::Of(Integrity::Verified | Integrity::Seen));
+    let bound = origin_bound(&record, &origin, &node_key, attested);
+    let trusted = trust.origin.as_ref();
+    let kept = record.with_envelope(&origin.envelope);
+    let own =
+        |form| signer_verdict(&kept, &form, &origin.writer, Some(&origin.signature), by_origin, trusted);
+    let origin = match (bound, form) {
+        (None, _) => of(Integrity::Unchecked),
+        (Some(false), _) => of(Integrity::BadSignature),
+        (_, KeptForm::Written) => own(RecordForm::Written),
+        (_, KeptForm::Saved) => own(RecordForm::Saved),
+        (_, KeptForm::Resealed) => own(RecordForm::Resealed),
+        (_, KeptForm::VersionOne) => of(version_one(&kept, &origin, trusted)),
+    };
+    OriginVerdicts { origin, rekeyer, bound }
+}
+
+/*
+ * Whether the kept record holds the same bytes as the present one, read with the node's key: `None` where that
+ * couldn't be found out. `attested`: the device that made the change signed for it, and that holds.
+ */
+fn origin_bound(record: &SignedRecord, origin: &KeptOrigin, node_key: &[u8], attested: bool) -> Option<bool> {
     let kept = ServedOrigin {
-        envelope: origin.envelope,
+        envelope: origin.envelope.clone(),
         signer_id: None,
         signature: None,
-        key_envelope: origin.key_envelope,
+        key_envelope: origin.key_envelope.clone(),
     };
     let key_ctx = |workspace_id: &str, node_id: &str, record| OriginKeyContext {
         workspace_id: workspace_id.into(),
@@ -310,7 +424,7 @@ pub fn kept_origin_bound(
         record,
         origin_envelope: kept.envelope.clone(),
     };
-    let (aad, key_ctx, envelope_fits, origin_fits) = match &record {
+    let (aad, key_ctx, envelope_fits, origin_fits) = match record {
         SignedRecord::Metadata { statement: s, envelope } => {
             let fits = |envelope: &[u8]| envelope.len() <= METADATA_ENVELOPE_MAX_BYTES;
             let aad = metadata_context(&MetadataContext {
@@ -340,7 +454,7 @@ pub fn kept_origin_bound(
     };
     let sealed =
         Sealed { aad, key_ctx, envelope: record.envelope(), envelope_fits, origin: &kept, origin_fits };
-    match sealed.open(&node_key) {
+    match sealed.open(node_key) {
         Ok(_) => Some(true),
         Err(Unbound::Differ) => Some(false),
         Err(Unbound::Origin) if attested => Some(false),
@@ -348,33 +462,17 @@ pub fn kept_origin_bound(
     }
 }
 
-/// The kept record's own Ed25519 verdict, under its writer's keys at the version the statement of the key change
-/// names. A version 1 signature is tried as each of its three forms, under that one pair. It says nothing of a
-/// file's bytes, so it is none for a file in suite 4.
-pub fn kept_origin_integrity(
-    record: SignedRecord,
-    origin: KeptOrigin,
-    form: KeptForm,
-    trusted: Option<TrustedWriter>,
-) -> Integrity {
-    let kept = record.with_envelope(&origin.envelope);
-    let trusted = trusted.as_ref();
-    let form = match form {
-        KeptForm::Written => RecordForm::Written,
-        KeptForm::Saved => RecordForm::Saved,
-        KeptForm::Resealed => RecordForm::Resealed,
-        KeptForm::VersionOne => return version_one(&kept, &origin, trusted),
-    };
-    listed(&kept, &form, &origin.writer, Some(&origin.signature), trusted)
-}
-
+/*
+ * The kept record's verdict by a version 1 signature, tried as each of its three forms under the one pair of keys the
+ * statement of the key change names. It says nothing of a file's bytes, so it is none for a file in suite 4.
+ */
 fn version_one(kept: &SignedRecord, origin: &KeptOrigin, trusted: Option<&TrustedWriter>) -> Integrity {
     let Some((keys, retired)) = keys_of(&origin.writer, trusted) else {
         return Integrity::UnknownSigner;
     };
     let messages = match kept {
         SignedRecord::Metadata { statement, envelope } => metadata_messages(statement, envelope),
-        SignedRecord::Version { statement, .. } if statement.content_suite >= SIGNED_CONTENT_SUITE => {
+        SignedRecord::Version { statement, .. } if statement.content_suite == SIGNED_CONTENT_SUITE => {
             return Integrity::BadSignature
         }
         SignedRecord::Version { statement, envelope, .. } => version_messages(statement, envelope),
@@ -399,309 +497,36 @@ fn version_one(kept: &SignedRecord, origin: &KeptOrigin, trusted: Option<&Truste
     }
 }
 
+/* What a reader makes of a record is in `tests/files_v4_cases.rs`, for both languages. */
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::content_v4::{signed_version_seal, SignedVersionRecord};
-    use crate::drive::drive::{
-        metadata_rekey, metadata_seal, origin_key_wrap, origin_opening_key, NodeMetadata,
-    };
-    use crate::primitives::envelope::rekey;
-    use crate::primitives::pq_v3::ml_dsa_87_public_key;
-    use crate::primitives::signature_batch::batch_sign;
-    use crate::primitives::signatures::{
-        metadata_resealed_sign, metadata_saved_sign, metadata_sign, signing_public_key, version_sign,
-        NodeKind,
-    };
 
-    const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
-    const NODE: &str = "22222222-2222-4222-8222-222222222222";
-    const VERSION: &str = "33333333-3333-4333-8333-333333333333";
-    const OBJECT: &str = "44444444-4444-4444-8444-444444444444";
-    const SAM: &str = "55555555-5555-4555-8555-555555555555";
-
+    fn id(digit: char) -> String {
+        "11111111-1111-4111-8111-111111111111".replace('1', &digit.to_string())
+    }
     fn root() -> StoredBytes {
         StoredBytes::Root { root: digest(b"root") }
-    }
-    fn name(envelope: Vec<u8>) -> SignedRecord {
-        SignedRecord::Metadata { statement: name_statement(), envelope }
-    }
-    fn name_statement() -> MetadataStatement {
-        MetadataStatement {
-            workspace_id: WORKSPACE.into(),
-            node_id: NODE.into(),
-            kind: NodeKind::File,
-            metadata_version: 4,
-        }
-    }
-    fn version_of(content_suite: u32, bytes: StoredBytes, envelope: Vec<u8>) -> SignedRecord {
-        SignedRecord::Version {
-            statement: VersionStatement {
-                workspace_id: WORKSPACE.into(),
-                node_id: NODE.into(),
-                version_id: VERSION.into(),
-                object_id: OBJECT.into(),
-                content_suite,
-            },
-            envelope,
-            bytes,
-        }
-    }
-    fn sam(key_version: u64) -> RecordWriter {
-        RecordWriter::Account { user_id: SAM.into(), key_version }
-    }
-    fn link() -> RecordWriter {
-        RecordWriter::Link { link_id: SAM.into(), generation: 3 }
-    }
-    /* The pair made from one byte. */
-    fn keys(writer: RecordWriter, seed: u8) -> WriterKeys {
-        WriterKeys {
-            writer,
-            signing_public_key: signing_public_key(vec![seed; 32]).unwrap(),
-            ml_dsa_public_key: ml_dsa_87_public_key(&[seed; 32]).unwrap(),
-        }
-    }
-    /* Sam, whose version 3 is made from 1 and whose version 2 was made from 2. */
-    fn trusted(seen: bool) -> Option<TrustedWriter> {
-        Some(TrustedWriter { current: keys(sam(3), 1), retired: vec![keys(sam(2), 2)], seen })
-    }
-    fn signed(
-        record: &SignedRecord,
-        form: &RecordForm,
-        writer: &RecordWriter,
-        seed: u8,
-    ) -> (Vec<u8>, BatchProof) {
-        let statement = record_statement(record.clone(), form.clone(), writer.clone()).unwrap();
-        let batch = batch_sign(writer.clone(), vec![seed; 32], vec![statement]).unwrap();
-        let signature = record_sign(vec![seed; 32], record.clone(), form.clone(), writer.clone()).unwrap();
-        (signature, BatchProof { signature: batch.signature, place: batch.places[0].clone() })
-    }
-
-    #[test]
-    fn a_record_is_its_writers_with_both_halves_and_by_the_form_they_signed() {
-        let record = version_of(4, root(), vec![1; 100]);
-        for (form, expected) in [
-            (RecordForm::Written, Integrity::Verified),
-            (RecordForm::Saved, Integrity::SavedFromLink),
-            (RecordForm::Resealed, Integrity::Resealed),
-        ] {
-            let (signature, proof) = signed(&record, &form, &sam(3), 1);
-            let listed =
-                record_integrity(record.clone(), form.clone(), sam(3), Some(signature), trusted(false));
-            assert_eq!(listed, expected);
-            let whole = whole_integrity(record.clone(), form, sam(3), listed, Some(proof), trusted(false));
-            assert_eq!(whole, expected);
-        }
-        let (signature, _) = signed(&record, &RecordForm::Written, &sam(3), 1);
-        let seen = record_integrity(record, RecordForm::Written, sam(3), Some(signature), trusted(true));
-        assert_eq!(seen, Integrity::Seen);
-    }
-
-    #[test]
-    fn a_half_is_never_tried_under_another_version_of_the_keys_than_the_one_signed() {
-        let (record, form) = (name(vec![1; 100]), RecordForm::Written);
-        let listed = |signature: &[u8], writer: RecordWriter, by: Option<TrustedWriter>| {
-            record_integrity(record.clone(), form.clone(), writer, Some(signature.to_vec()), by)
-        };
-        let (old, old_proof) = signed(&record, &form, &sam(2), 2);
-        assert_eq!(listed(&old, sam(2), trusted(false)), Integrity::RetiredKey);
-        let whole = |proof| {
-            whole_integrity(
-                record.clone(),
-                form.clone(),
-                sam(2),
-                Integrity::RetiredKey,
-                Some(proof),
-                trusted(false),
-            )
-        };
-        assert_eq!(whole(old_proof), Integrity::RetiredKey);
-        // Signed as version 2, by the keys of version 3.
-        let (mixed, mixed_proof) = signed(&record, &form, &sam(2), 1);
-        assert_eq!(listed(&mixed, sam(2), trusted(false)), Integrity::BadSignature);
-        assert_eq!(whole(mixed_proof), Integrity::BadSignature);
-        assert_eq!(listed(&mixed, sam(9), trusted(false)), Integrity::UnknownSigner);
-        assert_eq!(listed(&mixed, sam(2), None), Integrity::UnknownSigner);
-    }
-
-    #[test]
-    fn a_links_signature_is_no_persons_with_the_very_same_keys() {
-        let (record, form) = (name(vec![1; 100]), RecordForm::Written);
-        let (signature, proof) = signed(&record, &form, &link(), 1);
-        let listed =
-            |writer, by| record_integrity(record.clone(), form.clone(), writer, Some(signature.clone()), by);
-        let links = Some(TrustedWriter { current: keys(link(), 1), retired: vec![], seen: false });
-        assert_eq!(listed(link(), links), Integrity::Verified);
-        assert_eq!(listed(link(), trusted(false)), Integrity::UnknownSigner);
-        assert_eq!(listed(sam(3), trusted(false)), Integrity::BadSignature);
-        let as_sam = whole_integrity(
-            record.clone(),
-            form.clone(),
-            sam(3),
-            Integrity::Verified,
-            Some(proof),
-            trusted(false),
-        );
-        assert_eq!(as_sam, Integrity::BadSignature);
-    }
-
-    #[test]
-    fn a_record_is_never_good_on_one_half() {
-        let (record, form) = (name(vec![1; 100]), RecordForm::Written);
-        let other = version_of(4, root(), vec![1; 100]);
-        let (_, good) = signed(&record, &form, &sam(3), 1);
-        let (others, others_proof) = signed(&other, &form, &sam(3), 1);
-        let listed =
-            |signature| record_integrity(record.clone(), form.clone(), sam(3), signature, trusted(false));
-        assert_eq!(listed(None), Integrity::Unsigned);
-        assert_eq!(listed(Some(others)), Integrity::BadSignature);
-        let whole = |listed, proof| {
-            whole_integrity(record.clone(), form.clone(), sam(3), listed, proof, trusted(false))
-        };
-        assert_eq!(whole(Integrity::Verified, None), Integrity::Unchecked);
-        assert_eq!(whole(Integrity::Verified, Some(others_proof)), Integrity::BadSignature);
-        // A good lattice half never lifts what the Ed25519 half said.
-        for listed in
-            [Integrity::Unsigned, Integrity::UnknownSigner, Integrity::BadSignature, Integrity::Unchecked]
-        {
-            assert_eq!(whole(listed, Some(good.clone())), listed);
-            assert_eq!(whole(listed, None), listed);
-        }
     }
 
     #[test]
     fn a_file_in_suite_4_always_names_its_bytes_and_no_older_one_does() {
-        let builds = |suite, bytes| {
-            record_statement(version_of(suite, bytes, vec![1; 100]), RecordForm::Written, sam(3)).is_ok()
+        let builds = |content_suite, bytes| {
+            let statement = VersionStatement {
+                workspace_id: id('1'),
+                node_id: id('2'),
+                version_id: id('3'),
+                object_id: id('6'),
+                content_suite,
+            };
+            let writer = RecordWriter::Account { user_id: id('5'), key_version: 3 };
+            let record = SignedRecord::Version { statement, envelope: vec![1; 100], bytes };
+            record_statement(record, RecordForm::Written, writer).is_ok()
         };
         assert!(builds(4, root()) && builds(3, StoredBytes::Unread) && builds(1, StoredBytes::Unread));
         assert!(!builds(4, StoredBytes::Unread));
         assert!(!builds(3, root()));
         assert!(!builds(0, StoredBytes::Unread) && !builds(5, root()) && !builds(5, StoredBytes::Unread));
         assert!(!builds(4, StoredBytes::Root { root: "AAAA".into() }));
-    }
-
-    const OLD: [u8; 32] = [11; 32];
-    const NOW: [u8; 32] = [12; 32];
-
-    /* A record sealed under the old key and again under the present one, and the writer's as a key change keeps it. */
-    fn change(of_version: bool) -> (SignedRecord, KeptOrigin) {
-        let ctx =
-            MetadataContext { workspace_id: WORKSPACE.into(), node_id: NODE.into(), metadata_version: 4 };
-        let (kept, present, at) = if of_version {
-            let place = place();
-            let wrote = seal_version(&place, &OLD, 13);
-            let aad = signed_version_context(&place).unwrap();
-            let present = rekey(&OLD, &NOW, &wrote, &aad).unwrap();
-            let at = OriginRecord::Version { version_id: VERSION.into() };
-            (version_of(4, root(), wrote), version_of(4, root(), present), at)
-        } else {
-            let words = NodeMetadata {
-                name: "Plan.pdf".into(),
-                mime: None,
-                size: None,
-                modified: None,
-                attributes: Default::default(),
-            };
-            let wrote = metadata_seal(ctx.clone(), OLD.to_vec(), words).unwrap();
-            let present = metadata_rekey(ctx, OLD.to_vec(), NOW.to_vec(), wrote.clone()).unwrap();
-            (name(wrote), name(present), OriginRecord::Metadata { metadata_version: 4 })
-        };
-        let wrote = kept.envelope().to_vec();
-        let key_ctx = OriginKeyContext {
-            workspace_id: WORKSPACE.into(),
-            node_id: NODE.into(),
-            key_epoch: 7,
-            record: at,
-            origin_envelope: wrote.clone(),
-        };
-        let opening = origin_opening_key(wrote.clone(), OLD.to_vec()).unwrap();
-        let origin = KeptOrigin {
-            writer: sam(3),
-            envelope: wrote,
-            signature: record_sign(vec![1; 32], kept, RecordForm::Written, sam(3)).unwrap(),
-            key_epoch: 7,
-            key_envelope: origin_key_wrap(key_ctx, NOW.to_vec(), opening).unwrap(),
-            held: true,
-        };
-        (present, origin)
-    }
-    fn place() -> VersionContext {
-        VersionContext {
-            workspace_id: WORKSPACE.into(),
-            node_id: NODE.into(),
-            version_id: VERSION.into(),
-            object_id: OBJECT.into(),
-        }
-    }
-    fn seal_version(place: &VersionContext, node_key: &[u8], content_key: u8) -> Vec<u8> {
-        let record = SignedVersionRecord {
-            key: vec![content_key; 32].into(),
-            plaintext_size: 5,
-            thumbnail_bytes: 0,
-            thumbnail_hash: None,
-        };
-        signed_version_seal(place.clone(), node_key.to_vec(), record).unwrap()
-    }
-
-    #[test]
-    fn a_kept_record_is_the_same_as_the_present_one_and_its_writers() {
-        for of_version in [false, true] {
-            let (present, origin) = change(of_version);
-            let bound = |present: &SignedRecord, origin: &KeptOrigin, key: [u8; 32], attested| {
-                kept_origin_bound(present.clone(), origin.clone(), key.to_vec(), attested)
-            };
-            assert_eq!(bound(&present, &origin, NOW, false), Some(true));
-            assert_eq!(
-                kept_origin_integrity(present.clone(), origin.clone(), KeptForm::Written, trusted(false)),
-                Integrity::Verified
-            );
-            // Its wrapped key garbled: whoever changed the key is to blame only where they signed for it.
-            let garbled = KeptOrigin { key_envelope: vec![0; 72], ..origin.clone() };
-            assert_eq!(bound(&present, &garbled, NOW, true), Some(false));
-            assert_eq!(bound(&present, &garbled, NOW, false), None);
-            // The reader's own key doesn't open the present record: nothing can be said of the origin.
-            assert_eq!(bound(&present, &origin, OLD, true), None);
-        }
-        let (present, origin) = change(true);
-        let other = present.with_envelope(&seal_version(&place(), &NOW, 14));
-        assert_eq!(kept_origin_bound(other, origin, NOW.to_vec(), false), Some(false));
-    }
-
-    #[test]
-    fn a_kept_record_may_carry_a_version_1_signature_by_the_pair_the_change_names() {
-        let (present, origin) = change(false);
-        let verdict = |signature: Vec<u8>, writer: RecordWriter, form: KeptForm, seen| {
-            let origin = KeptOrigin { writer, signature, ..origin.clone() };
-            kept_origin_integrity(present.clone(), origin, form, trusted(seen))
-        };
-        let written =
-            |seed: u8| metadata_sign(vec![seed; 32], name_statement(), origin.envelope.clone()).unwrap();
-        let one = || KeptForm::VersionOne;
-        assert_eq!(verdict(written(1), sam(3), one(), false), Integrity::Verified);
-        assert_eq!(verdict(written(1), sam(3), one(), true), Integrity::Seen);
-        let saved = metadata_saved_sign(vec![1; 32], name_statement(), origin.envelope.clone()).unwrap();
-        assert_eq!(verdict(saved, sam(3), one(), false), Integrity::SavedFromLink);
-        let resealed =
-            metadata_resealed_sign(vec![1; 32], name_statement(), origin.envelope.clone()).unwrap();
-        assert_eq!(verdict(resealed, sam(3), one(), false), Integrity::Resealed);
-        assert_eq!(verdict(written(2), sam(2), one(), false), Integrity::RetiredKey);
-        assert_eq!(verdict(written(2), sam(3), one(), false), Integrity::BadSignature);
-        assert_eq!(verdict(written(1), sam(9), one(), false), Integrity::UnknownSigner);
-        // Neither version is taken for the other because the server says so.
-        assert_eq!(verdict(written(1), sam(3), KeptForm::Written, false), Integrity::BadSignature);
-        assert_eq!(verdict(origin.signature.clone(), sam(3), one(), false), Integrity::BadSignature);
-    }
-
-    #[test]
-    fn a_file_whose_bytes_are_signed_has_no_version_1_signature() {
-        let (_, origin) = change(true);
-        for (suite, verdict) in [(3, Integrity::Verified), (4, Integrity::BadSignature)] {
-            let record = version_of(suite, root(), origin.envelope.clone());
-            let SignedRecord::Version { statement, envelope, .. } = record.clone() else { unreachable!() };
-            let signature = version_sign(vec![1; 32], statement, envelope).unwrap();
-            let old = KeptOrigin { signature, ..origin.clone() };
-            assert_eq!(kept_origin_integrity(record, old, KeptForm::VersionOne, trusted(false)), verdict);
-        }
     }
 }

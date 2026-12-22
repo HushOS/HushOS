@@ -42,12 +42,18 @@ fn both_halves_of_both_languages_signatures_hold() {
             let by = s(at, "by");
             let trusted = Some(TrustedWriter { current: keys(&web, &by), retired: vec![], seen: false });
             let signature = Some(b(signed, "signature"));
-            let listed =
-                record_integrity(record.clone(), form.clone(), writer.clone(), signature, trusted.clone());
+            let listed = record_integrity(
+                record.clone(),
+                form.clone(),
+                writer.clone(),
+                signature.clone(),
+                trusted.clone(),
+            );
             let expected = match form {
-                RecordForm::Written | RecordForm::Rekeyed { .. } => Integrity::Verified,
-                RecordForm::Saved => Integrity::SavedFromLink,
-                RecordForm::Resealed => Integrity::Resealed,
+                RecordForm::Written => SignedVerdict::Of(Integrity::Verified),
+                RecordForm::Saved => SignedVerdict::Of(Integrity::SavedFromLink),
+                RecordForm::Resealed => SignedVerdict::Of(Integrity::Resealed),
+                RecordForm::Rekeyed { .. } => SignedVerdict::Rekeyed,
             };
             assert_eq!(listed, expected, "{made_by}: {}", s(at, "statement"));
             let proof = BatchProof {
@@ -58,7 +64,7 @@ fn both_halves_of_both_languages_signatures_hold() {
                     path: b(signed, "path"),
                 },
             };
-            assert_eq!(whole_integrity(record, form, writer, listed, Some(proof), trusted), expected);
+            assert_eq!(whole_integrity(record, form, writer, signature, Some(proof), trusted), expected);
         }
     }
 }
@@ -74,9 +80,11 @@ fn both_languages_file_opens_held_to_its_root() {
         let part = b(file, "part");
         let list =
             CheckedHashes::new(object(input, part.len() as u64), b(file, "hash"), s(file, "root")).unwrap();
-        assert!(list.holds(0, &part));
         let content = content(input, version.plaintext_size, version.thumbnail_bytes);
-        assert_eq!(signed_chunk_decrypt(content.clone(), 0, part.clone()).unwrap(), b(input, "plaintext"));
+        assert_eq!(
+            signed_chunk_decrypt(content.clone(), &list, 0, part.clone()).unwrap(),
+            b(input, "plaintext")
+        );
         assert_eq!(
             signed_thumbnail_decrypt(content, version.thumbnail_hash.unwrap(), part).unwrap(),
             b(input, "thumbnail")

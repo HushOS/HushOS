@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { decode } from '../primitives/keys';
-import { checkedHashes, chunkHolds, contentRoot } from './content-root';
+import { checkedHashes, contentRoot } from './content-root';
 import {
     decryptSignedChunk,
     decryptSignedThumbnail,
@@ -50,7 +50,7 @@ describe.each([
             written: 'verified',
             saved: 'saved-from-link',
             resealed: 'resealed',
-            rekeyed: 'verified',
+            rekeyed: 'rekeyed',
         };
         for (const [index, at] of web.cases.entries()) {
             const { signed, as } = caseRecord(at);
@@ -59,7 +59,7 @@ describe.each([
             const listed = await recordIntegrity(signed, as, signature, trusted);
             expect(listed, at.statement).toBe(expected[at.form]);
             const proof = proofOf(made, index, at.by);
-            expect(await wholeIntegrity(signed, as, listed, proof, trusted)).toBe(listed);
+            expect(await wholeIntegrity(signed, as, signature, proof, trusted)).toBe(listed);
         }
     });
 
@@ -76,9 +76,8 @@ describe.each([
         const part = decode(made.file.part);
         const object = { objectId: OBJECT, contentNonce, objectBytes: part.length };
         const list = await checkedHashes(object, decode(made.file.hash), made.file.root);
-        expect(await chunkHolds(list, 0, part)).toBe(true);
         const { contentKey, plaintextSize, thumbnailBytes } = version;
-        const chunk = await decryptSignedChunk(part, contentKey, contentNonce, {
+        const chunk = await decryptSignedChunk(part, list, contentKey, contentNonce, {
             ...at,
             index: 0,
             chunkCount: chunkCount(signedContentLength(plaintextSize, thumbnailBytes)),

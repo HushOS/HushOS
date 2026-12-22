@@ -18,7 +18,7 @@ import {
     trailerLength,
     type ContentKeyContext,
 } from './drive';
-import { CHUNK_HASH_BYTES, chunkHash } from './content-root';
+import { CHUNK_HASH_BYTES, chunkHash, type CheckedHashes } from './content-root';
 
 /*
  * Content suite 4 (docs/identity-v3-design.md 5 and 6): the layout and padding
@@ -170,17 +170,20 @@ export async function encryptSignedChunk(
 }
 
 /*
- * A chunk opened. The last one may come with the thumbnail behind it. The
- * caller has held the part to its hash first (chunkHolds).
+ * A chunk opened, once it is the one its writer stored: a part that isn't in
+ * the checked list, whoever sealed it, is refused before it is decrypted. The
+ * last one may come with the thumbnail behind it.
  */
 export async function decryptSignedChunk(
     ciphertext: Uint8Array,
+    hashes: CheckedHashes,
     contentKey: Uint8Array,
     contentNonce: Uint8Array,
     ctx: SignedChunkContext,
 ) {
     await sodium.ready;
     try {
+        if (!(await hashes.holds(ctx.index, ciphertext))) throw new CryptoError('Invalid chunk.');
         const { sealed, aad } = chunkLayout(ctx);
         const last = ctx.index === ctx.chunkCount - 1;
         if (last ? ciphertext.length < sealed : ciphertext.length !== sealed)

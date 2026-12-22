@@ -1,7 +1,7 @@
 import sodium from 'libsodium-wrappers';
 import { describe, expect, it } from 'vitest';
 import { encode } from '../primitives/keys';
-import { checkedHashes, chunkHash, chunkHolds, contentRoot } from './content-root';
+import { checkedHashes, chunkHash, contentRoot } from './content-root';
 import {
     decryptSignedChunk,
     decryptSignedThumbnail,
@@ -87,8 +87,7 @@ describe('a stored file', () => {
         const { chunk, parts, hashes, object, root, version } = await store(size, thumbnail);
         const list = await checkedHashes(object, hashes, root);
         for (const [index, part] of parts.entries()) {
-            expect(await chunkHolds(list, index, part)).toBe(true);
-            const opened = await decryptSignedChunk(part, contentKey, contentNonce, {
+            const opened = await decryptSignedChunk(part, list, contentKey, contentNonce, {
                 ...chunk,
                 index,
             });
@@ -115,13 +114,13 @@ describe('a stored file', () => {
         ] as const) {
             const changed = parts[index]!.slice();
             changed[byte]! ^= 1;
-            expect(await chunkHolds(list, index, changed), `${index} at ${byte}`).toBe(false);
+            expect(await list.holds(index, changed), `${index} at ${byte}`).toBe(false);
         }
-        expect(await chunkHolds(list, 0, parts[last]!)).toBe(false);
-        expect(await chunkHolds(list, parts.length, parts[0]!)).toBe(false);
+        expect(await list.holds(0, parts[last]!)).toBe(false);
+        expect(await list.holds(parts.length, parts[0]!)).toBe(false);
         // Counted from the end, this would be the first.
-        expect(await chunkHolds(list, -parts.length, parts[0]!)).toBe(false);
-        expect(await chunkHolds(list, last, parts[last]!.subarray(0, -1))).toBe(false);
+        expect(await list.holds(-parts.length, parts[0]!)).toBe(false);
+        expect(await list.holds(last, parts[last]!.subarray(0, -1))).toBe(false);
     });
 
     it('is refused with a list, a nonce, a size or an object that isn’t the one signed', async () => {
@@ -244,11 +243,20 @@ describe('the version envelope', () => {
     });
 });
 
+/* A checked list of any parts at all, as somebody with the file's key could have it signed. */
+async function listOf(parts: Uint8Array[]) {
+    const hashes = new Uint8Array(Buffer.concat(await Promise.all(parts.map(chunkHash))));
+    const object = { objectId, contentNonce, objectBytes: 2 * CHUNK_SIZE };
+    return checkedHashes(object, hashes, await contentRoot(object, hashes));
+}
+
 describe('a chunk', () => {
     it('opens only as the chunk it was sealed as', async () => {
         const { chunk, parts } = await store(CHUNK_SIZE + 1, null);
+        // A list in which the part is right at either place, so that it is the place it was sealed for that refuses it.
+        const list = await listOf([parts[0]!, parts[0]!]);
         const open = (changed: object) =>
-            decryptSignedChunk(parts[0]!, contentKey, contentNonce, {
+            decryptSignedChunk(parts[0]!, list, contentKey, contentNonce, {
                 ...chunk,
                 index: 0,
                 ...changed,
@@ -265,7 +273,10 @@ describe('a chunk', () => {
         // Only the last part has something behind it.
         const longer = new Uint8Array([...parts[0]!, 0]);
         await expect(
-            decryptSignedChunk(longer, contentKey, contentNonce, { ...chunk, index: 0 }),
+            decryptSignedChunk(longer, await listOf([longer, longer]), contentKey, contentNonce, {
+                ...chunk,
+                index: 0,
+            }),
         ).rejects.toThrow('may be damaged');
         // Nor as suite 3's, whose layout is the same.
         await expect(

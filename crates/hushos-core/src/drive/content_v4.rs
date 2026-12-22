@@ -6,7 +6,7 @@
 //! [`crate::version_open`] and [`crate::chunk_decrypt`] go on refusing it: a caller that opened it as suites 1 to 3 are
 //! opened would leave out the check of the bytes.
 
-use crate::drive::content_root::{hash, CHUNK_HASH_BYTES};
+use crate::drive::content_root::{hash, CheckedHashes, CHUNK_HASH_BYTES};
 use crate::drive::drive::{
     chunk_nonce, chunk_plaintext_len, content_layout, context_id, derive_subkey, trailer_len, Content,
     ContentLayout, VersionContext, CHUNK_BYTES, CONTENT_SUITE, THUMBNAIL_KDF_CONTEXT, THUMBNAIL_KDF_SUBKEY,
@@ -156,13 +156,21 @@ pub fn signed_chunk_encrypt(content: Content, index: u64, plaintext: Vec<u8>) ->
     seal_with_nonce(&content.key, &nonce, &plaintext, &chunk_context(&content, index, layout.chunk_count)?)
 }
 
-/// One chunk opened: the file's bytes in it, padding dropped. The last one may come with the thumbnail behind it. The
-/// caller has held the part to its hash first ([`crate::CheckedHashes::holds`]).
-pub fn signed_chunk_decrypt(content: Content, index: u64, ciphertext: Vec<u8>) -> CoreResult<Vec<u8>> {
+/// One chunk opened: the file's bytes in it, padding dropped. A part that isn't in the checked list, whoever sealed it,
+/// is refused before it is decrypted. The last one may come with the thumbnail behind it.
+pub fn signed_chunk_decrypt(
+    content: Content,
+    hashes: &CheckedHashes,
+    index: u64,
+    ciphertext: Vec<u8>,
+) -> CoreResult<Vec<u8>> {
     let damaged = || CoreError::Sealed("This file could not be decrypted. It may be damaged.".into());
     let layout = layout_of(&content)?;
     if index >= layout.chunk_count {
         return Err(input("chunk index is past the end"));
+    }
+    if !hashes.holds(index, &ciphertext) {
+        return Err(damaged());
     }
     let length = chunk_plaintext_len(layout.content_length, index) as usize + TAG_BYTES;
     let last = index + 1 == layout.chunk_count;
@@ -305,8 +313,8 @@ mod tests {
             let list = CheckedHashes::new(object, hashes, root).unwrap();
             let mut opened = 0;
             for (index, part) in parts.iter().enumerate() {
-                assert!(list.holds(index as u64, part));
-                let plaintext = signed_chunk_decrypt(content.clone(), index as u64, part.clone()).unwrap();
+                let plaintext =
+                    signed_chunk_decrypt(content.clone(), &list, index as u64, part.clone()).unwrap();
                 assert!(plaintext.iter().all(|byte| *byte == index as u8 + 1));
                 opened += plaintext.len() as u64;
             }
@@ -322,7 +330,16 @@ mod tests {
     fn a_chunk_opens_only_as_the_one_it_was_sealed_as() {
         let sealed_as = content(CHUNK_BYTES + 1, 0);
         let (parts, _) = store(&sealed_as);
-        let open = |content: Content, index| signed_chunk_decrypt(content, index, parts[0].clone());
+        // A list in which the part is right at either place, so that it is the place it was sealed for that refuses it.
+        let hashes = [hash(&parts[0]), hash(&parts[0])].concat();
+        let object = StoredObject {
+            object_id: OBJECT.into(),
+            content_nonce: sealed_as.nonce.clone(),
+            object_bytes: 2 * CHUNK_BYTES,
+        };
+        let root = content_root(object.clone(), hashes.clone()).unwrap();
+        let list = CheckedHashes::new(object, hashes, root).unwrap();
+        let open = |content: Content, index| signed_chunk_decrypt(content, &list, index, parts[0].clone());
         assert!(open(sealed_as.clone(), 0).is_ok());
         assert!(open(sealed_as.clone(), 1).is_err());
         assert!(open(sealed_as.clone(), 9).is_err());

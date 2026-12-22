@@ -134,7 +134,7 @@ export async function writerKeys(name: WriterName) {
     const ed25519 = sodium.crypto_sign_seed_keypair(bytes);
     const mlDsa = mlDsa87Keypair(bytes);
     return {
-        writer: readWriter(writer)!,
+        writer: readWriter(JSON.stringify(writer))!,
         signingKey: ed25519.privateKey,
         mlDsaSecretKey: mlDsa.secretKey,
         signingPublicKey: ed25519.publicKey,
@@ -145,7 +145,8 @@ export async function writerKeys(name: WriterName) {
 /* A case as the two functions of signed-records.ts take it. */
 export function caseRecord(at: CaseInput): { signed: SignedRecord; as: SignedAs } {
     const envelope = decode(at.envelope);
-    const writerOf = (name: WriterName): Writer => readWriter(WRITERS[name].writer)!;
+    const writerOf = (name: WriterName): Writer =>
+        readWriter(JSON.stringify(WRITERS[name].writer))!;
     const bytes: StoredBytes = at.version?.root ? { root: at.version.root } : 'unread';
     const signed: SignedRecord = at.metadata
         ? {

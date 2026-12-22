@@ -4,7 +4,6 @@ import {
     batchRoot,
     batchStatement,
     batchTree,
-    readWriter,
     signBatch,
     verifyBatch,
     type Writer,
@@ -127,26 +126,5 @@ describe('the signature over a batch', () => {
                 keys.publicKey,
             ),
         ).toBe(false);
-    });
-});
-
-describe('a writer as it is served', () => {
-    it('is an account or a link, or a kind this app doesn’t know', () => {
-        expect(readWriter(['account', sam.userId, 3])).toEqual(sam);
-        expect(readWriter(['link', sam.userId, 3])).toEqual(link);
-        expect(readWriter(['device', sam.userId, 3, 'more'])).toBeNull();
-        expect(readWriter(['toString', sam.userId, 3])).toBeNull();
-    });
-
-    it.each([
-        [['account', sam.userId, 0]],
-        [['account', '', 1]],
-        [['account', sam.userId]],
-        [['account', sam.userId, 3, 'more']],
-        [['link', sam.userId, 1.5]],
-        [{ kind: 'account' }],
-        [null],
-    ])('is refused when it is %j', (served) => {
-        expect(() => readWriter(served)).toThrow('Invalid');
     });
 });

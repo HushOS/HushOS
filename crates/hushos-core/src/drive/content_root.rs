@@ -75,8 +75,8 @@ fn root(object: &StoredObject, hashes: &[u8]) -> CoreResult<String> {
     ])))
 }
 
-/// The list as a reader may use it: held to the root the version's signature covers, once, before any chunk is
-/// checked against it.
+/// The list as a reader may use it: held to the root the version's signature covers, once, before any chunk is opened
+/// by it. Only [`CheckedHashes::new`] makes one.
 #[derive(Debug)]
 pub struct CheckedHashes(Vec<u8>);
 
@@ -89,7 +89,7 @@ impl CheckedHashes {
     }
 
     /// Whether `part` is chunk `index` as its writer stored it.
-    pub fn holds(&self, index: u64, part: &[u8]) -> bool {
+    pub(crate) fn holds(&self, index: u64, part: &[u8]) -> bool {
         let at = usize::try_from(index).ok().and_then(|index| self.0.chunks(CHUNK_HASH_BYTES).nth(index));
         at == Some(&hash(part)[..])
     }

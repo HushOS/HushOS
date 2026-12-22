@@ -345,6 +345,7 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 - **Today's eight domains for names and versions become two.** The form is a field, so `metadata-resealed`, `-saved`, `-rekeyed` and #686's `-link` have no version 2.
 - **`keyVersion` says which of that person's keys must hold:** their present ones, or a pair they have replaced, by the pin. Neither half is tried under any other. A record under a replaced pair reads "Signed with keys Maya has since replaced", as today, and now for both halves.
 - **`held`** is true if the device that locks a record again found the writer's signature good, by its own pins or the member list. A key change also carries records it can't confirm, and once version 1 is over nobody else can tell the two apart (see "Files from before").
+- **A record locked again never reads as "Verified" by itself.** Its signature says who locked it, and that alone is no answer to who wrote it. So it has a word of its own, and one function gives a reader the three answers together: who wrote it, who locked it, and whether both hold the same thing.
 - **History has only `written`,** and only an account signs it.
 - **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
 - **`unread` is refused on suite 4,** and on any object uploaded after the switch. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
@@ -355,7 +356,10 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
     - It is kept in the sealed settings, so a new device of the same person gets it with them. Until the settings are there, the device can't tell and says nothing. A new account, or a contact seen for the first time, starts with nothing remembered, and the server can hide the first record in the new form.
 - **All three kinds are leaves of the same tree.** A key change of 200 files with history is 600 records and 3 lattice signatures.
 
-One fixture file holds these arrays for both languages, with every form and both kinds of writer. #686 and #688 point here and don't define their own.
+- **A suite this app doesn't know blames nobody.** The app can't build the statement, so it can't say the signature is wrong. It says HushOS has to be updated, as for a writer of an unknown kind.
+- **The server gives a writer as the text that was signed,** to the byte. Languages differ over what else is the same number, `3.0` for one, and then two of a person's devices would disagree about one record.
+
+One fixture file holds these arrays for both languages, with every form and both kinds of writer. Another has what a reader answers for each, also stated by hand. #686 and #688 point here and don't define their own.
 
 ### A list for each past key (#688)
 

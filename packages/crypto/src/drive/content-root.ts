@@ -53,10 +53,34 @@ export async function contentRoot(object: StoredObject, hashes: Uint8Array) {
 const DAMAGED = 'This file could not be opened. It may be damaged.';
 
 /*
- * The list as a reader may use it: held to the root the version's signature
- * covers, once, before any chunk is checked against it.
+ * The list as a reader may use it. Only checkedHashes makes one: the class
+ * itself isn't exported, so nothing else can pass for a checked list.
  */
-export async function checkedHashes(object: StoredObject, hashes: Uint8Array, root: string) {
+class HashList {
+    readonly #hashes: Uint8Array;
+    constructor(hashes: Uint8Array) {
+        this.#hashes = hashes.slice();
+    }
+
+    /* Whether `part` is chunk `index` as its writer stored it. */
+    async holds(index: number, part: Uint8Array) {
+        if (!Number.isSafeInteger(index) || index < 0) return false;
+        const expected = this.#hashes.subarray(
+            index * CHUNK_HASH_BYTES,
+            (index + 1) * CHUNK_HASH_BYTES,
+        );
+        const found = await chunkHash(part);
+        return found.every((byte, at) => byte === expected[at]);
+    }
+}
+export type CheckedHashes = HashList;
+
+/* The list held to the root the version's signature covers, once, before any chunk is opened by it. */
+export async function checkedHashes(
+    object: StoredObject,
+    hashes: Uint8Array,
+    root: string,
+): Promise<CheckedHashes> {
     decode(root, CHUNK_HASH_BYTES);
     let found: string;
     try {
@@ -65,13 +89,5 @@ export async function checkedHashes(object: StoredObject, hashes: Uint8Array, ro
         throw new CryptoError(DAMAGED);
     }
     if (found !== root) throw new CryptoError(DAMAGED);
-    return hashes;
-}
-
-/* Whether `part` is chunk `index` as its writer stored it. `hashes` comes from checkedHashes. */
-export async function chunkHolds(hashes: Uint8Array, index: number, part: Uint8Array) {
-    if (!Number.isSafeInteger(index) || index < 0) return false;
-    const expected = hashes.subarray(index * CHUNK_HASH_BYTES, (index + 1) * CHUNK_HASH_BYTES);
-    const found = await chunkHash(part);
-    return found.every((byte, at) => byte === expected[at]);
+    return new HashList(hashes);
 }
