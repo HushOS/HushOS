@@ -223,6 +223,34 @@ class FamilyTrashModelTest {
     }
 
     /*
+     * My files' Trash is on its way when the server refuses the drive: read before that, it isn't drawn after it, not even as
+     * rows that didn't open. Fails if the screens hold the Trash of a drive that has been let go of.
+     */
+    @Test
+    fun aTrashReadBeforeTheDriveWasRefusedIsNotShown() {
+        server.trash(server.file(server.root, "Receipt.txt", "paid".toByteArray()))
+        val host = Host(vault())
+        val model = accepted(host)
+        host.vault!!.workspaceId
+        val session = model.begin()!!
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("${server.workspace}/trash")) { asked.countDown(); answer.await(30, TimeUnit.SECONDS) } }
+        val said = java.util.Collections.synchronizedList(ArrayList<Throwable>())
+        val reading = thread { runBlocking { model.refreshOwnTrash(session) { said.add(it) } } }
+        assertTrue(asked.await(30, TimeUnit.SECONDS))
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "workspace") 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else inner(method, segments, query, body)
+        }
+        assertTrue(runCatching { host.vault!!.refreshWorkspace() }.isFailure)
+        answer.countDown()
+        reading.join(30_000)
+        assertNull(host.state.value.trashes[TrashPlace.Mine])
+        assertEquals("the read itself went through", emptyList<Throwable>(), said)
+    }
+
+    /*
      * A sign-in while the server empties My files' Trash in batches: the batch that went is the last. Fails if the old run's
      * loop asks again, with the session it began in over.
      */

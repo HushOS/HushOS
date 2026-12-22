@@ -3,7 +3,16 @@ package com.hushos.app.data.drive
 import android.content.Context
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.editor.DraftStore
+import com.hushos.app.data.editor.readDraft
+import com.hushos.app.data.editor.writeDraft
 import com.hushos.app.data.vault.Vault
+import com.hushos.core.Draft
+import com.hushos.core.DraftFrame
+import com.hushos.core.DraftSelection
+import com.hushos.core.LineEnding
+import com.hushos.core.TextEncoding
+import com.hushos.core.TextFormat
 import com.hushos.core.deviceRemember
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -922,7 +931,7 @@ class DeviceFirstTest {
     fun aDriveTheServerRefusesTakesTheCopyAway() {
         oneFolder()
         val keyless = 200 to org.json.JSONObject().put("workspaceId", server.workspace).put("changeSeq", 1).put("grant", org.json.JSONObject.NULL)
-        for ((ask, answer) in listOf("workspace" to said(404, "not-found"), "workspace" to keyless, "changes" to said(403, "forbidden"), "changes" to said(404, "not-found"))) {
+        for ((ask, answer) in listOf("workspace" to said(404, "not-found"), "workspace" to keyless, "changes" to said(404, "not-found"))) {
             val which = "$ask ${answer.first}"
             val vault = drawn()
             val told = ArrayList<String>()
@@ -954,14 +963,15 @@ class DeviceFirstTest {
     }
 
     /*
-     * Anything but the server's own refusal takes nothing: no answer, the server's errors, an ended session, an app too old, a
-     * proxy's page, a manager's pause. The copy stays on the disk and the device goes on answering from it. Fails if any of
-     * these is taken for a refusal.
+     * Anything but the server's own refusal takes nothing: no answer, the server's errors, an ended session, a second step
+     * that is due (`forbidden`, as every 403 of a Drive route), an app too old, a proxy's page, a manager's pause. The copy
+     * stays on the disk and the device goes on answering from it. Fails if any of these is taken for a refusal.
      */
     @Test
     fun anAnswerThatIsNoRefusalLeavesTheCopy() {
         oneFolder()
-        val answers = listOf(null, said(500), said(503), said(401, "signed-out"), said(426, "outdated"), said(404), said(403), said(410), said(403, "held"))
+        val answers = listOf(null, said(500), said(503), said(401, "signed-out"), said(426, "outdated"), said(404), said(403), said(410), said(403, "held"),
+            said(403, "forbidden", "This needs your second step."))
         for (ask in listOf("workspace", "changes")) for (answer in answers) {
             val which = "$ask ${answer?.first} ${answer?.second?.optString("code")}"
             val vault = drawn()
@@ -997,6 +1007,114 @@ class DeviceFirstTest {
         assertEquals(emptyList<String>(), Mirror.shared(context).workspaces())
         assertNull(document())
         assertEquals(0, vault.nodes.rowsIn(server.workspace).size)
+        answeringAgain()
+    }
+
+    /*
+     * The workspace is on its way when another vault hears the refusal: its answer, from before, isn't saved over the copy
+     * that has just gone, whether a screen's vault asked again, a vault opened on it, or it was asked once the top folder was
+     * made. Fails if a next start without a network opens the drive from it.
+     */
+    @Test
+    fun aWorkspaceAnsweredBeforeTheRefusalIsNotSavedAfterIt() {
+        oneFolder()
+        for (which in listOf("asked again", "opening", "top folder made")) {
+            val drawn = drawn()
+            val other = vault()
+            other.loadWorkspace()
+            val vault = if (which == "asked again") drawn else vault()
+            val whole = drawn.api.workspaceJson()
+            // Before its top folder is made the drive has none; the requests that make it are answered here.
+            val making = which == "top folder made"
+            var asks = 0
+            server.extraRoutes = { method, segments, _, _ ->
+                when {
+                    !making -> null
+                    segments.lastOrNull() == "workspace" && asks == 1 -> 200 to org.json.JSONObject(whole.toString()).put("root", org.json.JSONObject.NULL)
+                    segments.lastOrNull() == "epochs" -> 200 to org.json.JSONObject().put("from", 1)
+                    method == "POST" -> 200 to org.json.JSONObject().put("root", whole.getJSONObject("root"))
+                    else -> null
+                }
+            }
+            val routes = server.extraRoutes
+            server.beforeAnswer = { _, path ->
+                if (path.endsWith("/workspace") && ++asks == (if (making) 2 else 1)) {
+                    server.beforeAnswer = null
+                    answering("changes", said(404, "not-found"))
+                    assertTrue(refusesDrive(asking(other, "changes")!!))
+                    server.extraRoutes = routes
+                }
+            }
+            val error = runCatching { if (which == "asked again") vault.refreshWorkspace() else vault.loadWorkspace() }.exceptionOrNull()
+            assertTrue("$which: $error", error != null && refusesDrive(error))
+            assertNull("$which: saved after the refusal", document())
+            answeringAgain()
+        }
+    }
+
+    /*
+     * The top folder is first made as the server stops serving this account a key: that workspace isn't saved either. Fails if
+     * the read after the folder was made is kept unlooked at.
+     */
+    @Test
+    fun aWorkspaceWithoutAKeyIsNotSavedOnceTheTopFolderIsMade() {
+        freshMirror()
+        val whole = vault().api.workspaceJson()
+        var asks = 0
+        server.extraRoutes = { method, segments, _, _ ->
+            when {
+                segments.lastOrNull() == "workspace" -> 200 to org.json.JSONObject(whole.toString()).put(if (asks++ == 0) "root" else "grant", org.json.JSONObject.NULL)
+                segments.lastOrNull() == "epochs" -> 200 to org.json.JSONObject().put("from", 1)
+                method == "POST" -> 200 to org.json.JSONObject().put("root", whole.getJSONObject("root"))
+                else -> null
+            }
+        }
+        val error = runCatching { vault().loadWorkspace() }.exceptionOrNull()
+        assertTrue("$error", error != null && refusesDrive(error))
+        assertEquals("the folder was made, then the workspace read", 2, asks)
+        assertNull(document())
+        answeringAgain()
+    }
+
+    /*
+     * Recent asks for the feed itself while no catalogue is built (the Files app's vault): a refusal it hears takes the copy
+     * too. Fails if only the workspace's read and a sync do.
+     */
+    @Test
+    fun aRefusalRecentHearsTakesTheCopy() {
+        oneFolder()
+        drawn()
+        val vault = vault()
+        vault.loadWorkspace()
+        answering("changes", said(404, "not-found"))
+        assertTrue(refusesDrive(runCatching { vault.recents() }.exceptionOrNull()!!))
+        assertNull(document())
+        assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
+        answeringAgain()
+    }
+
+    /*
+     * An editor is open when the drive is refused: what is typed after it is still kept as a draft, and read back by the next
+     * start, which has no key of the drive. Fails if a draft needs anything the refusal took.
+     */
+    @Test
+    fun anOpenEditorsTextIsKeptAfterTheRefusal() {
+        val file = server.file(server.root, "note.txt", "1".toByteArray())
+        freshMirror()
+        lastStart()
+        val vault = vault()
+        vault.buildCatalogue()
+        val opened = vault.item(file)!!
+        val drafts = DraftStore(java.io.File(context.noBackupFilesDir, "refused-drafts"))
+        answering("workspace", said(404, "not-found"))
+        assertTrue(refusesDrive(asking(vault, "workspace")!!))
+        assertNull(vault.item(file))
+        val typed = Draft(
+            DraftFrame(opened.node.currentVersion!!.id, TextFormat(TextEncoding.UTF8, LineEnding.LF, false), System.currentTimeMillis().toULong()),
+            "typed after", DraftSelection(0u, 0u), opened.node.currentVersion!!.id,
+        )
+        assertTrue(vault.writeDraft(drafts, typed, opened))
+        assertEquals("typed after", vault().readDraft(drafts, opened).draft?.text)
         answeringAgain()
     }
 

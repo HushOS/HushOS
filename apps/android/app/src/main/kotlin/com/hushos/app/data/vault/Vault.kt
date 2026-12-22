@@ -705,7 +705,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val sealed = metadataSeal(MetadataContext(ws, id, 1uL), key, NodeMetadata(ROOT_NAME, null, null, null, emptyMap()))
                 SealedRoot(base64urlEncode(wrapped), base64urlEncode(sealed), signMetadata(ws, id, NodeKind.FOLDER, 1uL, sealed))
             })
-            runCatching { keepDocument(key, api.workspaceJson().toString(), since) }
+            try {
+                keepDocument(key, askingWorkspace().toString(), since)
+            } catch (error: Exception) {
+                // Kept for the next start only: any other failure leaves that to the next read.
+                if (refusesDrive(error)) { forgetRefused(null, error); throw error }
+            }
         }
         workspace = view
         workspaceConfirmed = served
@@ -772,7 +777,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* The server's workspace. One served without a key for this account isn't this account's: refused, and never kept. */
     private fun askingWorkspace(): JSONObject = api.workspaceJson().also {
-        if (it.isNull("grant")) throw ApiError(404, "No workspace grant", "not-found")
+        if (it.isNull("grant")) throw NotFound("No workspace grant", said = true)
     }
 
     /* What `ask` asks of this account's drive (`workspaceId`, null for whichever it has): a refusal lets go of the drive here, then throws. */

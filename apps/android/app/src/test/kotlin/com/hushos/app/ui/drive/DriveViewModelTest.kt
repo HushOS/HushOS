@@ -83,12 +83,13 @@ class DriveViewModelTest {
         }
     }
 
-    /* A private suspending read of the model begun on the main thread, its answer left waiting for that thread. */
-    private fun begin(name: String, vararg args: Any) {
+    /* A private suspending read of the model begun on the main thread, its answer left waiting for that thread; over once the job is. */
+    private fun begin(name: String, vararg args: Any): kotlinx.coroutines.Job {
         // One that answers a Result has a hash after its name.
         val method = DriveViewModel::class.java.declaredMethods.single { it.name.substringBefore('-') == name }.apply { isAccessible = true }
-        model.viewModelScope.launch { suspendCoroutineUninterceptedOrReturn<Any?> { next -> method.invoke(model, *args, next) } }
+        val job = model.viewModelScope.launch { suspendCoroutineUninterceptedOrReturn<Any?> { next -> method.invoke(model, *args, next) } }
         Thread.sleep(700)
+        return job
     }
 
     /*
@@ -120,13 +121,21 @@ class DriveViewModelTest {
         eventually("all of it shown") {
             model.state.value.let { it.folders[trips]?.size == 1 && it.recents.isNotEmpty() && it.trashes[TrashPlace.Mine]?.loaded == true && it.loading.isEmpty() }
         }
-        begin("redraw", listOf(server.root, trips))
+        // Both folders listed, and drawn only once the refusal has left the screens.
+        val listed = java.util.concurrent.CountDownLatch(1)
+        val refused = java.util.concurrent.CountDownLatch(1)
+        model.redrawListed = { if (it == trips) { listed.countDown(); refused.await(30, java.util.concurrent.TimeUnit.SECONDS) } }
+        val redraw = begin("redraw", listOf(server.root, trips))
+        assertTrue(listed.await(30, java.util.concurrent.TimeUnit.SECONDS))
+        model.redrawListed = null
         server.extraRoutes = { _, segments, _, _ ->
             if (segments.lastOrNull() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else null
         }
         val vault = model.currentVault!!
         assertTrue(kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.refreshWorkspace() } }.isFailure)
         settle()
+        refused.countDown()
+        eventually("the listing is over") { redraw.isCompleted }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
         assertEquals(null to false, after.trashes[TrashPlace.Mine]?.list to (after.recentsRead == true))
