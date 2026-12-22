@@ -44,7 +44,7 @@ describe('who can be removed from a family', () => {
     test('the only organizer is not offered for removal, with the reason; once another holds billing, they are', () => {
         const family = [member(MAYA, ['billing', 'members']), member(SAM, ['members'])];
         expect(removeBlocker(MAYA, 'Maya', family)).toBe(
-            'Maya is the family’s only organizer. Make someone else one first.',
+            'Maya is the family’s only organizer. They need to make someone else one first.',
         );
         expect(removeBlocker(SAM, 'Sam', family)).toBeNull();
         expect(

@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
-import { endRun, type PlannedResult, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type PlannedResult, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { nodeSize } from '@/lib/drive/drive';
@@ -435,12 +435,12 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
             return;
         }
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.
-        await endRun(save);
+        const retired = await endRun(save);
         const where =
             job.kind === 'version' ? 'Saved as a new version' : `Saved in ${job.folderName}`;
         row.update({
             phase: 'done',
-            line: where,
+            line: retired ? where : `${where}. ${MAY_ASK_AGAIN}`,
             progress: null,
         });
     } catch (error) {

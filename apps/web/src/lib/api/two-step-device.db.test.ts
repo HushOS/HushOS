@@ -229,10 +229,11 @@ const another = (code: string) =>
     `${String((Number(code.slice(0, 2)) + 1) % 100).padStart(2, '0')}${code.slice(2)}`;
 
 /* An account with the method on: the laptop asked, the phone approved. */
-async function withDeviceStep() {
+async function withDeviceStep(removeOthers = false) {
     const who = await edge.account();
     const laptop = await device(who, 'Maya’s Laptop');
     const phone = await device(who, 'Maya’s Phone');
+    const third = removeOthers ? await device(who, 'An old tablet') : null;
     const started = await edge.call('POST', '/two-step/device', await password(laptop.cookie), {
         cookie: laptop.cookie,
     });
@@ -248,12 +249,34 @@ async function withDeviceStep() {
         'POST',
         `/two-step/device/${started.body.id}/confirm`,
         // The code the phone shows, typed on the laptop.
-        { token: started.body.token, requestId: id, code: codes.approving },
+        {
+            token: started.body.token,
+            requestId: id,
+            code: codes.approving,
+            ...(removeOthers ? { removeOthers } : {}),
+        },
         { cookie: laptop.cookie },
     );
     expect(confirmed.status).toBe(200);
-    return { who, laptop, phone, codes: confirmed.body.backupCodes as string[] };
+    return {
+        who,
+        laptop,
+        phone,
+        third,
+        removed: confirmed.body.devicesRemoved as number | undefined,
+        codes: confirmed.body.backupCodes as string[],
+    };
 }
+
+test('turned on with the other devices to go, the one that approved stays: it is the method', async () => {
+    const { laptop, phone, third, removed } = await withDeviceStep(true);
+    expect(removed).toBe(1);
+    const status = async ({ cookie }: Signed) =>
+        (await edge.call('GET', '/two-step', undefined, { cookie })).status;
+    expect(await status(third!)).toBe(401);
+    expect(await status(phone)).toBe(200);
+    expect(await status(laptop)).toBe(200);
+});
 
 /* A sign-in as far as the step, from a client that names `methods` (null: one from before passkeys). */
 async function toStep(who: Account, methods: string[] | null = ALL, proof?: Signed) {

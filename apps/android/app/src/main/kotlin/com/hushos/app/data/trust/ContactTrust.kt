@@ -473,7 +473,7 @@ fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean =
             throw AccountChanged(note(AccountChange(pin.userId, pin.name, pin.email)))
         }
         is Standing.NotUpgraded -> throw ContactProblem.notUpgraded(standing.pin.displayName)
-        is Standing.Succession -> throw SharingRefused("${standing.pin.firstName}’s account changed. Share with them again.")
+        is Standing.Succession -> throw SharingRefused("${standing.pin.firstName} updated their account. Share with them again to follow it.")
         is Standing.Ok -> {
             // Same (or followed to them): the served ML-KEM key is the one the pin's digest names.
             val kem = contact.served.kemPublicKey?.let { runCatching { base64urlDecode(it) }.getOrNull() } ?: throw ContactProblem.notUpgraded(standing.pin.displayName)
@@ -530,7 +530,7 @@ internal fun Vault.trustGranter(share: ShareView, explicit: Boolean, pass: Mount
 
 private fun Vault.judgeGranter(contact: Contact, explicit: Boolean, pass: MountPass?): GranterKey {
     val first = contact.firstName
-    val removedWords = "You removed $first. Open this to add them again."
+    val removedWords = "You removed $first from your contacts. Open this to add them again."
     return GuardTurn.run {
         decidedAgain {
             var standing = try {

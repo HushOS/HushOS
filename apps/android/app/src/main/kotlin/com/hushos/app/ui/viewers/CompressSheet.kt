@@ -63,7 +63,7 @@ fun CompressSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dr
                 val files = if (it.plan.files == 1u) "1 file" else "${it.plan.files} files"
                 val folders = when (it.plan.folders) { 0u -> ""; 1u -> ", 1 folder"; else -> ", ${it.plan.folders} folders" }
                 Text("$files$folders, ${formatBytes(it.plan.total.toLong())}", color = alpine.inkMuted)
-                if (large) Text("Compressing ${formatBytes(it.plan.total.toLong())} takes a while.")
+                if (large) Text("These files come to ${formatBytes(it.plan.total.toLong())}. Compressing them takes a while.")
             }
             run.progress?.takeIf { run.running }?.let { progress ->
                 val (line, fraction) = when (progress) {

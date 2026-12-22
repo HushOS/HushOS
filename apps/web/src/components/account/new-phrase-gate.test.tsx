@@ -136,18 +136,20 @@ describe('the new recovery phrase, shown wherever the person is', () => {
         expect(showModal).toHaveBeenCalledTimes(6);
     });
 
-    test('when the outcome could not be confirmed, it says to keep both phrases: until a sign-in after a reset, and until it is known which one the account uses after a rotation', async () => {
+    test('when the outcome could not be confirmed, it says to keep both phrases and never that the old one is dead', async () => {
         render(<NewPhraseGate />);
-        // A rotation can leave the person signed in, on the account as it was or as it is
-        // now: "until you have signed in" would tell them they are already done.
-        act(() => keepNewPhrase({ ...made, applied: 'unknown' }, authStore()));
-        await screen.findByText(
-            /Either these words or your old ones are your phrase now\. Keep both\./,
-        );
-        expect(screen.queryByText(/until you have signed in/)).toBeNull();
-        // A reset never leaves a session behind: the sign-in that follows settles it.
-        act(() => keepNewPhrase({ ...made, applied: 'unknown', from: 'reset' }, authStore()));
-        await screen.findByText(/Keep both until you’ve signed in\./);
-        expect(screen.queryByText(/which one your account uses/)).toBeNull();
+        // A new password that signs in proves nothing after a reset: it may be the old one again,
+        // and a late answer may still land. So a reset says what a rotation does.
+        for (const from of ['rotation', 'reset'] as const) {
+            act(() => keepNewPhrase({ ...made, applied: 'unknown', from }, authStore()));
+            await screen.findByText(
+                'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
+            );
+            expect(screen.queryByText(/no longer works/)).toBeNull();
+            expect(screen.queryByText(/Your password is changed/)).toBeNull();
+            act(() => keepNewPhrase({ ...made, applied: true, from }, authStore()));
+            await screen.findByText(/your old phrase no longer works/i);
+            expect(screen.queryByText(/Keep both/)).toBeNull();
+        }
     });
 });

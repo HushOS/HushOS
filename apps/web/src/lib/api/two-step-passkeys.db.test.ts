@@ -768,6 +768,88 @@ describe('older apps and servers', () => {
     });
 });
 
+/* Turning the step on with another device of the account signed in: which of them still are. */
+describe('removing the other devices with the change that turns the step on', () => {
+    const alive = async (cookie: string) =>
+        (await edge.call('GET', '/two-step', undefined, { cookie })).status === 200;
+    const startApp = async (cookie: string, twoStep?: unknown) =>
+        (
+            await edge.call(
+                'POST',
+                '/two-step/totp',
+                { ...(await password(cookie)), ...(twoStep ? { twoStep } : {}) },
+                { cookie },
+            )
+        ).body as { id: string; secret: string };
+    const confirmApp = async (cookie: string, app: { id: string; secret: string }, body = {}) =>
+        edge.call(
+            'POST',
+            `/two-step/totp/${app.id}/confirm`,
+            { code: await appCode(app.secret, -1), ...body },
+            { cookie },
+        );
+
+    test('an app: the others are signed out when the codes come back, and the account is told; not asked, they stay', async () => {
+        const { who, cookie } = await signedIn();
+        const other = (await edge.signIn(who)).session!;
+        const kept = await confirmApp(cookie, await startApp(cookie));
+        expect(Object.keys(kept.body)).toEqual(['backupCodes']);
+        expect(await alive(other)).toBe(true);
+
+        const second = await signedIn();
+        const others = [
+            (await edge.signIn(second.who)).session!,
+            (await edge.signIn(second.who)).session!,
+        ];
+        const app = await startApp(second.cookie);
+        // A code that is wrong turns nothing on, and removes nobody.
+        const wrong = await edge.call(
+            'POST',
+            `/two-step/totp/${app.id}/confirm`,
+            { code: await appCode(app.secret, -40), removeOthers: true },
+            { cookie: second.cookie },
+        );
+        expect(wrong.status).toBe(400);
+        expect(await alive(others[0]!)).toBe(true);
+        const on = await confirmApp(second.cookie, app, { removeOthers: true });
+        expect(on.body).toMatchObject({ devicesRemoved: 2 });
+        expect(on.body.backupCodes).toHaveLength(10);
+        expect(await Promise.all(others.map(alive))).toEqual([false, false]);
+        expect(await alive(second.cookie)).toBe(true);
+        expect(await edge.notices('devices-removed')).toHaveLength(1);
+    });
+
+    test('a key does the same; a method added once the step is on removes nobody, whatever it asks', async () => {
+        const { who, cookie } = await signedIn();
+        const other = (await edge.signIn(who)).session!;
+        const key = softKey();
+        const started = await keyOptions(cookie);
+        const added = await edge.call(
+            'POST',
+            '/two-step/keys',
+            {
+                registrationToken: started.body.registrationToken,
+                response: key.register(started.body.options),
+                removeOthers: true,
+            },
+            { cookie },
+        );
+        expect(added.body).toMatchObject({ devicesRemoved: 1 });
+        expect(added.body.backupCodes).toHaveLength(10);
+        expect(await alive(other)).toBe(false);
+
+        const later = await signedInAgain(who, key);
+        const app = await startApp(cookie, {
+            token: (await stepUp(cookie)).token,
+            proof: { kind: 'backup', code: added.body.backupCodes[0] },
+        });
+        expect((await confirmApp(cookie, app, { removeOthers: true })).body).toEqual({
+            replaced: true,
+        });
+        expect(await alive(later)).toBe(true);
+    });
+});
+
 describe('the default', () => {
     test('the first method turned on comes first, a second kind does not move it, and Make default does', async () => {
         const { who, cookie } = await signedIn();
@@ -848,6 +930,91 @@ describe('the default', () => {
         expect((await addKey(cookie, softKey(), { code: codes[2] })).added.status).toBe(200);
         expect((await settings(cookie)).defaultKind).toBe('totp');
         expect((await toStep(who)).methods[0]).toBe('totp');
+    });
+
+    test('a removal that expects the step to stay on is refused when the other method went meanwhile: nothing is removed, and its code is not spent', async () => {
+        const { who, cookie, factorId, codes } = await withKey();
+        const app = await addApp(cookie, codes[0]);
+        const remove = async (id: string, code: string, body: object) =>
+            edge.call(
+                'DELETE',
+                `/two-step/methods/${id}`,
+                {
+                    ...(await password(cookie)),
+                    twoStep: {
+                        token: (await stepUp(cookie)).token,
+                        proof: { kind: 'backup', code },
+                    },
+                    ...body,
+                },
+                { cookie },
+            );
+        // Another tab removes the app: the key is the only method left.
+        expect((await remove(app.factorId, codes[1]!, { stepStays: true })).body).toEqual({
+            removed: true,
+            on: true,
+        });
+        // The dialog opened before that still says the step stays on.
+        const refused = await remove(factorId, codes[2]!, { stepStays: true });
+        expect(refused).toMatchObject({ status: 409, body: { code: 'last-method' } });
+        expect(await settings(cookie)).toMatchObject({ on: true, backupCodesLeft: 8 });
+        expect(await edge.notices('two-step-off')).toHaveLength(0);
+        expect((await toStep(who)).methods[0]).toBe('webauthn');
+        // Told, the person goes ahead: the same code still answers.
+        expect((await remove(factorId, codes[2]!, {})).body).toEqual({ removed: true, on: false });
+    });
+
+    test('that refusal takes none of the token’s five answers: told on the fifth, the next press with the same token goes through', async () => {
+        const { cookie, factorId, codes } = await withKey();
+        const { token } = await stepUp(cookie);
+        const remove = async (code: string, body: object) =>
+            edge.call(
+                'DELETE',
+                `/two-step/methods/${factorId}`,
+                {
+                    ...(await password(cookie)),
+                    twoStep: { token, proof: { kind: 'backup', code } },
+                    ...body,
+                },
+                { cookie },
+            );
+        for (let wrong = 0; wrong < 4; wrong += 1)
+            expect((await remove('AAAAA-AAAAA', { stepStays: true })).body.code).toBe('step-wrong');
+        for (let told = 0; told < 2; told += 1)
+            expect((await remove(codes[0]!, { stepStays: true })).body.code).toBe('last-method');
+        expect((await remove(codes[0]!, {})).body).toEqual({ removed: true, on: false });
+    });
+
+    test('two methods removed at the same moment, each expecting the step to stay on, leave one', async () => {
+        const { who, cookie, key, factorId, codes } = await withKey();
+        const app = await addApp(cookie, codes[0]);
+        const other = await signedInAgain(who, key);
+        const removals = await Promise.all(
+            [
+                { by: cookie, id: factorId, code: codes[1]! },
+                { by: other, id: app.factorId, code: codes[2]! },
+            ].map(async ({ by, id, code }) => ({
+                by,
+                id,
+                body: {
+                    ...(await password(by)),
+                    twoStep: {
+                        token: (await stepUp(by)).token,
+                        proof: { kind: 'backup', code },
+                    },
+                    stepStays: true,
+                },
+            })),
+        );
+        const replies = await Promise.all(
+            removals.map(({ by, id, body }) =>
+                edge.call('DELETE', `/two-step/methods/${id}`, body, { cookie: by }),
+            ),
+        );
+        expect(replies.map(({ status }) => status)).toEqual(expect.arrayContaining([200, 409]));
+        const left = await settings(cookie);
+        expect(left.on).toBe(true);
+        expect(left.methods).toHaveLength(1);
     });
 
     test('removing the last method, a key, turns the step off: the password alone signs in again, and the account is told', async () => {

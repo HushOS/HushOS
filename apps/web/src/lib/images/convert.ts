@@ -1,7 +1,7 @@
 import type { NodeView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
-import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { nodeSize } from '@/lib/drive/drive';
@@ -260,11 +260,13 @@ export async function convertImages(queryClient: QueryClient, job: ConvertJob) {
         row.update({ phase: 'saving', line: 'Saving', progress: null });
         await Promise.all(saving);
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.
-        await endRun(run);
+        const retired = await endRun(run);
         const outcome = `${saved} ${saved === 1 ? 'image' : 'images'} converted`;
         row.update({
             phase: 'done',
-            line: `Saved in ${job.folderName}`,
+            line: retired
+                ? `Saved in ${job.folderName}`
+                : `Saved in ${job.folderName}. ${MAY_ASK_AGAIN}`,
             progress: null,
             outcome,
         });

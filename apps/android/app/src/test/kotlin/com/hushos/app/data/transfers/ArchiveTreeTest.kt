@@ -111,7 +111,7 @@ class ArchiveTreeTest {
         )
         val fallback = ArchiveWords.refusal("something new")
         for (code in codes) assertNotEquals(code, fallback, ArchiveWords.refusal(code))
-        assertEquals("This archive is encrypted. HushOS can’t open it.", ArchiveWords.refusal("encrypted-directory"))
+        assertEquals("This archive’s list of contents is encrypted. HushOS can’t open it.", ArchiveWords.refusal("encrypted-directory"))
     }
 
     @Test fun anItemsOwnDamageBlamesTheItemNotTheArchive() {

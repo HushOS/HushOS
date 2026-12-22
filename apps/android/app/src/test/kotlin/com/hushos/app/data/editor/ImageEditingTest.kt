@@ -528,7 +528,7 @@ class ImageEditingTest {
         assertEquals(Purged.NOT_CURRENT, done.purged)
         assertEquals(listOf("original", "edited", "theirs"), bench.contents(file.id))
         assertTrue(bench.discarded.isEmpty())
-        assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageSave.status(done))
+        assertEquals("Saved. An earlier version couldn’t be deleted: delete it from Versions.", ImageSave.status(done))
         // A save that can't name its version deletes nothing either.
         assertEquals(Purged.NOT_CURRENT, ImageSave.purgeEarlier(null, bench.versionsOf(file)))
         assertEquals(3, bench.versions.getValue(file.id).size)
@@ -661,7 +661,7 @@ class ImageEditingTest {
         bench.afterDiscard = { bench.afterDiscard = {}; bench.theirs(file.id, "theirs") }
         val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
         assertEquals(Purged.SOME_LEFT, done.purged)
-        assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageSave.status(done))
+        assertEquals("Saved. An earlier version couldn’t be deleted: delete it from Versions.", ImageSave.status(done))
         // The first went, the second was refused, the third never sent.
         assertEquals(2, bench.deletes.size)
         assertEquals(listOf("older", "original", "edited", "theirs"), bench.contents(file.id))

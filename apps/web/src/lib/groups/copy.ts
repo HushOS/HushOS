@@ -199,7 +199,7 @@ export function refusalCopy(
             return 'A family folder is stuck in a key change. Contact the server’s operator.';
         case 'not-rotating':
         case 'area-moved':
-            return 'A family folder is being updated. Try again in a moment.';
+            return 'A family folder was just updated. Reload and try again.';
         case 'no-seal':
             return 'Another manager needs to open the family first. Try again later.';
         case 'area-limit': {
@@ -225,7 +225,7 @@ export function refusalCopy(
         case 'too-large':
             return 'That change is too large for this server.';
         case 'rate-limited':
-            return 'Too many tries. Wait a minute, then try again.';
+            return 'Too many tries. Try again later.';
         case 'unavailable':
             return 'Something went wrong. Try again in a moment.';
         default:
@@ -239,6 +239,8 @@ export function errorCopy(error: unknown, ctx: CopyContext = {}) {
         if (error.status === 0) return NO_ANSWER;
         if (error.status === 401 || error.code === 'signed-out')
             return 'You were signed out. Sign in again, then retry.';
+        // The server knows which limit was met, and says when it ends if that is soon or tomorrow.
+        if (error.code === 'rate-limited' && error.message) return error.message;
         if (error.code) return refusalCopy(error.code, error.data, ctx);
         if (error.status === 501) return 'Families aren’t available on this server.';
         return 'Something went wrong. Try again in a moment.';

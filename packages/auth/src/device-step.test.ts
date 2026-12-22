@@ -166,6 +166,37 @@ describe('the device that asks', () => {
         expect(normalizeApprovalCode(theirs)).toBe(theirs);
     });
 
+    test('looked at twice at once, it still reveals once, and both looks get the code', async () => {
+        const server = relay();
+        const asked = await askAnotherDevice(server.api, {
+            stepToken: TOKEN,
+            purpose: 'login',
+            deviceSigningKey: (await deviceKey()).publicKey,
+        });
+        await openApproval(server.api, server.prompt());
+        // A second reveal is refused by the server, and would read as the request being over.
+        const real = { ...server.api };
+        let reveals = 0;
+        server.api.approvalReveal = async (...input) => {
+            if (reveals++ > 0)
+                throw Object.assign(new Error('This request can’t be revealed now.'), {
+                    status: 409,
+                });
+            // As long as a request takes: the other look is on its way meanwhile.
+            await new Promise((done) => setTimeout(done, 20));
+            return real.approvalReveal(...input);
+        };
+        const [one, two] = await Promise.all([asked.poll(), asked.poll()]);
+        expect(one.state).toBe('code');
+        expect(two).toEqual(one);
+        expect(reveals).toBe(1);
+        // And a look that failed does not stand for the ones after it.
+        server.api.approvalStatus = () => Promise.reject(new Error('offline'));
+        await expect(asked.poll()).rejects.toThrow('offline');
+        server.api.approvalStatus = (...input) => real.approvalStatus(...input);
+        expect(await asked.poll()).toEqual(one);
+    });
+
     test('a status past waiting that carries no approving value is not an answer, and reveals nothing', async () => {
         const server = relay();
         const asked = await askAnotherDevice(server.api, {

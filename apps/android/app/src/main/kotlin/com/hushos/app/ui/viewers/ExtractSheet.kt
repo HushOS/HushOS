@@ -68,8 +68,8 @@ fun ExtractSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dri
                 val files = if (it.files == 1) "1 file" else "${it.files} files"
                 val folders = when (it.folders) { 0 -> ""; 1 -> ", 1 folder"; else -> ", ${it.folders} folders" }
                 Text("$files$folders, ${formatBytes(it.total)}", color = alpine.inkMuted)
-                if (it.left > 0) Text(if (it.left == 1) "1 item won’t be extracted: a link, a special file or an unsafe path."
-                    else "${it.left} items won’t be extracted: links, special files or unsafe paths.")
+                if (it.left > 0) Text(if (it.left == 1) "1 item won’t be extracted: a link, a special file or a path outside the folder."
+                    else "${it.left} items won’t be extracted: links, special files or paths outside the folder.")
                 if (asks) {
                     OutlinedTextField(password, { value -> password = value }, Modifier.fillMaxWidth(), enabled = !run.running && !run.checking,
                         singleLine = true, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(),
@@ -77,7 +77,7 @@ fun ExtractSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dri
                         isError = it.password == Extract.Password.WRONG && !run.checking,
                         supportingText = if (it.password == Extract.Password.WRONG && !run.checking) ({ Text("That password doesn’t open this archive.") }) else null)
                 }
-                if (large && ready) Text("Extracting takes a while and uses ${formatBytes(it.total)} of your storage.")
+                if (large && ready) Text("This archive expands to ${formatBytes(it.total)}. Extracting it takes a while and uses that much of your storage.")
             }
             run.progress?.takeIf { run.running }?.let { progress ->
                 val (line, fraction) = when (progress) {

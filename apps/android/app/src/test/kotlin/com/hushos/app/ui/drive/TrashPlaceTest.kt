@@ -125,25 +125,25 @@ class TrashPlaceTest {
     fun emptyTrashLeavesWhatThisPhoneCantChange() {
         val plan = EmptyTrashPlan.of(TrashList(listOf(loose, row("kept"), trips))) { if (it.item.id == "kept") TrashRefused.KEYS_CHANGED else null }
         assertEquals(listOf("loose", "Trips"), ids(plan.going))
-        assertEquals("2 items are deleted for everyone in the family. What’s inside a folder goes with it. " +
-            "1 item this phone can’t change stays. This can’t be undone.", TrashWords.emptying(plan, family))
-        assertEquals("Items this phone can’t change stay up to 30 days. If a folder’s keys changed, check it again.",
+        assertEquals("2 items in the family folders’ Trash are deleted for good, for everyone in the family. What’s inside a folder goes with it. " +
+            "1 item in folders this phone can’t change stays. This can’t be undone.", TrashWords.emptying(plan, family, inFamily = true))
+        assertEquals("Items in folders this phone can’t change stay until they’re deleted from a device that can, or after 30 days. If a folder’s keys changed, open it to check again.",
             TrashWords.stays(plan))
-        assertEquals("1 item this phone can’t change is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
+        assertEquals("1 item in folders this phone can’t change is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
     }
 
     /* A folder that didn't open: never "All", never "Trash emptied", and never an empty Trash. */
     @Test
     fun aFolderThatDidntOpenIsNeverCalledEmpty() {
         val plan = EmptyTrashPlan.of(TrashList.joined(listOf(TrashList(unopened = true), TrashList(listOf(loose, trips))))) { null }
-        val asks = TrashWords.emptying(plan, family)
+        val asks = TrashWords.emptying(plan, family, inFamily = true)
         assertFalse(asks.contains("All "))
-        assertTrue(asks.contains("Trash in family folders that couldn’t be opened stays."))
-        assertEquals("Trash in family folders that couldn’t be opened is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
-        assertEquals("Some family folders couldn’t be opened, so their Trash isn’t shown.",
+        assertTrue(asks.contains("Anything in the Trash of family folders this phone couldn’t open stays too."))
+        assertEquals("Anything in the Trash of family folders this phone couldn’t open is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
+        assertEquals("Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.",
             TrashWords.stays(EmptyTrashPlan.of(TrashList(unopened = true)) { null }))
         val whole = EmptyTrashPlan.of(TrashList(listOf(loose, trips))) { null }
-        assertTrue(TrashWords.emptying(whole, family).startsWith("All 2 items"))
+        assertTrue(TrashWords.emptying(whole, family, inFamily = true).startsWith("All 2 items"))
         assertEquals("Trash emptied", TrashWords.emptied(whole, setOf("loose", "Trips")))
         assertNull(TrashWords.stays(whole))
     }
@@ -158,17 +158,17 @@ class TrashPlaceTest {
         val alone = UnreadTrash("y", setOf("top"))
         val list = TrashList(listOf(loose, trips), unread = listOf(inside, alone))
         val plan = EmptyTrashPlan.of(list) { null }
-        assertEquals("2 items are deleted for everyone in the family. What’s inside a folder goes with it. " +
-            "1 item this phone couldn’t open goes with its folder. 1 item this phone couldn’t open stays. This can’t be undone.", TrashWords.emptying(plan, family))
+        assertEquals("2 items in the family folders’ Trash are deleted for good, for everyone in the family. What’s inside a folder goes with it. " +
+            "1 item this phone couldn’t open goes with its folder. 1 item this phone couldn’t open stays. This can’t be undone.", TrashWords.emptying(plan, family, inFamily = true))
         assertEquals("1 item this phone couldn’t open is still there.", TrashWords.emptied(plan, setOf("loose", "Trips")))
         assertEquals("1 of 2 items couldn’t be deleted. Try again. 2 items this phone couldn’t open are still there.", TrashWords.emptied(plan, setOf("loose")))
         val gone = EmptyTrashPlan.of(TrashList(listOf(trips), unread = listOf(inside))) { null }
-        assertFalse(TrashWords.emptying(gone, family).contains("stay"))
+        assertFalse(TrashWords.emptying(gone, family, inFamily = true).contains("stay"))
         assertEquals("Trash emptied", TrashWords.emptied(gone, setOf("Trips")))
         assertEquals("1 item couldn’t be opened on this phone, so it isn’t shown here.", TrashWords.stays(gone))
         // Its folder kept (this phone can't change it): it stays with it.
         val kept = EmptyTrashPlan.of(list) { if (it.item.id == "Trips") TrashRefused.READ_ONLY else null }
-        assertTrue(TrashWords.emptying(kept, family).contains("2 items this phone couldn’t open stay."))
+        assertTrue(TrashWords.emptying(kept, family, inFamily = true).contains("2 items this phone couldn’t open stay."))
         assertFalse(TrashList(unread = listOf(alone)).isEmpty || TrashList(unopened = true).isEmpty)
         assertTrue(TrashList().isEmpty)
     }
@@ -189,7 +189,8 @@ class TrashPlaceTest {
             assertFalse(TrashWords.delete(rows, TrashPlace.Mine).contains("family"))
         }
         val plan = EmptyTrashPlan.of(TrashList(listOf(loose))) { null }
-        assertEquals("1 item is deleted. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine))
+        assertEquals("1 item in My files’ Trash is deleted for good. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine, inFamily = true))
+        assertEquals("1 item is deleted for good. This can’t be undone.", TrashWords.emptying(plan, TrashPlace.Mine, inFamily = false))
         assertEquals("3 items restored. 2 went back to their family folders: their folders are still in the Trash.", TrashWords.restored(3, listOf("Family", "Photos")))
     }
 }

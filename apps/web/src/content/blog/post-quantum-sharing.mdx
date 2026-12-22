@@ -24,7 +24,7 @@ So every share between HushOS accounts is sealed with two methods at once, one w
 
 **Sharing with a person** is the part this post is about. To share a folder, your device locks that folder's key so only the other person can open it. If that lock rested on X25519 alone, a copy of our database taken today, plus a large enough quantum computer some years from now, would open every share ever made. With the second method beside it, breaking X25519 isn't enough.
 
-**Signing in** isn't post-quantum yet. A long, unique password is what protects you there, against today's computers and later ones. [What the server can see](/security#sees) says exactly what such a machine could and couldn't do with a sign-in.
+**Signing in** isn't post-quantum yet. A long, unique password is what protects you there, against today's computers and later ones. [What the server can see](/security/exact#sees) says exactly what such a machine could and couldn't do with a sign-in.
 
 ## Why two, and not just the new one
 
@@ -73,4 +73,4 @@ From then on, a new key for that person that their own keys didn't sign is never
 
 **Stopping a share.** Your device changes the folder's keys and seals them again to whoever remains, and it takes their keys from the ones it remembers, not from the server directly.
 
-The full construction is in [how HushOS protects your files](/security#sharing), and `docs/identity-pq-design.md` in the [repository](https://github.com/HushOS/HushOS) fixes the byte layout.
+The full construction is in [how HushOS protects your files](/security/exact#sharing), and `docs/identity-pq-design.md` in the [repository](https://github.com/HushOS/HushOS) fixes the byte layout.

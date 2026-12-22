@@ -42,25 +42,26 @@ public enum Extract {
     }
 
     private static let damaged = "This archive is damaged, or isn’t something HushOS can read."
+    private static let onComputer = "Download it to extract it on your computer."
 
     /* The words for a refusal, as the web's extractRefusals (lib/extract/words.ts); Android's ExtractWords says the same. */
     public static func words(_ code: String) -> String {
         switch code {
-        case "too-many-entries": "This archive has over 10,000 items, too many to extract here."
-        case "too-large": "This archive expands to over 4 GB, too much to extract here."
-        case "ratio": "This may be a zip bomb, so HushOS won’t open it."
-        case "method": "HushOS can’t open this archive. Download it instead."
-        case "encryption": "HushOS can’t open this archive. Download it instead."
-        case "too-many-folders": "This archive has over 10,000 folders, too many to extract here."
+        case "too-many-entries": "This archive has more than 10,000 items, too many to extract here. \(onComputer)"
+        case "too-large": "This archive expands to more than 4 GB, too much to extract here. \(onComputer)"
+        case "ratio": "An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it."
+        case "method": "This archive uses a kind of compression HushOS can’t open. \(onComputer)"
+        case "encryption": "This archive uses a kind of encryption HushOS can’t open. \(onComputer)"
+        case "too-many-folders": "This archive makes more than 10,000 folders, too many to extract here. \(onComputer)"
         case "empty": "Nothing in this archive can be extracted."
         case "password": "This archive needs its password."
         case "wrong-password": "That password doesn’t open this archive."
-        case "password-unproven": "That password didn’t open an item. Check it and try again."
-        case "too-deep-here": "This folder is too deep. Extract it nearer the top."
-        case "directory-too-large": "This archive is too large to open here. Download it instead."
-        case "encrypted-directory": "This archive is encrypted. HushOS can’t open it."
-        case "split": "This is one part of a split archive. HushOS can’t open it."
-        case "overlap": "This may be a zip bomb, so HushOS won’t open it."
+        case "password-unproven": "An item didn’t open with that password. It may be wrong: try again."
+        case "too-deep-here": "This folder is too deep to extract this archive into. Extract it into a folder nearer the top."
+        case "directory-too-large": "This archive’s list of contents is too large to open here. Download it to open it on your computer."
+        case "encrypted-directory": "This archive’s list of contents is encrypted. HushOS can’t open it."
+        case "split": "This is one part of an archive split into several. HushOS can’t open it."
+        case "overlap": "This archive’s items overlap each other, which is how some zip bombs work. HushOS won’t open it."
         default: damaged
         }
     }

@@ -2,7 +2,7 @@ import { cn } from 'cn';
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
 import type { Operator } from '@/lib/site/social';
 import { Mdx } from '@/components/site/mdx';
-import { Contents } from '@/components/site/security-page';
+import { Contents } from '@/components/site/contents';
 import { container, H1, Lede, ReadProgress, SitePage, type Identity } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { formatDate } from '@/lib/site/dates';

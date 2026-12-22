@@ -359,7 +359,7 @@ describe('a member’s account change with no signed chain', () => {
         const before = f.server.log.length;
         await expect(continued(f, BOB)).rejects.toThrow(AnotherChangeWaitsError);
         await expect(continued(f, BOB)).rejects.toThrow(
-            'Carol’s account changed too. Continue with Carol first.',
+            'Carol’s account changed too. Reload, then continue with everyone together.',
         );
         // Nothing signed, nothing sent, nothing kept to send later.
         expect(

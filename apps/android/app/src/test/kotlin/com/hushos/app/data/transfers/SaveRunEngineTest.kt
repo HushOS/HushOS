@@ -320,9 +320,9 @@ class SaveRunEngineTest {
         val published = published(s)
         val signedOut = s.world.signedOut
         val message = if (outcome is Outcome.Stopped && !dead) outcome.stopped.message.orEmpty() else null
-        // What a stop left has a row; only "can’t change that folder any more", and a sign-out's "may still be
+        // What a stop left has a row; only "can no longer remove it", and a sign-out's "may still be
         // there" (its journal went with the account), excuse an unnamed node.
-        val excused = message != null && ("can’t change that folder any more" in message || (signedOut && "may still be there" in message))
+        val excused = message != null && ("can no longer remove it" in message || (signedOut && "may still be there" in message))
         if (outcome is Outcome.Stopped && message != null) {
             val stopped = outcome.stopped
             if ("Nothing was saved" in message && (published.isNotEmpty() || versions(s) > 0)) found += "says nothing was saved: ${published.size} there, ${versions(s)} versions"

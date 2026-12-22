@@ -87,6 +87,39 @@ export function H2({
     );
 }
 
+/* The pages drawn in sections: each one's space, its heading, and two columns with the words on the right. */
+export const section = 'py-15 sm:py-24';
+export const sectionHeading = 'text-[31px] leading-[1.06] sm:text-[42px] sm:leading-[1.06]';
+export const sectionColumns = 'grid gap-x-18 gap-y-10 md:grid-cols-[5fr_7fr]';
+
+/* The last thing on such a page: what to do next, and its button. */
+export function LastCall({
+    title,
+    children,
+    action,
+}: {
+    title: ReactNode;
+    children?: ReactNode;
+    action?: ReactNode;
+}) {
+    return (
+        <section className={section}>
+            <div
+                className={cn(
+                    container,
+                    'flex flex-wrap items-center justify-between gap-x-10 gap-y-6',
+                )}
+            >
+                <div>
+                    <H2 className={sectionHeading}>{title}</H2>
+                    {children && <p className="mt-2.5 text-muted-foreground">{children}</p>}
+                </div>
+                {action ?? <StartFree className="max-md:w-full" />}
+            </div>
+        </section>
+    );
+}
+
 /*
  * Measures are in em, not ch: a ch is the width of the font's zero, so a ch-wide box shrank 12%
  * while the fallback font showed and the text re-wrapped when Geist arrived. 1ch of Geist = 0.663em.

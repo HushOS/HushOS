@@ -71,9 +71,9 @@ object ImagesPdf {
 
     /* The person's words for a refusal, naming the image it met. */
     fun words(code: String, name: String): String = when (code) {
-        "unsupported" -> "HushOS can’t put “$name” in a PDF."
-        "too-many-pixels" -> "“$name” is too large to put in a PDF here."
-        "too-large" -> "The PDF would be too large. Choose fewer images."
+        "unsupported" -> "“$name” is a kind of JPEG HushOS can’t put in a PDF."
+        "too-many-pixels" -> "“$name” is too large to put in a PDF on this device."
+        "too-large" -> "The PDF would be too large to make on this phone. Choose fewer images."
         else -> "“$name” is damaged, or isn’t an image HushOS can put in a PDF."
     }
 
@@ -122,7 +122,7 @@ object ImagesPdf {
     }
 
     /* Images from more than one folder (search results can hold them): refused, never converted in part. */
-    const val MIXED_FOLDERS = "Choose items from one folder at a time."
+    const val MIXED_FOLDERS = "These images are in different folders. Make a PDF from one folder at a time."
 
     /* Whether every image is in one folder of one workspace, where the PDF goes. */
     fun oneFolder(images: List<Opened>): Boolean {

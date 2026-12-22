@@ -5678,7 +5678,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
             await expect(billing.revokeForDeletion(payer.id)).rejects.toMatchObject({
                 status: 409,
                 message:
-                    'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first. Your account wasn’t deleted.',
+                    'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support. Your account wasn’t deleted.',
             });
         } finally {
             spy.mockRestore();
@@ -5695,7 +5695,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         await expect(billing.revokeForDeletion(payer.id)).rejects.toMatchObject({
             status: 409,
             message:
-                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first. Your account wasn’t deleted.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support. Your account wasn’t deleted.',
         });
         expect(callsTo('subscriptions.revoke')).toEqual([]);
         expect(subscription.ended_at).toBeNull();

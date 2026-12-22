@@ -479,6 +479,7 @@ describe('turning the method on', () => {
         expect(await confirm(made.id)).toEqual({
             status: 'ok',
             turnedOn: true,
+            devicesRemoved: 0,
             approverDeviceId: phone.deviceId,
         });
 

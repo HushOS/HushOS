@@ -1,5 +1,5 @@
 import { DeviceStorageUnreadable, StepFailure, TwoStepRequired } from '@hushos/auth/client';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -146,34 +146,33 @@ describe('unlocking an account that asks for a second step', () => {
         const { user, code, onUnlocked } = await toStep();
         expect(screen.queryByLabelText('Password')).toBeNull();
         // Five digits never reach the server: a try is not spent on what cannot be right.
-        await user.type(code, '12345');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
+        await user.type(code, '12345{Enter}');
         await screen.findByText('Enter the 6-digit code from your authenticator app.');
         expect(answerStep).not.toHaveBeenCalled();
 
         answerStep.mockRejectedValueOnce(new StepFailure('wrong', 'That code didn’t work.'));
+        // The sixth digit sends it: there is no button.
+        expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
         await user.type(code, '6');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
         await screen.findByText('That code didn’t work.');
         expect(onUnlocked).not.toHaveBeenCalled();
-        // The cursor is back in the field, though the button was what was pressed: the next
-        // code can be typed at once, and a screen reader is not left on nothing.
+        // The cursor is back in the field and the wrong code gone from it: the next one can be
+        // typed at once, and a screen reader is not left on nothing.
         await vi.waitFor(() => expect(code).toHaveFocus());
+        expect(code).toHaveValue('');
 
         answerStep.mockResolvedValueOnce(undefined);
-        await user.clear(code);
         await user.type(code, '654321');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
         await vi.waitFor(() => expect(onUnlocked).toHaveBeenCalledTimes(1));
         expect(answerStep).toHaveBeenLastCalledWith({ kind: 'totp', code: '654321' });
     });
 
     test('choosing another way moves the cursor to its field, and what the address limit refused can be sent again', async () => {
         const { user, code } = await toStep();
-        await another(user, 'Use your recovery phrase');
+        await another(user, 'Recovery phrase');
         const phrase = await screen.findByLabelText('Recovery phrase');
         await vi.waitFor(() => expect(phrase).toHaveFocus());
-        await another(user, 'Use your authenticator app');
+        await another(user, 'Authenticator app');
         await vi.waitFor(() =>
             expect(screen.getByLabelText('Code from your authenticator app')).toHaveFocus(),
         );
@@ -182,17 +181,37 @@ describe('unlocking an account that asks for a second step', () => {
         answerStep.mockRejectedValueOnce(new StepFailure('busy', 'Too many requests. Try again.'));
         const field = screen.getByLabelText('Code from your authenticator app');
         await user.type(field, '123456');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
         await screen.findByText('Too many requests. Try again.');
         // The step is still here, with every way still offered.
         await user.click(screen.getByRole('button', { name: 'Use another way' }));
-        expect(screen.getByRole('button', { name: 'Use a backup code' })).toBeEnabled();
-        expect(screen.getByRole('button', { name: 'Use your recovery phrase' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Backup code' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Recovery phrase' })).toBeEnabled();
         // The list of ways puts the form's button away until one is chosen, or Back.
         await user.click(screen.getByRole('button', { name: 'Back' }));
+        // The code was never judged: it is still there, and one press sends it again.
         answerStep.mockResolvedValueOnce(undefined);
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
+        await user.click(screen.getByRole('button', { name: 'Try again' }));
         await vi.waitFor(() => expect(answerStep).toHaveBeenCalledTimes(2));
+        expect(answerStep).toHaveBeenLastCalledWith({ kind: 'totp', code: '123456' });
+    });
+
+    test('a code that was never judged keeps its Try again through another way and back', async () => {
+        const { user, code } = await toStep();
+        answerStep.mockRejectedValueOnce(new StepFailure('offline', 'No connection. Try again.'));
+        await user.type(code, '123456');
+        await screen.findByText('No connection. Try again.');
+        await another(user, 'Backup code');
+        // Sent unfinished, which clears what the code's own try had said.
+        await user.type(await screen.findByLabelText('Backup code'), '7KQ2M{Enter}');
+        await screen.findByText('Enter one of your backup codes, 10 characters.');
+        await another(user, 'Authenticator app');
+        expect(await screen.findByLabelText('Code from your authenticator app')).toHaveValue(
+            '123456',
+        );
+        answerStep.mockResolvedValueOnce(undefined);
+        await user.click(await screen.findByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(answerStep).toHaveBeenCalledTimes(2));
+        expect(answerStep).toHaveBeenLastCalledWith({ kind: 'totp', code: '123456' });
     });
 
     test('a method the server cannot check is withdrawn alone: the app’s codes go, and a backup code is still offered and sent', async () => {
@@ -204,13 +223,12 @@ describe('unlocking an account that asks for a second step', () => {
             ),
         );
         await user.type(code, '123456');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
         await screen.findByText('Two-step sign-in is unavailable on this server right now.');
         // The backup codes are under their own key: still offered, beside the phrase.
         const backup = await screen.findByLabelText('Backup code');
         await user.click(screen.getByRole('button', { name: 'Use another way' }));
-        expect(screen.getByRole('button', { name: 'Use your recovery phrase' })).toBeEnabled();
-        expect(screen.queryByRole('button', { name: 'Use your authenticator app' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Recovery phrase' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Authenticator app' })).toBeNull();
         // The list of ways puts the form's button away until one is chosen, or Back.
         await user.click(screen.getByRole('button', { name: 'Back' }));
         answerStep.mockResolvedValueOnce(undefined);
@@ -237,13 +255,14 @@ describe('unlocking an account that asks for a second step', () => {
             new StepFailure('limited', 'Too many wrong codes. Try again in 15 minutes.'),
         );
         await user.type(code, '123456');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
         await screen.findByText('Too many wrong codes. Try again in 15 minutes.');
         await screen.findByText(
             'There is no other way to answer this step from here right now. Start again in a while.',
         );
         // No field is left that could only be refused, and nothing to send.
-        expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull();
+        await vi.waitFor(() =>
+            expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull(),
+        );
         expect(screen.queryByLabelText('Backup code')).toBeNull();
         expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
         expect(screen.getByRole('button', { name: 'Start again' })).toBeEnabled();
@@ -251,19 +270,20 @@ describe('unlocking an account that asks for a second step', () => {
 
     test('a lock in another tab takes a typed recovery phrase off the screen and goes back to the password', async () => {
         const { user } = await toStep();
-        await another(user, 'Use your recovery phrase');
+        await another(user, 'Recovery phrase');
         const phrase = await screen.findByLabelText('Recovery phrase');
         await user.type(phrase, 'abandon ability able about above');
         act(() => locks.lock());
-        await screen.findByText('This browser was locked. Sign in again.');
-        expect(screen.queryByLabelText('Recovery phrase')).toBeNull();
+        // The words are gone at once, even from the step that is still leaving.
         expect(screen.queryByDisplayValue(/abandon ability/)).toBeNull();
+        await screen.findByText('This browser was locked. Sign in again.');
+        await vi.waitFor(() => expect(screen.queryByLabelText('Recovery phrase')).toBeNull());
         expect(screen.getByLabelText('Password')).toHaveValue('');
     });
 
     test('leaving the page takes a typed recovery phrase with it, so the Back button cannot bring it back', async () => {
         const { user } = await toStep();
-        await another(user, 'Use your recovery phrase');
+        await another(user, 'Recovery phrase');
         await user.type(
             await screen.findByLabelText('Recovery phrase'),
             'abandon ability able about above',
@@ -280,12 +300,11 @@ describe('unlocking an account that asks for a second step', () => {
             new StepFailure('frozen', 'Your authenticator app is paused on this device.'),
         );
         await user.type(code, '123456');
-        await user.click(screen.getByRole('button', { name: 'Continue' }));
         await screen.findByText('Your authenticator app is paused on this device.');
         // The backup code field took its place and the cursor with it; the app is not among
         // the ways offered.
         const backup = await screen.findByLabelText('Backup code');
-        expect(screen.queryByRole('button', { name: 'Use your authenticator app' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Authenticator app' })).toBeNull();
         await vi.waitFor(() => expect(backup).toHaveFocus());
         // Continue, pressed before anything is typed there: the app's code from before is
         // still in the draft, and must not go out again under a field that shows no app.
@@ -352,7 +371,8 @@ describe('the step opens on the account’s usual way', () => {
         userVerification: 'discouraged',
         allowCredentials: [{ id: 'a2V5', type: 'public-key' }],
     };
-    async function stepWith(challenge: object, onUnlocked = vi.fn()) {
+    /* `refusal`: what the answer the step gives by itself, as it opens, comes back with. */
+    async function stepWith(challenge: object, onUnlocked = vi.fn(), refusal?: StepFailure) {
         passkeysHere = true;
         login.mockReset();
         login.mockRejectedValueOnce(new TwoStepRequired({ ...base, ...challenge } as never));
@@ -365,6 +385,7 @@ describe('the step opens on the account’s usual way', () => {
                     unsent: true,
                 }),
             );
+        if (refusal) answerStep.mockRejectedValueOnce(refusal);
         const user = userEvent.setup();
         render(<UnlockDevice user={{ email: 'maya@example.com' }} onUnlocked={onUnlocked} />);
         await user.type(screen.getByLabelText('Password'), 'correct horse');
@@ -383,9 +404,10 @@ describe('the step opens on the account’s usual way', () => {
             // The other device has already approved by the first look.
             poll: async () => ({ state: 'approved', code: '47 river' }),
         });
-        const { user, onUnlocked } = await stepWith({ methods: ['device', 'backup', 'phrase'] });
         // The sign-in that follows the approval by itself reaches nobody: the network is down.
-        answerStep.mockRejectedValueOnce(
+        const { user, onUnlocked } = await stepWith(
+            { methods: ['device', 'backup', 'phrase'] },
+            vi.fn(),
             new StepFailure('offline', 'HushOS couldn’t reach the server. Send your answer again.'),
         );
         // The step opens on another device, and asks it without a press.
@@ -414,13 +436,16 @@ describe('the step opens on the account’s usual way', () => {
             expiresAt: new Date(Date.now() + 300_000).toISOString(),
             poll: async () => ({ state: 'approved', code: '47 river' }),
         });
-        await stepWith({ methods: ['device', 'backup', 'phrase'] });
-        answerStep.mockRejectedValueOnce(
+        await stepWith(
+            { methods: ['device', 'backup', 'phrase'] },
+            vi.fn(),
             new StepFailure('unavailable', 'Your other devices can’t confirm this right now.'),
         );
         await screen.findByText(/can’t confirm this right now/);
         // Nothing to send again: the approval is not shown as one, and no Try again offers it.
-        expect(screen.queryByText('Approved on your other device')).toBeNull();
+        await vi.waitFor(() =>
+            expect(screen.queryByText('Approved on your other device')).toBeNull(),
+        );
         expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
         expect(answerStep).toHaveBeenCalledTimes(1);
     });
@@ -430,7 +455,8 @@ describe('the step opens on the account’s usual way', () => {
             methods: ['webauthn', 'totp', 'backup', 'phrase'],
             webauthn,
         });
-        const press = await screen.findByRole('button', { name: 'Use your passkey' });
+        await screen.findByRole('heading', { name: 'Use your passkey' });
+        const press = screen.getByRole('button', { name: 'Try again' });
         // The key was asked once as the step opened. Its sheet was closed (or the browser wanted
         // a press first): no complaint, and the button is there to ask again.
         await vi.waitFor(() => expect(answerStep).toHaveBeenCalledTimes(1));
@@ -440,7 +466,7 @@ describe('the step opens on the account’s usual way', () => {
         expect(onUnlocked).not.toHaveBeenCalled();
         // No code field, and no list of other ways until it is asked for.
         expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull();
-        expect(screen.queryByRole('button', { name: 'Use your authenticator app' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Authenticator app' })).toBeNull();
         expect(screen.queryByText('Your usual way isn’t available for this sign-in.')).toBeNull();
 
         // A sheet closed after a press: said here, and the same step takes the press again.
@@ -454,7 +480,7 @@ describe('the step opens on the account’s usual way', () => {
         await screen.findByText(/wasn’t used/);
         expect(onUnlocked).not.toHaveBeenCalled();
         answerStep.mockResolvedValueOnce(undefined);
-        await user.click(screen.getByRole('button', { name: 'Use your passkey' }));
+        await user.click(screen.getByRole('button', { name: 'Try again' }));
         await vi.waitFor(() => expect(onUnlocked).toHaveBeenCalledTimes(1));
         expect(answerStep).toHaveBeenLastCalledWith({ kind: 'webauthn' });
     });
@@ -465,24 +491,24 @@ describe('the step opens on the account’s usual way', () => {
             webauthn,
         });
         await user.click(await screen.findByRole('button', { name: 'Use another way' }));
-        const ways = screen
-            .getAllByRole('button')
-            .map((button) => button.textContent)
-            .filter((text) => text?.startsWith('Use ') && text !== 'Use your passkey');
-        expect(ways).toEqual([
-            'Use your authenticator app',
-            'Use a backup code',
-            'Use your recovery phrase',
-        ]);
-        await user.click(screen.getByRole('button', { name: 'Use a backup code' }));
+        const ways = within(screen.getByRole('list', { name: 'Other ways' })).getAllByRole(
+            'button',
+        );
+        expect(ways).toHaveLength(3);
+        for (const [index, name] of [
+            'Authenticator app',
+            'Backup code',
+            'Recovery phrase',
+        ].entries())
+            expect(ways[index]).toHaveAccessibleName(name);
+        await user.click(screen.getByRole('button', { name: 'Backup code' }));
         answerStep.mockResolvedValueOnce(undefined);
         await user.type(await screen.findByLabelText('Backup code'), '7KQ2M-9XD4P');
         // The button is the form's own again, and the passkey is one of the other ways now.
-        expect(screen.queryByRole('button', { name: 'Use your passkey' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        expect(screen.queryByRole('heading', { name: 'Use your passkey' })).toBeNull();
         await user.click(screen.getByRole('button', { name: 'Use another way' }));
-        expect(
-            screen.getByRole('button', { name: 'Use your passkey or security key' }),
-        ).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Passkey' })).toBeEnabled();
         // The list of ways puts the form's button away until one is chosen, or Back.
         await user.click(screen.getByRole('button', { name: 'Back' }));
         await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -494,8 +520,9 @@ describe('the step opens on the account’s usual way', () => {
     test('an account whose default is its app opens on the code, though it has a passkey too', async () => {
         await stepWith({ methods: ['totp', 'webauthn', 'backup', 'phrase'], webauthn });
         expect(await screen.findByLabelText('Code from your authenticator app')).toBeVisible();
-        expect(screen.queryByRole('button', { name: 'Use your passkey' })).toBeNull();
-        expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+        expect(screen.getByRole('heading', { name: 'Enter your app’s code' })).toBeVisible();
+        expect(screen.queryByRole('heading', { name: 'Use your passkey' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
 
     test('when the usual way is not on offer the form says so in one line that names no reason', async () => {

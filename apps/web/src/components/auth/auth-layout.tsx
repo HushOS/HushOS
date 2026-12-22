@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Brand } from '@/components/marks/brand';
+import { arriving, usePageStep, useStepHere } from '@/components/auth/steps';
 import { Cover } from '@/components/site/cover';
 
 /*
@@ -26,7 +27,8 @@ export function AuthLayout({
     children,
     footer,
 }: {
-    title: string;
+    /* None where the steps inside say their own (`AuthHead`). */
+    title?: string;
     /* Which of sign-up's four steps this is: the bar over the title. */
     step?: 1 | 2 | 3 | 4;
     description?: ReactNode;
@@ -37,6 +39,8 @@ export function AuthLayout({
     children?: ReactNode;
     footer?: ReactNode;
 }) {
+    // From one of sign-up's steps to another the card stays where it is, and only its words move.
+    const way = usePageStep(step);
     // A row, not a grid: when high contrast hides the panel, the card takes the whole width.
     return (
         <div className="flex min-h-svh bg-background">
@@ -48,25 +52,17 @@ export function AuthLayout({
                     <section
                         aria-labelledby="auth-title"
                         className={cn(
-                            'flex w-full flex-col gap-5 rounded-2xl border border-rule bg-card p-6 shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-400 ease-out-expo sm:p-8',
+                            'flex w-full flex-col gap-5 rounded-2xl border border-rule bg-card p-6 shadow-sm sm:p-8',
+                            way === 0 &&
+                                'animate-in fade-in slide-in-from-bottom-2 duration-400 ease-out-expo',
                             wide ? 'max-w-[600px]' : 'max-w-[420px]',
                         )}
                     >
                         {step && <StepBar step={step} />}
-                        <div className="flex flex-col gap-1.5">
-                            <h1
-                                id="auth-title"
-                                className="text-[26px] leading-[1.15] font-extrabold tracking-[-0.03em] text-balance"
-                            >
-                                {title}
-                            </h1>
-                            {description && (
-                                <p className="text-[15px] leading-snug text-pretty text-muted-foreground">
-                                    {description}
-                                </p>
-                            )}
+                        <div className={cn('flex flex-col gap-5', arriving(way))}>
+                            {title && <AuthHead title={title} description={description} />}
+                            {children}
                         </div>
-                        {children}
                     </section>
                     {footer && (
                         <div className="mt-4 text-center text-sm text-muted-foreground">
@@ -87,6 +83,28 @@ export function AuthLayout({
             >
                 <Cover word={art} tone="blue" seed={art} cols={40} rows={64} dither fill />
             </aside>
+        </div>
+    );
+}
+
+/* The card's title, which names it, and the line under it. */
+export function AuthHead({ title, description }: { title: string; description?: ReactNode }) {
+    const here = useStepHere();
+    return (
+        <div className="flex flex-col gap-1.5">
+            <h1
+                id={here ? 'auth-title' : undefined}
+                data-step-title
+                tabIndex={-1}
+                className="text-[26px] leading-[1.15] font-extrabold tracking-[-0.03em] text-balance outline-none"
+            >
+                {title}
+            </h1>
+            {description && (
+                <p className="text-[15px] leading-snug text-pretty text-muted-foreground">
+                    {description}
+                </p>
+            )}
         </div>
     );
 }

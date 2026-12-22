@@ -795,40 +795,49 @@ export async function revokeOtherDevices(input: {
     /* One other device to leave signed in: the one that approves for this one (two-step design 12). */
     keepDeviceId?: string | null;
 }): Promise<RevokeResult> {
-    return db.transaction(async (tx) => {
-        const acting = await actingDevice(tx, input.userId, input.sessionTokenHash);
-        if (!acting) return { status: 'session' };
-        const revoked = await tx
-            .update(accountDevices)
-            .set({ revokedAt: new Date() })
-            .where(
-                and(
-                    eq(accountDevices.userId, input.userId),
-                    ne(accountDevices.id, acting),
-                    input.keepDeviceId ? ne(accountDevices.id, input.keepDeviceId) : undefined,
-                    isNull(accountDevices.revokedAt),
-                ),
-            )
-            .returning({ id: accountDevices.id });
-        await endDeviceSessions(
-            tx,
-            revoked.map((row) => row.id),
-        );
-        // Sessions a container of the previous release opened during a rolling update have no
-        // device, and that release still accepts them: they end here too, and are told why.
-        const deviceless = await tx
-            .delete(sessions)
-            .where(and(eq(sessions.userId, input.userId), isNull(sessions.deviceId)))
-            .returning({ tokenHash: sessions.tokenHash });
-        if (deviceless.length > 0) {
-            const expiresAt = new Date(Date.now() + REMOVED_TOKEN_SECONDS * 1000);
-            await tx
-                .insert(removedSessionTokens)
-                .values(deviceless.map(({ tokenHash }) => ({ tokenHash, expiresAt })))
-                .onConflictDoNothing();
-        }
-        return { status: 'ok', removed: revoked.length };
-    });
+    return db.transaction((tx) => revokeOthersIn(tx, input));
+}
+
+/*
+ * The same inside a change of its own, so both happen or neither: turning two-step sign-in on
+ * removes the other devices with it. Refused (`session`) before anything is written.
+ */
+export async function revokeOthersIn(
+    tx: Tx,
+    input: { userId: string; sessionTokenHash: Buffer; keepDeviceId?: string | null },
+): Promise<{ status: 'ok'; removed: number } | { status: 'session' }> {
+    const acting = await actingDevice(tx, input.userId, input.sessionTokenHash);
+    if (!acting) return { status: 'session' };
+    const revoked = await tx
+        .update(accountDevices)
+        .set({ revokedAt: new Date() })
+        .where(
+            and(
+                eq(accountDevices.userId, input.userId),
+                ne(accountDevices.id, acting),
+                input.keepDeviceId ? ne(accountDevices.id, input.keepDeviceId) : undefined,
+                isNull(accountDevices.revokedAt),
+            ),
+        )
+        .returning({ id: accountDevices.id });
+    await endDeviceSessions(
+        tx,
+        revoked.map((row) => row.id),
+    );
+    // Sessions a container of the previous release opened during a rolling update have no
+    // device, and that release still accepts them: they end here too, and are told why.
+    const deviceless = await tx
+        .delete(sessions)
+        .where(and(eq(sessions.userId, input.userId), isNull(sessions.deviceId)))
+        .returning({ tokenHash: sessions.tokenHash });
+    if (deviceless.length > 0) {
+        const expiresAt = new Date(Date.now() + REMOVED_TOKEN_SECONDS * 1000);
+        await tx
+            .insert(removedSessionTokens)
+            .values(deviceless.map(({ tokenHash }) => ({ tokenHash, expiresAt })))
+            .onConflictDoNothing();
+    }
+    return { status: 'ok', removed: revoked.length };
 }
 
 /*

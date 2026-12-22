@@ -377,8 +377,16 @@ export interface AuthApi {
      * only the server's own answer says the change was made (login-reply.ts).
      */
     twoStepStartTotp(input: TwoStepChange): Promise<unknown>;
-    twoStepConfirmTotp(id: string, code: string): Promise<unknown>;
-    twoStepRemoveMethod(id: string, input: TwoStepChange): Promise<unknown>;
+    /*
+     * `removeOthers`, here and for the other two ways: when this turns the step on, the other
+     * devices are removed with it, and the reply says how many (`devicesRemoved`).
+     */
+    twoStepConfirmTotp(id: string, code: string, removeOthers?: boolean): Promise<unknown>;
+    /* `stepStays`: the person was told the step stays on; 409 `last-method` when it would not. */
+    twoStepRemoveMethod(
+        id: string,
+        input: TwoStepChange & { stepStays?: boolean },
+    ): Promise<unknown>;
     twoStepBackupCodes(input: TwoStepChange): Promise<unknown>;
     /* Starts adding a passkey or security key: what the key is asked, and a registration token. */
     twoStepKeyOptions(input: TwoStepChange): Promise<unknown>;
@@ -387,6 +395,7 @@ export interface AuthApi {
         registrationToken: string;
         name?: string;
         response: KeyRegistration;
+        removeOthers?: boolean;
     }): Promise<unknown>;
     twoStepRenameMethod(id: string, name: string): Promise<{ method: TwoStepMethod }>;
     /* Which kind is offered first. 403 from a session that never passed the step. */
@@ -399,7 +408,7 @@ export interface AuthApi {
     twoStepStartDevice(input: TwoStepChange): Promise<unknown>;
     twoStepConfirmDevice(
         id: string,
-        input: { token: string; requestId: string; code: string },
+        input: { token: string; requestId: string; code: string; removeOthers?: boolean },
     ): Promise<unknown>;
     /* The device that holds a step token asks, polls (the token in a header) and reveals. */
     approvalStart(input: {

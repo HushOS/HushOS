@@ -97,7 +97,7 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
         <EmptyState
             icon={TagIcon}
             title="This family folder isn’t open here"
-            body="It may have been deleted, or you left the family."
+            body="It may have been deleted, or you’re not in the family any more."
         />
     );
 }

@@ -59,10 +59,10 @@ public enum ImageEditing {
     public static let removeDetails = "Remove location and camera details"
     public static let heicLine = "Saved as a new JPEG beside the original."
     public static let resultTooLarge = "This image would be too large to save."
-    public static let motionLine = "Saved as a new picture. The original keeps its video."
+    public static let motionLine = "Saved as a new picture beside the original, which keeps its video."
     public static let tooManyChanges =
-        "An edit holds 1,000 changes. Save it, then open the image again to go on."
-    public static let animated = "This image is animated, so it can’t be edited."
+        "This edit has 1,000 changes, the most one can hold. Save it, then close and reopen the image to go on."
+    public static let animated = "This image is animated, so HushOS can’t edit it without losing its frames."
 
     /* Why an image doesn't open or doesn't save, in the person's words. */
     public struct Refused: Error, Equatable, WordedError {
@@ -452,8 +452,8 @@ extension ImageEditing {
 
     public static func askText(_ reason: Reason) -> String {
         reason == .redaction
-            ? "A new version keeps the original in Versions, where anyone who can open the file sees it."
-            : "A new version keeps the original in Versions, where anyone who can open the file sees it."
+            ? "A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it."
+            : "A new version would keep the original, with its location, in this file’s history, where anyone who can open the file can see it."
     }
 
     public static let saveNewFile = "Save as a new file"
@@ -464,8 +464,8 @@ extension ImageEditing {
     /* The confirmation's text, and who could already have the original when the file is shared. */
     public static func confirmText(_ reason: Reason, who: String?) -> String {
         let lost = reason == .redaction
-            ? "The original and its earlier versions are deleted for good."
-            : "The original and its earlier versions are deleted for good."
+            ? "The unredacted original and its earlier versions are deleted for good."
+            : "The original, with its location and camera details, and its earlier versions are deleted for good."
         guard let who else { return lost }
         return "\(lost) \(who) could already have opened or kept it."
     }
@@ -536,9 +536,9 @@ extension ImageEditing {
     }
 
     public static let savedPurged = "Saved. Earlier versions deleted."
-    public static let savedNotPurged = "Saved, but earlier versions are still there. Delete them in Versions."
+    public static let savedNotPurged = "Saved. An earlier version couldn’t be deleted: delete it from Versions."
     public static let savedServerTooOld =
-        "Saved, but earlier versions are still there. Delete them in Versions."
+        "Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS."
 }
 
 /* What a save renders: the operations, and whether the photo's details go. An opened image as it is: none, kept. */

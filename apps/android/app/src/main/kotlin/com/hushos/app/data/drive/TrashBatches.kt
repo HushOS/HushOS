@@ -38,7 +38,7 @@ class BatchRefused(val kind: Kind) : Refused(kind.title, kind.words) {
     enum class Kind(val title: String, val words: String) {
         BUSY("Too busy right now", "Too much is changing here at once. Try again in a moment."),
         TOO_MANY("Too many tries", "Too many requests. Please try again shortly."),
-        TOO_LARGE("Too many at once", "That’s too many at once. Select fewer."),
+        TOO_LARGE("Too many at once", "That’s too many items for one request. Select fewer and try again."),
     }
 }
 

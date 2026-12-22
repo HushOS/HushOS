@@ -63,6 +63,7 @@ export type AuthErrorCode =
     | 'setup-required'
     | 'limit'
     | 'exists'
+    | 'last-method'
     | 'key-refused'
     | 'step-pending'
     | 'device-limited'

@@ -90,7 +90,8 @@ ${plans}
 - [HushOS](${origin}/): product overview
 - [About](${origin}/about): what HushOS is, why it exists, what it promises
 ${comparisons.map((entry) => `- [HushOS vs ${entry.name}](${origin}/vs/${entry.slug}): ${entry.description}`).join('\n')}${familyPage ? `\n${familyPage}` : ''}
-- [Security](${origin}/security): security model (sign-in, keys, Drive, sharing, reports)
+- [Security](${origin}/security): what the server can and can't see, in plain words
+- [Security, the exact terms](${origin}/security/exact): security model (sign-in, keys, Drive, sharing, reports)
 - [Roadmap](${origin}/roadmap): what has shipped, what is being built now, and what is planned
 ${catalogue.enabled ? `- [Pricing](${origin}/pricing): plans and prices\n- [For teams](${origin}/teams): what a small team can do with HushOS today\n` : ''}- [Support](${origin}/support): how to get help, and who runs this service
 - [Design guidelines](${origin}/design.md): DESIGN.md format

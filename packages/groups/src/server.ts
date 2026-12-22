@@ -179,7 +179,7 @@ function bytes(value: string, length: number | null, reason: string) {
 
 async function limit(bucket: string, count: number, windowMs: number) {
     if (!(await authRepository.consumeRateLimit(hashBucket(bucket), count, windowMs)))
-        throw new GroupError('rate-limited', 'Too many tries. Wait a minute, then try again.', 429);
+        throw new GroupError('rate-limited', 'Too many tries. Try again later.', 429);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -886,7 +886,10 @@ function chainAnswer(result: groupsRepository.ChainResult): Head & { replayed: b
         case 'seats':
             throw new GroupError(
                 'seats',
-                'Every place is taken. Ask whoever pays for the plan to add one.',
+                // Without billing a family has a fixed number of places and nobody to buy more.
+                billingEnabled()
+                    ? 'Every place is taken. Ask whoever pays for the plan to add one.'
+                    : 'This family is full.',
                 402,
                 { used: result.used, limit: result.limit },
             );
@@ -1184,11 +1187,7 @@ function rosterBudget(groupId: string) {
         async check() {
             for (const bucket of buckets)
                 if (!(await authRepository.rateLimitHasRoom(hashBucket(bucket.name), bucket.count)))
-                    throw new GroupError(
-                        'rate-limited',
-                        'Too many tries. Wait a minute, then try again.',
-                        429,
-                    );
+                    throw new GroupError('rate-limited', 'Too many tries. Try again later.', 429);
         },
         async charge() {
             for (const bucket of buckets)
@@ -2398,11 +2397,14 @@ async function endPayersLapsedPlan(
         const seen = new Set(confirmed ?? []);
         if (plans.some((plan) => !seen.has(plan.id))) {
             const names = plans.map((plan) => plan.name).join(' and ');
+            const paused = plans.filter((plan) => plan.status === 'paused').length;
+            // Paused by choice isn't unpaid: with some of each, neither is said.
+            const standing = paused === 0 ? 'unpaid ' : paused === plans.length ? 'paused ' : '';
             throw new GroupError(
                 'ends-lapsed',
                 who === 'You'
-                    ? `Your unpaid ${names} plan for the family ends at once when you leave.`
-                    : `Their unpaid ${names} plan for the family ends at once when they’re removed.`,
+                    ? `Your ${standing}${names} plan for the family ends at once when you leave.`
+                    : `Their ${standing}${names} plan for the family ends at once when they’re removed.`,
                 409,
                 lapsedAnswer(plans),
             );
@@ -2502,7 +2504,7 @@ async function leaveAnswer(result: groupsRepository.LeaveResult, groupId?: strin
         case 'not-last':
             throw new GroupError(
                 'payer',
-                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.',
                 409,
             );
         case 'busy':
@@ -2660,7 +2662,7 @@ export async function putSelfGrant(
         case 'stale':
             throw new GroupError(
                 'area-moved',
-                'This folder is being updated. Try again in a moment.',
+                'This folder was just updated. Reload and try again.',
                 409,
             );
         case 'unavailable':
@@ -2700,7 +2702,7 @@ export async function putPreviousRoot(
         case 'not-rotating':
             throw new GroupError(
                 'not-rotating',
-                'This folder is being updated. Try again in a moment.',
+                'This folder was just updated. Reload and try again.',
                 409,
             );
         case 'unavailable':

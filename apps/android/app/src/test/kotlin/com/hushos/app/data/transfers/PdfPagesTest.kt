@@ -86,13 +86,13 @@ class PdfPagesTest {
             read("encrypted.pdf")
             fail("a PDF with a password was read")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("This PDF has a password. Remove it in another app first.", refused.message)
+            assertEquals("This PDF has a password. Remove it in another app, then try again.", refused.message)
         }
         try {
             read("plain.pdf", "encrypted.pdf")
             fail("a PDF with a password was read")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("“encrypted.pdf” has a password. Remove it in another app first.", refused.message)
+            assertEquals("“encrypted.pdf” has a password. Remove it in another app, then try again.", refused.message)
         }
         try {
             read("tree-cycle.pdf")
@@ -114,7 +114,7 @@ class PdfPagesTest {
             PdfPages.build(read.data, listOf("plain.pdf"), listOf(listOf(plan(0, 0, 0))), control(), maxOutput = 100) { _, _ -> fail("built past the limit") }
             fail("an output past the limit was made")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("“The PDF” would be too large. Split it into smaller files.", refused.message)
+            assertEquals("“The PDF” would be too large to make on this phone. Split it into smaller files.", refused.message)
         }
         val stopped = control().also { it.cancel() }
         try {
@@ -151,7 +151,7 @@ class PdfPagesTest {
             PdfPages.imagePlan(listOf(plan(0, 0, 0), plan(0, 1, 0)), listOf(inspection), 150u, 40_000_000L)
             fail("a page past the cap was planned")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("Page 2 is too large. Choose 150 dpi or fewer pages.", refused.message)
+            assertEquals("Page 2 is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.", refused.message)
         }
     }
 
@@ -195,7 +195,7 @@ class PdfPagesTest {
             PdfPages.inspect(listOf("many.pdf", "plain.pdf"), control(), read = { listOf(many, plain)[it] })
             fail("2,002 pages were read")
         } catch (refused: ImagesPdfRefused) {
-            assertEquals("These PDFs have over 2,000 pages, too many to edit here.", refused.message)
+            assertEquals("These PDFs have more than 2,000 pages together, too many to edit here.", refused.message)
         }
     }
 

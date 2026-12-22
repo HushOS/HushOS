@@ -108,7 +108,7 @@ public struct GrantUnrecorded<Granted: Sendable>: LocalizedError, GrantMade, Sen
     public let granted: Granted
     public let reason: String
     public var errorDescription: String? {
-        "Shared, but HushOS couldn’t note it. Share it again or it may stop opening."
+        "It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it."
     }
 }
 
@@ -195,11 +195,11 @@ public enum ContactError: Error, LocalizedError, Equatable {
     case notFollowed(String)
     public var errorDescription: String? {
         switch self {
-        case .unpinned: return "Add them to Contacts first."
+        case .unpinned: return "This person is not in your contacts. Add them before sharing."
         case .changed: return "That address now belongs to a different account."
         case .notUpgraded(let name):
             let first = name.split(separator: " ").first.map(String.init) ?? name
-            return "\(first) needs to sign in to HushOS again first."
+            return "\(first) needs to sign in to HushOS once more before you can share with them."
         case .moved: return GuardWords.moved
         case .message(let text), .notFollowed(let text): return text
         }

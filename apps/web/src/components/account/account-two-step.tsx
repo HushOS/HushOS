@@ -1,22 +1,30 @@
-import type {
-    KeyCreationOptions,
-    SecurityEvent,
-    TwoStepMethod,
-    TwoStepStatus,
-} from '@hushos/auth/api';
+import type { KeyCreationOptions, TwoStepMethod, TwoStepStatus } from '@hushos/auth/api';
 import { LostReply } from '@hushos/auth/client';
 import type { SessionUser } from '@hushos/auth/protocol';
 import { PASSWORD_MAX_LENGTH } from '@hushos/auth/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { DownloadIcon, EllipsisIcon } from 'lucide-react';
+import {
+    createContext,
+    type ReactNode,
+    useCallback,
+    useContext,
+    useEffect,
+    useId,
+    useRef,
+    useState,
+} from 'react';
 import { devicesQueryOptions } from '@/components/account/account-devices';
-import { CopyCheckIcon } from '@/components/shared/copy-button';
-import { SECRET_FIELD } from '@/components/auth/password-input';
-import { QrCode } from '@/components/marks/qr-code';
-import { CodeField, useCodes } from '@/components/account/device-approvals';
-import { DeviceAsk } from '@/components/auth/device-ask';
+import { CodeField as WordCodeField, useCodes } from '@/components/account/device-approvals';
+import { deviceWords, RecentActivity } from '@/components/account/security-activity';
 import { DialogField, Setting, SettingsGroup } from '@/components/account/settings';
+import { CodeField } from '@/components/auth/code-field';
+import { DeviceAsk } from '@/components/auth/device-ask';
+import { Steps, useStepHere } from '@/components/auth/steps';
 import { StepUpFields } from '@/components/auth/two-step-answer';
+import { Way, WayList } from '@/components/auth/way-list';
+import { QrCode } from '@/components/marks/qr-code';
+import { CopyCheckIcon } from '@/components/shared/copy-button';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -28,51 +36,63 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toast';
-import { authClient } from '@/lib/auth/auth-client';
-import { copySecret } from '@/lib/platform/clipboard';
-import { latestInHour } from '@/lib/account/rounded-hour';
-import { formatDay, formatTime } from '@/lib/drive/drive';
+import { dayWords } from '@/lib/account/day-words';
 import { whenPageLeaves } from '@/lib/account/new-phrase';
-import { preloadPasskeys } from '@/lib/auth/passkeys';
+import { latestInHour } from '@/lib/account/rounded-hour';
 import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
+import { authClient } from '@/lib/auth/auth-client';
+import { preloadPasskeys } from '@/lib/auth/passkeys';
+import { securityEventsQueryOptions, twoStepQueryOptions, useStepUp } from '@/lib/auth/two-step';
+import { formatDay } from '@/lib/drive/drive';
+import { copySecret } from '@/lib/platform/clipboard';
 import { authError } from '@/lib/platform/form';
 import { saveBlob } from '@/lib/platform/save-file';
 import { cue } from '@/lib/platform/sounds';
-import { securityEventsQueryOptions, twoStepQueryOptions, useStepUp } from '@/lib/auth/two-step';
 
 /*
  * Two-step sign-in in Settings (docs/two-step-design.md 2, 3, 4, 7, 12): passkeys and security
  * keys (add, name, remove, up to ten), the authenticator app, approving on another device,
- * which of them is offered first, the backup codes shown once, and the account's recent
- * security activity. Every
- * change asks for the password again and, once the step is on, for the step; choosing the
- * default changes only an order and asks for neither. Nothing shows on a server that has
+ * which of them is asked first, and the backup codes shown once. Every
+ * change asks for the password again and, once the step is on, for the step; choosing what is
+ * asked first changes only an order and asks for neither. Nothing shows on a server that has
  * two-step off.
  *
- * The section says its state once, beside its title. A kind of method is a row: its label,
- * how many or since when, and its actions in the page's one action column, Add among them.
- * Each key is a row of its own beneath its kind, so Add is never beside the first key. What
+ * The section says its state once, beside its title. Off, it is one row with one button, which
+ * opens on the ways to turn it on. On, a method is a row: its label, what it is and when it was
+ * last used, and a menu of what can be done with it. One passkey is its kind's row; more are a row
+ * each beneath it, since what is asked first, and adding another, belong to the kind. What
  * a change did is a toast; what went wrong stays in the section until the next try. The
  * cautions that were lines here are on /security.
  */
 
-type Open =
-    | { kind: 'app'; mode: 'on' | 'add' | 'replace' }
+type Setup = 'key' | 'app' | 'device';
+type What =
+    /* Turning it on: the ways to, then the one chosen. */
+    | { kind: 'turn-on'; way: Setup | null }
+    | { kind: 'app'; mode: 'add' | 'replace' }
     | { kind: 'key' }
     | { kind: 'device' }
     | { kind: 'rename'; method: TwoStepMethod }
-    | { kind: 'remove'; method: TwoStepMethod }
-    | { kind: 'codes' }
-    | null;
+    /* `last`: the account's only method, as it was when asked for: removing it turns the step off. */
+    | { kind: 'remove'; method: TwoStepMethod; last: boolean }
+    | { kind: 'codes' };
 
 const KEY_LIMIT = 10;
 /* At this many backup codes or fewer, the count is shown as a warning: time to make new ones. */
 const CODES_LOW = 2;
 const kindWords = {
-    webauthn: 'Passkey or security key',
+    webauthn: 'Passkey',
     totp: 'Authenticator app',
     device: 'Approve on another device',
 } as const;
@@ -84,7 +104,12 @@ const approverName = (device: Approver) => device.name?.trim() || 'Unknown devic
 export function AccountTwoStep({ user }: { user: SessionUser }) {
     const queryClient = useQueryClient();
     const status = useQuery(twoStepQueryOptions);
-    const [open, setOpen] = useState<Open>(null);
+    /*
+     * What the one dialog shows. It stays while the dialog fades out, so nothing is asked again on
+     * the way, and goes with the dialog; `turn` makes each opening a new one, with nothing kept.
+     */
+    const [dialog, setDialog] = useState<{ what: What; turn: number } | null>(null);
+    const [open, setOpen] = useState(false);
     const [problem, setProblem] = useState('');
     const [moving, setMoving] = useState(false);
     const refresh = () =>
@@ -98,16 +123,43 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
         if (said) toast.add({ type: 'success', title: said });
         void refresh();
     };
-    const begin = (next: Open) => {
+    /*
+     * The control that opened a dialog can be gone by the time it closes (Turn on, once it is on;
+     * the menu of a method that was removed): the cursor goes to the section's first one then.
+     */
+    const section = useRef<HTMLDivElement>(null);
+    const begun = useRef(false);
+    const firstButton = () => section.current?.querySelector('button') ?? true;
+    const keepPlace = useCallback(() => {
+        if (begun.current && document.activeElement === document.body)
+            section.current?.querySelector('button')?.focus({ preventScroll: true });
+    }, []);
+    const begin = (what: What) => {
+        begun.current = true;
         setProblem('');
-        setOpen(next);
+        setDialog({ what, turn: (dialog?.turn ?? 0) + 1 });
+        setOpen(true);
     };
-    const close = () => setOpen(null);
+    const close = () => setOpen(false);
+    // A secret on screen goes at once, not with the dialog's fade.
+    const forget = useCallback(() => {
+        setOpen(false);
+        setDialog(null);
+    }, []);
     const methods = status.data?.methods ?? [];
     const app = methods.find((method) => method.kind === 'totp');
     const keys = methods.filter((method) => method.kind === 'webauthn');
     const device = methods.find((method) => method.kind === 'device');
     const on = status.data?.on === true;
+    const rows = methods.map((method) => method.id).join();
+    // Not under an open dialog: the cursor is the dialog's then, and `finalFocus` places it after.
+    useEffect(() => {
+        if (!open) keepPlace();
+    }, [rows, on, open, keepPlace]);
+    const what = dialog?.what;
+    const openerGone =
+        what?.kind === 'turn-on' ||
+        (what?.kind === 'remove' && !methods.some(({ id }) => id === what.method.id));
     const defaultKind = status.data?.defaultKind ?? null;
     // Which kind is offered first changes only an order: no password, no step.
     async function makeDefault(kind: Kind) {
@@ -116,7 +168,7 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
         try {
             await authClient.setTwoStepDefault(kind);
             cue('success');
-            finish(`${kindWords[kind]} is now the default`);
+            finish(`${kind === 'device' ? 'Another device' : kindWords[kind]} is now asked first`);
         } catch (cause) {
             cue('error');
             setProblem(authError(cause));
@@ -126,33 +178,46 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
         }
     }
     /*
-     * Default beside the kind offered first, Make default among the other's actions, and
-     * neither with one kind. The default is a kind, not a key: the badge is on the kind's
-     * row, after how many keys there are, and never on one key among several.
+     * "Asked first" beside the kind offered first, Ask first in the others' menus, and neither
+     * with one kind: there is nothing to choose. It is a kind, not a key: the badge is on the
+     * kind's row and never on one key among several. The server refuses a kind the account
+     * doesn't have, so only those are offered.
      */
     const kinds = Number(Boolean(app)) + Number(keys.length > 0) + Number(Boolean(device));
     const choosing = on && kinds > 1;
-    const isDefault = (kind: Kind) =>
-        choosing && defaultKind === kind ? <Badge>Default</Badge> : null;
-    // Only under a kind the account has: the server refuses any other.
-    const has = (kind: Kind) =>
-        kind === 'webauthn' ? keys.length > 0 : kind === 'totp' ? Boolean(app) : Boolean(device);
-    const makeIt = (kind: Kind) =>
-        choosing && has(kind) && defaultKind !== kind ? (
-            <Button
-                variant="outline"
-                disabled={moving}
-                aria-label={`Make ${kindWords[kind].toLowerCase()} the default`}
-                onClick={() => void makeDefault(kind)}
-            >
-                Make default
-            </Button>
+    const askedFirst = (kind: Kind) =>
+        choosing && defaultKind === kind ? <Badge>Asked first</Badge> : null;
+    const askFirst = (kind: Kind) =>
+        choosing && defaultKind !== kind ? (
+            <DropdownMenuItem disabled={moving} onClick={() => void makeDefault(kind)}>
+                Ask first
+            </DropdownMenuItem>
         ) : null;
     // The last method is not removed: turning it off is turning the step off.
     const removeWords = methods.length === 1 ? 'Turn off' : 'Remove';
     const canAdd = authClient.canUsePasskeys();
+    const addKey = canAdd && keys.length < KEY_LIMIT;
+    const only = keys.length === 1 ? keys[0] : undefined;
+    // Off, only what this server knows is offered: an older one has no approving from a device.
+    const approving = status.data?.otherDevice !== undefined;
+    const keyItems = (key: TwoStepMethod) => (
+        <DropdownMenuItem onClick={() => begin({ kind: 'rename', method: key })}>
+            Rename
+        </DropdownMenuItem>
+    );
+    const removeItem = (method: TwoStepMethod) => (
+        <DropdownMenuItem
+            variant="destructive"
+            onClick={() => begin({ kind: 'remove', method, last: methods.length === 1 })}
+        >
+            {method.kind === 'device' ? 'Turn off' : removeWords}
+        </DropdownMenuItem>
+    );
+    const addAnother = addKey && (
+        <DropdownMenuItem onClick={() => begin({ kind: 'key' })}>Add another</DropdownMenuItem>
+    );
     return (
-        <div id="two-step" className="scroll-mt-20">
+        <div ref={section} id="two-step" className="flex scroll-mt-20 flex-col gap-6">
             <SettingsGroup
                 outlined
                 title="Two-step sign-in"
@@ -170,7 +235,7 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
                 {status.isPending ? (
                     <div className="flex flex-col gap-2 py-3" aria-busy="true">
                         <Skeleton className="h-5 w-48" />
-                        <Skeleton className="h-4 w-72" />
+                        <Skeleton className="h-4 w-72 max-w-full" />
                     </div>
                 ) : status.isError ? (
                     <Setting
@@ -191,122 +256,164 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
                                 {problem}
                             </p>
                         )}
-                        <Setting
-                            label={kindWords.webauthn}
-                            data={{ 'data-two-step-keys': String(keys.length) }}
-                            action={
-                                <>
-                                    {makeIt('webauthn')}
-                                    {canAdd && keys.length < KEY_LIMIT && (
-                                        <Button
-                                            variant="outline"
-                                            aria-label="Add passkey or security key"
-                                            onClick={() => begin({ kind: 'key' })}
-                                        >
-                                            Add
-                                        </Button>
-                                    )}
-                                </>
-                            }
-                        >
-                            <span className="flex min-w-0 flex-wrap items-center gap-2">
-                                <span className="text-muted-foreground">
-                                    {keysCount(keys.length, canAdd)}
-                                </span>
-                                {isDefault('webauthn')}
-                            </span>
-                        </Setting>
-                        {keys.length > 0 && (
+                        {!on && (
+                            <Setting
+                                label="Second step"
+                                action={
+                                    <Button
+                                        aria-label="Turn on two-step sign-in"
+                                        onClick={() => begin({ kind: 'turn-on', way: null })}
+                                    >
+                                        Turn on
+                                    </Button>
+                                }
+                            >
+                                <span className="text-muted-foreground">None</span>
+                            </Setting>
+                        )}
+                        {on && (
+                            <Setting
+                                label={keys.length > 1 ? 'Passkeys' : kindWords.webauthn}
+                                data={{
+                                    'data-two-step-keys': String(keys.length),
+                                    ...(only && { 'data-two-step-key-row': '' }),
+                                }}
+                                action={
+                                    keys.length > 0 ? (
+                                        <>
+                                            {askedFirst('webauthn')}
+                                            {(only || addAnother || askFirst('webauthn')) && (
+                                                <RowMenu
+                                                    name={only ? keyName(only) : 'passkeys'}
+                                                    added={only?.lastUsedAt ? only : undefined}
+                                                >
+                                                    {only && keyItems(only)}
+                                                    {askFirst('webauthn')}
+                                                    {addAnother}
+                                                    {only && removeItem(only)}
+                                                </RowMenu>
+                                            )}
+                                        </>
+                                    ) : (
+                                        addKey && (
+                                            <Button
+                                                variant="outline"
+                                                aria-label="Add passkey or security key"
+                                                onClick={() => begin({ kind: 'key' })}
+                                            >
+                                                Add
+                                            </Button>
+                                        )
+                                    )
+                                }
+                                below={
+                                    keys.length > 0 &&
+                                    !canAdd && (
+                                        <p className="text-[13px] text-muted-foreground">
+                                            {CANT_USE_KEYS}
+                                        </p>
+                                    )
+                                }
+                            >
+                                {only ? (
+                                    <KeyFacts method={only} />
+                                ) : (
+                                    <span className="text-muted-foreground">
+                                        {keys.length > 0
+                                            ? keysCount(keys.length)
+                                            : canAdd
+                                              ? 'None'
+                                              : CANT_USE_KEYS}
+                                    </span>
+                                )}
+                            </Setting>
+                        )}
+                        {keys.length > 1 && (
                             <ul
                                 aria-label="Passkeys and security keys"
                                 className="m-0 list-none p-0"
                             >
                                 {keys.map((key) => (
-                                    <KeyRow
-                                        key={key.id}
-                                        method={key}
-                                        removeWords={removeWords}
-                                        onRename={() => begin({ kind: 'rename', method: key })}
-                                        onRemove={() => begin({ kind: 'remove', method: key })}
-                                    />
+                                    <li key={key.id} data-two-step-key-row>
+                                        <Setting
+                                            action={
+                                                <RowMenu
+                                                    name={keyName(key)}
+                                                    added={key.lastUsedAt ? key : undefined}
+                                                >
+                                                    {keyItems(key)}
+                                                    {removeItem(key)}
+                                                </RowMenu>
+                                            }
+                                        >
+                                            <KeyFacts method={key} />
+                                        </Setting>
+                                    </li>
                                 ))}
                             </ul>
                         )}
-                        <Setting
-                            label={kindWords.totp}
-                            data={{ 'data-two-step-app': app ? 'on' : 'off' }}
-                            action={
-                                app ? (
-                                    <>
-                                        {makeIt('totp')}
+                        {on && (
+                            <Setting
+                                label={kindWords.totp}
+                                data={{ 'data-two-step-app': app ? 'on' : 'off' }}
+                                action={
+                                    app ? (
+                                        <>
+                                            {askedFirst('totp')}
+                                            <RowMenu
+                                                name="authenticator app"
+                                                added={app.lastUsedAt ? app : undefined}
+                                            >
+                                                {askFirst('totp')}
+                                                <DropdownMenuItem
+                                                    onClick={() =>
+                                                        begin({ kind: 'app', mode: 'replace' })
+                                                    }
+                                                >
+                                                    Replace
+                                                </DropdownMenuItem>
+                                                {removeItem(app)}
+                                            </RowMenu>
+                                        </>
+                                    ) : (
                                         <Button
                                             variant="outline"
-                                            aria-label="Replace authenticator app"
-                                            onClick={() => begin({ kind: 'app', mode: 'replace' })}
+                                            aria-label="Add authenticator app"
+                                            onClick={() => begin({ kind: 'app', mode: 'add' })}
                                         >
-                                            Replace
+                                            Add
                                         </Button>
-                                        <Button
-                                            variant="destructive-outline"
-                                            aria-label={`${removeWords} authenticator app`}
-                                            onClick={() => begin({ kind: 'remove', method: app })}
-                                        >
-                                            {removeWords}
-                                        </Button>
-                                    </>
-                                ) : (
-                                    <Button
-                                        variant="outline"
-                                        aria-label="Add authenticator app"
-                                        onClick={() =>
-                                            begin({ kind: 'app', mode: on ? 'add' : 'on' })
-                                        }
-                                    >
-                                        Add
-                                    </Button>
-                                )
-                            }
-                            below={
-                                status.data.totpFrozen && (
-                                    <p className="text-[13px] text-muted-foreground">
-                                        A backup code or your recovery phrase lifts the pause.
-                                    </p>
-                                )
-                            }
-                        >
-                            {app ? (
-                                <span className="flex min-w-0 flex-wrap items-center gap-2">
-                                    {/* One fact, so the value never wraps beside three actions. */}
-                                    <span className="whitespace-nowrap text-muted-foreground">
-                                        {latest(app)}
-                                    </span>
-                                    {isDefault('totp')}
-                                    {status.data.totpFrozen && (
+                                    )
+                                }
+                                below={
+                                    status.data.totpFrozen && (
+                                        <p className="text-[13px] text-muted-foreground">
+                                            A backup code or your recovery phrase lifts the pause.
+                                        </p>
+                                    )
+                                }
+                            >
+                                <span className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
+                                    {app ? sentence(when(app)) : 'None'}
+                                    {app && status.data.totpFrozen && (
                                         <Badge variant="warning">Paused</Badge>
                                     )}
                                 </span>
-                            ) : (
-                                <span className="text-muted-foreground">Not added</span>
-                            )}
-                        </Setting>
+                            </Setting>
+                        )}
                         {/* Only where the server knows the method: a row for it, On or Off. */}
-                        {(device || status.data.otherDevice !== undefined) && (
+                        {on && (device || approving) && (
                             <Setting
                                 label={kindWords.device}
                                 data={{ 'data-two-step-device': device ? 'on' : 'off' }}
                                 action={
                                     device ? (
                                         <>
-                                            {makeIt('device')}
-                                            <Button
-                                                variant="destructive-outline"
-                                                aria-label="Turn off Approve on another device"
-                                                onClick={() =>
-                                                    begin({ kind: 'remove', method: device })
-                                                }
-                                            >
-                                                Turn off
-                                            </Button>
+                                            {askedFirst('device')}
+                                            <RowMenu name="Approve on another device">
+                                                {askFirst('device')}
+                                                {removeItem(device)}
+                                            </RowMenu>
                                         </>
                                     ) : (
                                         status.data.otherDevice && (
@@ -321,15 +428,12 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
                                     )
                                 }
                             >
-                                <span className="flex min-w-0 flex-wrap items-center gap-2">
-                                    <span className="whitespace-nowrap text-muted-foreground">
-                                        {device
-                                            ? 'On'
-                                            : status.data.otherDevice
-                                              ? 'Off'
-                                              : 'Needs another device'}
-                                    </span>
-                                    {isDefault('device')}
+                                <span className="text-muted-foreground">
+                                    {device
+                                        ? 'On'
+                                        : status.data.otherDevice
+                                          ? 'Off'
+                                          : NEEDS_ANOTHER}
                                 </span>
                             </Setting>
                         )}
@@ -337,12 +441,11 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
                             <Setting
                                 label="Backup codes"
                                 action={
-                                    <Button
-                                        variant="outline"
-                                        onClick={() => begin({ kind: 'codes' })}
-                                    >
-                                        New codes
-                                    </Button>
+                                    <RowMenu name="backup codes">
+                                        <DropdownMenuItem onClick={() => begin({ kind: 'codes' })}>
+                                            New codes
+                                        </DropdownMenuItem>
+                                    </RowMenu>
                                 }
                             >
                                 {/* Two or fewer: the same words, in the warning tone, and no sentence. */}
@@ -359,293 +462,353 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
                         )}
                     </>
                 )}
-                {status.isSuccess && <SecurityActivity />}
             </SettingsGroup>
-            <AppDialog
-                // A new dialog each time it opens: nothing of a secret or a password is kept.
-                key={`app-${open?.kind === 'app' ? open.mode : 'closed'}`}
-                user={user}
-                mode={open?.kind === 'app' ? open.mode : 'on'}
-                open={open?.kind === 'app'}
+            {status.isSuccess && <RecentActivity />}
+            <Frame
+                open={open}
                 onClose={close}
-                onDone={finish}
-            />
-            <KeyDialog
-                key={`key-${open?.kind === 'key'}`}
-                user={user}
-                first={!on}
-                open={open?.kind === 'key'}
-                onClose={close}
-                onDone={finish}
-            />
-            <DeviceDialog
-                key={`device-${open?.kind === 'device'}`}
-                user={user}
-                first={!on}
-                approvers={status.data?.approvers ?? []}
-                open={open?.kind === 'device'}
-                onClose={close}
-                onDone={finish}
-            />
-            <RenameKeyDialog
-                method={open?.kind === 'rename' ? open.method : null}
-                onClose={close}
-                onDone={finish}
-            />
-            <RemoveDialog
-                key={`remove-${open?.kind === 'remove' ? open.method.id : 'closed'}`}
-                method={open?.kind === 'remove' ? open.method : null}
-                last={methods.length === 1}
-                onClose={close}
-                onDone={finish}
-            />
-            <NewCodesDialog
-                key={`codes-${open?.kind === 'codes'}`}
-                user={user}
-                open={open?.kind === 'codes'}
-                onClose={close}
-                onDone={finish}
-            />
+                onGone={() => setDialog(null)}
+                finalFocus={() => (openerGone ? firstButton() : true)}
+            >
+                {dialog && (
+                    // Two steps deep: the ways to turn it on, then the way chosen, with its own.
+                    <Steps
+                        key={dialog.turn}
+                        step={dialog.what.kind === 'turn-on' ? (dialog.what.way ?? 'ways') : 'only'}
+                        at={dialog.what.kind === 'turn-on' && dialog.what.way ? 1 : 0}
+                    >
+                        {content(dialog.what)}
+                    </Steps>
+                )}
+            </Frame>
         </div>
+    );
+
+    function content(what: What) {
+        const chosen = what.kind === 'turn-on' ? what.way : what.kind;
+        const common = { user, onClose: close, onForget: forget, onDone: finish };
+        const setup = {
+            ...common,
+            first: what.kind === 'turn-on',
+            onBack: () =>
+                setDialog((now) => now && { ...now, what: { kind: 'turn-on', way: null } }),
+        };
+        if (chosen === null)
+            return (
+                <ChooseWay
+                    passkeys={canAdd}
+                    device={approving ? status.data?.otherDevice === true : null}
+                    onChoose={(way) =>
+                        setDialog((now) => now && { ...now, what: { kind: 'turn-on', way } })
+                    }
+                />
+            );
+        if (chosen === 'key') return <KeyDialog {...setup} />;
+        if (chosen === 'device')
+            return <DeviceDialog {...setup} approvers={status.data?.approvers ?? []} />;
+        if (chosen === 'app')
+            return <AppDialog {...setup} mode={what.kind === 'app' ? what.mode : 'on'} />;
+        if (what.kind === 'rename')
+            return <RenameKeyDialog method={what.method} onClose={close} onDone={finish} />;
+        if (what.kind === 'remove')
+            return (
+                <RemoveDialog
+                    method={what.method}
+                    last={what.last}
+                    onClose={close}
+                    onDone={finish}
+                />
+            );
+        return <NewCodesDialog {...common} />;
+    }
+}
+
+const CANT_USE_KEYS = 'This browser can’t use passkeys or security keys.';
+const NEEDS_ANOTHER = 'Needs another device';
+
+/* What can be done with a row, behind one quiet button at its end. */
+function RowMenu({
+    name,
+    added,
+    children,
+}: {
+    name: string;
+    /* Said at the menu's head where the row says when the method was used instead. */
+    added?: TwoStepMethod;
+    children: ReactNode;
+}) {
+    return (
+        // A bare ⋯ hangs its padding, so the dots end on the buttons' edge.
+        <span className="-mr-2">
+            <DropdownMenu>
+                <DropdownMenuTrigger
+                    render={
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`More for ${name}`}
+                            className="text-muted-foreground hover:text-foreground"
+                        />
+                    }
+                >
+                    <EllipsisIcon className="size-5" aria-hidden="true" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                    <DropdownMenuGroup>
+                        {added && (
+                            <DropdownMenuLabel>Added {dayWords(added.createdAt)}</DropdownMenuLabel>
+                        )}
+                        {children}
+                    </DropdownMenuGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </span>
     );
 }
 
 /* The server rounds these down to the hour; when a method was added is exact. */
 const roundedDay = (iso: string) => formatDay(latestInHour(iso));
 
-function used(method: TwoStepMethod) {
-    const added = `Added ${formatDay(method.createdAt)}`;
-    return method.lastUsedAt ? `${added} · Last used ${roundedDay(method.lastUsedAt)}` : added;
-}
-
-/* The app's one fact: when it was last used, or when it was added if it never was. */
-const latest = (method: TwoStepMethod) =>
+/*
+ * A method's one fact: when it was last used, or when it was added if it never was. The server
+ * rounds the first down to the hour; the second is exact.
+ */
+const when = (method: TwoStepMethod) =>
     method.lastUsedAt
-        ? `Last used ${roundedDay(method.lastUsedAt)}`
-        : `Added ${formatDay(method.createdAt)}`;
+        ? `used ${dayWords(latestInHour(method.lastUsedAt))}`
+        : `added ${dayWords(method.createdAt)}`;
+const sentence = (words: string) => words[0]!.toUpperCase() + words.slice(1);
 
-/*
- * How many keys, where a count is the value: none, some, or all an account can have, which
- * is also why Add is gone. A browser that cannot add one says so here, for the same reason.
- */
-function keysCount(count: number, canAdd: boolean) {
-    if (!canAdd) return 'This browser can’t use passkeys or security keys.';
-    if (count === 0) return 'Not added';
-    if (count >= KEY_LIMIT) return `${count} keys, the most an account can have`;
-    return count === 1 ? '1 key' : `${count} keys`;
-}
+/* How many keys, or that these are all an account can have, which is also why Add is gone. */
+const keysCount = (count: number) =>
+    count >= KEY_LIMIT ? `${count}, the most an account can have` : String(count);
 
-/*
- * One key, a row beneath its kind: its name, where it lives, when it was added and last
- * used, and its two actions in the page's action column.
- */
-function KeyRow({
-    method,
-    removeWords,
-    onRename,
-    onRemove,
-}: {
-    method: TwoStepMethod;
-    removeWords: string;
-    onRename: () => void;
-    onRemove: () => void;
-}) {
-    const name = method.name ?? 'Security key';
+const keyName = (key: TwoStepMethod) => key.name ?? 'Security key';
+
+/* One key: its name, when it was used, and where it lives when that is more than one device. */
+function KeyFacts({ method }: { method: TwoStepMethod }) {
     return (
-        <li data-two-step-key-row>
-            <Setting
-                action={
-                    <>
-                        <Button variant="outline" onClick={onRename} aria-label={`Rename ${name}`}>
-                            Rename
-                        </Button>
-                        <Button
-                            variant="destructive-outline"
-                            onClick={onRemove}
-                            aria-label={`${removeWords} ${name}`}
-                        >
-                            {removeWords}
-                        </Button>
-                    </>
-                }
-            >
-                <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="font-medium wrap-anywhere">{name}</span>
-                    <span className="text-[13px] text-muted-foreground">
-                        {method.synced ? 'Saved in a password manager · ' : ''}
-                        {used(method)}
-                    </span>
-                </div>
-            </Setting>
-        </li>
+        <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="wrap-anywhere text-muted-foreground">
+                <span className="text-foreground">{keyName(method)}</span>, {when(method)}
+            </span>
+            {method.synced && (
+                <span className="text-[13px] text-muted-foreground">
+                    Saved in a password manager
+                </span>
+            )}
+        </span>
     );
 }
 
 function codesLeft(status: TwoStepStatus) {
     const left = status.backupCodesLeft;
-    return left === 0 ? 'None left' : `${left} of 10 left`;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Recent security activity                                                   */
-/* ------------------------------------------------------------------------- */
-
-const withMethod: Record<NonNullable<SecurityEvent['method']>, string> = {
-    totp: 'an authenticator code',
-    backup: 'a backup code',
-    phrase: 'your recovery phrase',
-    webauthn: 'a passkey or security key',
-    device: 'another device',
-};
-const deviceWords = { web: 'Browser', ios: 'iPhone or iPad', android: 'Android' } as const;
-
-/* What happened, in the account's own words; a kind this page does not know is still listed. */
-function eventWords(event: SecurityEvent) {
-    const method = event.method ? withMethod[event.method] : null;
-    switch (event.kind) {
-        case 'sign-in':
-            return method ? `Signed in with your password and ${method}` : 'Signed in';
-        case 'step-failed':
-            return method
-                ? `Wrong answer to the second step, with ${method}`
-                : 'Wrong answer to the second step';
-        case 'totp-frozen':
-            return 'Authenticator app paused after many wrong answers';
-        case 'backup-code-used':
-            return 'Backup code used';
-        case 'phrase-used':
-            return 'Recovery phrase used for the second step';
-        case 'two-step-on':
-            return 'Two-step sign-in turned on';
-        case 'two-step-off':
-            return 'Two-step sign-in turned off';
-        // Said by the kind of method, so the line is right for a key too. An app's line covers
-        // both an app added beside a key and one that replaced another.
-        case 'method-added':
-            return event.method === 'webauthn'
-                ? 'Passkey or security key added'
-                : event.method === 'totp'
-                  ? 'Authenticator app added'
-                  : event.method === 'device'
-                    ? 'Approve on another device turned on'
-                    : 'Second-step method added';
-        case 'method-removed':
-            return event.method === 'webauthn'
-                ? 'Passkey or security key removed'
-                : event.method === 'totp'
-                  ? 'Authenticator app removed'
-                  : event.method === 'device'
-                    ? 'Approve on another device turned off'
-                    : 'Second-step method removed';
-        case 'default-changed':
-            return event.method === 'webauthn'
-                ? 'Default changed to passkey or security key'
-                : event.method === 'totp'
-                  ? 'Default changed to authenticator app'
-                  : event.method === 'device'
-                    ? 'Default changed to another device'
-                    : 'Default changed';
-        case 'key-counter':
-            return 'A security key was refused: it may have been copied';
-        case 'backup-codes-made':
-            return 'New backup codes made';
-        default:
-            return 'Security change';
-    }
-}
-
-/* The minute, as the emails carry it: "13 Nov, 14:08". */
-const eventWhen = (iso: string) => `${formatDay(iso)}, ${formatTime(iso)}`;
-
-const SHOWN = 5;
-
-function SecurityActivity() {
-    const events = useQuery(securityEventsQueryOptions);
-    const [all, setAll] = useState(false);
-    const list = events.data ?? [];
-    if (events.isPending || events.isError || list.length === 0) return null;
-    const shown = all ? list : list.slice(0, SHOWN);
-    return (
-        <Setting
-            label="Recent activity"
-            top
-            below={
-                list.length > SHOWN && (
-                    <Button
-                        variant="outline"
-                        aria-expanded={all}
-                        onClick={() => setAll((value) => !value)}
-                    >
-                        {all ? 'Show fewer' : `Show all ${list.length}`}
-                    </Button>
-                )
-            }
-        >
-            <ul
-                aria-label="Recent security activity"
-                className="m-0 flex list-none flex-col gap-2 p-0"
-            >
-                {shown.map((event) => (
-                    <li key={event.id} className="flex min-w-0 flex-col gap-0.5">
-                        <span className="wrap-anywhere">{eventWords(event)}</span>
-                        <span className="text-[13px] text-muted-foreground">
-                            {event.deviceKind ? `${deviceWords[event.deviceKind]} · ` : ''}
-                            {eventWhen(event.createdAt)}
-                        </span>
-                    </li>
-                ))}
-            </ul>
-        </Setting>
-    );
+    return left === 0 ? 'None left' : `${left} left`;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Dialogs                                                                    */
 /* ------------------------------------------------------------------------- */
 
-function Shell({
+/*
+ * The one dialog of the section. What it shows changes in place, a step at a time, and tells it
+ * whether it may be closed: not while a request runs, nor over something shown once.
+ */
+type Held = { pending: boolean; locked: boolean; described: boolean };
+const free: Held = { pending: false, locked: false, described: false };
+const FrameContext = createContext<{ id: string; hold: (held: Held) => void }>({
+    id: '',
+    hold: () => {},
+});
+
+function Frame({
     open,
+    onClose,
+    onGone,
+    finalFocus,
+    children,
+}: {
+    open: boolean;
+    onClose: () => void;
+    /* Faded out: what it showed can go. */
+    onGone: () => void;
+    /* Where the cursor goes as it closes; true for the control that opened it. */
+    finalFocus: () => HTMLElement | true;
+    children: ReactNode;
+}) {
+    const id = useId();
+    const [held, hold] = useState(free);
+    return (
+        <Dialog
+            open={open}
+            onOpenChange={(next) => !next && !held.pending && !held.locked && onClose()}
+            onOpenChangeComplete={(now) => {
+                if (now) return;
+                hold(free);
+                onGone();
+            }}
+        >
+            <DialogContent
+                className="sm:max-w-[440px]"
+                finalFocus={finalFocus}
+                showCloseButton={!held.locked}
+                // Its title changes with its step, and the step before is still leaving.
+                aria-labelledby={`${id}-title`}
+                aria-describedby={held.described ? `${id}-about` : undefined}
+            >
+                <FrameContext value={{ id, hold }}>{children}</FrameContext>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+function Shell({
+    step,
+    at,
     locked = false,
     pending,
     title,
     description,
     children,
     footer,
-    onClose,
     onSubmit,
 }: {
-    open: boolean;
+    /* Which of the dialog's steps this is, and how far along. */
+    step: string;
+    at: number;
     /* Showing something that is shown once: only its own button closes it. */
     locked?: boolean;
     pending: boolean;
     title: string;
     description?: ReactNode;
-    children: ReactNode;
-    footer: ReactNode;
-    onClose: () => void;
+    children?: ReactNode;
+    footer?: ReactNode;
     onSubmit: () => void;
 }) {
+    const { hold } = useContext(FrameContext);
+    const described = Boolean(description);
+    useEffect(() => hold({ pending, locked, described }), [hold, pending, locked, described]);
     return (
-        <Dialog open={open} onOpenChange={(next) => !next && !pending && !locked && onClose()}>
-            <DialogContent className="sm:max-w-[480px]" showCloseButton={!locked}>
-                <form
-                    noValidate
-                    aria-busy={pending}
-                    className="contents"
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        onSubmit();
-                    }}
-                >
-                    <DialogHeader>
-                        <DialogTitle>{title}</DialogTitle>
-                        {description && <DialogDescription>{description}</DialogDescription>}
-                    </DialogHeader>
-                    {children}
-                    <DialogFooter>{footer}</DialogFooter>
-                </form>
-            </DialogContent>
-        </Dialog>
+        <Steps step={step} at={at}>
+            <form
+                noValidate
+                aria-busy={pending}
+                className="flex flex-col gap-5"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!pending) onSubmit();
+                }}
+            >
+                <Titles title={title} description={description} />
+                {children}
+                {footer && <DialogFooter>{footer}</DialogFooter>}
+            </form>
+        </Steps>
+    );
+}
+
+function Titles({ title, description }: { title: string; description?: ReactNode }) {
+    const { id } = useContext(FrameContext);
+    // On its way out it no longer names the dialog.
+    const here = useStepHere();
+    return (
+        <DialogHeader>
+            <DialogTitle
+                id={here ? `${id}-title` : `${id}-title-before`}
+                data-step-title
+                tabIndex={-1}
+                className="outline-none"
+            >
+                {title}
+            </DialogTitle>
+            {description && (
+                <DialogDescription id={here ? `${id}-about` : `${id}-about-before`}>
+                    {description}
+                </DialogDescription>
+            )}
+        </DialogHeader>
+    );
+}
+
+/*
+ * The ways to turn it on, in plain words, with the easiest marked. One that can't be used from
+ * here stays, and says why.
+ */
+function ChooseWay({
+    passkeys,
+    device,
+    onChoose,
+}: {
+    passkeys: boolean;
+    /* Whether another device could approve; null where the server doesn't know the method. */
+    device: boolean | null;
+    onChoose: (way: Setup) => void;
+}) {
+    // Read ahead, so the next step says at once how many devices it would sign out.
+    useQuery(devicesQueryOptions);
+    return (
+        <Shell
+            step="ways"
+            at={0}
+            pending={false}
+            title="Turn on two-step sign-in"
+            description="After your password, HushOS asks for one more thing only you have."
+            onSubmit={() => {}}
+        >
+            <WayList label="Ways to confirm it’s you">
+                <Way
+                    method="webauthn"
+                    need={passkeys ? 'Your fingerprint, face or a security key' : CANT_USE_KEYS}
+                    badge={passkeys && <Badge>Easiest</Badge>}
+                    disabled={!passkeys}
+                    onChoose={() => onChoose('key')}
+                />
+                <Way
+                    method="totp"
+                    need="A six-digit code from your phone"
+                    onChoose={() => onChoose('app')}
+                />
+                {device !== null && (
+                    <Way
+                        method="device"
+                        name={kindWords.device}
+                        need={device ? 'A phone or browser you’re signed in on' : NEEDS_ANOTHER}
+                        disabled={!device}
+                        onChoose={() => onChoose('device')}
+                    />
+                )}
+            </WayList>
+        </Shell>
+    );
+}
+
+/* What every step of setting a method up is given. */
+type SetupProps = {
+    user: SessionUser;
+    /* The account has no method yet: this one turns the step on. */
+    first: boolean;
+    /* Back to the ways to turn it on. */
+    onBack: () => void;
+    onClose: () => void;
+    /* Takes the dialog and what it shows off the screen at once. */
+    onForget: () => void;
+    onDone: (said: string) => void;
+};
+
+/* The quiet button beside a step's own: a step back while turning on, or out. */
+function Leave({
+    onBack,
+    onClose,
+    pending,
+}: {
+    onBack?: () => void;
+    onClose: () => void;
+    pending: boolean;
+}) {
+    return (
+        <Button type="button" variant="outline" disabled={pending} onClick={onBack ?? onClose}>
+            {onBack ? 'Back' : 'Cancel'}
+        </Button>
     );
 }
 
@@ -707,8 +870,34 @@ async function copyAsSecret(value: string, what: string) {
     }
 }
 
-/* The ten codes, shown once: to copy, or to keep as a file made on this device. */
-function BackupCodes({ codes, email }: { codes: string[]; email: string }) {
+/*
+ * The ten codes, shown once: to keep as a file made on this device, or to copy. A step of the
+ * dialog that made them, so its `Shell` is that dialog's own. Download is the blue button until
+ * they are kept, then Done is; Done always works, and nothing else closes this.
+ */
+const codesStep = (at: number, kept: boolean) => ({
+    step: 'codes',
+    at,
+    locked: true,
+    pending: false,
+    footer: (
+        <Button type="submit" variant={kept ? 'default' : 'outline'}>
+            Done
+        </Button>
+    ),
+});
+
+function BackupCodes({
+    codes,
+    email,
+    kept,
+    onKept,
+}: {
+    codes: string[];
+    email: string;
+    kept: boolean;
+    onKept: () => void;
+}) {
     const [copied, setCopied] = useState(false);
     useEffect(() => {
         if (!copied) return;
@@ -716,7 +905,9 @@ function BackupCodes({ codes, email }: { codes: string[]; email: string }) {
         return () => window.clearTimeout(timer);
     }, [copied]);
     async function copy() {
-        setCopied(await copyAsSecret(codes.join('\n'), 'Backup codes'));
+        const done = await copyAsSecret(codes.join('\n'), 'Backup codes');
+        setCopied(done);
+        if (done) onKept();
     }
     function download() {
         const made = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long' }).format(new Date());
@@ -732,30 +923,87 @@ function BackupCodes({ codes, email }: { codes: string[]; email: string }) {
         ].join('\n');
         saveBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), 'hushos-backup-codes.txt');
         cue('success', { volume: 0.4 });
+        onKept();
     }
     return (
-        <div className="flex flex-col gap-3">
+        <>
             <ul
                 aria-label="Backup codes"
-                className="m-0 grid list-none grid-cols-2 gap-x-6 gap-y-2 rounded-md bg-muted px-4 py-3.5 font-mono text-[15px]"
+                className="m-0 grid list-none grid-cols-2 gap-1.5 p-0 font-mono text-sm"
             >
                 {codes.map((code) => (
-                    <li key={code}>{code}</li>
+                    <li
+                        key={code}
+                        className="rounded-sm bg-muted px-2.5 py-2 hc:border hc:border-edge"
+                    >
+                        {code}
+                    </li>
                 ))}
             </ul>
             <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" onClick={() => void copy()}>
-                    {copied ? 'Copied' : 'Copy'}
-                </Button>
-                <Button type="button" variant="outline" onClick={download}>
+                <Button type="button" variant={kept ? 'outline' : 'default'} onClick={download}>
+                    <DownloadIcon aria-hidden="true" />
                     Download
                 </Button>
+                <Button type="button" variant="outline" onClick={() => void copy()}>
+                    <CopyCheckIcon done={copied} />
+                    {copied ? 'Copied' : 'Copy'}
+                </Button>
             </div>
-            <p className="text-[13px] text-muted-foreground">
-                Each code works once. They aren’t shown again.
-            </p>
-        </div>
+        </>
     );
+}
+
+const devicesGone = (count: number) =>
+    `${count} other ${count === 1 ? 'device' : 'devices'} removed`;
+
+/*
+ * The end of turning it on: the backup codes, shown once, and how many other devices went. The
+ * server removed them with the change itself, so nothing here is left to finish: closing the
+ * dialog or the page takes nothing back. The number is the server's, whatever the list showed.
+ */
+function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClose' | 'onDone'>) {
+    const [codes, setCodes] = useState<string[] | null>(null);
+    // How many went, or null when the answer to a request that asked doesn't say.
+    const [removed, setRemoved] = useState<number | null>(0);
+    const [kept, setKept] = useState(false);
+    return {
+        show(answer: { backupCodes: string[]; devicesRemoved?: number }, asked: boolean) {
+            setCodes(answer.backupCodes);
+            setRemoved(asked ? (answer.devicesRemoved ?? null) : 0);
+            onDone('');
+        },
+        /* The codes' own screen, once there are codes. */
+        screen: codes && (
+            <Shell
+                {...codesStep(2, kept)}
+                title="Save your backup codes"
+                description="Use one if you can’t confirm another way. Each works once, and they aren’t shown again."
+                onSubmit={() => {
+                    onDone('Two-step sign-in is on');
+                    onClose();
+                }}
+            >
+                <BackupCodes
+                    codes={codes}
+                    email={user.email}
+                    kept={kept}
+                    onKept={() => setKept(true)}
+                />
+                {removed === null ? (
+                    <Problem>
+                        Your other devices weren’t removed. You can remove them under Devices.
+                    </Problem>
+                ) : (
+                    removed > 0 && (
+                        <output className="text-[13px] text-muted-foreground">
+                            {devicesGone(removed)}
+                        </output>
+                    )
+                )}
+            </Shell>
+        ),
+    };
 }
 
 /* Copies the app's key: a secret, so by `copyAsSecret`. Looks as CopyButton does. */
@@ -794,14 +1042,13 @@ const grouped = (secret: string) => secret.match(/.{1,4}/g)?.join(' ') ?? secret
  * count moves each time: an answer that comes back after it moved is dropped, so a late
  * reply cannot put the secret back on screen.
  */
-function useForgottenOnLock(open: boolean, forget: () => void) {
+function useForgottenOnLock(forget: () => void) {
     const era = useRef(0);
     const latest = useRef(forget);
     useEffect(() => {
         latest.current = forget;
     });
     useEffect(() => {
-        if (!open) return undefined;
         const gone = () => {
             era.current += 1;
             latest.current();
@@ -812,32 +1059,22 @@ function useForgottenOnLock(open: boolean, forget: () => void) {
             locked();
             leaving();
         };
-    }, [open]);
+    }, []);
     return era;
 }
 
 function AppDialog({
     user,
     mode,
-    open,
+    onBack,
     onClose,
+    onForget,
     onDone,
-}: {
-    user: SessionUser;
+}: Omit<SetupProps, 'first'> & {
     /* `on`: the account's first method. `add`: an app beside its keys. `replace`: a new app for the old. */
     mode: 'on' | 'add' | 'replace';
-    open: boolean;
-    onClose: () => void;
-    onDone: (said: string) => void;
 }) {
     const codeId = useId();
-    const devices = useQuery({ ...devicesQueryOptions, enabled: open && mode === 'on' });
-    // How many other devices the list shows, when it could be read. It only words the offer:
-    // whether they are removed is the tick box's to say, since the list may have failed to
-    // load or be a moment behind a device that signed in since.
-    const others = devices.isSuccess
-        ? devices.data.devices.filter((device) => !device.current).length
-        : null;
     const step = useStepUp('two-step');
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
@@ -846,27 +1083,34 @@ function AppDialog({
     const [app, setApp] = useState<{ id: string; secret: string; uri: string } | null>(null);
     const [code, setCode] = useState('');
     const [signOutOthers, setSignOutOthers] = useState(true);
-    const [codes, setCodes] = useState<string[] | null>(null);
-    // Removing the other devices, after the codes are on screen: running, done, or failed.
-    const [removing, setRemoving] = useState<'no' | 'running' | 'failed'>('no');
-    const codeNote = useId();
-    const replacing = mode === 'replace';
-    const turningOn = mode === 'on';
-    const era = useForgottenOnLock(open, () => {
-        setApp(null);
-        setCodes(null);
-        setCode('');
-        setPassword('');
-        onClose();
-    });
+    const on = useTurnedOn({ user, onClose, onDone });
+    // An account has one app, so with one there this replaces it. Another tab can add it while
+    // this is open: the dialog then says so, and waits for another press (`appThere`).
+    const [replacing, setReplacing] = useState(mode === 'replace');
+    const queryClient = useQueryClient();
+    const { id: frameId } = useContext(FrameContext);
+    // Another tab can turn the step on while this is open: it then asks for the step, and this
+    // app is added beside the method there.
+    const turningOn = mode === 'on' && !step.challenge;
+    const era = useForgottenOnLock(onForget);
     // With the step already on it is needed from the start: its fields are there when the dialog opens.
     const { ask } = step;
     useEffect(() => {
-        if (open && !turningOn) void ask().catch(() => {});
+        if (mode !== 'on') void ask().catch(() => {});
         // Only when the dialog opens.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, turningOn]);
+    }, [mode]);
 
+    // The new title is read out from there; the press was elsewhere.
+    const toTitle = () => document.getElementById(`${frameId}-title`)?.focus();
+    /* True when the account turns out to have an app this dialog did not know of. */
+    async function appThere() {
+        if (replacing) return false;
+        const now = await queryClient.fetchQuery({ ...twoStepQueryOptions, staleTime: 0 });
+        if (!now.methods.some(({ kind }) => kind === 'totp')) return false;
+        setReplacing(true);
+        return true;
+    }
     async function start() {
         setTried(true);
         if (!password) return;
@@ -874,6 +1118,8 @@ function AppDialog({
         setError('');
         try {
             if (await step.ask()) return;
+            // Before anything is sent: a replacement is agreed to as one.
+            if (step.challenge && (await appThere())) return toTitle();
             const twoStep = await step.prove();
             if (twoStep === null) return;
             const at = era.current;
@@ -883,7 +1129,13 @@ function AppDialog({
             setTried(false);
         } catch (cause) {
             cue('error');
+            // The step went on elsewhere, perhaps with an app: said with the step's fields. If it
+            // can't be read now, the next press looks again.
+            const there =
+                (cause as { code?: unknown } | null)?.code === 'two-step' &&
+                (await appThere().catch(() => false));
             if (!(await step.failed(cause))) setError(authError(cause));
+            if (there) toTitle();
         } finally {
             setPending(false);
         }
@@ -891,17 +1143,25 @@ function AppDialog({
     async function confirm() {
         if (!app) return;
         setTried(true);
-        const typed = code.replace(/\s/g, '');
-        if (!/^\d{6}$/.test(typed)) return;
+        if (code.length !== 6) {
+            document.getElementById(codeId)?.focus();
+            return;
+        }
         setPending(true);
         setError('');
         try {
             const at = era.current;
-            const confirmed = await authClient.confirmAuthenticator(app.id, typed);
+            // The other devices, which signed in before the step was on, are removed by the same
+            // request whenever the box is ticked, whatever the list said (the server removes none
+            // when there are none), and also when it showed none and so no box.
+            // Only when the step is being turned on. Replacing or adding an app never removes
+            // a device, even when it comes back with codes: another tab removed the last
+            // method meanwhile, and nobody was offered, or agreed to, any removal here.
+            const removeOthers = turningOn && signOutOthers;
+            const confirmed = await authClient.confirmAuthenticator(app.id, code, removeOthers);
             if (at !== era.current) return;
-            const backupCodes = 'backupCodes' in confirmed ? confirmed.backupCodes : null;
             cue('success');
-            if (!backupCodes) {
+            if (!('backupCodes' in confirmed)) {
                 // Turning the step on always comes back with the codes. An answer without
                 // them is not the server's answer to that: nothing is claimed, and the
                 // section behind this dialog is read again (below).
@@ -913,40 +1173,18 @@ function AppDialog({
                 onClose();
                 return;
             }
-            // The codes first: they are shown once, and nothing that follows may cost them.
-            setCodes(backupCodes);
-            onDone('');
-            // Then the other devices, which signed in before the step was on: removed whenever
-            // the box is ticked, whatever the list said (the server removes none when there
-            // are none). It runs behind the codes and never holds them or the dialog: a
-            // failure is said beside the codes, and in a notice if the dialog has closed.
-            // Only when the step is being turned on. Replacing or adding an app never removes
-            // a device, even when it comes back with codes: another tab removed the last
-            // method meanwhile, and nobody was offered, or agreed to, any removal here.
-            if (turningOn && signOutOthers) {
-                setRemoving('running');
-                void authClient.removeOtherDevices(password).then(
-                    () => {
-                        setRemoving('no');
-                        onDone('');
-                    },
-                    () => {
-                        setRemoving('failed');
-                        toast.add({
-                            type: 'error',
-                            title: 'Your other devices weren’t removed',
-                            description: 'You can remove them under Your devices.',
-                        });
-                    },
-                );
-            }
+            on.show(confirmed, removeOthers);
         } catch (cause) {
             cue('error');
             // The setup ran out (ten minutes): back to the start, with why.
-            if ((cause as { status?: unknown } | null)?.status === 404) {
-                setApp(null);
+            const { status, code: why } = (cause ?? {}) as { status?: unknown; code?: unknown };
+            if (status === 404) setApp(null);
+            // Then, or when the code was wrong, the cells are empty for the next one. A code
+            // that never got there stays, to be sent again.
+            if (status === 404 || why === 'step-wrong') {
                 setCode('');
                 setTried(false);
+                document.getElementById(codeId)?.focus();
             }
             // Any failure may hide a change that went through (a reply that was not the
             // server's own, a dropped connection, a gateway's 502): the section behind this
@@ -957,51 +1195,33 @@ function AppDialog({
             setPending(false);
         }
     }
-    const cancel = (
-        <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
-            Cancel
-        </Button>
-    );
-    if (codes)
-        return (
-            <Shell
-                open={open}
-                locked
-                pending={false}
-                title="Save your backup codes"
-                onClose={onClose}
-                onSubmit={() => {
-                    onDone('Two-step sign-in is on');
-                    onClose();
-                }}
-                // Never held by the removal: a request that hangs must not keep the person here.
-                footer={<Button type="submit">Done</Button>}
-            >
-                <BackupCodes codes={codes} email={user.email} />
-                {removing === 'running' && (
-                    <output className="text-[13px] text-muted-foreground">
-                        Removing your other devices
-                    </output>
-                )}
-                {removing === 'failed' && (
-                    <p role="alert" className="text-[13px] text-destructive">
-                        Your other devices weren’t removed. You can remove them under Your devices.
-                    </p>
-                )}
-            </Shell>
-        );
+    if (on.screen) return on.screen;
     if (app) {
-        const invalid = tried && !/^\d{6}$/.test(code.replace(/\s/g, ''));
+        const invalid = tried && code.length !== 6;
         return (
             <Shell
-                open={open}
+                step="app"
+                at={1}
                 pending={pending}
                 title={replacing ? 'Add your new authenticator app' : 'Add your authenticator app'}
-                onClose={onClose}
+                description="Scan this with the app, then enter the code it shows."
                 onSubmit={() => void confirm()}
                 footer={
                     <>
-                        {cancel}
+                        <Leave
+                            onBack={
+                                mode === 'on'
+                                    ? () => {
+                                          setApp(null);
+                                          setCode('');
+                                          setError('');
+                                          setTried(false);
+                                      }
+                                    : undefined
+                            }
+                            onClose={onClose}
+                            pending={pending}
+                        />
                         <Button type="submit" disabled={pending}>
                             {pending
                                 ? 'Checking'
@@ -1030,7 +1250,7 @@ function AppDialog({
                         <span className="flex max-w-full items-center gap-2">
                             <span
                                 data-two-step-key
-                                className="font-mono text-sm tracking-[0.04em] wrap-anywhere"
+                                className="max-w-[22ch] font-mono text-sm tracking-[0.04em] wrap-anywhere"
                             >
                                 {grouped(app.secret)}
                             </span>
@@ -1038,61 +1258,37 @@ function AppDialog({
                         </span>
                     </div>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                    <label htmlFor={codeId} className="text-[13px] font-semibold">
-                        Code from your authenticator app
-                    </label>
-                    <Input
-                        id={codeId}
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={7}
-                        placeholder="000000"
-                        value={code}
-                        // Read-only while it is checked, not disabled: the cursor stays in it.
-                        readOnly={pending}
-                        aria-invalid={invalid || Boolean(error)}
-                        aria-describedby={invalid || error ? codeNote : undefined}
-                        onChange={(event) => {
-                            setCode(event.target.value.replace(/[^\d\s]/g, ''));
-                            setError('');
-                        }}
-                        className="font-mono text-[15px] tracking-[0.2em]"
-                        {...SECRET_FIELD}
-                    />
-                    {(invalid || error) && (
-                        <p id={codeNote} role="alert" className="text-[13px] text-destructive">
-                            {invalid ? 'Enter the 6-digit code the app shows.' : error}
-                        </p>
-                    )}
-                </div>
-                {turningOn && (
-                    <RemoveOthersOffer
-                        checked={signOutOthers}
-                        onChange={setSignOutOthers}
-                        disabled={pending}
-                        others={others}
-                    />
-                )}
+                <CodeField
+                    id={codeId}
+                    label="Code from your authenticator app"
+                    labelled
+                    // The cursor goes to the title: there is a code to scan before one to type.
+                    autoFocus={false}
+                    value={code}
+                    busy={pending}
+                    error={invalid ? 'Enter the 6-digit code the app shows.' : error}
+                    onChange={(next) => {
+                        setCode(next);
+                        setError('');
+                    }}
+                />
             </Shell>
         );
     }
     return (
         <Shell
-            open={open}
+            step="password"
+            at={0}
             pending={pending}
-            title={
-                replacing
-                    ? 'Replace your authenticator app?'
-                    : turningOn
-                      ? 'Turn on two-step sign-in?'
-                      : 'Add an authenticator app?'
-            }
-            onClose={onClose}
+            title={replacing ? 'Replace your authenticator app?' : 'Add an authenticator app'}
             onSubmit={() => void start()}
             footer={
                 <>
-                    {cancel}
+                    <Leave
+                        onBack={mode === 'on' ? onBack : undefined}
+                        onClose={onClose}
+                        pending={pending}
+                    />
                     <Button type="submit" disabled={pending}>
                         {pending ? 'Checking' : 'Continue'}
                     </Button>
@@ -1106,28 +1302,44 @@ function AppDialog({
                 tried={tried}
             />
             <StepUpFields step={step} disabled={pending} />
+            {turningOn && (
+                <SignOutOthers
+                    checked={signOutOthers}
+                    onChange={setSignOutOthers}
+                    disabled={pending}
+                />
+            )}
             <Problem>{error}</Problem>
         </Shell>
     );
 }
 
-/* The offer made whenever the step is being turned on: the other devices never passed it. */
-function RemoveOthersOffer({
+/*
+ * The offer made whenever the step is being turned on: the other devices never passed it. The list
+ * only words it: how many, no number when it could not be read, and no box when it was read and
+ * shows none. What is removed is the server's to say (`useTurnedOn`): a device may have signed in
+ * since the list was read.
+ */
+function SignOutOthers({
     checked,
     onChange,
     disabled,
-    others,
-    keeps = false,
+    keeps,
 }: {
     checked: boolean;
     onChange: (checked: boolean) => void;
     disabled: boolean;
-    /* How many other devices the list shows, when it could be read: it only words the offer. */
-    others: number | null;
-    /* The device that approves stays signed in: it is the method. */
-    keeps?: boolean;
+    /* The device that approves, which stays signed in: it is the method. Empty until one is chosen. */
+    keeps?: string;
 }) {
     const id = useId();
+    const devices = useQuery(devicesQueryOptions);
+    // Every device that could approve is one of the others, so whichever is chosen there is one fewer.
+    const listed = devices.isSuccess
+        ? devices.data.devices.filter((device) => !device.current && device.id !== keeps).length
+        : null;
+    const others = listed !== null && keeps === '' ? Math.max(listed - 1, 0) : listed;
+    if (others === 0) return null;
     return (
         <div className="flex items-start gap-3">
             <Checkbox
@@ -1135,18 +1347,19 @@ function RemoveOthersOffer({
                 checked={checked}
                 disabled={disabled}
                 onCheckedChange={(next) => onChange(next === true)}
+                aria-describedby={`${id}-about`}
                 className="mt-0.5"
             />
-            <label htmlFor={id} className="flex flex-col gap-0.5 text-sm">
-                <span className="font-semibold">Remove my other devices</span>
-                <span className="text-[13px] text-muted-foreground">
-                    {keeps
-                        ? 'All but this one and the one that approves. They’ll need to sign in again.'
-                        : others
-                          ? `${others === 1 ? 'One other device' : `${others} other devices`} will need to sign in again.`
-                          : 'They’ll need to sign in again.'}
+            <span className="flex flex-col gap-0.5 text-sm">
+                <label htmlFor={id} className="font-semibold">
+                    Remove my {others !== null && others > 1 ? `${others} ` : ''}other{' '}
+                    {others === 1 ? 'device' : 'devices'}
+                </label>
+                <span id={`${id}-about`} className="text-[13px] text-muted-foreground">
+                    {others === 1 ? 'It signs in' : 'They sign in'} once more, with the new step.
+                    {keeps !== undefined && ' The one that approves stays signed in.'}
                 </span>
-            </label>
+            </span>
         </div>
     );
 }
@@ -1156,24 +1369,7 @@ function RemoveOthersOffer({
  * itself, asked by the browser on the press of Add, with a name for it if the person wants
  * one. The account's first method turns the step on, and its backup codes follow.
  */
-function KeyDialog({
-    user,
-    first,
-    open,
-    onClose,
-    onDone,
-}: {
-    user: SessionUser;
-    /* The account has no method yet: this key turns the step on. */
-    first: boolean;
-    open: boolean;
-    onClose: () => void;
-    onDone: (said: string) => void;
-}) {
-    const devices = useQuery({ ...devicesQueryOptions, enabled: open && first });
-    const others = devices.isSuccess
-        ? devices.data.devices.filter((device) => !device.current).length
-        : null;
+function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProps) {
     const step = useStepUp('two-step');
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
@@ -1185,23 +1381,19 @@ function KeyDialog({
     } | null>(null);
     const [name, setName] = useState('');
     const [signOutOthers, setSignOutOthers] = useState(true);
-    const [codes, setCodes] = useState<string[] | null>(null);
-    const [removing, setRemoving] = useState<'no' | 'running' | 'failed'>('no');
-    const era = useForgottenOnLock(open, () => {
-        setStarted(null);
-        setCodes(null);
-        setPassword('');
-        onClose();
-    });
+    const on = useTurnedOn({ user, onClose, onDone });
+    // Another tab can turn the step on while this is open: it then asks for the step, and what
+    // this adds is one more method.
+    const turningOn = first && !step.challenge;
+    const era = useForgottenOnLock(onForget);
     const { ask } = step;
     useEffect(() => {
-        if (!open) return;
         // The browser's part is fetched now, so the press that adds the key goes straight to it.
         preloadPasskeys();
         if (!first) void ask().catch(() => {});
         // Only when the dialog opens.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, first]);
+    }, [first]);
 
     async function start() {
         setTried(true);
@@ -1233,13 +1425,15 @@ function KeyDialog({
         try {
             const at = era.current;
             // The browser's sheet opens here, on this press.
-            const added = await authClient.addPasskey(started, label || undefined);
+            const removeOthers = turningOn && signOutOthers;
+            const added = await authClient.addPasskey(started, label || undefined, removeOthers);
             if (at !== era.current) return;
             cue('success');
-            if (!added.backupCodes) {
-                // Turning the step on always comes back with the codes: without them this is
-                // not the server's answer to that, and the section behind is read again.
-                if (first)
+            const { backupCodes, devicesRemoved } = added;
+            if (!backupCodes) {
+                // Turning the step on always comes back with the codes: without them they were
+                // missed, and the section behind is read again.
+                if (turningOn)
                     throw new LostReply(
                         'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
                     );
@@ -1247,26 +1441,7 @@ function KeyDialog({
                 onClose();
                 return;
             }
-            // The codes first: they are shown once, and nothing that follows may cost them.
-            setCodes(added.backupCodes);
-            onDone('');
-            if (first && signOutOthers) {
-                setRemoving('running');
-                void authClient.removeOtherDevices(password).then(
-                    () => {
-                        setRemoving('no');
-                        onDone('');
-                    },
-                    () => {
-                        setRemoving('failed');
-                        toast.add({
-                            type: 'error',
-                            title: 'Your other devices weren’t removed',
-                            description: 'You can remove them under Your devices.',
-                        });
-                    },
-                );
-            }
+            on.show({ backupCodes, devicesRemoved }, removeOthers);
         } catch (cause) {
             cue('error');
             // Nothing was sent when the browser's sheet was closed: the same setup still stands.
@@ -1282,51 +1457,37 @@ function KeyDialog({
             setPending(false);
         }
     }
-    const cancel = (
-        <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
-            Cancel
-        </Button>
-    );
-    if (codes)
-        return (
-            <Shell
-                open={open}
-                locked
-                pending={false}
-                title="Save your backup codes"
-                onClose={onClose}
-                onSubmit={() => {
-                    onDone('Two-step sign-in is on');
-                    onClose();
-                }}
-                footer={<Button type="submit">Done</Button>}
-            >
-                <BackupCodes codes={codes} email={user.email} />
-                {removing === 'running' && (
-                    <output className="text-[13px] text-muted-foreground">
-                        Removing your other devices
-                    </output>
-                )}
-                {removing === 'failed' && (
-                    <p role="alert" className="text-[13px] text-destructive">
-                        Your other devices weren’t removed. You can remove them under Your devices.
-                    </p>
-                )}
-            </Shell>
-        );
+    if (on.screen) return on.screen;
     if (started)
         return (
             <Shell
-                open={open}
+                step="key"
+                at={1}
                 pending={pending}
-                title="Add your passkey or security key"
-                onClose={onClose}
+                title="Add your passkey"
+                description="Your browser asks for your fingerprint, face or security key next."
                 onSubmit={() => void add()}
                 footer={
                     <>
-                        {cancel}
+                        <Leave
+                            onBack={
+                                first
+                                    ? () => {
+                                          setStarted(null);
+                                          setError('');
+                                          setTried(false);
+                                      }
+                                    : undefined
+                            }
+                            onClose={onClose}
+                            pending={pending}
+                        />
                         <Button type="submit" disabled={pending}>
-                            {pending ? 'Waiting for your key' : first ? 'Add and turn on' : 'Add'}
+                            {pending
+                                ? 'Waiting for your key'
+                                : turningOn
+                                  ? 'Add and turn on'
+                                  : 'Add'}
                         </Button>
                     </>
                 }
@@ -1344,27 +1505,23 @@ function KeyDialog({
                     }}
                     hint="Optional."
                 />
-                {first && (
-                    <RemoveOthersOffer
-                        checked={signOutOthers}
-                        onChange={setSignOutOthers}
-                        disabled={pending}
-                        others={others}
-                    />
-                )}
                 <Problem>{error}</Problem>
             </Shell>
         );
     return (
         <Shell
-            open={open}
+            step="password"
+            at={0}
             pending={pending}
-            title={first ? 'Turn on two-step sign-in?' : 'Add a passkey or security key?'}
-            onClose={onClose}
+            title="Add a passkey"
             onSubmit={() => void start()}
             footer={
                 <>
-                    {cancel}
+                    <Leave
+                        onBack={first ? onBack : undefined}
+                        onClose={onClose}
+                        pending={pending}
+                    />
                     <Button type="submit" disabled={pending}>
                         {pending ? 'Checking' : 'Continue'}
                     </Button>
@@ -1378,6 +1535,13 @@ function KeyDialog({
                 tried={tried}
             />
             <StepUpFields step={step} disabled={pending} />
+            {turningOn && (
+                <SignOutOthers
+                    checked={signOutOthers}
+                    onChange={setSignOutOthers}
+                    disabled={pending}
+                />
+            )}
             <Problem>{error}</Problem>
         </Shell>
     );
@@ -1408,18 +1572,13 @@ function DeviceDialog({
     user,
     first,
     approvers,
-    open,
+    onBack,
     onClose,
+    onForget,
     onDone,
-}: {
-    user: SessionUser;
-    /* The account has no method yet: this turns the step on. */
-    first: boolean;
+}: SetupProps & {
     /* The devices that could approve, for the person to choose one. */
     approvers: Approver[];
-    open: boolean;
-    onClose: () => void;
-    onDone: (said: string) => void;
 }) {
     const group = useId();
     const step = useStepUp('two-step');
@@ -1432,26 +1591,21 @@ function DeviceDialog({
     const [ready, setReady] = useState<{ requestId: string } | null>(null);
     const [typed, setTyped] = useState('');
     const words = useCodes(started !== null);
-    const [codes, setCodes] = useState<string[] | null>(null);
     // Never chosen for the person, even when there is one: the names are the devices' own words.
     const [chosenId, setChosenId] = useState('');
     const chosen = approvers.find((device) => device.id === chosenId);
     const [signOutOthers, setSignOutOthers] = useState(true);
-    const [removing, setRemoving] = useState<'no' | 'running' | 'failed'>('no');
-    const era = useForgottenOnLock(open, () => {
-        setStarted(null);
-        setReady(null);
-        setTyped('');
-        setCodes(null);
-        setPassword('');
-        onClose();
-    });
+    const on = useTurnedOn({ user, onClose, onDone });
+    // Another tab can turn the step on while this is open: it then asks for the step, and what
+    // this adds is one more method.
+    const turningOn = first && !step.challenge;
+    const era = useForgottenOnLock(onForget);
     const { ask } = step;
     useEffect(() => {
-        if (open && !first) void ask().catch(() => {});
+        if (!first) void ask().catch(() => {});
         // Only when the dialog opens.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, first]);
+    }, [first]);
 
     async function start() {
         setTried(true);
@@ -1482,36 +1636,23 @@ function DeviceDialog({
             const at = era.current;
             const code = words?.normalizeApprovalCode(typed);
             if (!code) return;
-            const confirmed = await authClient.confirmDeviceMethod(started, ready.requestId, code);
+            // Every other device but the one that approved: it is the method.
+            const removeOthers = turningOn && signOutOthers;
+            const confirmed = await authClient.confirmDeviceMethod(
+                started,
+                ready.requestId,
+                code,
+                removeOthers,
+            );
             if (at !== era.current) return;
             cue('success');
             if ('backupCodes' in confirmed) {
-                // The codes first: they are shown once, and nothing that follows may cost them.
-                setCodes(confirmed.backupCodes);
-                onDone('');
-                if (first && signOutOthers && chosen) {
-                    setRemoving('running');
-                    // Every other device but the one that approved: it is the method.
-                    void authClient.removeOtherDevices(password, chosen.id).then(
-                        () => {
-                            setRemoving('no');
-                            onDone('');
-                        },
-                        () => {
-                            setRemoving('failed');
-                            toast.add({
-                                type: 'error',
-                                title: 'Your other devices weren’t removed',
-                                description: 'You can remove them under Your devices.',
-                            });
-                        },
-                    );
-                }
+                on.show(confirmed, removeOthers);
                 return;
             }
             // Turning the step on always comes back with the codes: without them this is not
             // the server's answer to that, and the section behind is read again.
-            if (first)
+            if (turningOn)
                 throw new LostReply(
                     'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
                 );
@@ -1533,55 +1674,38 @@ function DeviceDialog({
             setPending(false);
         }
     }
-    const cancel = (
-        <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
-            Cancel
-        </Button>
-    );
-    if (codes)
-        return (
-            <Shell
-                open={open}
-                locked
-                pending={false}
-                title="Save your backup codes"
-                onClose={onClose}
-                onSubmit={() => {
-                    onDone('Two-step sign-in is on');
-                    onClose();
-                }}
-                footer={<Button type="submit">Done</Button>}
-            >
-                <BackupCodes codes={codes} email={user.email} />
-                {removing === 'running' && (
-                    <output className="text-[13px] text-muted-foreground">
-                        Removing your other devices
-                    </output>
-                )}
-                {removing === 'failed' && (
-                    <p role="alert" className="text-[13px] text-destructive">
-                        Your other devices weren’t removed. You can remove them under Your devices.
-                    </p>
-                )}
-            </Shell>
-        );
+    if (on.screen) return on.screen;
     if (started && chosen)
         return (
             <Shell
-                open={open}
+                step="ask"
+                at={1}
                 pending={pending}
                 title={`Approve on ${approverName(chosen)}`}
-                onClose={onClose}
                 onSubmit={() => void confirm()}
                 footer={
                     <>
-                        {cancel}
+                        <Leave
+                            onBack={
+                                first
+                                    ? () => {
+                                          setStarted(null);
+                                          setReady(null);
+                                          setTyped('');
+                                          setError('');
+                                          setTried(false);
+                                      }
+                                    : undefined
+                            }
+                            onClose={onClose}
+                            pending={pending}
+                        />
                         {ready && (
                             <Button
                                 type="submit"
                                 disabled={pending || words?.normalizeApprovalCode(typed) == null}
                             >
-                                {pending ? 'Checking' : first ? 'Turn on' : 'Add'}
+                                {pending ? 'Checking' : turningOn ? 'Turn on' : 'Add'}
                             </Button>
                         )}
                     </>
@@ -1603,7 +1727,7 @@ function DeviceDialog({
                 />
                 {/* That device approved: it now shows the code, and it is typed here. */}
                 {ready && (
-                    <CodeField
+                    <WordCodeField
                         label={`Code on ${approverName(chosen)}`}
                         codes={words}
                         value={typed}
@@ -1619,60 +1743,76 @@ function DeviceDialog({
         );
     return (
         <Shell
-            open={open}
+            step="password"
+            at={0}
             pending={pending}
-            title={first ? 'Turn on two-step sign-in?' : 'Turn on Approve on another device?'}
-            onClose={onClose}
+            title={first ? 'Approve on another device' : 'Turn on Approve on another device?'}
             onSubmit={() => void start()}
             footer={
                 <>
-                    {cancel}
+                    <Leave
+                        onBack={first ? onBack : undefined}
+                        onClose={onClose}
+                        pending={pending}
+                    />
                     <Button type="submit" disabled={pending}>
                         {pending ? 'Checking' : 'Continue'}
                     </Button>
                 </>
             }
         >
-            <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0" data-approvers>
-                <legend className="mb-1.5 p-0 text-[13px] font-semibold">
+            <div className="flex min-w-0 flex-col gap-2" data-approvers>
+                <span id={`${group}-label`} className="text-[13px] font-semibold">
                     Device that will approve
-                </legend>
-                {approvers.map((device) => (
-                    <div key={device.id} className="flex items-start gap-3 text-sm">
-                        <input
-                            id={`${group}-${device.id}`}
-                            type="radio"
-                            name={group}
-                            value={device.id}
-                            checked={chosenId === device.id}
-                            disabled={pending}
-                            onChange={() => setChosenId(device.id)}
-                            aria-describedby={`${group}-${device.id}-about`}
-                            className="mt-1 size-4 accent-primary"
-                        />
-                        <span className="flex min-w-0 flex-col">
-                            <label
-                                htmlFor={`${group}-${device.id}`}
-                                className="font-semibold wrap-break-word"
-                            >
-                                {approverName(device)}
-                            </label>
+                </span>
+                <RadioGroup
+                    aria-labelledby={`${group}-label`}
+                    aria-describedby={tried && !chosen ? `${group}-missing` : undefined}
+                    value={chosenId}
+                    disabled={pending}
+                    onValueChange={(value) => setChosenId(value as string)}
+                    className="flex-col items-stretch gap-1"
+                >
+                    {approvers.map((device) => (
+                        <div key={device.id} className="flex min-h-11 items-center gap-3 text-sm">
+                            <RadioGroupItem
+                                value={device.id}
+                                aria-labelledby={`${group}-${device.id}`}
+                                aria-describedby={`${group}-${device.id}-about`}
+                            />
+                            {/* The row's words choose it too, for a finger; the circle is what is read out. */}
+                            {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- a larger target for the radio beside it */}
                             <span
-                                id={`${group}-${device.id}-about`}
-                                className="text-[13px] text-muted-foreground"
+                                className="flex min-w-0 flex-1 cursor-pointer flex-col"
+                                onClick={() => !pending && setChosenId(device.id)}
                             >
-                                {deviceWords[device.kind ?? 'web']} · Added{' '}
-                                {roundedDay(device.createdAt)}
+                                <span
+                                    id={`${group}-${device.id}`}
+                                    className="font-semibold wrap-break-word"
+                                >
+                                    {approverName(device)}
+                                </span>
+                                <span
+                                    id={`${group}-${device.id}-about`}
+                                    className="text-[13px] text-muted-foreground"
+                                >
+                                    {deviceWords[device.kind ?? 'web']} · Added{' '}
+                                    {roundedDay(device.createdAt)}
+                                </span>
                             </span>
-                        </span>
-                    </div>
-                ))}
+                        </div>
+                    ))}
+                </RadioGroup>
                 {tried && !chosen && (
-                    <p role="alert" className="text-[13px] text-destructive">
+                    <p
+                        id={`${group}-missing`}
+                        role="alert"
+                        className="text-[13px] text-destructive"
+                    >
                         Choose the device that will approve.
                     </p>
                 )}
-            </fieldset>
+            </div>
             <PasswordField
                 value={password}
                 onChange={setPassword}
@@ -1680,13 +1820,12 @@ function DeviceDialog({
                 tried={tried}
             />
             <StepUpFields step={step} disabled={pending} />
-            {first && (
-                <RemoveOthersOffer
+            {turningOn && (
+                <SignOutOthers
                     checked={signOutOthers}
                     onChange={setSignOutOthers}
                     disabled={pending}
-                    others={null}
-                    keeps
+                    keeps={chosenId}
                 />
             )}
             <Problem>{error}</Problem>
@@ -1700,26 +1839,14 @@ function RenameKeyDialog({
     onClose,
     onDone,
 }: {
-    method: TwoStepMethod | null;
+    method: TwoStepMethod;
     onClose: () => void;
     onDone: (said: string) => void;
 }) {
-    const [draft, setDraft] = useState('');
+    const [draft, setDraft] = useState(method.name ?? '');
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
-    const [shownFor, setShownFor] = useState<string | null>(null);
-    // A dialog opened for another key starts from that key's name.
-    if (method && shownFor !== method.id) {
-        setShownFor(method.id);
-        setDraft(method.name ?? '');
-        setError('');
-    }
-    const leave = () => {
-        setShownFor(null);
-        onClose();
-    };
     async function save() {
-        if (!method) return;
         const name = draft.trim();
         if (!name) return setError('Enter a name.');
         if (Array.from(name).length > 40) return setError('Use no more than 40 characters.');
@@ -1729,7 +1856,7 @@ function RenameKeyDialog({
             await authClient.renameTwoStepMethod(method.id, name);
             cue('success');
             onDone('');
-            leave();
+            onClose();
         } catch (cause) {
             cue('error');
             setError(authError(cause));
@@ -1739,16 +1866,14 @@ function RenameKeyDialog({
     }
     return (
         <Shell
-            open={method !== null}
+            step="rename"
+            at={0}
             pending={saving}
             title="Rename passkey or security key"
-            onClose={leave}
             onSubmit={() => void save()}
             footer={
                 <>
-                    <Button type="button" variant="outline" disabled={saving} onClick={leave}>
-                        Cancel
-                    </Button>
+                    <Leave onClose={onClose} pending={saving} />
                     <Button type="submit" disabled={saving}>
                         {saving ? 'Saving' : 'Save name'}
                     </Button>
@@ -1774,40 +1899,53 @@ function RenameKeyDialog({
  */
 function RemoveDialog({
     method,
-    last,
+    last: opened,
     onClose,
     onDone,
 }: {
-    method: TwoStepMethod | null;
-    /* The account's only method: removing it turns the step off. */
+    method: TwoStepMethod;
+    /* The account's only method when this opened: removing it turns the step off. */
     last: boolean;
     onClose: () => void;
     onDone: (said: string) => void;
 }) {
-    const open = method !== null;
     const step = useStepUp('two-step');
+    // What the person is told, and what the request says they were told: the server refuses to
+    // turn the step off for someone told that it stays on. Only that refusal changes it, so the
+    // words never change under a press.
+    const [last, setLast] = useState(opened);
+    const { id } = useContext(FrameContext);
+    useEffect(() => {
+        // Read out from its new title, which is not where the press was.
+        if (last && !opened) document.getElementById(`${id}-title`)?.focus();
+    }, [last, opened, id]);
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const { ask } = step;
     useEffect(() => {
-        if (open) void ask().catch(() => {});
+        void ask().catch(() => {});
         // Only when the dialog opens.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open]);
-    const app = method?.kind === 'totp';
-    const another = method?.kind === 'device';
+    }, []);
+    const app = method.kind === 'totp';
+    const another = method.kind === 'device';
     async function submit() {
         setTried(true);
-        if (!password || !method) return;
+        if (!password) return;
         setPending(true);
         setError('');
         try {
             if (await step.ask()) return;
             const twoStep = await step.prove();
             if (twoStep === null) return;
-            const removed = await authClient.removeTwoStepMethod(method.id, password, twoStep);
+            const removed = await authClient.removeTwoStepMethod(
+                method.id,
+                password,
+                twoStep,
+                !last,
+            );
             cue('success');
             onDone(
                 !removed.on
@@ -1824,6 +1962,9 @@ function RemoveDialog({
             // Any failure may hide a removal that went through (a lost reply, a dropped
             // connection, a gateway's 502): the section behind this dialog is read again.
             onDone('');
+            // The other methods went in another tab: this now says what it does, and waits for
+            // another press.
+            if ((cause as { code?: unknown } | null)?.code === 'last-method') setLast(true);
             if (!(await step.failed(cause))) setError(authError(cause));
         } finally {
             setPending(false);
@@ -1831,7 +1972,8 @@ function RemoveDialog({
     }
     return (
         <Shell
-            open={open}
+            step="remove"
+            at={0}
             pending={pending}
             title={
                 last
@@ -1847,17 +1989,16 @@ function RemoveDialog({
                     ? 'Your password alone will sign you in, and your backup codes will stop working.'
                     : app
                       ? 'Its codes will stop working for sign-in.'
-                      : `${method?.name ?? 'This key'} will stop working for sign-in.`
+                      : another
+                        ? 'Your other devices will no longer approve your sign-ins.'
+                        : `${method.name ?? 'This key'} will stop working for sign-in.`
             }
-            onClose={onClose}
             onSubmit={() => void submit()}
             footer={
                 <>
-                    <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
-                        Cancel
-                    </Button>
+                    <Leave onClose={onClose} pending={pending} />
                     <Button type="submit" variant="destructive" disabled={pending}>
-                        {last
+                        {last || another
                             ? pending
                                 ? 'Turning off'
                                 : 'Turn off'
@@ -1883,32 +2024,24 @@ function RemoveDialog({
 /* A new set of ten, which replaces the old one: the password and the step, then the codes once. */
 function NewCodesDialog({
     user,
-    open,
     onClose,
+    onForget,
     onDone,
-}: {
-    user: SessionUser;
-    open: boolean;
-    onClose: () => void;
-    onDone: (said: string) => void;
-}) {
+}: Pick<SetupProps, 'user' | 'onClose' | 'onForget' | 'onDone'>) {
     const step = useStepUp('two-step');
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const [codes, setCodes] = useState<string[] | null>(null);
-    const era = useForgottenOnLock(open, () => {
-        setCodes(null);
-        setPassword('');
-        onClose();
-    });
+    const [kept, setKept] = useState(false);
+    const era = useForgottenOnLock(onForget);
     const { ask } = step;
     useEffect(() => {
-        if (open) void ask().catch(() => {});
+        void ask().catch(() => {});
         // Only when the dialog opens.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open]);
+    }, []);
     async function submit() {
         setTried(true);
         if (!password) return;
@@ -1937,33 +2070,33 @@ function NewCodesDialog({
     if (codes)
         return (
             <Shell
-                open={open}
-                locked
-                pending={false}
+                {...codesStep(1, kept)}
                 title="Save your new backup codes"
-                onClose={onClose}
+                description="Each works once, and they aren’t shown again."
                 onSubmit={() => {
                     onDone('');
                     onClose();
                 }}
-                footer={<Button type="submit">Done</Button>}
             >
-                <BackupCodes codes={codes} email={user.email} />
+                <BackupCodes
+                    codes={codes}
+                    email={user.email}
+                    kept={kept}
+                    onKept={() => setKept(true)}
+                />
             </Shell>
         );
     return (
         <Shell
-            open={open}
+            step="password"
+            at={0}
             pending={pending}
             title="Make new backup codes?"
             description="The codes you have now stop working."
-            onClose={onClose}
             onSubmit={() => void submit()}
             footer={
                 <>
-                    <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
-                        Cancel
-                    </Button>
+                    <Leave onClose={onClose} pending={pending} />
                     <Button type="submit" disabled={pending}>
                         {pending ? 'Making' : 'Make new codes'}
                     </Button>

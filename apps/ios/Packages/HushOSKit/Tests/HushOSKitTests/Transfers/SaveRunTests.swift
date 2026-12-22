@@ -893,8 +893,8 @@ let own = SaveSources.ownWriting
             #expect(stopped.cleanup == cleanup, "\(what)")
             #expect(await writer.purged == purged, "\(what)")
             let said = cleanup == .deleted ? SaveRuns.cancelled
-                : cleanup == .keptInTrash ? "Cancelled. It may have changed, so it’s in the Trash, not deleted."
-                : "Cancelled. HushOS couldn’t check it, so it’s in the Trash, not deleted."
+                : cleanup == .keptInTrash ? "Cancelled. What was made is in the Trash, not deleted, since it may have changed."
+                : "Cancelled. What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
             #expect(stopped.message == said, "\(what)")
             #expect(rows.list().isEmpty, "\(what)")
         }
@@ -945,7 +945,7 @@ let own = SaveSources.ownWriting
         await writer.set(beforePurge: { await writer.putBack(made.id) })
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .putBack)
-        #expect(stopped.message == "Cancelled. Some of it was put back from the Trash.")
+        #expect(stopped.message == "Cancelled. Some of what was made was put back from the Trash, so it’s still there.")
         #expect(await writer.live.contains(made.id))
     }
 
@@ -1664,7 +1664,7 @@ let own = SaveSources.ownWriting
         await writer.set(held: true)
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
-        #expect(stopped.message == "Cancelled. Changes are paused in this family, so what was made is still there.")
+        #expect(stopped.message == "Cancelled. Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again.")
         #expect(await writer.live.contains("node-1"))
         let row = try #require(rows.list().first)
         #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == .left)
@@ -2021,7 +2021,7 @@ let own = SaveSources.ownWriting
         await writer.refuse("node-1")
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
-        #expect(stopped.message == "Cancelled. Some of it may be left, here or in the Trash. Delete it if you don’t need it.")
+        #expect(stopped.message == "Cancelled. Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it.")
     }
 
     /* The network went while a version's parts went up: its completion was never sent, so it isn't said to maybe be saved. */

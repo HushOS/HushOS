@@ -77,7 +77,7 @@ class CompressWalkTest {
                 Compress.walk(vault, listOf(trip))
                 fail("a zip was planned without a file the folder holds")
             } catch (refused: CompressRefused) {
-                assertEquals("An item in “Trip” can’t be read, so it can’t go into a zip.", refused.message)
+                assertEquals("An item in “Trip” can’t be read here, so it can’t go into a zip.", refused.message)
             }
         }
     }

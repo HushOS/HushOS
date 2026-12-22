@@ -501,7 +501,7 @@ function PendingRow({
                         toast.add({
                             type: 'info',
                             title: 'Saved on this device',
-                            description: 'No connection. HushOS sends this when it can.',
+                            description: 'HushOS sends this when it can.',
                         });
                         return;
                     case 'membership-moved':

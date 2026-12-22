@@ -157,7 +157,7 @@ public struct FolderCapabilities: Sendable, Equatable {
     }
 
     /* Said where a copy would cross. */
-    public static let copyCrossRefused = "Use Move to take it to or from a family folder."
+    public static let copyCrossRefused = "Copies stay where they are. Use Move to take something between your files and a family folder."
 
     /* Every action allowed for each of `places`: what a selection offers. Nothing for none. */
     public static func all(_ places: [FolderPlace]) -> FolderCapabilities? {

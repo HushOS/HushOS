@@ -1,5 +1,6 @@
 import { appEnv } from '@hushos/env/app';
 import { readBillingEnabled, readFamiliesSold } from '@/lib/billing/billing';
+import { SECURITY_UPDATED } from '@/lib/site/security';
 import { comparisons } from '@/lib/site/compare';
 import { createFileRoute } from '@tanstack/react-router';
 import { posts } from '@/lib/site/content';
@@ -12,7 +13,7 @@ import { frontmatter as security } from '@/content/security.mdx?meta';
 
 /*
  * A page gets a lastmod only where the code records when its words last
- * changed: the `updated` of the roadmap, the security page, the legal pages
+ * changed: the `updated` of the roadmap, the security pages, the legal pages
  * and any post that has been revised. A post's `date` is when it was published
  * and a comparison's `checked` is when the other service's facts were read;
  * both can stay put through an edit, so those pages go without one. Search
@@ -24,7 +25,8 @@ const pages: { path: string; lastmod?: string }[] = [
     ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}` })),
     { path: '/blog' },
     ...posts.map(({ slug, meta }) => ({ path: `/blog/${slug}`, lastmod: meta.updated })),
-    { path: '/security', lastmod: String(security.updated) },
+    { path: '/security', lastmod: SECURITY_UPDATED },
+    { path: '/security/exact', lastmod: String(security.updated) },
     { path: '/roadmap', lastmod: roadmapUpdated },
     { path: '/support' },
     { path: '/terms', lastmod: String(terms.updated) },
