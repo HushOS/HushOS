@@ -11,8 +11,9 @@
  * the tag, the number archive.sh uploaded). It waits for that build to finish processing, makes
  * the App Store version if there isn't one (released automatically once approved, as every
  * release so far), puts What's New on each of its languages, attaches the build and submits.
- * WHATS_NEW may be left out only when the version already carries it. DRY_RUN=1 reads everything
- * and says what it would do, changing nothing.
+ * Without WHATS_NEW, the text is the release's in docs/release/whats-new.txt; when that has none for
+ * VERSION either, only a version that already carries its What's New goes on. DRY_RUN=1 reads
+ * everything and says what it would do, changing nothing.
  *
  * It stops, changing nothing, when the version is already released or another is in review: App
  * Store Connect takes one submission at a time. SUPERSEDE=1 (ios-release.yml's supersede input)
@@ -20,34 +21,28 @@
  * it withdraws that version's submission and makes it this release's version by changing its
  * number, since App Store Connect makes no new version beside an unreleased one. The same goes for
  * a version withdrawn or rejected earlier. That version never reached the App Store, so its What's
- * New is kept after WHATS_NEW (its lines not already there), and WHATS_NEW is then required.
+ * New is kept after this release's text (its lines not already there), which is then required.
  * Without SUPERSEDE it stops in both cases and says so. It never supersedes this version itself or
  * a later one, and reads the waiting submission again just before withdrawing it; a review that
  * starts in the instant between that read and the withdrawal would still be withdrawn (Apple has
  * no conditional withdrawal).
  */
-import { createPrivateKey, sign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import {
+    build,
+    call,
+    dryRun,
+    findApp,
+    list,
+    processedBuild,
+    type Resource,
+    text,
+    version,
+    writtenWhatsNew,
+    write,
+} from './app-store-connect';
 
-const BUNDLE_ID = 'com.hushos.app';
-const API = 'https://api.appstoreconnect.apple.com';
-
-function need(name: string): string {
-    const value = process.env[name]?.trim();
-    if (!value) throw new Error(`Set ${name}.`);
-    return value;
-}
-
-const keyId = need('ASC_KEY_ID');
-const issuerId = need('ASC_ISSUER_ID');
-const key = createPrivateKey(readFileSync(need('ASC_KEY_PATH'), 'utf8'));
-const version = need('VERSION');
-const build = need('BUILD');
-const whatsNew = process.env.WHATS_NEW?.trim() ?? '';
-const dryRun = process.env.DRY_RUN === '1';
 const supersede = process.env.SUPERSEDE === '1';
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`VERSION ${version} is not X.Y.Z.`);
-if (!/^\d+$/.test(build)) throw new Error(`BUILD ${build} is not a number.`);
+const whatsNew = process.env.WHATS_NEW?.trim() || writtenWhatsNew('--written');
 // SUPERSEDE keeps an earlier version's What's New after this release's, which must be given.
 if (supersede && !whatsNew)
     throw new Error(
@@ -56,85 +51,8 @@ if (supersede && !whatsNew)
 if (whatsNew.length > 4000)
     throw new Error('WHATS_NEW is longer than App Store Connect takes (4,000 characters).');
 
-/* A token for the next twenty minutes (Apple's limit), signed with the team key: ES256, the signature as r‖s. */
-function token(): string {
-    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const now = Math.floor(Date.now() / 1000);
-    const unsigned = `${part({ alg: 'ES256', kid: keyId, typ: 'JWT' })}.${part({ iss: issuerId, iat: now, exp: now + 1200, aud: 'appstoreconnect-v1' })}`;
-    const signature = sign('sha256', Buffer.from(unsigned), { key, dsaEncoding: 'ieee-p1363' });
-    return `${unsigned}.${signature.toString('base64url')}`;
-}
-
-type Resource = {
-    id: string;
-    type: string;
-    attributes?: Record<string, unknown>;
-    relationships?: Record<string, { data?: { id: string; type: string } | null }>;
-};
-/* An attribute as text, or '' when it is missing or not text. */
-const text = (resource: Resource | undefined, name: string): string => {
-    const value = resource?.attributes?.[name];
-    return typeof value === 'string' ? value : '';
-};
-
-async function call(
-    method: string,
-    path: string,
-    body?: object,
-): Promise<{ data: Resource | Resource[] }> {
-    const response = await fetch(`${API}${path}`, {
-        method,
-        headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-    });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-    return text ? JSON.parse(text) : { data: [] };
-}
-
-const list = async (path: string) => (await call('GET', path)).data as Resource[];
-/* A write, or what it would be under DRY_RUN. */
-async function write(
-    what: string,
-    method: string,
-    path: string,
-    body: object,
-): Promise<Resource | undefined> {
-    if (dryRun) {
-        console.log(`would ${what}`);
-        return undefined;
-    }
-    const result = (await call(method, path, body)).data as Resource;
-    console.log(what);
-    return result;
-}
-
-const [app] = await list(`/v1/apps?filter[bundleId]=${BUNDLE_ID}&limit=1`);
-if (!app) throw new Error(`No app ${BUNDLE_ID} in this team.`);
-
-// The build, once Apple has processed it (usually 5-30 minutes after the upload).
-let uploaded: Resource | undefined;
-for (let attempt = 0; attempt < 40; attempt++) {
-    [uploaded] = await list(
-        `/v1/builds?filter[app]=${app.id}&filter[version]=${build}&filter[preReleaseVersion.version]=${version}&limit=1`,
-    );
-    const state = text(uploaded, 'processingState');
-    if (state === 'VALID') break;
-    if (state === 'FAILED' || state === 'INVALID')
-        throw new Error(`Build ${version} (${build}) is ${state} in App Store Connect.`);
-    console.log(
-        uploaded
-            ? `Build ${build} is ${state}; waiting.`
-            : `Build ${version} (${build}) isn't in App Store Connect yet; waiting.`,
-    );
-    await Bun.sleep(30_000);
-}
-if (!uploaded || text(uploaded, 'processingState') !== 'VALID')
-    throw new Error(
-        `Build ${version} (${build}) didn't finish processing in 20 minutes; run this again later.`,
-    );
-const buildId = uploaded.id;
-console.log(`Build ${version} (${build}) is ready.`);
+const app = await findApp();
+const buildId = (await processedBuild(app, 20)).id;
 
 // One submission at a time. A version still waiting for review is replaced only under SUPERSEDE;
 // one App Review has started on, or that is approved, is for a person to wait for.
@@ -144,7 +62,8 @@ const state = (v: Resource) => text(v, 'appVersionState') || text(v, 'appStoreSt
 const named = (v: Resource) => text(v, 'versionString');
 // X.Y.Z compared by number: below 0 when a is earlier than b.
 const compare = (a: string, b: string) => {
-    const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+    const numbers = (v: string) => v.split('.').map(Number);
+    const [x, y] = [numbers(a), numbers(b)];
     for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i] ?? 0) - (y[i] ?? 0);
     return 0;
 };

@@ -119,13 +119,13 @@ After the upload, App Store Connect > **TestFlight** shows the build as **Proces
 
 ### From a release, in CI
 
-`.github/workflows/ios-release.yml` does this on every published release, on a macOS runner: the **ipa** job attaches the unsigned sideload IPA to the GitHub release (`apps/ios/scripts/release-ipa.sh`), and the **app-store** job runs `archive.sh` and uploads the build. App Review stays a step a person takes, from the tag, once the TestFlight build has been checked:
+`.github/workflows/ios-release.yml` does this on every published release: on a macOS runner, the **ipa** job attaches the unsigned sideload IPA to the GitHub release (`apps/ios/scripts/release-ipa.sh`), and the **app-store** job runs `archive.sh` and uploads the build. It then starts a second run, which writes the build's What to Test (section 13). App Review stays a step a person takes, from the tag, once the TestFlight build has been checked:
 
 ```sh
-gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="Make your account in the app. …"
+gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit
 ```
 
-`apps/ios/scripts/submit-review.ts` waits for the build to finish processing, makes the App Store version if there isn't one (released automatically once approved), writes What's New on each of its languages, attaches the tag's build and submits it. It stops, changing nothing, while another version is in review. Add `-f supersede=true` to replace a version that is still only waiting for review (or one withdrawn or rejected earlier): it withdraws it, gives it this release's number, and keeps its What's New after this release's, since nobody got that release. `whats-new` is required with it, and running it again after a failed run merges to the same text. To correct this release's What's New, run without `supersede`: `whats-new` then replaces it. A version App Review has started on, a later version, and a draft never submitted are left alone. It reads the waiting submission again just before withdrawing it, but Apple has no conditional withdrawal, so a review starting in that instant would still be withdrawn. `-f action=dry-run` archives and exports without uploading and reads what a submit would do; `-f action=ipa` rebuilds only the IPA.
+`apps/ios/scripts/submit-review.ts` waits for the build to finish processing, makes the App Store version if there isn't one (released automatically once approved), writes What's New on each of its languages, attaches the tag's build and submits it. The text is the release's in `whats-new.txt` at the tag, or `-f whats-new="…"` in its place; with neither, only a version that already carries its What's New goes on. It stops, changing nothing, while another version is in review. Add `-f supersede=true` to replace a version that is still only waiting for review (or one withdrawn or rejected earlier): it withdraws it, gives it this release's number, and keeps its What's New after this release's, since nobody got that release. A text for this release is required with it, and running it again after a failed run merges to the same text. To correct this release's What's New, run without `supersede` and with `-f whats-new="…"`, which then replaces it. A version App Review has started on, a later version, and a draft never submitted are left alone. It reads the waiting submission again just before withdrawing it, but Apple has no conditional withdrawal, so a review starting in that instant would still be withdrawn. `-f action=dry-run` archives and exports without uploading and reads what a submit and a TestFlight note would do; `-f action=ipa` rebuilds only the IPA.
 
 The App Store jobs run in the **app-store** environment, which only `v*` tags may use, with `APPLE_TEAM_ID` as a variable. They need an App Store Connect API key:
 
@@ -218,6 +218,14 @@ https://developer.apple.com/help/app-store-connect/test-a-beta-version/testfligh
 3. Install **TestFlight** from the App Store on your iPhone, accept the email invitation, install HushOS.
 4. On the real phone, run the device checks in checklist.md, the real-domain link test above all.
 
+**What to Test**, which a tester reads before opening a build, comes from the release's text in `whats-new.txt` (README.md, "Each release"). After each upload, ios-release.yml starts a run of its own for it: `apps/ios/scripts/testflight-note.ts` waits up to an hour for Apple to process the build and writes it in each language TestFlight has for the app. The release neither waits for it nor depends on it. If that run fails, or the build was uploaded from a Mac, start it by hand, with `-f whats-new="…"` to write another text and `-f build=N` for a re-upload:
+
+```sh
+gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note
+```
+
+Its log also says which fields of **Test Information** (section 14) are filled in, never what they hold. Those are written in App Store Connect, not by the script.
+
 ## 14. TestFlight: external testers (needs a Beta App Review)
 
 Apple requires an internal group before an external one, and reviews the first build for each version (https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers).
@@ -268,5 +276,5 @@ Apple says most submissions are reviewed within 24 hours (https://developer.appl
 1. **Release** (manual release: the **Release This Version** button). Apple says it can take up to 24 hours to appear on the store.
 2. On a phone with the store build, tap a `https://hushos.com/s/…` link in Mail: it should open in HushOS. Apple's CDN fetches the association file within a day of first installs.
 3. Add the App Store link to hushos.com. The home page FAQ "Does it work on my phone?" still tells people to add the website to the home screen.
-4. Every later update: check out the release tag, `DEVELOPMENT_TEAM=… bun run ios:archive`, TestFlight, then a new version page with **What's New** (the GitHub release's notes are the starting point).
+4. Every later update: check out the release tag, `DEVELOPMENT_TEAM=… bun run ios:archive`, TestFlight, then a new version page with **What's New** from `whats-new.txt`. ios-release.yml does all of it (section 7).
 5. For sideloaders, every release also gets an unsigned IPA on GitHub: `bun run ios:release-ipa vX.Y.Z` from `main` (no Apple account needed; AltStore, SideStore and iloader sign it with the person's own). Universal links and password autofill need the App Store build: a sideloaded build is signed under another team, which hushos.com's apple-app-site-association doesn't name.

@@ -2,6 +2,8 @@
 
 The list for the **first** submission to both stores, which is done: the Android app is live since October 2026 and the iPhone app since 1.0. It stays as a reference for a new app or a second account. Items left unticked are ones still open on production, not blockers for a release.
 
+For every later release the steps are in [README.md](README.md), "Each release". The first is easy to miss: **write What's New in [whats-new.txt](whats-new.txt), with the new version as its first line, before the release pull request is merged.** TestFlight, the App Store and Google Play take their text from it.
+
 One list for both stores. Tick everything before pressing Submit (Apple) or Send changes for review (Google). Items marked **blocker** will get the upload refused or the review rejected; they were found in the code on 2026-10-05.
 
 ## Owner decisions (nobody else can make these)

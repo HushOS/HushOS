@@ -7,14 +7,21 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
 
 ## Each release
 
-1. **Merge the release pull request** (`chore(main): release X.Y.Z`). release-please tags `vX.Y.Z` and publishes the GitHub release. CONTRIBUTING.md, "Releasing", has the details.
-2. **Android, by workflow.** `android-release.yml` builds the bundle, puts it on internal testing, and attaches the APK. Check it on a phone, then promote:
+1. **Write What's New** in [whats-new.txt](whats-new.txt), before the release pull request is merged and in a pull request of its own (release-please rewrites its own branch). TestFlight (What to Test), the App Store and Google Play all show this text:
+    - the first line is the version the release pull request names, alone, then an empty line;
+    - below it, one line for each change a person would notice, in plain words that fit both phones, the most important first. Not release-please's list of commits;
+    - 500 characters in all where you can: Google Play takes no more, and gets only the whole lines that fit. TestFlight and the App Store take 4,000.
+
+    If the first line isn't this release's version (the file is still the last release's), TestFlight and Google Play say "Fixes and small improvements." and the run warns; the App Store submission stops until `-f whats-new="…"` gives a text.
+
+2. **Merge the release pull request** (`chore(main): release X.Y.Z`). release-please tags `vX.Y.Z` and publishes the GitHub release. CONTRIBUTING.md, "Releasing", has the details.
+3. **Android, by workflow.** `android-release.yml` builds the bundle, puts it on internal testing with its What's New, and attaches the APK. Check it on a phone, then promote:
 
     ```sh
     gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
     ```
 
-3. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight) and attaches the unsigned IPA to the GitHub release. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
+4. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight) and attaches the unsigned IPA to the GitHub release. A second run then writes the build's What to Test once Apple has processed it. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
 
     ```sh
     git checkout vX.Y.Z
@@ -22,10 +29,12 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     bun run ios:release-ipa vX.Y.Z     # the unsigned IPA on the GitHub release
     ```
 
-4. **Submit the iPhone build for review** once it has processed in TestFlight:
+    After an upload from a Mac, or if the run for the note failed, write the note: `gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note`.
+
+5. **Submit the iPhone build for review** once it has processed in TestFlight:
 
     ```sh
-    gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="…"
+    gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit
     ```
 
     If the previous version is still waiting for review, add `-f supersede=true`: it is withdrawn and this release takes its place, its What's New kept after this one's.
@@ -41,6 +50,7 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
 | [store-listing.md](store-listing.md)     | Ready-to-paste copy, the screenshot plan, and what the apps may say about plans.                                                                                                    |
 | [privacy-answers.md](privacy-answers.md) | Apple App Privacy and Google Data safety answers, each with its reason from the code; the iOS privacy manifest.                                                                     |
 | [google-play-ci.md](google-play-ci.md)   | The Android release workflow: each release's bundle to Google Play internal testing, promotion to production, and its one-time setup.                                               |
+| [whats-new.txt](whats-new.txt)           | The next release's What's New, for TestFlight, the App Store and Google Play (`scripts/whats-new.sh` reads it).                                                                     |
 | `scripts/release-wizard.sh`              | Walks you through the steps only you can do, one at a time, and checks what a Mac can check. Run it again any time.                                                                 |
 | `scripts/store-screenshots.sh`           | Takes the store screenshots from the simulator and emulator, guided.                                                                                                                |
 | `bun run ios:archive`                    | Archives and uploads the iPhone app (`apps/ios/scripts/archive.sh`), at package.json's version and the commit's build number.                                                       |

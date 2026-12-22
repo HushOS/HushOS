@@ -892,7 +892,7 @@ It also prepends the notes to `CHANGELOG.md`.
 
 ### Cut a release
 
-1. Squash-merge the release pull request.
+1. Check that docs/release/whats-new.txt is this version's (docs/release/README.md, "Each release"), then squash-merge the release pull request.
 2. release-please tags the merge commit `vX.Y.Z` and publishes a GitHub release with the same notes.
 3. The merge commit deploys like any push to `main`.
 
@@ -917,7 +917,7 @@ When the release is published, `.github/workflows/android-release.yml`:
 
 1. builds the signed bundle at the tag (`bundle-release.sh`);
 2. checks its signer, version and supported phones against the previous release's APK (`apps/android/scripts/check-bundle.sh`);
-3. puts it on Google Play's internal testing track (`apps/android/scripts/play-publish.sh`, androidpublisher edits through curl);
+3. puts it on Google Play's internal testing track, with its What's New from docs/release/whats-new.txt (`apps/android/scripts/play-publish.sh`, androidpublisher edits through curl);
 4. runs `release-apk.sh` with that same checked bundle: bundletool makes the APK from it, and the notes get their Android section.
 
 The API skips Play Console's device-count review. So a change in supported phones stops at step 2, unless the workflow runs again with `-f accept-device-change=true`.
@@ -931,7 +931,7 @@ gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
 - Runs by hand always name the tag with `--ref`. `-f action=dry-run` validates without committing anything.
 - The jobs run in the `play` environment, which only `v*` tags may use.
 - They reach Google through Workload Identity Federation. There is no Google key anywhere.
-- Without the environment's variables and the upload key, it logs a notice and does nothing.
+- Without the environment's variables and the upload key, it fails and says what is missing.
 - One-time setup (Google Cloud, Play Console, the environment) and the first dry run are in docs/release/google-play-ci.md.
 
 ### iPhone: the release workflow
@@ -940,13 +940,15 @@ gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
 
 - **Sideload IPA:** built and attached to the release, with the notes' iOS section (`release-ipa.sh`).
 - **App Store upload:** archived, signed with the `app-store` environment's API key, and uploaded to TestFlight (`archive.sh`).
-- **Both skip with a warning** while GitHub's macOS runners lack the Xcode major version in `apps/ios/project.yml`. Build them by hand then (below).
+- **Both fail, saying so,** while GitHub's macOS runners lack the Xcode major version in `apps/ios/project.yml`. Build them by hand then (below).
+- **What to Test:** after the upload a second run waits for Apple to process the build and writes its TestFlight note from docs/release/whats-new.txt (`testflight-note.ts`). The release doesn't wait for it; `-f action=testflight-note` starts it again.
 - **App Review is a separate step, by hand:**
 
     ```sh
-    gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit -f whats-new="…"
+    gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit
     ```
 
+    - What's New is docs/release/whats-new.txt's at the tag, written before the release pull request is merged; `-f whats-new="…"` gives another.
     - `-f action=dry-run` reads everything and changes nothing.
     - `-f build=N` submits a re-upload made with `HUSHOS_BUILD_NUMBER`.
 

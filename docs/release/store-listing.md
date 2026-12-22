@@ -77,7 +77,7 @@ The service at hushos.com keeps its servers and your files in the European Union
 Make your HushOS account in the app, free, or sign in with the one you have.
 ```
 
-**What's New** (not asked for the first version; for 1.0.1 onwards, 4000 max):
+**What's New** (not asked for the first version; later releases take theirs from [whats-new.txt](whats-new.txt)):
 
 ```text
 The first release of HushOS for iPhone.

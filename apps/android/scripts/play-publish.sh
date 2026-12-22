@@ -18,6 +18,9 @@
 # It is never printed. Google's error message is, on any failed request, and an edit that was
 # not committed is deleted.
 #
+# The internal release's notes are the version's in docs/release/whats-new.txt (scripts/whats-new.sh),
+# as many of its lines as fit in Play's 500 characters; promoting takes them to production.
+#
 # Edits are Play's transactions: one is opened, changed, then committed (or validated and
 # deleted), so a failure half-way leaves Play as it was. A bundle's versionCode is spent only
 # when an edit holding it is committed.
@@ -161,11 +164,12 @@ upload_bundle() {
 
 # The internal track's release for this versionCode, built on what the track already holds: a
 # completed one is left exactly as it is (a re-run after the commit), so release notes written
-# in Play Console since are not lost, and for anything else the notes carry over. Sets TRACK
-# to the new track, or to nothing when there is nothing to change.
+# in Play Console since are not lost, and for anything else its notes carry over, or it gets the
+# version's What's New (a release without notes if that can't be read). Sets TRACK to the new
+# track, or to nothing when there is nothing to change.
 TRACK=''
 internal_track() {
-    local internal existing
+    local internal existing notes
     TRACK=''
     internal=$(api GET "$API/edits/$EDIT/tracks/internal")
     existing=$(jq -c --arg code "$CODE" '[.releases[]? | select((.versionCodes // []) | index($code))][0] // empty' <<< "$internal")
@@ -173,10 +177,13 @@ internal_track() {
         echo "::notice title=Already on internal testing::$(jq -r --arg name "$NAME" '.name // $name' <<< "$existing") is already rolled out to the testers; the track is left as it is, release notes included."
         return
     fi
-    TRACK=$(jq -c --arg name "$NAME" --arg code "$CODE" '{
+    notes=$("$(dirname "$0")/../../../scripts/whats-new.sh" --max 500 "$VERSION") || notes=''
+    TRACK=$(jq -c --arg name "$NAME" --arg code "$CODE" --arg notes "$notes" '{
         track: "internal",
         releases: [{name: $name, versionCodes: [$code], status: "completed"}
-            + (if .releaseNotes then {releaseNotes: .releaseNotes} else {} end)]
+            + (if (.releaseNotes // []) != [] then {releaseNotes: .releaseNotes}
+                elif $notes != "" then {releaseNotes: [{language: "en-US", text: $notes}]}
+                else {} end)]
     }' <<< "${existing:-"{}"}")
 }
 
@@ -190,8 +197,6 @@ case "$COMMAND" in
     upload)
         open_edit
         upload_bundle
-        # No new release notes: the manual flow writes them per release in Play Console from
-        # docs/release/store-listing.md, and there is no per-version source to send.
         internal_track
         if [[ -z "$TRACK" ]]; then
             echo "Google Play internal testing already had $NAME; nothing changed."
@@ -222,7 +227,7 @@ case "$COMMAND" in
         [[ "$status" == completed ]] || { echo "versionCode $CODE is $status on the internal track, not completed: roll it out to testers first." >&2; exit 1; }
         production=$(api GET "$API/edits/$EDIT/tracks/production")
         echo "Production before: $(jq -r '[.releases[]? | "\(.name // "unnamed") [\(.versionCodes // [] | join(","))] \(.status)"] | join("; ") | if . == "" then "nothing" else . end' <<< "$production")"
-        # The internal release's name and notes (if any were written in Play Console) go with it.
+        # The internal release's name and notes go with it, as they are in Play Console now.
         set_track production "$(jq -c --arg code "$CODE" --arg name "$NAME" '{
             track: "production",
             releases: [{name: (.name // $name), versionCodes: [$code], status: "completed"}

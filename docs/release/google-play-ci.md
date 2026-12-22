@@ -1,13 +1,13 @@
 # Google Play from GitHub Actions
 
-`.github/workflows/android-release.yml` builds the Android app of every release at its tag and puts it on Google Play's internal testing track, then attaches the APK to the GitHub release. Production stays a deliberate step: one command, run after the internal build has been checked on a phone. Until the setup below is done, the workflow logs a notice naming what is missing and succeeds without doing anything; the manual flow (google.md, section 10) keeps working either way.
+`.github/workflows/android-release.yml` builds the Android app of every release at its tag and puts it on Google Play's internal testing track, then attaches the APK to the GitHub release. Production stays a deliberate step: one command, run after the internal build has been checked on a phone. Until the setup below is done, the workflow fails, naming what is missing; the manual flow (google.md, section 10) keeps working either way.
 
 ## What runs, and when
 
 When release-please publishes `vX.Y.Z` (release.yml), the workflow starts on its own:
 
 1. **Build and check the bundle.** At the tag, with full history: `apps/android/scripts/bundle-release.sh`, the same script as `bun run android:bundle`, with the upload key from the `play` environment's secrets. Then `check-bundle.sh`: the bundle must be signed with the upload key alone, carry `com.hushos.app` at the tag's version and versionCode, and reach the same phones as the previous release (minSdk, ABIs, required and implied hardware features, screen requirements, compared with the previous release's APK). Play Console shows a review when the number of supported devices changes; the API does not, so this is where a change stops.
-2. **Google Play internal testing.** `play-publish.sh upload`: one Play edit that uploads the bundle, checks Play read the same versionCode and SHA-256, sets the internal track to it as a completed release named `X.Y.Z (versionCode)`, and commits. Testers get it within minutes. No release notes are sent: the manual flow writes them in Play Console from store-listing.md, and there is no per-version source to send. Add them on the internal release in Play Console if you want them; promoting copies them to production.
+2. **Google Play internal testing.** `play-publish.sh upload`: one Play edit that uploads the bundle, checks Play read the same versionCode and SHA-256, sets the internal track to it as a completed release named `X.Y.Z (versionCode)`, and commits. Testers get it within minutes. Its release notes are the release's text in `whats-new.txt` (README.md, "Each release"), the whole lines of it that fit in Play's 500 characters, or a plain line if the file has none for this version. They can be changed on the internal release in Play Console; promoting copies them to production as they are then.
 3. **The APK.** `release-apk.sh vX.Y.Z <bundle>`, with the bundle step 1 checked: bundletool makes the universal APK from it in about a minute, signed with the upload key, instead of building the tag a second time. It attaches `HushOS-X.Y.Z.apk` and its `.sha256` to the GitHub release and writes the notes' Android section. It is its own job, so if it fails, **Re-run failed jobs** repeats it without a second Play upload. It never writes the notes at the same time as release.yml's Server images section: both rewrite the whole body, so they take turns per release.
 
 Then, by hand, once the internal build has been checked on a phone:
@@ -16,7 +16,7 @@ Then, by hand, once the internal build has been checked on a phone:
 gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
 ```
 
-It opens an edit, requires the internal track to hold this tag's versionCode (the commit count at the tag, as the build computed it) as a completed release, sets production to exactly that release at 100%, with its name and any notes written in Play Console, and commits. Production then goes through Google's review as it would from Play Console. The log prints what production held before.
+It opens an edit, requires the internal track to hold this tag's versionCode (the commit count at the tag, as the build computed it) as a completed release, sets production to exactly that release at 100%, with its name and its notes, and commits. Production then goes through Google's review as it would from Play Console. The log prints what production held before.
 
 Every run by hand names the tag with `--ref`: the workflow takes the release from the ref it runs on, and the `play` environment only lets `v*` tags in, so a run from `main` or a branch stops before it can sign or publish. The workflow file must exist at that tag, so it works for releases cut after it landed.
 
