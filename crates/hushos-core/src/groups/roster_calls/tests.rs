@@ -1701,6 +1701,10 @@ fn root_at(
         link_ids: vec![],
         shares: vec![],
         links: vec![],
+        metadata_unopened: false,
+        again_at: None,
+        name_before: None,
+        parts: None,
     }
 }
 

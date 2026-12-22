@@ -229,6 +229,10 @@ public actor Vault {
     var owedStore: RotationsOwed?
     /* What moves and renames replaced, still to be looked at (Vault+Kept): what each drive's feed said last, by lowercased workspace, and how far the passes are. */
     var keptSaid: [String: KeptSaid] = [:]
+    /* Items set aside that a look here found nothing opens, at the change number each had then (Vault+Looks). */
+    var shutHere: [NodeRef: UInt64] = [:]
+    /* How long a walk rests when the server has had too many looks from this account (429). */
+    var lookRest: Duration = .seconds(10)
     var keptWalks: [String: KeptWalk] = [:]
     var keptRunning: Set<String> = []
     var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
@@ -940,7 +944,7 @@ public actor Vault {
      * drive, which a change stopped by the app's end needs to go on; one still held from this run (Vault+Rotation) stays.
      * One that doesn't open keeps nothing.
      */
-    private func keepPreviousKey(of node: NodeView, key: Data) {
+    func keepPreviousKey(of node: NodeView, key: Data) {
         guard node.isFolder else { return }
         if node.workspaceId.lowercased() == workspace?.workspaceId.lowercased() {
             if rotatedKeys[node.ref]?.epoch == node.keyEpoch { return }
@@ -1032,6 +1036,20 @@ public actor Vault {
         let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
         try openChain(chain)
         remember(chain)
+    }
+
+    /*
+     * The same for a key change, which needs the folders' keys and not their names: the rows, the outermost first, whether or not
+     * each opened whole, down to the first in a later format: what is below it takes no key from here.
+     */
+    func openWalkChain(_ folderId: String, in workspaceId: String) async throws -> [NodeView] {
+        let page = try await api.children(of: folderId, workspaceId: workspaceId, after: nil)
+        let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
+        do {
+            try openChain(chain)
+            remember(chain)
+        } catch where Damage.explains(error) {}
+        return Array((page.ancestors + [page.folder]).prefix { (try? $0.checkEnvelopeSuite()) != nil })
     }
 
     /*
@@ -1257,7 +1275,7 @@ public actor Vault {
         // One opened since (another listing's newer row of it) is an item, not a row that doesn't open.
         // Only the folder's own drive's: moved to the Trash by its id, one naming another drive would be taken there.
         let unreadable = found.closed.values.filter { opened[$0.node.ref] == nil && $0.node.trashedAt == nil && $0.node.ref.workspaceId == listing.folder.ref.workspaceId }
-            .map { UnreadableItem($0.node) }
+            .map { UnreadableItem($0.node, opensNowhere: opensNowhere($0.node)) }
         return FolderContents(items: items, unreadable: unreadable.sorted(by: UnreadableItem.inOrder), held: standings(of: held))
     }
 

@@ -155,10 +155,15 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
     const keysOf = (nodeId: string, keyEpoch: number) =>
         (opened.keys.get(keptRef(nodeId, keyEpoch)) ?? []).map(({ key }) => key);
     const waits = waitingForKeys(input, (at) => (opened.keys.get(at) ?? []).length > 0);
-    /* Whether nothing was left out of what leads to a folder's keys, here or on the earlier look it came from. */
+    /*
+     * Whether nothing was left out of what leads to a folder's keys, here or on the earlier look it came
+     * from. What was found then still counts. But what is kept for a folder comes again once something at
+     * or above it changed, so one that is on this page is no more whole than what was tried here.
+     */
     const before = new Map(known.map((each) => [keptRef(each.nodeId, each.keyEpoch), each.whole]));
     const wholeAt = (nodeId: string, keyEpoch: number) =>
-        before.get(keptRef(nodeId, keyEpoch)) ?? opened.whole;
+        (before.get(keptRef(nodeId, keyEpoch)) ?? opened.whole) &&
+        (opened.whole || !nodes.has(nodeId));
     const wrapsOf = ({ node, keys }: LookItem) => [
         { nodeId: node.parentId, keyEpoch: node.parentKeyEpoch },
         ...(node.prevParentKeyEpoch

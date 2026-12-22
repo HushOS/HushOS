@@ -1022,13 +1022,14 @@ export async function restoreNodes(userId: string, workspaceId: string, nodeIds:
 /*
  * Delete forever for a selection: each item as purgeNode would have it,
  * refused one by one (driveRepository.purgeNodes). A member's, as for one. With `made`, a
- * clean-up's: each only while it is still what the caller made (api.ts).
+ * clean-up's: each only while it is still what the caller made (api.ts). With `frozen`: the one item,
+ * only while it is still set aside in a key change, as it was at that change number.
  */
 export async function purgeNodes(
     userId: string,
     workspaceId: string,
     nodeIds: string[],
-    made?: MadeNode[],
+    { made, frozen }: { made?: MadeNode[]; frozen?: number } = {},
 ) {
     await requireBatch(userId, nodeIds);
     await requireMember(userId, workspaceId);
@@ -1044,6 +1045,7 @@ export async function purgeNodes(
                         { ...what, trashedAt: new Date(trashedAt) },
                     ]),
                 ),
+            frozen,
             writer: userId,
         }),
     );

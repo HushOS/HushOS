@@ -142,13 +142,18 @@ struct NodeRow: View {
  */
 struct UnreadableRow: View {
     let item: UnreadableItem
+    /* Whether this person is told that a key change went by it: the drive's owner, or a manager of the family. */
+    var told = false
+
+    static func line(_ item: UnreadableItem, told: Bool) -> String? { told && item.isAside ? "Doesn’t open" : nil }
 
     var body: some View {
         HStack(spacing: Alpine.Space.s3) {
             UnreadableMark(isFolder: item.isFolder)
             VStack(alignment: .leading, spacing: 2) {
                 Text(UnreadableItem.name).font(Theme.Text.body).italic().foregroundStyle(Alpine.inkMuted).lineLimit(1)
-                if let changed = changedLabel(item.changed) { Text(changed).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                if let line = UnreadableRow.line(item, told: told) { Text(line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                else if let changed = changedLabel(item.changed) { Text(changed).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
             }
             Spacer(minLength: 0)
         }
@@ -160,6 +165,7 @@ struct UnreadableRow: View {
 /* The same as a tile of the grid. */
 struct UnreadableTile: View {
     let item: UnreadableItem
+    var told = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -168,7 +174,8 @@ struct UnreadableTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: NodeTile.radius, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(UnreadableItem.name).font(Theme.Text.body).italic().foregroundStyle(Alpine.inkMuted).lineLimit(1)
-                if item.isFolder { Text("Folder").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                if let line = UnreadableRow.line(item, told: told) { Text(line).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                else if item.isFolder { Text("Folder").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
             }
         }
         .accessibilityElement(children: .combine)

@@ -32,7 +32,8 @@ use crate::groups::family_shares::{
     CarryReason, CarryReport, EndedShare, FamilyListRead, FamilySharesMark, FAMILY_SHARES_DOCUMENT,
 };
 use crate::groups::rotation_records::{
-    carried_only, carry_items, rekey_node_records, reseal_grants, OldKeys, RotatedRecord, RotatingNode,
+    carried_only, carry_items, rekey_node_records, reseal_grants, OldKeys, RekeyedRecords, RotatedRecord,
+    RotatingNode,
 };
 use crate::NodeKind;
 
@@ -384,7 +385,7 @@ pub(super) fn rotation_wire(
     };
     let previous = NodeKeyContext { key_epoch: root.key_epoch, ..current.clone() };
     let key_envelope = node_wrap(current.clone(), keys.area.to_vec(), keys.root.to_vec())?;
-    let (metadata, versions) = rekey_node_records(
+    let RekeyedRecords { metadata, versions, .. } = rekey_node_records(
         workspace_id,
         root,
         &OldKeys::only(old),
@@ -677,6 +678,7 @@ impl AreaLedger {
     ///     kind: NodeKind::Folder, metadata_version: 1, metadata_envelope: vec![0; 64],
     ///     metadata_signer: None, metadata_signature: None, metadata_rekey: None,
     ///     versions: vec![], share_ids: vec![], link_ids: vec![], shares: vec![], links: vec![],
+    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None,
     /// };
     /// let rotation = AreaRotation {
     ///     workspace_id: "f0f0f0f0-0000-4000-8000-00000000000f".into(), target_epoch: 2, root, change_seq: 1, documents: vec![],

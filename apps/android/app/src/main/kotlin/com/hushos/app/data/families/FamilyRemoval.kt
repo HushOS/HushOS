@@ -58,7 +58,7 @@ internal fun FamilySync.gather(groupId: String, workspaceId: String, kinds: Fold
     }
     val node = served.node
     // As a walk takes the top folder, then put under the folder's next key version (the worker checks it against the roster).
-    val root = rotating(served, node.id, target, ws, whole = true).copy(parentKeyEpoch = node.parentKeyEpoch + 1uL)
+    val root = rotating(served, node.parentKeyEpoch, ws, whole = true).copy(parentKeyEpoch = node.parentKeyEpoch + 1uL)
     val carries = if (root.shareIds.isEmpty() && root.linkIds.isEmpty()) null else vault.familySharesRotation(ws, groupId)
     return AreaRotation(ws, target, root, (node.changeSeq ?: 0).toULong(), documents, carries)
 }

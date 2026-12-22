@@ -93,10 +93,10 @@ extension OnFakeDrive {
         }
 
         /*
-         * A photo's name an earlier key change took along since nothing opened it: the walk leaves the photo, re-keys the rest, and
-         * isn't finished. Fails if it is sealed again, here where the name happens to open.
+         * A photo's name an earlier key change took along since nothing opened it: the photo gets its new key with the rest, and its name
+         * goes along as it is, still marked. Fails if the walk waits for it, or if the name is sealed again, here where it happens to open.
          */
-        @Test func aWalkLeavesWhatWasTakenAlongUnopened() async throws {
+        @Test func aWalkTakesAlongWhatIsMarked() async throws {
             let (family, server, deep) = try await Self.walkable()
             let phone = try await family.phone(server)
             defer { phone.done() }
@@ -107,9 +107,10 @@ extension OnFakeDrive {
             server.put(marked)
             try server.replaceKeys(target: 100)
             let target = try await Self.dueWalk(phone, family)
-            await #expect(throws: WalkStopped.couldNotFinish) { _ = try await phone.sync.walk(family.groupId, target) }
-            for id in [family.rootId, family.docs.id, family.fileId, deep.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
-            #expect(server.node(family.photo.id)?.keyEpoch != 100)
+            #expect(try await phone.sync.walk(family.groupId, target) == .walked())
+            for id in [family.rootId, family.docs.id, family.fileId, deep.id, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
+            let photo = try #require(server.node(family.photo.id))
+            #expect(photo.metadataEnvelope == marked.metadataEnvelope && photo.metadataUnopened == true)
         }
 
         /*

@@ -615,7 +615,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - Test: `StoppedAccessTest`.
 - **A key the server hasn't taken is the walk's alone** (`pending` in `rotateSubtree`), never the vault's cache: the walk holds `syncLock` and `openTurn`, writes take neither, and an upload, a new version, a rename, a share or a link sealed under it with the old label is lost if the batch is refused, and unreadable if it lands. Each key goes to the cache once the server applied its node, its row forgotten first.
     - Up to 1.15.1 it went to the cache at once. What that left (a child wrapped under the folder's new key with its old label) is tried in the walk with the folder's present key at that label, counted only when its name and every version open, and wrapped again under its true label (`recovered`; the iPhone's walk does the same). Nothing else gets that second try.
-    - **What this can't bring back:** when 1.15.1's batch for the folder was refused, the key the file was sealed under was dropped with it. That file is lost for good, and the key change stays stuck at it until the broken-items work ships.
+    - **What this can't bring back:** when 1.15.1's batch for the folder was refused, the key the file was sealed under was dropped with it. That file is lost for good, and a key change sets it aside.
 - A share or link a node lists that the ledger read at the walk's start doesn't hold (made during the walk) has the ledger read again: left out, the server would end it. Still not in it (its maker saves the ledger after the grant), the node is left for a later page, and past the walk's rounds the change waits. Not for ever: nothing records a grant whose maker stopped before the ledger's save, so ten minutes after this device first met it (`unknownGrants`, in memory) the node goes without it and the server ends it, as before.
     - Test: `WalkWritesTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).
@@ -642,12 +642,19 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - The feed's `kept` says there is something (`keptSaid`). `DriveViewModel.settleKept` looks after each sync that reached the server, last of all. The Files provider doesn't.
 - A page is read and judged with no lock held. The server's text goes to the core as it came.
 - A repair's key change is owed (`PendingRotations`) from before the move goes.
-- What needs a key change this app can't make waits, by the iPhone's rules: an item set aside (`NodeView.frozen`, `KeptPage.isFrozen`), one where no name opens (`carries`), and in any key change one marked as unopened (`RotationWorkNode.marked`).
+- An item set aside that opens after all gets its change begun as one (`RekeyTop.frozen`). An ordinary change of it would end at once with nothing done.
 - An error on one item is that item's (`setAside`), and the pass goes on. What was left, and when the next look may be, is in `KeptLooks`.
 - The budget of a pass, the confirm's errors, the judge's refusals and when the line is said are the iPhone's (apps/ios/AGENTS.md, "Kept keys and names"): `KeptBudget`, `KeptPassing`, `KeptPage.stamp`.
 - "Restored after Carol’s change" is on the item's row and in Info (`RestoredMarks`), until that row is opened or that Info closed, for 30 days.
 - A 409 `owner-first` is said in the server's words (`Problems`). Every other 409 has the app's own.
 - Tests: `KeptTest`, `KeptFamilyTest`, `RestoredMarksTest`, against `KeptShelf`, which keeps by the server's rules.
+
+### What doesn't open in a key change
+
+The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in `data/vault/Looks.kt`, with the core's `WalkLooks` deciding.
+
+- A walk that wants a look, or what is kept, ends its turn (`LookWanted`, `KeptWanted`), and `Vault.inTurns` gets them with no lock held. Whom it left out, and how far it got, stay in its `KeyChange`. A family's walk asks between its batches.
+- Tests: `LooksTest`, `KeptTest`, `KeptFamilyTest`, `FamilyWalksTest`.
 
 ## Identity and trust
 

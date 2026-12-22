@@ -202,3 +202,10 @@ path = "fuzz_targets/recovery_phrase.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "look"
+path = "fuzz_targets/look.rs"
+test = false
+doc = false
+bench = false

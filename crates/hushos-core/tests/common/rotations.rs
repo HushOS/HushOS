@@ -183,6 +183,7 @@ fn version_by(node_id: &str, n: u32, under: &[u8], by: Option<&Person>) -> Rotat
             version_sign(p.keys.signing_seed.to_vec(), version_statement(node_id, n), envelope).unwrap()
         }),
         rekey: None,
+        unopened: false,
     }
 }
 
@@ -317,6 +318,10 @@ fn make_node(o: NodeSpec) -> RotatingNode {
         link_ids: vec![],
         shares: vec![],
         links: vec![],
+        metadata_unopened: false,
+        again_at: None,
+        name_before: None,
+        parts: None,
     }
 }
 
@@ -770,12 +775,17 @@ pub fn node_of(value: &Value) -> RotatingNode {
                 signer: text(&v["signer"]),
                 signature: optional(&v["signature"]),
                 rekey: rekey_of(&v["rekey"]),
+                unopened: false,
             })
             .collect(),
         share_ids: value["shares"].as_array().unwrap().iter().map(|s| text(&s["id"]).unwrap()).collect(),
         link_ids: value["links"].as_array().unwrap().iter().map(|l| text(&l["id"]).unwrap()).collect(),
         shares: vec![],
         links: vec![],
+        metadata_unopened: false,
+        again_at: None,
+        name_before: None,
+        parts: None,
     }
 }
 

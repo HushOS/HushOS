@@ -598,8 +598,8 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                             else items(pending, key = { "pending:" + it.key }) { PendingNodeRow(it) }
                         }
                         if (words.isEmpty() && tagFilter == null) {
-                            if (grid) items(unread.chunked(columns), key = { "unread:" + it.first().id }) { line -> TileRow(columns, line.size) { slot -> UnreadableTile(line[slot], moreFor(line[slot])) } }
-                            else items(unread, key = { "unread:" + it.id }) { UnreadableRow(it, moreFor(it)) }
+                            if (grid) items(unread.chunked(columns), key = { "unread:" + it.first().id }) { line -> TileRow(columns, line.size) { slot -> UnreadableTile(line[slot], model.mayPutRight(line[slot]), moreFor(line[slot])) } }
+                            else items(unread, key = { "unread:" + it.id }) { UnreadableRow(it, model.mayPutRight(it), moreFor(it)) }
                         }
                     }
                 }

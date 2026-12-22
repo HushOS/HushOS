@@ -1971,6 +1971,8 @@ extension NodeView {
         node.metadataSignature = signature ?? metadataSignature
         node.metadataRekey = metadataRekey
         node.metadataUnopened = metadataEnvelope == nil ? metadataUnopened : nil
+        // Set aside at its key's epoch: new keys end it.
+        node.frozen = keyEpoch == nil ? frozen : nil
         let previous = prev ?? (prevKeyEnvelope.map { ($0, prevKeyEpoch ?? 0, prevParentKeyEpoch ?? 0) })
         node.prevKeyEnvelope = previous?.envelope
         node.prevKeyEpoch = previous?.epoch

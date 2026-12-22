@@ -91,10 +91,17 @@ export function FrozenNote({ node }: { node: DriveNode }) {
         setAsking(false);
         setBusy('deleting');
         try {
-            if (!node.trashedAt) await client.trash(node);
-            await client.purge(node);
-            cue('close');
-            toast.add({ type: 'success', title: 'Deleted forever' });
+            const outcome = await client.deleteShut(node);
+            cue(outcome === 'deleted' ? 'close' : 'success');
+            toast.add({
+                type: 'success',
+                title:
+                    outcome === 'deleted'
+                        ? 'Deleted forever'
+                        : outcome === 'opens'
+                          ? 'It opens again'
+                          : 'It opens again. It’s in the Trash.',
+            });
         } catch (error) {
             cue('error');
             toast.add({

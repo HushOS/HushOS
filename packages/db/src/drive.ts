@@ -4114,7 +4114,8 @@ export type MadeAndTrashed = Made & { trashedAt: Date };
 
 /*
  * `forbidden`: not theirs alone, and they neither own the drive nor manage the family (deletes.ts).
- * `changed`: not what the request said was made and trashed there (`made`), so nothing of it went.
+ * `changed`: not what the request said was made and trashed there (`made`), or not frozen as it said
+ * (`frozen`), so nothing of it went.
  */
 export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'forbidden' | 'busy' | 'changed';
 export type PurgeOutcome =
@@ -4154,19 +4155,27 @@ export type PurgeOutcome =
  * caller's own: someone put it back, and it was trashed again since. One put back and still there is
  * `not-trashed`, as for any delete. One of more than MAX_MADE_ITEMS is never looked through, so never
  * deleted this way; a request of more altogether leaves the rest `busy`.
+ *
+ * With `frozen`, one item a device found nothing opens (kept.ts, isFrozen), and the change number it
+ * found that at: it goes only while it is still frozen and still at that number, checked under the
+ * same lock. Another device may have opened it since, and what opens is never deleted for not opening.
+ * One at a time: a folder named with something in it would take that along, refused or not.
  */
 export async function purgeNodes(input: {
     workspaceId: string;
     nodeIds: string[];
     writer: string;
     made?: ReadonlyMap<string, MadeAndTrashed>;
+    frozen?: number;
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
-    const { workspaceId, nodeIds, writer, made, budgetMs = PURGE_BUDGET_MS } = input;
+    const { workspaceId, nodeIds, writer, made, frozen, budgetMs = PURGE_BUDGET_MS } = input;
     if (nodeIds.length < 1 || nodeIds.length > MAX_NODE_BATCH)
         throw new RangeError(`Delete between 1 and ${MAX_NODE_BATCH} items at a time.`);
     if (new Set(nodeIds).size !== nodeIds.length) throw new RangeError('An item is named twice.');
+    if (frozen !== undefined && nodeIds.length > 1)
+        throw new RangeError('Delete a frozen item by itself.');
     if (!(await holdsWorkspace(db, writer, workspaceId)))
         return nodeIds.map((id): PurgeOutcome => ({ id, status: 'refused', reason: 'not-found' }));
     return inBatch(async (tx, holding) => {
@@ -4189,6 +4198,16 @@ export async function purgeNodes(input: {
         );
         inTime();
         for (const entry of possible) if (!allowed.has(entry.id)) entry.refusal = 'forbidden';
+        const [one] = checked;
+        if (frozen !== undefined && !one!.refusal) {
+            const still = await tx
+                .select({ id: driveNodes.id })
+                .from(driveNodes)
+                .where(and(eq(driveNodes.id, one!.id), isFrozen('drive_nodes')));
+            inTime();
+            if (!still.length || Number(one!.chain!.node.change_seq) !== frozen)
+                one!.refusal = 'changed';
+        }
         // What a person asks for goes even when the folder it is in, asked for too, isn't theirs to
         // delete and stays. A clean-up nobody asked for keeps such a folder whole (below).
         const passed = new Set(checked.filter((entry) => !entry.refusal).map((entry) => entry.id));

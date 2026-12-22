@@ -11,7 +11,7 @@ import Testing
 final class KeptShelf {
     struct Key {
         let node: NodeView
-        let by: String
+        let by: String?
         let repaired: Bool
     }
     var head = 1
@@ -22,6 +22,8 @@ final class KeptShelf {
     var page = 200
     /* Every answer is said to leave something out. */
     var cut = false
+    /* Items a change gave new keys on such an answer: what is kept of them stays (kept.ts, HELD). */
+    var held: Set<String> = []
     /* Pages of several items have no room for the keys kept of them: each has to be asked for by itself. */
     var crowded = false
     /* Pages asked for and confirms sent, in order: what each named. */
@@ -33,14 +35,24 @@ final class KeptShelf {
 
     func keepKey(_ old: NodeView, by writer: String, owner: Bool, seen: Bool, sameKey: Bool, above: [NodeView]) {
         if owner, seen, !(keys[old.id] ?? []).contains(where: { $0.node.keyEpoch == old.keyEpoch }) { return }
-        for folder in above {
+        keepSteps(above)
+        keys[old.id, default: []].append(Key(node: old, by: writer, repaired: owner && seen && !sameKey))
+    }
+
+    /* As an item is set aside: its envelope, with the path above it. */
+    func keepFrozen(_ node: NodeView, above: [NodeView]) {
+        keepSteps(above)
+        keys[node.id, default: []].append(Key(node: node, by: nil, repaired: false))
+    }
+
+    func keepSteps(_ folders: [NodeView]) {
+        for folder in folders {
             step(folder.id, folder.keyEpoch, folder.keyEnvelope, folder.parentId, folder.parentKeyEpoch, previous: false)
             if let envelope = folder.prevKeyEnvelope, let epoch = folder.prevKeyEpoch, let under = folder.prevParentKeyEpoch {
                 step(folder.id, epoch, envelope, folder.parentId, under, previous: true)
             }
             for key in keys[folder.id] ?? [] { step(folder.id, key.node.keyEpoch, key.node.keyEnvelope, key.node.parentId, key.node.parentKeyEpoch, previous: false) }
         }
-        keys[old.id, default: []].append(Key(node: old, by: writer, repaired: owner && seen && !sameKey))
     }
 
     private func step(_ id: String, _ epoch: UInt64, _ envelope: String, _ parent: String?, _ under: UInt64, previous: Bool) {
@@ -56,6 +68,7 @@ final class KeptShelf {
 
     /* As a key change finishes: what it re-keyed has no use for keys from before, nor for names under them. */
     func rekeyed(_ node: NodeView) {
+        if held.contains(node.id) { return }
         keys[node.id]?.removeAll { $0.node.keyEpoch < node.keyEpoch }
         names[node.id]?.removeAll { $0.keyEpoch < node.keyEpoch }
     }
@@ -95,6 +108,26 @@ final class KeptShelf {
                 "nextCursor": next.map { $0 as Any } ?? NSNull()]
     }
 
+    /* POST …/kept/look: the items named, whether or not anything is kept for them, with their versions. */
+    func look(at ids: [String], of nodes: [String: NodeView]) throws -> [String: Any] {
+        let items = ids.compactMap { nodes[$0] }
+        var above: [String: NodeView] = [:]
+        for item in items {
+            let former = (keys[item.id] ?? []).compactMap { key in key.node.parentId.flatMap { nodes[$0] }.flatMap { $0.keyEpoch == key.node.parentKeyEpoch ? $0 : nil } }
+            for folder in Self.ancestors(of: item.id, in: nodes) + former.flatMap({ Self.ancestors(of: $0.id, in: nodes) + [$0] }) where !ids.contains(folder.id) { above[folder.id] = folder }
+        }
+        return ["items": try items.map { item -> [String: Any] in
+            var row = try view(item)
+            row["versions"] = [item.currentVersion].compactMap(\.self).map { version -> [String: Any] in
+                var sent: [String: Any] = ["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
+                                           "origin": version.rekey?.origin.envelope ?? NSNull()]
+                if version.unopened == true { sent["unopened"] = true }
+                return sent
+            }
+            return row
+        }, "above": try above.values.map(view), "steps": Array(steps.values), "cut": cut, "left": [String]()]
+    }
+
     /* POST …/kept/confirm. */
     func confirm(_ items: [[String: Any]], of nodes: [String: NodeView]) -> [String: Any] {
         confirmed.append(items.map { ($0["id"] as? String ?? "", ($0["changeSeq"] as? NSNumber)?.intValue ?? 0) })
@@ -120,11 +153,13 @@ final class KeptShelf {
         ["node": try Self.row(node), "needsNewKeys": needsNewKeys(node),
          "keys": (keys[node.id] ?? []).map { key -> [String: Any] in
              ["keyEpoch": key.node.keyEpoch, "keyEnvelope": key.node.keyEnvelope, "parentId": key.node.parentId ?? "", "parentKeyEpoch": key.node.parentKeyEpoch,
-              "replacedBy": ["id": key.by]]
+              "replacedBy": key.by.map { ["id": $0] } ?? NSNull()]
          },
          "names": (names[node.id] ?? []).map { name -> [String: Any] in
-             ["keyEpoch": name.keyEpoch, "metadataVersion": name.metadataVersion, "metadataEnvelope": name.metadataEnvelope,
-              "metadataSigner": name.metadataSigner.map { ["id": $0.id] } ?? NSNull(), "metadataSignature": name.metadataSignature ?? NSNull(), "metadataRekey": NSNull()]
+             var sent: [String: Any] = ["keyEpoch": name.keyEpoch, "metadataVersion": name.metadataVersion, "metadataEnvelope": name.metadataEnvelope, "metadataRekey": NSNull(),
+                                        "metadataSigner": name.metadataSigner.map { ["id": $0.id] } ?? NSNull(), "metadataSignature": name.metadataSignature ?? NSNull()]
+             if name.metadataUnopened == true { sent["unopened"] = true }
+             return sent
          }]
     }
 }
@@ -288,8 +323,26 @@ extension FakeDrive {
         switch (request.httpMethod ?? "GET", Array(parts.dropFirst(2))) {
         case ("GET", ["workspaces", workspace, "kept"]):
             return (200, try shelf.page(of: nodes, after: asked("after"), item: asked("item")))
+        case ("POST", ["workspaces", workspace, "kept", "look"]):
+            let items = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["items"] as? [String] ?? []
+            looks.append(items)
+            if !holds { return (403, ["code": "forbidden", "message": "Only the owner can do this."]) }
+            return (200, try shelf.look(at: items, of: nodes))
         case ("POST", ["workspaces", workspace, "kept", "confirm"]):
             return (200, shelf.confirm((try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["items"] as? [[String: Any]] ?? [], of: nodes))
+        case ("POST", ["workspaces", workspace, "purge-batch"]):
+            // As packages/db's purgeNodes, in its order: only what is in the Trash, and still set aside at the change number named.
+            let sent = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["frozen"] as? [[String: Any]] ?? []
+            return (200, ["results": sent.map { item -> [String: Any] in
+                let id = item["id"] as? String ?? ""
+                func refused(_ reason: String) -> [String: Any] { ["id": id, "status": "refused", "reason": reason, "message": "It stays."] }
+                guard let row = nodes[id] else { return refused("not-found") }
+                guard row.trashedAt != nil else { return refused("not-trashed") }
+                guard row.frozen == true, row.changeSeq == (item["changeSeq"] as? NSNumber)?.intValue else { return refused("changed") }
+                nodes[id] = nil
+                trashed.remove(id)
+                return ["id": id, "status": "purged", "changeSeq": shelf.next()]
+            }])
         case ("GET", ["workspaces", workspace, "changes"]):
             let since = asked("since").flatMap(Int.init) ?? 0
             let rows = nodes.values.filter { ($0.changeSeq ?? 0) > since }.sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }
@@ -305,6 +358,15 @@ extension NodeView {
     var unchained: NodeView {
         var row = self
         (row.prevKeyEnvelope, row.prevKeyEpoch, row.prevParentKeyEpoch) = (nil, nil, nil)
+        return row
+    }
+
+    /* At the key it had before a change's batch gave it another. */
+    func at(epoch: UInt64, parentKeyEpoch: UInt64, keyEnvelope: String) -> NodeView {
+        var row = NodeView(id: id, workspaceId: workspaceId, parentId: parentId, kind: kind, keyEpoch: epoch, parentKeyEpoch: parentKeyEpoch, keyEnvelope: keyEnvelope,
+                           metadataVersion: metadataVersion, metadataEnvelope: metadataEnvelope, currentVersion: currentVersion, trashedAt: trashedAt,
+                           changeSeq: changeSeq, createdAt: createdAt, updatedAt: updatedAt)
+        (row.metadataSigner, row.metadataSignature, row.metadataUnopened) = (metadataSigner, metadataSignature, metadataUnopened)
         return row
     }
 

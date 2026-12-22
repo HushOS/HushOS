@@ -19,7 +19,7 @@ import org.json.JSONObject
  */
 class KeptShelf {
     /* A row as it stood when something of it was replaced (FakeDrive's JSON of it). */
-    class Key(val row: JSONObject, val by: String, val repaired: Boolean) { val epoch = row.getLong("keyEpoch") }
+    class Key(val row: JSONObject, val by: String?, val repaired: Boolean) { val epoch = row.getLong("keyEpoch") }
     val keys = LinkedHashMap<String, MutableList<Key>>()
     val names = LinkedHashMap<String, MutableList<JSONObject>>()
     private val steps = LinkedHashMap<String, JSONObject>()
@@ -36,12 +36,22 @@ class KeptShelf {
 
     fun keepKey(old: FakeDrive.Node, by: String, owner: Boolean, seen: Boolean, sameKey: Boolean, above: List<FakeDrive.Node>) {
         if (owner && seen && keys[old.id].orEmpty().none { it.epoch == old.keyEpoch }) return
-        for (folder in above) {
+        keepSteps(above)
+        keys.getOrPut(old.id) { ArrayList() }.add(Key(old.json(), by, owner && seen && !sameKey))
+    }
+
+    /* As an item is set aside: its envelope, with the path above it. */
+    fun keepFrozen(node: FakeDrive.Node, above: List<FakeDrive.Node>) {
+        keepSteps(above)
+        keys.getOrPut(node.id) { ArrayList() }.add(Key(node.json(), null, false))
+    }
+
+    fun keepSteps(folders: List<FakeDrive.Node>) {
+        for (folder in folders) {
             step(folder.id, folder.keyEpoch, folder.keyEnvelope, folder.parentId, folder.parentKeyEpoch, false)
             folder.previous?.let { (envelope, epoch, under) -> step(folder.id, epoch, envelope, folder.parentId, under, true) }
             for (key in keys[folder.id].orEmpty()) step(folder.id, key.epoch, key.row.getString("keyEnvelope"), key.row.getString("parentId"), key.row.getLong("parentKeyEpoch"), false)
         }
-        keys.getOrPut(old.id) { ArrayList() }.add(Key(old.json(), by, owner && seen && !sameKey))
     }
 
     private fun step(id: String, epoch: Long, envelope: String, parent: String?, under: Long, previous: Boolean) {
@@ -78,6 +88,20 @@ class KeptShelf {
             .put("steps", JSONArray(if (ids.isEmpty()) emptyList<JSONObject>() else steps.values)).put("cut", cut || (crowded && item == null)).put("nextCursor", next ?: JSONObject.NULL)
     }
 
+    /* POST …/kept/look: the items named, whether or not anything is kept for them, with their versions. */
+    fun look(items: List<FakeDrive.Node>, node: (String) -> FakeDrive.Node, above: (FakeDrive.Node) -> List<FakeDrive.Node>): JSONObject {
+        val former = items.flatMap { keys[it.id].orEmpty() }.mapNotNull { key ->
+            runCatching { node(key.row.getString("parentId")) }.getOrNull()?.takeIf { it.keyEpoch == key.row.getLong("parentKeyEpoch") }
+        }
+        val folders = (items.flatMap(above) + former.flatMap { above(it) + it }).distinctBy { it.id }.filter { it !in items }
+        return JSONObject().put("items", JSONArray(items.map { item ->
+            view(item).apply { item.nameBefore?.let { put("nameBefore", it) } }.put("versions", JSONArray(item.versions.map { v ->
+                JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
+                    .put("origin", v.rekey?.getJSONObject("origin")?.getString("envelope") ?: JSONObject.NULL).apply { if (v.unopened) put("unopened", true) }
+            }))
+        })).put("above", JSONArray(folders.map(::view))).put("steps", JSONArray(steps.values)).put("cut", cut).put("left", JSONArray())
+    }
+
     /* POST …/kept/confirm. */
     fun confirm(body: JSONObject, nodeOf: (String) -> FakeDrive.Node?): JSONObject {
         val sent = body.getJSONArray("items").let { items -> (0 until items.length()).map(items::getJSONObject) }
@@ -100,10 +124,10 @@ class KeptShelf {
         for (name in listOf("prevKeyEnvelope", "prevKeyEpoch", "prevParentKeyEpoch")) if (!has(name)) put(name, JSONObject.NULL)
     }).put("needsNewKeys", needsNewKeys(node)).put("keys", JSONArray(keys[node.id].orEmpty().map { key ->
         JSONObject().put("keyEpoch", key.epoch).put("keyEnvelope", key.row.getString("keyEnvelope")).put("parentId", key.row.getString("parentId"))
-            .put("parentKeyEpoch", key.row.getLong("parentKeyEpoch")).put("replacedBy", JSONObject().put("id", key.by))
+            .put("parentKeyEpoch", key.row.getLong("parentKeyEpoch")).put("replacedBy", key.by?.let { JSONObject().put("id", it) } ?: JSONObject.NULL)
     })).put("names", JSONArray(names[node.id].orEmpty().map { name ->
         JSONObject().put("keyEpoch", name.getLong("keyEpoch")).put("metadataVersion", name.getLong("metadataVersion")).put("metadataEnvelope", name.getString("metadataEnvelope"))
-            .put("metadataSigner", name.get("metadataSigner")).put("metadataSignature", name.get("metadataSignature")).put("metadataRekey", name.get("metadataRekey"))
+            .put("metadataSigner", name.get("metadataSigner")).put("metadataSignature", name.get("metadataSignature")).put("metadataRekey", name.get("metadataRekey")).apply { if (name.optBoolean("metadataUnopened")) put("unopened", true) }
     }))
 }
 

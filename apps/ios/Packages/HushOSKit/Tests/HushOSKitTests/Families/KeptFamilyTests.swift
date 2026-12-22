@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 import Testing
 @testable import HushOSKit
 
@@ -14,6 +15,8 @@ extension OnFakeDrive {
         let refuseRotation = Flag()
         /* Pages are served with the top folder under a key other than the one the member list names. */
         let otherTop = Flag()
+        /* This account is a member of the family and no manager. */
+        let notManager = Flag()
 
         final class Flag: @unchecked Sendable {
             private let lock = NSLock()
@@ -39,7 +42,7 @@ extension OnFakeDrive {
             await phone.vault.writeDown(in: FileManager.default.temporaryDirectory.appendingPathComponent("kept-" + UUID().uuidString, isDirectory: true), clock: clock)
             let me = family.member.userId
             let refuseRotation = self.refuseRotation
-            let otherTop = self.otherTop
+            let (otherTop, notManager) = (self.otherTop, self.notManager)
             server.keptRoute = { [unowned server] method, rest, sent, query in
                 func asked(_ name: String) -> String? { query.first { $0.name == name }?.value }
                 return server.lock.withLock {
@@ -60,13 +63,45 @@ extension OnFakeDrive {
                             page["above"] = above
                         }
                         return (200, page)
+                    case ("POST", ["workspaces", family.workspaceId, "kept", "look"]):
+                        if notManager.value { return (403, ["code": "forbidden", "message": "Only the owner can do this."]) }
+                        return (200, (try? shelf.look(at: sent["items"] as? [String] ?? [], of: server.tree)) ?? [:])
+                    case ("POST", ["workspaces", family.workspaceId, "epochs"]):
+                        // Past every epoch of a change that runs.
+                        server.rotations.fresh += 1
+                        return (200, ["from": 300 + server.rotations.fresh, "to": 300 + server.rotations.fresh])
+                    case ("POST", let rest) where rest.count == 4 && rest[0] == "nodes" && rest[2] == "rotation" && rest[3] == "items":
+                        return (200, ["nodes": (sent["items"] as? [String] ?? []).compactMap { server.tree[$0] }.filter { !server.setAside($0.id) }.map(server.work)])
+                    case ("POST", let rest) where rest.count == 4 && rest[0] == "nodes" && rest[2] == "rotation" && rest[3] == "freeze":
+                        let items = sent["nodes"] as? [[String: Any]] ?? []
+                        server.rotations.freezes.append(items.compactMap { $0["id"] as? String })
+                        if notManager.value { return (403, ["code": "forbidden", "message": "Only the owner can do this."]) }
+                        return (200, ["results": items.map { item -> [String: Any] in
+                            let id = item["id"] as? String ?? ""
+                            guard let old = server.tree[id], (item["changeSeq"] as? NSNumber)?.intValue == old.changeSeq else { return ["id": id, "status": "stale"] }
+                            if let answer = server.rotations.freezeAnswer { return ["id": id, "status": answer] }
+                            let above = KeptShelf.ancestors(of: id, in: server.tree)
+                            // The key it had before a batch gave it another goes back, with the name (freezeNodeIn in packages/db).
+                            if let envelope = old.prevKeyEnvelope, let epoch = old.prevKeyEpoch, let under = old.prevParentKeyEpoch {
+                                shelf.keepSteps(above + [old])
+                                let named = server.rotations.namesBefore.removeValue(forKey: id)
+                                server.change(id) {
+                                    ($0["keyEnvelope"], $0["keyEpoch"], $0["parentKeyEpoch"]) = (envelope, epoch, under)
+                                    for name in ["prevKeyEnvelope", "prevKeyEpoch", "prevParentKeyEpoch"] { $0[name] = NSNull() }
+                                    if let named { ($0["metadataEnvelope"], $0["metadataSignature"]) = (named.metadataEnvelope, named.metadataSignature ?? NSNull()) }
+                                }
+                            }
+                            shelf.keepFrozen(server.tree[id]!, above: above)
+                            server.change(id) { $0["frozen"] = true }
+                            return ["id": id, "status": "ok", "changeSeq": server.tree[id]!.changeSeq ?? 0]
+                        }])
                     case ("POST", ["workspaces", family.workspaceId, "kept", "confirm"]):
                         return (200, shelf.confirm(sent["items"] as? [[String: Any]] ?? [], of: server.tree))
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation" && refuseRotation.value:
                         return (409, ["code": "rotating", "message": "Keys are being rotated for this folder."])
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation":
                         let run = server.rotations.runs[rest[1]].flatMap { $0.finished ? nil : $0 }
-                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: 200, applied: [])
+                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: 200, applied: [], frozen: sent["frozen"] as? Bool == true)
                         server.rotations.runs[rest[1]] = run
                         return (200, ["rotation": ["nodeId": rest[1], "targetEpoch": run.target]])
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && (rest[2] == "parent" || rest[2] == "metadata"):
@@ -300,6 +335,200 @@ extension OnFakeDrive {
             #expect(b.server.node(b.family.docs.id)?.keyEpoch == 200)
             _ = await look(b)
             #expect(b.shelf.isEmpty)
+        }
+
+        /* The family's keys changed on another device: the phone's walk of it. */
+        private func walk(_ b: Bench) async throws -> WalkOutcome {
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            return try await b.phone.sync.walk(b.family.groupId, target)
+        }
+
+        /*
+         * The family's keys changed, and a member's device gave the folder one that opens for nobody: the manager's phone gives it
+         * another, at an epoch past the change's, from the one it had before, and what is inside goes under that. Fails if the folder
+         * is set aside, or its file left under the dead key; or if the key it had before, still held by a phone that had the folder
+         * open, is taken for its key now.
+         */
+        @Test(arguments: [false, true]) func aFolderGivenADeadKeyInTheChangeGetsAnother(held: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs) = (b.server, b.family.docs.id)
+            if held { for folder in [b.family.rootId, docs] { _ = try await b.phone.vault.listChildren(of: folder, in: b.family.workspaceId) } }
+            try server.replaceKeys()
+            server.rekeyedElsewhere(b.family.rootId, docs, member: true)
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock { server.change(docs) { $0["keyEnvelope"] = dead } }
+            #expect(try await walk(b) == .walked())
+            let epoch = try #require(server.node(docs)?.keyEpoch)
+            #expect(epoch > 300 && server.node(b.deep.id)?.parentKeyEpoch == epoch)
+            #expect([docs, b.deep.id].map(server.name) == ["Docs", "Packing.txt"])
+            #expect(server.lock.withLock { server.rotations.freezes.isEmpty } && !server.running(b.family.rootId))
+            #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
+        }
+
+        /*
+         * The same, and that device gave a file in the folder new keys too, wrapped under the one nobody else has. Once the folder has
+         * another, the file gets another as well, from the keys it had before. Fails if the file waits: the change would never end.
+         */
+        @Test(arguments: [false, true]) func whatWasWrappedUnderTheDeadKeyGetsAnotherToo(held: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, family, docs) = (b.server, b.family, b.family.docs.id)
+            // Not reached by that device: what says that the folder's key opens for nobody.
+            let old = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: docs, parentKey: family.docsKey,
+                                             key: try randomBytes(length: 32), kind: .file, name: "Old.txt", writer: family.creator, parentKeyEpoch: family.docs.keyEpoch)
+            server.put(old)
+            if held { for folder in [family.rootId, docs] { _ = try await b.phone.vault.listChildren(of: folder, in: family.workspaceId) } }
+            try server.replaceKeys()
+            for id in [docs, b.deep.id] { server.rekeyedElsewhere(family.rootId, id, member: true) }
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock { server.change(docs) { $0["keyEnvelope"] = dead } }
+            #expect(try await walk(b) == .walked())
+            #expect([docs, b.deep.id, old.id].map(server.name) == ["Docs", "Packing.txt", "Old.txt"])
+            #expect([b.deep.id, old.id].allSatisfy { (server.node($0)?.keyEpoch ?? 0) >= 100 } && !server.running(family.rootId))
+        }
+
+        /*
+         * The folder changes as this phone's batch with its other key arrives, so the server refuses it: it is looked at again and
+         * given one, whether or not there is other work left (`alone`: there is none). Fails if
+         * the folder is let go of, as no work of the change's names it.
+         */
+        @Test(arguments: [false, true]) func aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain(alone: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, family, docs, deep) = (b.server, b.family, b.family.docs.id, b.deep.id)
+            // Unless it is alone, another folder the same was done to, whose file keeps the change going.
+            let plansKey = try randomBytes(length: 32)
+            let plans = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.rootId, parentKey: family.rootKey,
+                                               key: plansKey, kind: .folder, name: "Plans", writer: family.creator, parentKeyEpoch: family.docs.parentKeyEpoch)
+            let later = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: plans.id, parentKey: plansKey,
+                                               key: try randomBytes(length: 32), kind: .file, name: "Later.txt", writer: family.creator, parentKeyEpoch: plans.keyEpoch)
+            if !alone { for node in [plans, later] { server.put(node) } }
+            let dead = alone ? [docs] : [docs, plans.id]
+            try server.replaceKeys()
+            for folder in dead {
+                server.rekeyedElsewhere(family.rootId, folder, member: true)
+                let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+                server.lock.withLock { server.change(folder) { $0["keyEnvelope"] = noise } }
+            }
+            let refused = Flag()
+            server.lock.withLock {
+                server.rotations.beforeRotationSend = { [unowned server] ids in
+                    guard ids.contains(docs), !refused.value else { return }
+                    refused.set(true)
+                    server.lock.withLock {
+                        server.change(docs) { _ in }
+                        // And what was in it goes elsewhere, so nothing there fails for the folder's key.
+                        server.tree[deep] = nil
+                    }
+                }
+            }
+            #expect(try await walk(b) == .walked())
+            #expect(refused.value)
+            #expect(dead.allSatisfy { (server.node($0)?.keyEpoch ?? 0) > 300 })
+            #expect((alone ? dead : dead + [later.id]).map(server.name) == (alone ? ["Docs"] : ["Docs", "Plans", "Later.txt"]))
+        }
+
+        /*
+         * The server refuses the folder's other key each time, though nothing about the folder changed: it is sent once, and the walk
+         * ends, its change left for a later one. Fails if it is given another for ever.
+         */
+        @Test func aFolderWhoseOtherKeyIsRefusedEachTimeEndsTheWalk() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs) = (b.server, b.family.docs.id)
+            try server.replaceKeys()
+            server.rekeyedElsewhere(b.family.rootId, docs, member: true)
+            let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock {
+                server.change(docs) { $0["keyEnvelope"] = noise }
+                server.rotations.refuses = [docs]
+            }
+            // Stopped in the end, so that a walk that never lets go of it fails here.
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            let asked = OSAllocatedUnfairLock(initialState: 0)
+            await #expect(throws: (any Error).self) {
+                _ = try await b.phone.sync.walk(b.family.groupId, target, checkStop: {
+                    if asked.withLock({ $0 += 1; return $0 }) > 99 { throw CancellationError() }
+                })
+            }
+            #expect(asked.withLock { $0 } <= 99)
+            #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 1)
+            #expect(server.running(b.family.rootId) && server.node(b.deep.id)?.frozen != true)
+        }
+
+        /* The folder given a dead key, its other one refused each time it is sent, and nothing left in it once that began. */
+        private func emptied(_ b: Bench) throws {
+            let (server, docs, deep) = (b.server, b.family.docs.id, b.deep.id)
+            try server.replaceKeys()
+            server.rekeyedElsewhere(b.family.rootId, docs, member: true)
+            let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock {
+                server.change(docs) { $0["keyEnvelope"] = noise }
+                server.rotations.refuses = [docs]
+                server.rotations.beforeRotationSend = { [unowned server] ids in if ids.contains(docs) { server.lock.withLock { server.tree[deep] = nil } } }
+            }
+        }
+
+        /*
+         * Such a folder is given a key once more, then set aside with the one it had, and the change ends; a later look gives it new
+         * ones. Nothing offers to delete it for good: that look never said it opens for nobody. Fails if the change is ended without
+         * it, or is left open for ever.
+         */
+        @Test func aFolderThatCantHaveAnotherKeyIsSetAsideWithTheOneItHad() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs) = (b.server, b.family.docs.id)
+            try emptied(b)
+            guard case .walked(let totals) = try await walk(b) else { Issue.record("not walked"); return }
+            #expect(!totals.aside)
+            #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 2)
+            #expect(server.lock.withLock { server.rotations.freezes } == [[docs]] && !server.running(b.family.rootId))
+            let aside = try #require(server.node(docs))
+            #expect(aside.frozen == true && aside.keyEpoch == b.family.docs.keyEpoch)
+            #expect(await !b.phone.vault.opensNowhere(aside))
+            server.lock.withLock { server.rotations.refuses = [] }
+            _ = await look(b, after: KeptLooks.longRest)
+            #expect(server.node(docs)?.frozen != true && server.name(of: docs) == "Docs")
+        }
+
+        /*
+         * The server doesn't set it aside, or the phone is a member's who may not ask: the walk stops and the change stays open, the
+         * key the folder had before with it. One that changed since the look is looked at once more. Fails if the walk asks for work
+         * in a way that ends the change.
+         */
+        @Test(arguments: ["stale", "not-found", "parent-not-ready", nil]) func theChangeStaysOpenForAFolderThatIsNotSetAside(answer: String?) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs, deep) = (b.server, b.family.docs.id, b.deep.id)
+            try emptied(b)
+            notManager.set(answer == nil)
+            server.lock.withLock {
+                server.rotations.freezeAnswer = answer
+                // A member's phone sends no other key: what is in the folder goes once the phone found it.
+                if answer == nil { server.rotations.beforeWork = { [unowned server] page in if page == 2 { server.lock.withLock { server.tree[deep] = nil } } } }
+            }
+            await #expect(throws: (any Error).self) { _ = try await walk(b) }
+            #expect(server.running(b.family.rootId) && server.node(docs)?.prevKeyEnvelope != nil && server.node(deep) == nil)
+            #expect(server.lock.withLock { server.rotations.freezes.count } == (answer == nil ? 0 : answer == "stale" ? 2 : 1))
+        }
+
+        /*
+         * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
+         * goes past it, sets nothing aside, and leaves the change open for a manager's.
+         */
+        @Test(arguments: [false, true]) func onlyAManagersPhoneSetsAsideWhatNothingOpens(manages: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, deep) = (b.server, b.deep.id)
+            notManager.set(!manages)
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock { server.change(deep) { $0["keyEnvelope"] = dead } }
+            try server.replaceKeys()
+            if manages { #expect(try await walk(b) == .walked()) } else { await #expect(throws: (any Error).self) { _ = try await walk(b) } }
+            #expect(server.node(b.family.docs.id)?.keyEpoch == 100 && server.node(b.family.fileId)?.keyEpoch == 100)
+            #expect(server.node(deep)?.frozen == (manages ? true : nil) && server.running(b.family.rootId) == !manages)
+            #expect(server.lock.withLock { server.rotations.freezes } == (manages ? [[deep]] : []))
         }
 
         /* A folder this phone may not write now (its family let go of meanwhile) is neither read nor written, and waits for its check. */

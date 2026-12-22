@@ -810,8 +810,7 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 - One pass reads at most twelve pages and puts 20 items right. The next look is half a minute later, or a quarter of an hour after one that changed nothing.
 - An error on one item leaves that item, by id and change number, for some hours; the rest goes on. Each item gets one try from the first page to the last, over as many looks as that takes, so 20 that are refused each time never keep the ones behind them waiting.
 - **Before a key change ends a link, it reads what is kept of that link's item**, whatever the feed's `kept` said last: the server ends for good a link that is sent as one that can't be sealed again. What doesn't open otherwise is tried with the first 25 pages of the drive's kept items, and past those with the item's own page and its folder's. What wasn't read isn't taken for gone.
-- **A change isn't begun over a file with a version that is marked as unopened, or that no key of the file opens.** The page of kept items doesn't say so, and the phone asks for the versions first.
-- They can't yet carry what doesn't open through a key change, nor set an item aside or give it its keys afterwards ("Items that don't open in a key change", below). Until they can, such an item waits for the web: a lost key goes back, no change is begun for it, and one that runs stays open.
+- What a change carries, sets aside or gives its keys again is as on the web ("Items that don't open in a key change", below), decided by the core for both.
 
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
 
@@ -986,6 +985,14 @@ Each node in the batch:
 - A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. So does one that isn't theirs alone to delete, refused `forbidden`. Either ends the run: it is not asked again. `busy` ones are sent again with the same `made`.
 - Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
 - A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
+
+**Deleting something that doesn't open** sends `{ frozen: [{ id, changeSeq }] }` in place of `nodeIds`: one item to a request, since a folder deleted takes along what is in it, refused or not.
+
+- The device puts it in the Trash first and then looks at it again there. Another device may have moved it with a key that opens since it was listed, and a move leaves it set aside. It asks only where that look too found, for certain, that nothing opens it, and at the change number it was looked at.
+- Under the purge's own lock, it goes only while it is still set aside by a key change and still at that number, and only for someone who may delete it. Otherwise it stays in the Trash: `changed`, or `forbidden`. After a `changed` the device looks once more.
+- Where a look finds that it opens, the device takes it out of the Trash again, if it is there since this device put it there. One that someone else put in the Trash, or put back, stays where they put it.
+- Where a look can't say, it stays in the Trash, and the app says that it couldn't be deleted.
+- A server from before refuses the body, as for `made`: the app says it couldn't be deleted, and the item stays in the Trash.
 
 A purge costs a dozen statements a node.
 
@@ -1600,7 +1607,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 
 ### Items that don't open in a key change
 
-Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones follow: until then they keep to what is marked and set aside, and leave the rest to the web. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
+Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones do the same since 2026-12-22 (`crates/hushos-core/src/drive/look.rs` and `walk_looks.rs`, `Vault+Looks.swift`, `data/vault/Looks.kt`). It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
 One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 
@@ -1650,6 +1657,9 @@ One item that doesn't open keeps its key change open for good: the next change i
     - **Sent by itself first,** before anything else in the work: what is further down is listed through that folder, and would find it shut.
     - **So does one made since the change began and then moved with noise,** at the target or above it with its key among the kept (families only). Wrapped again as it is, it would carry a key that may be known through a folder that lost its own; the server takes the batch where it holds a previous or a kept key of the item.
     - **The change still ends:** its work is what is below the target, by its own epoch or its folder's. The folder is above it, and its children are wrapped at its real epoch, above it too. The finish clears the previous envelopes as ever.
+    - **A batch refused** leaves the folder as it was, and no work names it: the walk keeps it in mind, looks at it again, and gives it another key only if it changed since the last look. It goes before the work is asked for. While such a folder is left, the walk asks for the first page as a page after one, which never ends the change.
+    - **With nothing else left,** each is looked at once more, and given another key if that can be done now. Otherwise it is set aside as that look had it, with the key, name and shares from before put back, and the change ends. A later look gives it new keys. Nothing of this says that it opens for nobody, so nothing offers to delete it. One that changed since the look is looked at once more. One a look can't judge, or the server doesn't set aside, stops the walk, and the change stays open.
+    - **A link of it that opens under no key tried yet** is looked for by itself first (above), and the folder is sent after that.
     - **Released apps** read the folder by the epoch its row names. They can't wrap its children, as they couldn't before, and go past them until a newer app has finished.
 
 `judgeKept` changes with this (rule 9 in `kept-cases.md`): where no name opens, the item gets new keys and the name is carried, instead of `newKeys` false or `stuck`, `name`. Where the present name is marked, every key is the same and no kept name opens, it is confirmed.
@@ -1673,12 +1683,12 @@ One this change gave a key already has its envelope from before put back first, 
 - **Sealed documents** aren't in it: tags and a family's share list are one row each per drive, under the drive's key, and the top folder can't be frozen. So a tag can still be put on something in a frozen folder: no key of the folder's seals it.
 - **Shares and links it has** stay as they are. A share that ends on something in it is still recorded as due in a family, but not listed, or older apps would start a change at every check.
 
-**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Its folder has usually had new keys since: the walk looks again at an item whose folder key at the epoch it names isn't on the device, and takes its key from the steps kept for it; the new key is wrapped under the folder's key as it is now. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
+**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. A kept name goes back in that change's own batch: before it, the server refuses every name for a frozen item. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Its folder has usually had new keys since: the walk looks again at an item whose folder key at the epoch it names isn't on the device, and takes its key from the steps kept for it; the new key is wrapped under the folder's key as it is now. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
 
 #### What people see
 
 - **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, under its name, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys. A look the server limits (429) waits and is asked again.
-    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look.
+    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look. The server deletes it only while it is still set aside (“Delete forever for a selection”).
     - The mark comes with the owner's listing and change feed only. A share, a link and their feeds never have it.
 - **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens HushOS on an updated app.”
 - **Anyone refused:** “Nothing can be changed or added here until its owner or a family manager fixes a problem.”
@@ -1737,6 +1747,15 @@ In a family the second takes no malice, by the same code: make a folder during a
 - Until it has new keys, a frozen item opens for whoever has its old key, if a server serves it to them. So does what a stopped person made during the change in a folder already re-keyed. The record of owed changes is for the second.
 - A carry can't be undone, but where the look was cut.
 - A leaving member's garbage batch on a file, or on a folder's name, loses it as the change finishes. They could have deleted it forever.
+
+#### Still to do: one walk for both phones
+
+A family folder's walk is mostly the core's: its ledger opens and seals each node, and the phones send what it gives them. A personal drive's walk is written twice, in Swift (`Vault+Rotation.swift`) and in Kotlin (`data/vault/Rotation.kt`), and asks the core only what a look came to. It should be the core's as well. The review of 2026-12-22 found four faults there, each in both copies or in one, that a family's walk doesn't have:
+
+- an item that a kept key opens was left out when a version of it had to go along as it was;
+- a folder whose name doesn't open counted as one whose key is unknown;
+- a change that a turn before had ended by setting its own item aside was said to have given it new keys (the iPhone's);
+- a version was opened by stricter rules than the look's before it was sealed again.
 
 ### Moves while a rotation runs
 

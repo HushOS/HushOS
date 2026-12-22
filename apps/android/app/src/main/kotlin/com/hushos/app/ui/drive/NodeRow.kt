@@ -2,6 +2,14 @@ package com.hushos.app.ui.drive
 
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontStyle
@@ -209,16 +217,17 @@ fun NodeRow(
 /*
  * A row that is in the folder and doesn't open here, as the web shows it: its name unread, said quietly, with when it
  * changed. There is no key or name to act by, so it takes no tap and no selection, and its menu (`onMore`, or a long press;
- * null where this person may not write) holds Move to Trash alone.
+ * null where this person may not write) holds Move to Trash. `told`: whether this person is told that a key change went by it (the
+ * drive's owner, or a manager of the family), who may try it again.
  */
 @Composable
-fun UnreadableRow(node: NodeView, onMore: (() -> Unit)? = null) {
+fun UnreadableRow(node: NodeView, told: Boolean = false, onMore: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).longPress(onMore).padding(start = AlpineSpace.S4, end = if (onMore != null) AlpineSpace.S1 else AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         UnreadableMark(node)
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp).semantics(mergeDescendants = true) { disabled() }) {
             UnreadableName()
-            changedText(node)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
+            (unreadableLine(node, told) ?: changedText(node))?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
         }
         if (onMore != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $UNREADABLE_NAME", tint = alpine.inkMuted) }
     }
@@ -259,12 +268,33 @@ internal fun Modifier.pendingShown(row: PendingRow): Modifier = onGloballyPositi
 internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =
     if (action == null) this else pointerInput(action) { detectTapGestures(onLongPress = { action() }) }
 
-/* An unreadable row's sheet: what it is called here, and the one thing that may be done with it. */
+internal fun unreadableLine(node: NodeView, told: Boolean): String? = if (told && node.frozen) "Doesn’t open" else null
+
+/*
+ * An unreadable row's sheet: what it is called here, and what may be done with it. One a key change went by may be tried again, and,
+ * once a look on this phone found that nothing opens it, deleted for good from here.
+ */
 @Composable
-fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit) = Sheet(onDismissRequest = dismiss) {
-    Column(Modifier.padding(bottom = AlpineSpace.S4)) {
-        UnreadableRow(node)
-        SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trashUnread(node); dismiss() }
+fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit) {
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val told = model.mayPutRight(node)
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Delete this item forever?") },
+            text = { Text("It and everything in it are deleted. This can’t be undone.") },
+            confirmButton = { TextButton(onClick = { model.deleteUnreadForever(node); dismiss() }) { Text("Delete forever", color = Alpine.colors.danger) } },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        )
+        return
+    }
+    Sheet(onDismissRequest = dismiss) {
+        Column(Modifier.padding(bottom = AlpineSpace.S4)) {
+            UnreadableRow(node, told)
+            if (told && node.frozen) SheetRow("Try again", Icons.Outlined.Refresh) { model.tryAgain(node); dismiss() }
+            SheetRow("Move to Trash", Icons.Outlined.Delete, danger = true) { model.trashUnread(node); dismiss() }
+            if (told && model.opensNowhere(node)) SheetRow("Delete forever", Icons.Outlined.DeleteForever, danger = true) { deleting = true }
+        }
     }
 }
 

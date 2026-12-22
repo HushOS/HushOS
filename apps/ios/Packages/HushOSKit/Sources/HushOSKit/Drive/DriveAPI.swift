@@ -165,14 +165,14 @@ public final class DriveAPI: Sendable {
 
     /*
      * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
-     * guard owed, since the write decided how to write). An abort writes nothing, and goes; the group
+     * guard owed, since the write decided how to write). An abort or a look writes nothing, and goes; the group
      * routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
         // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
         guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
-              url.lastPathComponent != "abort", let workspaceId = Self.workspace(of: request) else { return }
+              !["abort", "look"].contains(url.lastPathComponent), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
     }
 
@@ -279,6 +279,7 @@ public final class DriveAPI: Sendable {
     /* Routes added by other files of this package. */
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
+    func performDataPublic(_ request: URLRequest) async throws -> Data { try await performData(request) }
     func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
         try await perform(request, as: type, kept: kept)
     }
@@ -507,6 +508,17 @@ public final class DriveAPI: Sendable {
         let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag)
+    }
+
+    /*
+     * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
+     * Like `purgeMade`, refused by a server from before it.
+     */
+    func purgeFrozen(workspaceId: String, frozen: ItemAt) async throws -> TrashBatch.Answer? {
+        let item = ["id": frozen.id, "changeSeq": frozen.changeSeq] as [String: Any]
+        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["frozen": [item]]))
+        if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
+        return try TrashBatch.answers(status: status, data: data, session: session.tag).first
     }
 
     /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */
