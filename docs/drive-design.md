@@ -74,6 +74,7 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
     - The node key is sealed under BLAKE2b("hushos/drive/link/key/v2" || secret || argon2id(password, salt)) with the link's context.
     - The derivation's version is kept on the link (`kdf_version`). Every reader refuses a link of an older version, so a later derivation replaces an earlier one rather than sitting beside it.
     - A password is at least 8 characters, since whoever holds the URL can try passwords offline.
+    - A password goes into the stretch in Unicode NFC, as an account password does, so an accent opens the link however the visitor's keyboard makes it. Links from before took the characters as they were typed: a visitor's device tries NFC, then the characters as typed, then NFD. A password without accents is one try.
     - Viewer-only; expiry capped at a year; revocation; a use count.
     - Visitor routes under `/api/drive/links/:token/*` require no session, are bounded per address and per token, and authorize exactly the subtree beneath the linked node.
     - The page at `/s/<token>#<secret>` opens the key in the worker under no account.
@@ -122,7 +123,7 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
 - **Report key escrow** goes to the operators' own identity keys rather than to a separate moderation key. So there is no key to generate or keep offline, and an operator opens a report under the identity they already hold.
     - There is one envelope per current operator:
         - 1224 bytes, a hybrid seal with an ML-KEM-768 ciphertext beside the X25519 box;
-        - an operator with no KEM key yet is refused rather than sealed to. The 112-byte box to the X25519 key alone (suite 1) is still opened, but no longer made.
+        - an operator with no KEM key yet is refused rather than sealed to. The 112-byte box to the X25519 key alone (suite 1) is no longer made or taken: the server answers a new one with 409 "Update HushOS to report this". One stored before still opens for its operator.
     - The report snapshots the reported subtree (up to 2,000 live nodes), so it outlives the owner's deletions.
     - The deletion outbox skips objects an open or held report names.
     - An operator's removal trashes the node beyond the owner's restore, and revokes its shares and links.
@@ -1340,7 +1341,7 @@ shareEnvelope, suite 2 (1160 bytes; hybrid X25519 + ML-KEM-768)
 
 linkEnvelope (to anyone with the link)
   linkSecret  = random(32), carried in the URL fragment, never sent to the server
-  passwordKey = argon2id(password, link_salt) with the account layer's password profile, or 32 zero bytes without a password
+  passwordKey = argon2id(NFC(password), link_salt) with the account layer's password profile, or 32 zero bytes without a password
   key   = crypto_generichash(linkSecret || passwordKey)
   nonce = random(24)
   aad   = ["hushos/drive/link", 1, workspaceId, nodeId, keyEpoch, shareId]

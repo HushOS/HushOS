@@ -2842,3 +2842,42 @@ describe('a workspace grant at a version already held', () => {
         ).rejects.toThrow();
     });
 });
+
+describe('a new link password', () => {
+    const LINK = '44444444-4444-4444-8444-444444444444';
+
+    test('is refused by the worker when it is under eight characters with its accents composed', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
+        await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                {
+                    id: A,
+                    kind: 'folder',
+                    parentId: WS,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    metadata: meta('Drive'),
+                },
+            ],
+        });
+        const on = { workspaceId: WS, nodeId: A, keyEpoch: 1, linkId: LINK };
+        // Eight code points as typed (e and a combining accent), four characters.
+        const short = '\u00e9'.repeat(4).normalize('NFD');
+        const long = '\u00e9'.repeat(8).normalize('NFD');
+
+        await expect(call('driveSealLink', { ...on, password: short })).rejects.toThrow(
+            'at least 8',
+        );
+        const { secretEnvelope } = (await call('driveSealLink', { ...on, password: long })) as {
+            secretEnvelope: string;
+        };
+        await expect(
+            call('driveResealLink', { ...on, secretEnvelope, password: short }),
+        ).rejects.toThrow('at least 8');
+        // A longer one, and taking the password off, still go through.
+        await call('driveResealLink', { ...on, secretEnvelope, password: long });
+        await call('driveResealLink', { ...on, secretEnvelope, password: null });
+    });
+});

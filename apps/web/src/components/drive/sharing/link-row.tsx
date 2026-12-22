@@ -83,7 +83,7 @@ export function LinkOptionsForm({
         if (
             !removePassword &&
             password.trim() &&
-            Array.from(password).length < LINK_PASSWORD_MIN_LENGTH
+            Array.from(password.normalize('NFC')).length < LINK_PASSWORD_MIN_LENGTH
         ) {
             setError(`Use at least ${LINK_PASSWORD_MIN_LENGTH} characters.`);
             return;

@@ -637,6 +637,47 @@ fn a_password_link_opens_for_the_visitor_and_its_owner_copy_for_the_owner() {
     );
 }
 
+/* Links made before passwords were put in NFC, under the characters as each keyboard sent them. */
+#[test]
+fn an_older_password_link_opens_with_its_accents_typed_either_way() {
+    let older: Value = serde_json::from_str(include_str!("../fixtures/link-passwords.json")).unwrap();
+    let ctx = LinkContext {
+        workspace_id: s(&older["ctx"], "workspaceId"),
+        node_id: s(&older["ctx"], "nodeId"),
+        key_epoch: n(&older["ctx"], "keyEpoch"),
+        link_id: s(&older["ctx"], "linkId"),
+    };
+    let link = |name: &str| older["links"].as_array().unwrap().iter().find(|l| l["name"] == name).unwrap();
+    let visit = |link: &Value, typed: &str| {
+        link_open(
+            ctx.clone(),
+            b(link, "envelope"),
+            b(&older, "secret"),
+            Some(typed.into()),
+            b(&older, "salt"),
+        )
+    };
+    let (composed, decomposed) = (s(link("composed"), "password"), s(link("decomposed"), "password"));
+    assert_ne!(composed, decomposed);
+    for made in ["composed", "decomposed"] {
+        for typed in [&composed, &decomposed] {
+            assert_eq!(visit(link(made), typed).unwrap(), b(&older, "nodeKey"), "{made}, typed {typed:?}");
+        }
+    }
+    assert_eq!(visit(link("mixed"), &s(link("mixed"), "password")).unwrap(), b(&older, "nodeKey"));
+    assert!(visit(link("composed"), "creme brulee").is_err());
+
+    // A new link's key is the web's for the same word, however either was typed.
+    for typed in [composed, decomposed] {
+        assert_eq!(
+            link_password_key(Some(typed), b(&older, "salt")).unwrap(),
+            b(link("composed"), "passwordKey")
+        );
+    }
+    // Seven letters, fourteen code points when taken apart.
+    assert!(link_create(ctx, b(&older, "nodeKey"), Some("e\u{301}".repeat(7))).is_err());
+}
+
 fn recovery(value: &Value) -> RecoveryEnvelope {
     RecoveryEnvelope {
         version: n(value, "version") as u32,
