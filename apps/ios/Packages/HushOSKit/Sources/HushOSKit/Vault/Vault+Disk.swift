@@ -102,8 +102,9 @@ extension Vault: DiskDrive {
     private func lastChange(of id: String, in workspaceId: String, since: Int) async throws -> NodeChange? {
         var cursor = since
         var last: NodeChange?
+        let own = workspaceId.lowercased() == workspace?.workspaceId.lowercased()
         while true {
-            let page = try await api.changes(workspaceId: workspaceId, since: cursor)
+            let page = own ? try await ownChanges(workspaceId, since: cursor) : try await api.changes(workspaceId: workspaceId, since: cursor)
             // Read from the start, every page says so and means nothing (crates/hushos-client/AGENTS.md).
             if page.resync, since > 0 { return try await lastChange(of: id, in: workspaceId, since: 0) }
             if let found = page.changes.last(where: { ($0.node?.id ?? $0.nodeId)?.lowercased() == id.lowercased() }) { last = found }
@@ -150,7 +151,7 @@ extension Vault: DiskDrive {
         guard var cursor = diskListed[folderId]?.seq else { return false }
         let workspaceId = try await loadWorkspace().workspaceId
         while true {
-            let page = try await api.changes(workspaceId: workspaceId, since: cursor)
+            let page = try await ownChanges(workspaceId, since: cursor)
             guard !page.resync, let seen = diskListed[folderId] else { return false }
             for change in page.changes {
                 guard let node = change.node, node.trashedAt == nil, node.parentId == folderId else { continue }

@@ -1815,32 +1815,334 @@ extension OnFakeDrive {
     }
 
     /*
-     * The screens drew from the workspace copy kept here, and the server's answer for the workspace is a refusal (this account
-     * no longer has it): the copy and what was drawn from it go, and a sync says why. Fails if the saved workspace and its
-     * listings keep answering after a definite refusal.
+     * The screens drew from the workspace copy kept here, and the server refuses the drive (this account no longer has it): by
+     * its workspace, by a workspace with no key for this account, or by its feed. The copy and what was drawn from it go, from
+     * the disk too: nothing lists at the next build, nor at the next start without a network. Once the server serves the drive
+     * again, it is all fetched afresh. Fails if the saved workspace or its rows are left on disk, or answer once more.
      */
-    @Test func aWorkspaceTheServerRefusesTakesTheCopyAway() async throws {
-        let drive = try await granted()
-        let server = drive.feed.drive
-        server.intercept = { method, parts, _ in
-            guard method == "GET", parts.last == "workspace" else { return nil }
-            return FeedServer.noDrive
-        }
+    @Test(arguments: ["workspace", "no key", "feed"]) func aWorkspaceTheServerRefusesTakesTheCopyAway(refusedBy: String) async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        answers(drive, refusedBy: refusedBy)
         let vault = try await launched(drive)
+        // Settled: the build that drew the copy, the read behind it, and whichever of them the refusal came to first.
         await vault.openCatalogue()
         await vault.workspaceRead()
         _ = await vault.buildCatalogue()
+        await vault.workspaceRead()
         guard case .failed = await vault.catalogueState else {
-            Issue.record("the copy answers after the server refused the workspace")
+            Issue.record("the copy answers after the server refused the drive")
             return
         }
         #expect(await vault.takeCatalogueWithdrawn())
         #expect(await vault.contentsFromDevice(of: server.root) == nil)
         #expect(await vault.catalogueChildren(of: server.root) == nil)
-        do {
-            _ = try await vault.sync()
-        } catch {
-            #expect(!Resumable.retryable(error) || error is DriveAPIError, "\(error)")
+        let disk = try #require(Mirror(url: drive.file))
+        #expect(disk.workspaces().isEmpty, "the refused drive's rows are still on disk")
+        if refusedBy != "feed" { #expect(disk.document("workspace:\(server.session.userId)") == nil, "the workspace that opens them is still on disk") }
+
+        outOfReach(drive)
+        #expect(await !vault.buildCatalogue())
+        #expect(await vault.contentsFromDevice(of: server.root) == nil, "the next build showed the refused drive")
+        let next = try await launched(drive)
+        #expect(await !next.buildCatalogue())
+        #expect(await next.contentsFromDevice(of: server.root) == nil, "the next start showed the refused drive")
+
+        feed.failing = []
+        answers(drive, refusedBy: nil)
+        let back = try await launched(drive)
+        #expect(await back.buildCatalogue())
+        #expect(await listed(back) == feed.all)
+    }
+
+    /*
+     * Finder and the Files app ask for the drive's changes in a process of their own, with the app closed: a refusal they hear
+     * takes the copy off the disk they share, and the app's next start without a network has nothing to draw. The same for one
+     * they hear as they look up where an item they save over is. Fails if only a refusal the app hears does it.
+     */
+    @Test(arguments: ["changes", "save"]) func aRefusalFilesHearsTakesTheCopyAway(asking: String) async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        answers(drive, refusedBy: nil)
+        let files = try await launched(drive)
+        _ = try await files.loadWorkspace()
+        answers(drive, refusedBy: "feed")
+        await #expect(throws: DriveAPIError.self) {
+            if asking == "save" { _ = try await files.now(UUID().uuidString, after: 0) } else { _ = try await files.changes(since: 0) }
+        }
+        let disk = try #require(Mirror(url: drive.file))
+        #expect(disk.workspaces().isEmpty)
+        #expect(disk.document("workspace:\(server.session.userId)") == nil)
+        outOfReach(drive)
+        let next = try await launched(drive)
+        #expect(await !next.buildCatalogue())
+        #expect(await next.contentsFromDevice(of: server.root) == nil)
+    }
+
+    /* Recent asks for the feed itself before the catalogue is built: a refusal it hears takes the copy too. Fails if only a sync's does. */
+    @Test func aRefusalRecentHearsTakesTheCopyAway() async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive)
+        _ = try await vault.loadWorkspace()
+        answers(drive, refusedBy: "feed")
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.recents() }
+        let disk = try #require(Mirror(url: drive.file))
+        #expect(disk.workspaces().isEmpty && disk.document("workspace:\(drive.feed.drive.session.userId)") == nil)
+    }
+
+    /*
+     * The workspace is out when the feed refuses the drive: its answer, from before, isn't saved over the copy that has just
+     * gone, nor opened from. Fails if a next start without a network has it to open the drive with.
+     */
+    @Test func aWorkspaceOutWhenTheDriveIsRefusedIsNotSaved() async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        answers(drive, refusedBy: nil)
+        let held = feed.hold(answerTo: "workspace")
+        let vault = try await launched(drive)
+        let reading = Task { try await vault.loadWorkspace() }
+        await held.arrived()
+        feed.refusal = 404
+        #expect(await !vault.buildCatalogue())
+        let disk = try #require(Mirror(url: drive.file))
+        #expect(disk.document("workspace:\(server.session.userId)") == nil)
+        held.release()
+        await #expect(throws: DriveAPIError.self) { _ = try await reading.value }
+        #expect(disk.document("workspace:\(server.session.userId)") == nil, "saved after the refusal")
+        #expect(await vault.displayKeyData() == nil)
+    }
+
+    /*
+     * Recent is listing its folders when another request hears the refusal: it ends with that refusal. Fails if it answers with
+     * the rows it had, which the screens would draw after they let go of the drive.
+     */
+    @Test func aRecentOutWhenTheDriveIsRefusedAnswersNothing() async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        // The listings number rows as the feed does, as the server's do.
+        for (id, seq) in [(server.a, 2), (server.b, 3), (server.f, 5), (server.g, 6)] { server.nodes[id] = server.nodes[id]!.sequenced(seq) }
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive)
+        _ = try await vault.loadWorkspace()
+        #expect(try await !vault.recents().rows.isEmpty)
+        let held = feed.hold(answerTo: "children")
+        let reading = Task { try await vault.recents() }
+        await held.arrived()
+        feed.refusal = 404
+        await #expect(throws: DriveAPIError.self) { try await vault.changes(since: 0) }
+        held.release()
+        await #expect(throws: DriveAPIError.self) { _ = try await reading.value }
+    }
+
+    /*
+     * An editor is open when the drive is refused: what is typed after it is still kept as a draft, and read back by the next
+     * start, which has no key of the drive. Fails if a draft needs anything the refusal took.
+     */
+    @Test func anOpenEditorsTextIsKeptAfterTheRefusal() async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive)
+        #expect(await vault.buildCatalogue())
+        let file = try #require(await vault.item(server.f))
+        answers(drive, refusedBy: "feed")
+        await #expect(throws: DriveAPIError.self) { try await vault.changes(since: 0) }
+        #expect(await vault.workspaceKeyData() == nil)
+        let store = DraftStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("refused-\(UUID().uuidString)/drafts"))
+        let base = try #require(file.node.currentVersion?.id)
+        let typed = Draft(frame: DraftFrame(baseVersionId: base, format: TextFormat(encoding: .utf8, lineEnding: .lf, mixed: false), savedAt: DraftStore.clock()),
+                          text: "typed after", selection: DraftSelection(from: 0, to: 0), sourceVersionId: base)
+        #expect(await vault.writeDraft(typed, of: file, asked: nil, store: store))
+        let next = try await launched(drive)
+        #expect(await next.readDraft(of: file, store: store).draft?.text == "typed after")
+    }
+
+    /*
+     * What is no refusal of the drive takes nothing from the disk: no answer, a server in trouble, a session that ended (a
+     * sign-out wipes by its own rule), a second step that is due (`forbidden`, as every 403 of a Drive route) and a server too
+     * old for this app, whoever asked: the app, or Files and Finder. Fails if any of them deletes the copy, which a start
+     * without a network then can't show, or if a second step that is due takes the drive off the screens.
+     */
+    @Test(arguments: [0, 500, 503, 401, 403, 426], ["workspace", "feed"]) func anAnswerThatIsNoRefusalLeavesTheCopyOnDisk(status: Int, from: String) async throws {
+        try await sessions {
+            let drive = try await openable()
+            let (feed, server) = (drive.feed, drive.feed.drive)
+            answers(drive, refusedBy: nil)
+            if from == "feed" {
+                if status == 0 { feed.failing = Set(1 ... 40) } else { feed.refusal = status }
+            } else {
+                server.intercept = { method, parts, _ in
+                    guard method == "GET", parts.last == "workspace" else { return nil }
+                    if status == 0 { throw URLError(.notConnectedToInternet) }
+                    return (status, ["message": "Not now.", "code": status == 403 ? "forbidden" : "unsupported"])
+                }
+            }
+            let vault = try await launched(drive)
+            await vault.openCatalogue()
+            await vault.workspaceRead()
+            _ = await vault.buildCatalogue()
+            await vault.workspaceRead()
+            if status == 403 { #expect(await vault.contentsFromDevice(of: server.root)?.items.isEmpty == false, "the lists let go of the drive") }
+            _ = try? await vault.changes(since: 0)
+            let disk = try #require(Mirror(url: drive.file))
+            #expect(disk.document("workspace:\(server.session.userId)") != nil)
+            #expect(disk.shapes(server.workspace)?.rows.count == feed.all.count)
+
+            SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+            outOfReach(drive)
+            let next = try await launched(drive)
+            await next.openCatalogue()
+            #expect(await next.contentsFromDevice(of: server.root)?.items.isEmpty == false, "the next start has nothing to show")
+        }
+    }
+
+    /*
+     * A page of the feed is out when the workspace's read refuses the drive: the page isn't written back, nor the drive fetched
+     * again. Fails if the pull under way fills the disk again after the copy went.
+     */
+    @Test func aPageOutWhenTheDriveIsRefusedIsNotWrittenBack() async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        let refused = HookLog<Bool>()
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return refused.all.isEmpty ? (503, ["message": "Busy.", "code": "busy"]) : FeedServer.noDrive
+        }
+        // Something new, so the page has a row to write.
+        feed.show(server.f, at: 7)
+        let held = feed.hold(request: feed.asked.count + 1)
+        let vault = try await launched(drive)
+        await vault.openCatalogue()
+        await vault.workspaceRead()
+        await held.arrived()
+        let asked = feed.asked.count
+        refused.add(true)
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.loadWorkspace() }
+        held.release()
+        _ = await vault.buildCatalogue()
+        #expect(try #require(Mirror(url: drive.file)).workspaces().isEmpty, "the page out was written over the copy that went")
+        #expect(feed.asked.count == asked, "the refused drive was asked for again")
+    }
+
+    /*
+     * Another process is writing when the refusal comes, longer than a write waits, so the copy can't leave the disk then: this
+     * vault never shows it again, and it goes the next time it would be read. Fails if a refusal the disk refused is forgotten.
+     */
+    @Test func aCopyTheDiskHeldOnToGoesBeforeItIsReadAgain() async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        answers(drive, refusedBy: "workspace")
+        let vault = try await launched(drive)
+        let disk = try #require(Mirror(url: drive.file))
+        var other: OpaquePointer?
+        #expect(sqlite3_open(drive.file.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        await vault.openCatalogue()
+        await vault.workspaceRead()
+        #expect(disk.document("workspace:\(server.session.userId)") != nil, "the disk let go at once: nothing is tested")
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.displayRootId() }
+        #expect(sqlite3_exec(other, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+
+        outOfReach(drive)
+        // The build that was under way, then one of its own.
+        _ = await vault.buildCatalogue()
+        #expect(await !vault.buildCatalogue())
+        #expect(await vault.contentsFromDevice(of: server.root) == nil)
+        #expect(disk.workspaces().isEmpty && disk.document("workspace:\(server.session.userId)") == nil)
+    }
+
+    /*
+     * The app has asked for the drive, and the server has answered, when Finder hears the refusal in its own process: that
+     * answer, from before, isn't written over the copy that has just gone. The app may be closed before it asks again, so the
+     * next start without a network is what counts. A workspace, and the whole of a mirror's first page, after which nothing
+     * more is asked. Fails if only the process that heard the refusal keeps to it.
+     */
+    @Test(arguments: ["workspace", "feed"]) func anAnswerFromBeforeARefusalAnotherProcessHeardIsNotSaved(out: String) async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        answers(drive, refusedBy: nil)
+        let (app, files) = (try await launched(drive), try await launched(drive))
+        _ = try await files.loadWorkspace()
+        let disk = try #require(Mirror(url: drive.file))
+        let held: FeedServer.Held
+        if out == "workspace" {
+            held = feed.hold(answerTo: "workspace")
+        } else {
+            _ = try await app.loadWorkspace()
+            await app.useMirror(try #require(Mirror(url: drive.file)), page: 500)
+            // An empty mirror looks the same before the refusal as after it.
+            disk.clear(server.workspace)
+            held = feed.hold(request: feed.asked.count + 1)
+        }
+        let reading = Task {
+            if out == "workspace" { _ = try? await app.loadWorkspace() } else { _ = await app.buildCatalogue() }
+        }
+        await held.arrived()
+        answers(drive, refusedBy: "workspace")
+        feed.refusal = 404
+        await #expect(throws: DriveAPIError.self) { try await files.changes(since: 0) }
+        held.release()
+        await reading.value
+        #expect(disk.document("workspace:\(server.session.userId)") == nil, "the workspace from before the refusal was saved")
+        #expect(disk.workspaces().isEmpty, "the page from before the refusal was saved")
+        outOfReach(drive)
+        let next = try await launched(drive)
+        #expect(await !next.buildCatalogue())
+        #expect(await next.contentsFromDevice(of: server.root) == nil)
+    }
+
+    /*
+     * The disk held on to a refused copy, and the server serves the drive again before that was tried once more, with something
+     * gone meanwhile: the drive is fetched afresh, and what is saved of it stays. The disk lets go before the workspace is
+     * read, or only after. Fails if the rows from before the refusal are read back, which say nothing of what went, or if the
+     * late delete takes the new copy.
+     */
+    @Test(arguments: [true, false]) func aDriveServedAgainIsNotReadFromACopyStillToGo(letsGoFirst: Bool) async throws {
+        let drive = try await openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        answers(drive, refusedBy: "workspace")
+        let vault = try await launched(drive)
+        let disk = try #require(Mirror(url: drive.file))
+        var other: OpaquePointer?
+        #expect(sqlite3_open(drive.file.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.loadWorkspace() }
+        #expect(!disk.workspaces().isEmpty, "the disk let go at once: nothing is tested")
+
+        answers(drive, refusedBy: nil)
+        feed.hide([server.f])
+        if letsGoFirst { #expect(sqlite3_exec(other, "ROLLBACK", nil, nil, nil) == SQLITE_OK) }
+        _ = try await vault.loadWorkspace()
+        if !letsGoFirst { #expect(sqlite3_exec(other, "ROLLBACK", nil, nil, nil) == SQLITE_OK) }
+        #expect(await vault.buildCatalogue())
+        #expect(await listed(vault) == feed.all)
+        #expect(disk.shapes(server.workspace)?.rows.count == feed.all.count)
+        // Kept from the first read once the disk had let go; else at the next start, never beside the old rows.
+        #expect((disk.document("workspace:\(server.session.userId)") != nil) == letsGoFirst)
+    }
+
+    /* How the server answers for the drive from here on: whole, or refusing it as `refusedBy` says. */
+    func answers(_ drive: Granted, refusedBy: String?) {
+        drive.feed.refusal = refusedBy == "feed" ? 404 : nil
+        drive.feed.drive.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            if refusedBy == "workspace" { return FeedServer.noDrive }
+            var view = try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)) as? [String: Any] ?? [:]
+            if refusedBy == "no key" { view["grant"] = NSNull() }
+            return (200, view)
+        }
+    }
+
+    /* No network from here on. */
+    private func outOfReach(_ drive: Granted) {
+        drive.feed.refusal = nil
+        drive.feed.failing = Set(1 ... 80)
+        drive.feed.drive.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            throw URLError(.notConnectedToInternet)
         }
     }
 
@@ -1868,6 +2170,8 @@ extension OnFakeDrive {
             #expect(await !vault.buildCatalogue(), "\(start): the feed wasn't read")
             #expect(await !vault.takeCatalogueWithdrawn(), "\(start): withdrawn on a proxy's word")
             #expect(await vault.contentsFromDevice(of: server.root)?.items.isEmpty == false, "\(start): the copy no longer lists")
+            // As Files and Finder ask, in a process of their own.
+            _ = try? await vault.changes(since: 0)
         }
     }
 
@@ -1961,10 +2265,12 @@ final class FeedServer: @unchecked Sendable {
     private var holding: (number: Int, gate: Held)?
     /* Each part an upload sends to the store waits on this, when set, off the loading thread (`Held`). */
     var partHold: Held?
-    /* Every feed request refused (403), or answered as a server from before pages said where the feed stands. */
+    /* The next answer to a read whose path ends so (`hold(answerTo:)`). */
+    private var answerHolds: [String: Held] = [:]
+    /* Every feed request refused (404), or answered as a server from before pages said where the feed stands. */
     var refusing: Bool {
         get { refusal != nil }
-        set { refusal = newValue ? 403 : nil }
+        set { refusal = newValue ? 404 : nil }
     }
     /* The status every feed request is refused with, when set. */
     var refusal: Int?
@@ -2002,7 +2308,13 @@ final class FeedServer: @unchecked Sendable {
             came.signal()
             DispatchQueue.global().async { self.gate.wait(); deliver() }
         }
-        func arrived() async { await withCheckedContinuation { done in DispatchQueue.global().async { self.came.wait(); done.resume() } } }
+        /* A request that never comes fails the test that waits for it, rather than hold up the whole run. */
+        func arrived(sourceLocation: SourceLocation = #_sourceLocation) async {
+            let came = await withCheckedContinuation { done in
+                DispatchQueue.global().async { done.resume(returning: self.came.wait(timeout: .now() + 60) == .success) }
+            }
+            if !came { Issue.record("the request never came", sourceLocation: sourceLocation) }
+        }
         func release() { gate.signal() }
     }
 
@@ -2011,6 +2323,14 @@ final class FeedServer: @unchecked Sendable {
         lock.withLock { holding = (number, held) }
         return held
     }
+
+    /* The next answer to a read whose path ends in `name` (`workspace`, `children`) waits until it is released, made before it waits. */
+    func hold(answerTo name: String) -> Held {
+        let held = Held()
+        lock.withLock { answerHolds[name] = held }
+        return held
+    }
+    func heldAnswer(to name: String) -> Held? { lock.withLock { answerHolds.removeValue(forKey: name) } }
 
     /* The page for `since`, and the hold it waits on before going back, if any; nil fails the request. */
     func page(_ url: URL) throws -> (Any, Held?)? {
@@ -2093,7 +2413,9 @@ final class FeedServerProtocol: URLProtocol {
                 }
                 let (status, reply) = try server.answer(request, body: body)
                 let data = try JSONSerialization.data(withJSONObject: reply)
-                if request.httpMethod == "PUT", parts.first == "store", let held = FeedServer.current?.partHold {
+                let hold = request.httpMethod == "PUT" && parts.first == "store" ? FeedServer.current?.partHold
+                    : request.httpMethod == "GET" ? parts.last.flatMap { FeedServer.current?.heldAnswer(to: $0) } : nil
+                if let held = hold {
                     nonisolated(unsafe) let me = self
                     held.arrive { me.deliver(status, data) }
                 } else {
