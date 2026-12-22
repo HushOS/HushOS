@@ -123,7 +123,7 @@ function ReportForm({
                 <DialogDescription>
                     If you report it, the people who run this HushOS can open{' '}
                     {node.kind === 'folder'
-                        ? 'this folder and anything added to it later'
+                        ? 'this folder, everything in it and anything added later'
                         : 'this file and its earlier versions'}
                     .
                 </DialogDescription>
