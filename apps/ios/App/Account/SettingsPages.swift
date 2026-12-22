@@ -10,6 +10,8 @@ import UIKit
  */
 enum SettingsRoute: Hashable {
     case profile, plan, trash, security, twoStep, devices, notifications, advanced, server, about
+    /* Two-step sign-in's own pages: a way, one passkey of several, the backup codes, the recent activity. */
+    case twoStepWay(StepKind), twoStepKey(String), backupCodes, twoStepActivity
 }
 
 /* What the phone's own settings are called here, now that HushOS has a Settings of its own. */
@@ -30,9 +32,11 @@ struct SettingsRow: View {
     var symbol: String?
     let title: String
     var value: String?
+    var valueColour = Alpine.inkMuted
     /* A second line, for what can't wait behind the row: a payment overdue, a lapsed plan. */
     var note: String?
     var noteColour = Alpine.inkMuted
+    var titleColour: Color?
     var end = End.none
     var danger = false
 
@@ -44,11 +48,11 @@ struct SettingsRow: View {
                     HStack(spacing: 0) {
                         heading.lineLimit(1)
                         Spacer(minLength: Alpine.Space.s3)
-                        if let value { Text(value).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                        if let value { Text(value).foregroundStyle(valueColour).lineLimit(1) }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         heading
-                        if let value { Text(value).foregroundStyle(Alpine.inkMuted) }
+                        if let value { Text(value).foregroundStyle(valueColour) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -64,11 +68,11 @@ struct SettingsRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var heading: some View { Text(title).foregroundStyle(danger ? Alpine.danger : Alpine.ink) }
+    private var heading: some View { Text(title).foregroundStyle(titleColour ?? (danger ? Alpine.danger : Alpine.ink)) }
 }
 
 /* The arrow a list draws beside a link, for the rows that are buttons: one colour in one card. */
-private struct SettingsArrow: View {
+struct SettingsArrow: View {
     let symbol: String
 
     var body: some View {

@@ -263,11 +263,14 @@ public enum StepWords {
     public static func codeOn(_ device: String) -> String { "Code on \(device)" }
     public static let turnOn = "Turn on"
     public static let add = "Add"
+    /* The ways to turn the step on, above them. */
+    public static let turnOnIntro = "After your password, HushOS asks for one more thing only you have."
+    /* Above the backup codes as they are shown, the once. */
+    public static let codesIntro = "Use one if you can’t confirm another way. Each works once, and they aren’t shown again."
+    public static let newCodesIntro = "Each works once, and they aren’t shown again."
     /* On the device that approved such a request, under the code it then shows. */
     public static let done = "Done"
     public static func approveOn(_ device: String) -> String { "Approve on \(device)" }
-    /* Under "Remove my other devices" here: the device that approves stays signed in, because it is the method. */
-    public static let othersButApprover = "All but this one and the one that approves. They’ll need to sign in again."
 }
 
 /* A step that did not pass: the server's refusal in its own words, or a reply that was not the server's answer. */
@@ -746,20 +749,29 @@ public enum StepPurpose: String, Sendable {
     case password, masterKey = "master-key", recoveryKey = "recovery-key", delete, twoStep = "two-step"
 }
 
-/* A kind of method an account can make its default: what the step asks for first. */
+/* A kind of method an account can have: one of them is what the step asks for first. */
 public enum StepKind: String, Sendable, Equatable {
     case webauthn, totp, device
 
     public var words: String {
         switch self {
-        case .webauthn: "Passkey or security key"
+        case .webauthn: "Passkey"
         case .totp: "Authenticator app"
         case .device: "Approve on another device"
         }
     }
 
-    /* Said once the default moved to this kind. */
-    public var nowFirst: String { "\(words) is now the default." }
+    /* What it takes, under its name where the ways to turn the step on are offered. */
+    public var needs: String {
+        switch self {
+        case .webauthn: "Your fingerprint, face or a security key"
+        case .totp: "A six-digit code from your phone"
+        case .device: "A phone or browser you’re signed in on"
+        }
+    }
+
+    /* Said once this kind became the one asked for first. */
+    public var nowFirst: String { "\(self == .device ? "Another device" : words) is now asked first" }
 }
 
 /*
@@ -794,11 +806,6 @@ public struct TwoStepStatus: Sendable, Equatable {
         public func line(day: (Date) -> String) -> String {
             [synced ? "Saved in a password manager" : nil, createdAt.map { "Added \(day($0))" }, lastUsedAt.map { "Last used \(day(RoundedHour.latest($0)))" }]
                 .compactMap { $0 }.joined(separator: " · ")
-        }
-
-        /* The authenticator app's one fact: when it was last used, or when it was added if it never was. Empty when the server gave no date. */
-        public func latest(day: (Date) -> String) -> String {
-            lastUsedAt.map { "Last used \(day(RoundedHour.latest($0)))" } ?? createdAt.map { "Added \(day($0))" } ?? ""
         }
     }
 
@@ -880,33 +887,36 @@ public struct TwoStepStatus: Sendable, Equatable {
     /* The kinds of method the account has now. */
     private var kinds: Int { (keys.isEmpty ? 0 : 1) + (app == nil ? 0 : 1) + (device == nil ? 0 : 1) }
 
-    /* The Default row is there only while the account has more than one kind: with one, there is nothing to choose. */
+    /* Ask first is offered only while the account has more than one kind: with one, there is nothing to choose. */
     public var choosing: Bool { on && kinds > 1 }
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     public var showsDevice: Bool { device != nil || otherDevice != nil }
-    /* The row's value: On, Off, or that it needs a device this account does not have signed in. */
-    public var deviceValue: String {
-        if device != nil { return "On" }
-        return otherDevice == false ? "Needs another device" : "Off"
-    }
+    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
+    public var deviceNote: String? { device == nil && otherDevice == false ? "Sign in again on another device first" : nil }
     /* Turn on is offered only while there is a device to choose to approve it, on a phone with a device key of its own to ask with. */
     public func canTurnOnDevice(ownKey: Bool) -> Bool { device == nil && otherDevice == true && !approvers.isEmpty && ownKey }
-    /* Whether `kind` carries the Default badge. */
-    public func isDefault(_ kind: StepKind) -> Bool { choosing && defaultKind == kind.rawValue }
+    /* Whether `kind` is what the step asks for first: the one the server names, or the only one there is. */
+    public func asksFirst(_ kind: StepKind) -> Bool { on && has(kind) && (kinds == 1 || defaultKind == kind.rawValue) }
+    /* What a kind's row says it is now. */
+    public func value(_ kind: StepKind) -> String {
+        if kind == .totp && has(kind) && totpFrozen { return "Paused" }
+        if asksFirst(kind) { return "Asked first" }
+        if kind == .device { return has(kind) ? "On" : "Off" }
+        return has(kind) ? "Added" : "Not added"
+    }
     /* Whether the account has a method of `kind`. */
-    private func has(_ kind: StepKind) -> Bool {
+    public func has(_ kind: StepKind) -> Bool {
         switch kind {
         case .webauthn: !keys.isEmpty
         case .totp: app != nil
         case .device: device != nil
         }
     }
-    /* Whether `kind` offers Make default: a kind the account has, and is not offered first already. */
-    public func canMakeDefault(_ kind: StepKind) -> Bool { choosing && has(kind) && defaultKind != kind.rawValue }
+    /* Whether Ask first can be turned on for `kind`: a kind the account has, and is not asked for first already. */
+    public func canAskFirst(_ kind: StepKind) -> Bool { choosing && has(kind) && defaultKind != kind.rawValue }
 
     /* The last method is not removed: turning it off is turning the step off. */
-    public var removeWords: String { methods.count == 1 ? "Turn off" : "Remove" }
     public var removesLast: Bool { methods.count == 1 }
 
     /* Add is offered only where this phone can make a key for this server, and below the limit. */
@@ -918,17 +928,14 @@ public struct TwoStepStatus: Sendable, Equatable {
      */
     public func keyNotes(passkeys: Bool) -> [String] {
         [
-            keys.count >= Passkeys.limit ? "You have ten, the most an account can have." : nil,
+            keys.count >= Passkeys.limit ? "10, the most an account can have." : nil,
             passkeys ? nil : StepWords.keysInBrowser,
         ]
         .compactMap { $0 }
     }
 
-    /* The Add row's words: it adds another once there is one, so it is never read as acting on the key above it. */
-    public var addKeyWords: String { keys.isEmpty ? "Add" : "Add another" }
-
-    /* "7 of 10 left", or "None left": the value, and New codes is beside it. */
-    public var codesLeft: String { backupCodesLeft == 0 ? "None left" : "\(backupCodesLeft) of 10 left" }
+    /* "7 left", or "None left". */
+    public var codesLeft: String { backupCodesLeft == 0 ? "None left" : "\(backupCodesLeft) left" }
     /* Two or fewer: the count is shown as a warning, in the same words, so it is time for a new set without a sentence saying so. */
     public var codesLow: Bool { backupCodesLeft <= 2 }
 }
@@ -950,14 +957,33 @@ public struct TotpEnrolment: Sendable, Equatable {
 
     /* The address an authenticator app opens, only when it is one: nothing else the server sent is ever opened. */
     public var link: URL? { uri.hasPrefix("otpauth://totp/") ? URL(string: uri) : nil }
+}
 
-    /*
-     * The line under "Remove my other devices". The count is only for the words: unknown (the list
-     * didn't load) or zero, the line says what ticking does without one, and the box is there all the same.
-     */
-    public static func othersLine(_ others: Int?) -> String {
-        guard let others, others > 0 else { return "They’ll need to sign in again." }
-        return "\(others == 1 ? "One other device" : "\(others) other devices") will need to sign in again."
+/*
+ * The offer made whenever the step is being turned on: the other devices never passed it. The list of
+ * devices only words it: how many, no number when it could not be read, and no box when it was read and
+ * shows none. What is removed is the server's to say, and it is asked all the same: a device may have
+ * signed in since the list was read.
+ */
+public struct OthersOffer: Sendable, Equatable {
+    /* How many other devices are signed in, less the one that approves; nil until the list answers, or when it doesn't. */
+    public let others: Int?
+    /* Approve on another device: the device that approves stays signed in, because it is the method. */
+    public let keepsApprover: Bool
+
+    /* `listed`: every other device. One that could approve is always among them, whichever is chosen. */
+    public init(listed: Int?, keepsApprover: Bool = false) {
+        others = listed.map { max(0, keepsApprover ? $0 - 1 : $0) }
+        self.keepsApprover = keepsApprover
+    }
+
+    public var shown: Bool { others != 0 }
+    public var title: String {
+        guard let others, others > 1 else { return others == 1 ? "Remove my other device" : "Remove my other devices" }
+        return "Remove my \(others) other devices"
+    }
+    public var note: String {
+        (others == 1 ? "It signs in once more, with the new step." : "They sign in once more, with the new step.") + (keepsApprover ? " The one that approves stays signed in." : "")
     }
 }
 

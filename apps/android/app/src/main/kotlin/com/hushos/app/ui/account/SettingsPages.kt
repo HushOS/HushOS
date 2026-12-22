@@ -95,7 +95,7 @@ internal fun Modifier.settingsRow(press: Modifier = Modifier): Modifier = clip(R
  */
 @Composable
 internal fun SettingsRow(
-    title: String, value: String? = null, icon: ImageVector? = null, note: String? = null, noteColour: Color = Alpine.colors.inkMuted, danger: Boolean = false,
+    title: String, value: String? = null, icon: ImageVector? = null, note: String? = null, noteColour: Color = Alpine.colors.inkMuted, valueColour: Color = Alpine.colors.inkMuted, danger: Boolean = false,
     /* Opens a page of the website, not of the app. */
     web: Boolean = false,
     /* What the press does, for a screen reader, where the row's own words don't say it. */
@@ -108,7 +108,7 @@ internal fun SettingsRow(
         Column(Modifier.weight(1f).padding(start = if (icon != null || leading != null) AlpineSpace.S4 else 0.dp)) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, color = if (danger) alpine.danger else alpine.ink, modifier = Modifier.padding(end = AlpineSpace.S3))
-                value?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted) }
+                value?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = valueColour) }
             }
             note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = noteColour) }
         }

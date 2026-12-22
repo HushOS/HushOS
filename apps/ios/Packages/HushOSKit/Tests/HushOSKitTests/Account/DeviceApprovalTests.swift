@@ -2143,20 +2143,20 @@ private let notTheCode = StepError.refused(.deviceCode, "That code didn’t matc
         #expect(try !status([app]).showsDevice)
         // Off, with another device that could approve: Turn on, on a phone with a key of its own to ask with.
         let off = try status([app], otherDevice: true, approvers: [laptopRow])
-        #expect(off.showsDevice && off.deviceValue == "Off")
+        #expect(off.showsDevice && off.value(.device) == "Off" && off.deviceNote == nil)
         #expect(off.canTurnOnDevice(ownKey: true))
         #expect(!off.canTurnOnDevice(ownKey: false))
         // A server that names no device to choose: there is nothing the sheet could ask, so it is not offered.
         #expect(try !status([app], otherDevice: true).canTurnOnDevice(ownKey: true))
-        // No other device signed in: said, and nothing to press.
+        // No other device signed in: what to do first is said, and nothing to press.
         let alone = try status([], on: false, otherDevice: false)
-        #expect(alone.showsDevice && alone.deviceValue == "Needs another device")
+        #expect(alone.showsDevice && alone.deviceNote == "Sign in again on another device first")
         #expect(!alone.canTurnOnDevice(ownKey: true))
         // A 1 is not the server's yes.
         #expect(try !status([app], otherDevice: 1).showsDevice)
         // On: its value, and never Turn on beside it.
         let on = try status([app, device], defaultKind: "totp", otherDevice: true)
-        #expect(on.deviceValue == "On" && on.device?.id == "d")
+        #expect(on.value(.device) == "On" && on.device?.id == "d" && on.deviceNote == nil)
         #expect(!on.canTurnOnDevice(ownKey: true))
     }
 
@@ -2182,14 +2182,14 @@ private let notTheCode = StepError.refused(.deviceCode, "That code didn’t matc
     @Test func theDefaultIsOfferedAmongWhateverKindsTheAccountHas() throws {
         let both = try status([app, device], defaultKind: "totp", otherDevice: true)
         #expect(both.choosing)
-        #expect(both.isDefault(.totp) && !both.isDefault(.device))
-        #expect(both.canMakeDefault(.device) && !both.canMakeDefault(.totp))
-        // A kind the account has no method of cannot be made the default: the server refuses it.
-        #expect(!both.canMakeDefault(.webauthn))
+        #expect(both.asksFirst(.totp) && !both.asksFirst(.device))
+        #expect(both.canAskFirst(.device) && !both.canAskFirst(.totp))
+        // A kind the account has no method of cannot be asked first: the server refuses it.
+        #expect(!both.canAskFirst(.webauthn))
         #expect(StepKind.device.rawValue == "device")
         // The only method: nothing to choose, and turning it off is turning the step off.
         let only = try status([device], defaultKind: "device", otherDevice: true)
-        #expect(!only.choosing && !only.isDefault(.device) && !only.canMakeDefault(.device))
+        #expect(!only.choosing && only.asksFirst(.device) && !only.canAskFirst(.device))
         #expect(only.removesLast)
         #expect(!both.removesLast)
     }
@@ -2394,7 +2394,7 @@ extension OnFakeDrive {
             #expect(StepServer.current?.requests.first?.query == "methods=webauthn,device")
             #expect(read.device?.id == "d" && read.otherDevice == true)
             #expect(read.approvers.map(\.shownName) == ["Maya’s Laptop"])
-            #expect(read.isDefault(.device))
+            #expect(read.asksFirst(.device))
         }
 
         /* The removal behind the codes answered. A minute, for a Mac with every suite running on it. */
@@ -2454,7 +2454,6 @@ extension OnFakeDrive {
             serve(plain)
             _ = try await Devices.removeOthers(password: "a password", keep: nil, proof: { _, _ in ["attemptToken": "attempt", "finishLoginRequest": "finish"] })
             #expect(plain.requests.last?.body["keep"] == nil)
-            #expect(StepWords.othersButApprover == "All but this one and the one that approves. They’ll need to sign in again.")
         }
 
         @MainActor @Test func theApprovalAloneSendsNoConfirmationAndTheTypedCodeGoesWithIt() async throws {
