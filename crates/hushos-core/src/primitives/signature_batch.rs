@@ -75,7 +75,8 @@ pub fn record_writer_read(json: String) -> CoreResult<Option<RecordWriter>> {
         "account" => RecordWriter::Account { user_id: id, key_version: version },
         _ => RecordWriter::Link { link_id: id, generation: version },
     };
-    if writer.parts()?.to_string() != json {
+    let signed = writer.parts()?.to_string();
+    if signed != json {
         return Err(refused());
     }
     Ok(Some(writer))
