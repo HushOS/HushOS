@@ -1,0 +1,21 @@
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_3617f8ae052ac1 3295-3296,3348-3349,4989
+packages/db/src/rotations.replaced.test.ts
+  s_4677cab5ae2f49::t_6eff67a60c09f2 717-747
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c42c48c0368d1de2b8c2004bf657c8d7a605efd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
