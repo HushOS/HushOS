@@ -149,12 +149,16 @@ struct WorkCursor {
     }
 }
 
-/* A node of a walk's work as it opens under the keys it has now: its key, its name and each version's content key. Throws when any of it doesn't. */
+/*
+ * A node of a walk's work as it opens under the keys it has now: its key, its name and each version's content key. Throws when any
+ * of it doesn't. The name as its sealed bytes, sealed again as they are: whatever of them this version can't show, a later app's
+ * or damage, the change neither stops at it nor drops it.
+ */
 struct OpenedWork {
     /* Nil when the node's own key opens for nobody and only former ones opened what is in it (`init(_:workspaceId:under:held:metadata:kept:)`). */
     let key: Data?
     /* Nil when only the key is to be wrapped again. */
-    var metadata: NodeMetadata?
+    var name: Data?
     var versions: [ContentKey] = []
 
     init(_ entry: RotationWorkNode, workspaceId ws: String, under parentKey: Data, held: Data?, metadata reads: Bool) throws {
@@ -167,8 +171,8 @@ struct OpenedWork {
         )
         self.key = key
         guard reads else { return }
-        metadata = try metadataOpen(ctx: MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: node.metadataVersion), nodeKey: key,
-                                    envelope: try base64urlDecode(value: node.metadataEnvelope))
+        name = try metadataWordsOpen(ctx: MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: node.metadataVersion), nodeKey: key,
+                                     envelope: try base64urlDecode(value: node.metadataEnvelope))
         for version in entry.versions {
             versions.append(try versionOpen(ctx: VersionContext(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId),
                                             suite: version.contentSuite, nodeKey: key, envelope: try base64urlDecode(value: version.contentKeyEnvelope),
@@ -191,10 +195,10 @@ struct OpenedWork {
             return
         }
         let nameCtx = MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: node.metadataVersion)
-        guard let name = try? base64urlDecode(value: node.metadataEnvelope),
-              let opened = own.flatMap({ try? metadataOpen(ctx: nameCtx, nodeKey: $0, envelope: name) })
-                  ?? kept.first({ try $0.openMetadata(ctx: nameCtx, keyEpoch: node.keyEpoch, envelope: name) }) else { return nil }
-        metadata = opened
+        guard let sealed = try? base64urlDecode(value: node.metadataEnvelope),
+              let words = own.flatMap({ try? metadataWordsOpen(ctx: nameCtx, nodeKey: $0, envelope: sealed) })
+                  ?? kept.first({ try $0.openMetadataWords(ctx: nameCtx, keyEpoch: node.keyEpoch, envelope: sealed) }) else { return nil }
+        name = words
         for version in entry.versions {
             let ctx = VersionContext(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId)
             let size = version.plaintextSize.flatMap { UInt64($0) }
@@ -658,6 +662,8 @@ extension Vault {
             // Whom each node was sealed again without, and why: said only of a node the server took from here. One another device
             // sealed first may have kept them.
             var leftOut: [String: [String]] = [:]
+            // The nodes of this batch given a key made here, not only wrapped again.
+            var sealedAfresh: Set<String> = []
             var sending = false
             var applied = 0
             do {
@@ -676,12 +682,9 @@ extension Vault {
                 let reads = node.keyEpoch < target
                 if reads, entry.marked { continue }
                 if let wrappedUnder, let opened = try? OpenedWork(entry, workspaceId: ws, under: wrappedUnder, held: held, metadata: reads) { opens = opened } else {
-                    // Not broken before every key it and its folder have had was tried: those are read first, in no turn, with nothing
-                    // of this batch begun.
-                    guard let kept = spares.all() else {
-                        unstage(staged.keys)
-                        return false
-                    }
+                    // Not broken before every key it and its folder have had was tried: those are read first, in no turn, once this
+                    // batch is through.
+                    guard let kept = spares.around(node) else { continue }
                     if let opened = OpenedWork(entry, workspaceId: ws, under: wrappedUnder, metadata: reads, kept: kept) { opens = opened } else {
                         // Under an earlier label than its folder's present key, that key is tried too: what an Android phone up to 1.15.1
                         // wrote while its own key change had the folder's batch out. Only a holder of the present key could have made
@@ -714,8 +717,8 @@ extension Vault {
                     parentKey: wrapUnder, nodeKey: fresh
                 )
                 let metaCtx = MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: node.metadataVersion)
-                guard let metadata = opens.metadata else { continue }
-                let metadataEnvelope = try metadataSeal(ctx: metaCtx, nodeKey: fresh, metadata: metadata)
+                guard let name = opens.name else { continue }
+                let metadataEnvelope = try metadataWordsSeal(ctx: metaCtx, nodeKey: fresh, words: name)
                 // Re-sealed here, so signed here: by the account running the rotation, over the unchanged metadata version,
                 // ordinary only when the record verified as it was and re-sealed otherwise, so a rotation launders nothing.
                 let metadataSignature = try await signMetadata(workspaceId: ws, nodeId: node.id, kind: node.isFolder ? .folder : .file,
@@ -774,6 +777,8 @@ extension Vault {
                 }
                 var links: [[String: Any]] = []
                 var unsealable: [String] = []
+                // A link nothing here opens, while what is kept of its item hasn't been read: the item waits for that.
+                var waits = false
                 for link in sharing.map({ entry.ledgerLinks($0.ledger) }) ?? [] {
                     // A row that names an older derivation is ended; one that names none is tried, and its secret decides.
                     guard let sealedSecret = link.secretEnvelope, link.kdfVersion.map({ $0 == Int(linkKdfVersion()) }) ?? true else {
@@ -786,9 +791,9 @@ extension Vault {
                     let envelope = (try? base64urlDecode(value: sealedSecret)) ?? Data()
                     var opened = opens.key.flatMap { try? linkSecretOpen(ctx: oldCtx, nodeKey: $0, envelope: envelope) }
                     if opened == nil {
-                        guard let kept = spares.all() else {
-                            unstage(staged.keys)
-                            return false
+                        guard let kept = spares.of(node.id) else {
+                            waits = true
+                            break
                         }
                         opened = kept.first { try $0.openLinkSecret(ctx: oldCtx, envelope: envelope) }
                     }
@@ -805,6 +810,7 @@ extension Vault {
                         "secretEnvelope": base64urlEncode(bytes: try linkSecretSeal(ctx: newCtx, nodeKey: fresh, secret: owned.secret, token: owned.token, fromPassword: stretched)),
                     ])
                 }
+                if waits { continue }
                 wire["keyEnvelope"] = base64urlEncode(bytes: envelope)
                 wire["rotated"] = ["metadataEnvelope": base64urlEncode(bytes: metadataEnvelope), "metadataSignature": metadataSignature,
                                    "versions": versions, "shares": shares, "links": links, "unsealableLinks": unsealable]
@@ -813,6 +819,7 @@ extension Vault {
                 previous[node.id] = opens.key.map { (node.keyEpoch, $0) }
                 nodeKeys[ref(node.id)] = fresh
                 epochs[node.id] = target
+                sealedAfresh.insert(node.id)
                 batch.append(wire)
             }
             if !batch.isEmpty {
@@ -830,8 +837,9 @@ extension Vault {
                         for reason in leftOut[result.id] ?? [] where !outcome.skipped.contains(reason) { outcome.skipped.append(reason) }
                     }
                     // The top, under a key made here for the people the ledger still names: this change answers for every stop
-                    // before it. Not one another device sealed, for people it read before.
-                    if results.contains(where: { $0.id.lowercased() == rootId && $0.status == "ok" }), epochs[rootId] == target, previous[rootId] != nil {
+                    // before it. Not one another device sealed, for people it read before. Told by the key made here, not by the one
+                    // before it, which nobody has where the top's own opens for nobody.
+                    if results.contains(where: { $0.id.lowercased() == rootId && $0.status == "ok" }), sealedAfresh.contains(where: { $0.lowercased() == rootId }) {
                         rotationsOwed.answer(standing, by: target)
                     }
                     // A node the server refused (or left out) keeps the key it holds there.
@@ -862,6 +870,8 @@ extension Vault {
                 throw error
             }
             progress(outcome.rotated)
+            // What didn't open for want of a page: the others have their keys, and the walk goes on from here once it is read.
+            if spares.wanted { return false }
             if !cursor.next(applied: applied, of: work) { throw RotationError.stuck }
             // What landed is committed, and the key before each is kept (`rotatedKeys`): others go, then the walk starts where it is.
             if applied > 0, !feedWaiting.isEmpty { return false }

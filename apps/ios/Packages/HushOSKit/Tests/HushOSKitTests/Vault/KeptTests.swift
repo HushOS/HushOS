@@ -271,6 +271,9 @@ extension OnFakeDrive {
         #expect(b.sent.bodies("parent").isEmpty)
         #expect(try server.record(server.a) == "Theirs" && server.record(server.f) == "f.txt" && server.record(late) == "late.txt")
         try isWhole(server, shelf)
+        // One change did it: none is owed any more, or a second would seal everything in the folder again, and one after that.
+        #expect(await b.vault.rotationsOwed.entries(in: server.workspace).isEmpty)
+        #expect(server.nodes[server.a]?.keyEpoch == 2)
     }
 
     /* The row held from before a repair is the one the server has after it, so the next write is made from that. */
@@ -424,6 +427,146 @@ extension OnFakeDrive {
         #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 1)
         #expect(!server.rotationBatches.contains { $0.contains(server.f) } && server.running[server.a] == 2)
         #expect(!b.sent.all.contains { !$0.path.contains("rotation") }, "\(b.sent.all.map(\.path))")
+    }
+
+    /*
+     * A link whose secret only a former key of its file opens, in a folder's key change. The drive's feed last said that nothing
+     * is kept, and it is an old answer. The link goes on, under the file's new key. Fails if its end is sent before the file's
+     * own page was read: a link ends for good, and nobody is told.
+     */
+    @Test func aLinkOnlyAKeptKeyOpensStandsAfterAKeyChange() async throws {
+        let owed = OwedWritesTests()
+        defer { owed.done() }
+        let account = try await owed.account()
+        let (server, vault) = (account.feed.drive, account.vault)
+        let shelf = server.keeping()
+        let link = UUID().uuidString.lowercased()
+        var document = try account.contacts.document(root: account.root)
+        document["sharing"] = ["shares": [String: Any](), "links": [link: server.f]]
+        try account.contacts.replace(document, root: account.root)
+        let other = try randomBytes(length: 32)
+        let made = try linkCreate(ctx: LinkContext(workspaceId: server.workspace, nodeId: server.f, keyEpoch: 1, linkId: link), nodeKey: other, password: nil)
+        try server.swappedAndBack(Self.carol, server.f, other)
+        server.rotationLinks[server.f] = [["id": link, "hasPassword": false, "secretEnvelope": made.secretEnvelope, "kdfVersion": Int(linkKdfVersion())]]
+        let sent = Sent()
+        server.intercept = { method, path, body in
+            if method == "POST" { sent.add(path, body) }
+            return nil
+        }
+        await vault.heard(kept: false, head: shelf.head, of: server.workspace)
+        _ = try await vault.rotate(try #require(await vault.item(server.a)))
+        let ended = sent.bodies("nodes").flatMap { $0["nodes"] as? [[String: Any]] ?? [] }
+            .flatMap { ($0["rotated"] as? [String: Any])?["unsealableLinks"] as? [String] ?? [] }
+        #expect(ended.isEmpty)
+        let sealed = try #require(server.linksSealed[link])
+        #expect(sealed.epoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(throws: Never.self) {
+            try linkSecretOpen(ctx: LinkContext(workspaceId: server.workspace, nodeId: server.f, keyEpoch: 2, linkId: link), nodeKey: try #require(server.currentKey(server.f)),
+                               envelope: try base64urlDecode(value: sealed.secret))
+        }
+    }
+
+    /*
+     * A file only a former key of its folder opens, that folder some way down the change and past every page of kept items one
+     * change reads. Its folder's own page has the key. Fails if what wasn't read is taken for what isn't there: the change would
+     * run for good.
+     */
+    @Test func whatIsKeptPastThePagesReadStillOpens() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        try server.movedBy(Self.carol, server.a, to: server.b)
+        let (right, other) = (try #require(server.currentKey(server.a)), try randomBytes(length: 32))
+        try server.movedBy(Self.carol, server.a, to: server.b, .swapped(other))
+        let late = try server.addedBy(Self.dave, to: server.a, under: other, name: "late.txt")
+        try server.movedBy(Self.carol, server.a, to: server.b, .swapped(right))
+        _ = try server.keptInFront(26, in: server.root, by: Self.dave)
+        shelf.page = 1
+        _ = try await b.vault.listChildren(of: server.root)
+        _ = try await b.vault.rotate(try await b.vault.resolve(server.b))
+        #expect(server.running.isEmpty)
+        #expect(try [server.b, server.a, server.f, late].map(server.record) == ["B", "A", "f.txt", "late.txt"])
+    }
+
+    /*
+     * A name with a field this app can't show (a later app's, or a careless one's): the judge and the web read it, so a key change
+     * goes through it, and it says word for word what it did. Fails if the change stops at a name it can't show, for good, or
+     * writes it again in its own words.
+     */
+    @Test func aKeyChangeTakesANameItCantShowAsItIs() async throws {
+        let b = try await bench()
+        let server = b.server
+        let words = #"{"name":"f.txt","mime":5,"later":{"x":[1]}}"#
+        try server.worded(server.f, words)
+        _ = try await b.vault.listChildren(of: server.root)
+        _ = try await b.vault.rotate(try await b.vault.resolve(server.a))
+        #expect(server.running.isEmpty)
+        let node = try #require(server.nodes[server.f])
+        #expect(node.keyEpoch == 2)
+        let read = try metadataWordsOpen(ctx: MetadataContext(workspaceId: server.workspace, nodeId: server.f, metadataVersion: node.metadataVersion),
+                                         nodeKey: try #require(server.currentKey(server.f)), envelope: try base64urlDecode(value: node.metadataEnvelope))
+        #expect(String(decoding: read, as: UTF8.self) == words)
+    }
+
+    /*
+     * A file whose key opens for nobody, and with it a version nothing opens any more, or that an earlier change marked as one.
+     * Its key goes back; no key change is begun, which could never end and would keep every other in the drive from beginning.
+     */
+    @Test(arguments: [false, true]) func noChangeBeginsOverAVersionNothingOpens(marked: Bool) async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        try server.spoil(server.f, unopened: marked)
+        try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
+        try server.movedBy(Self.carol, server.g, to: server.a, .garbage)
+        await look(b.vault, shelf, in: server.workspace)
+        #expect(try server.record(server.f) == "f.txt" && server.nodes[server.f]?.keyEpoch == 1)
+        #expect(!b.sent.all.contains { $0.path.contains(server.f) && $0.path.contains("rotation") })
+        #expect(await b.vault.rotationsOwed.entries(in: server.workspace).isEmpty)
+        // The other's went through, and its keys are new.
+        #expect(try server.record(server.g) == "g.txt" && server.nodes[server.g]?.keyEpoch == 2)
+        #expect(server.running.isEmpty)
+    }
+
+    /*
+     * The answer to a name put back comes after this phone read a newer row of the file, someone's rename since: the newer name
+     * stays on the screen. Fails if a late answer replaces a row read since.
+     */
+    @Test func aLateAnswerNeverReplacesANewerRow() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        for folder in [server.root, server.b] { _ = try await b.vault.listChildren(of: folder) }
+        let old = try #require(server.nodes[server.g])
+        try server.renamedBy(Self.carol, server.g, to: nil)
+        let key = try #require(server.currentKey(server.g))
+        let metadata = NodeMetadata(name: "newer.txt", mime: nil, size: nil, modified: nil, attributes: [:])
+        let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: server.workspace, nodeId: server.g, metadataVersion: 9), nodeKey: key, metadata: metadata)
+        let newer = old.placed(old.parentId, parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, changeSeq: shelf.head + 50,
+                               name: (9, base64urlEncode(bytes: sealed)))
+        _ = try await b.vault.adopt(newer, nodeKey: key, metadata: metadata, in: server.workspace)
+        #expect(await b.vault.item(server.g)?.name == "newer.txt")
+        await look(b.vault, shelf, in: server.workspace)
+        #expect(try server.record(server.g) == "g.txt")
+        let held = try #require(await b.vault.item(server.g))
+        #expect(held.name == "newer.txt" && held.node.changeSeq == newer.changeSeq)
+    }
+
+    /*
+     * As many repairs as a pass makes are refused each time for a reason that passes (another key change runs), at the front of what
+     * is kept. The one behind them gets its turn at the next pass. Fails if every pass begins with the same ones.
+     */
+    @Test func repairsRefusedAgainAndAgainDontKeepTheOthersWaiting() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        let front = try server.keptInFront(Vault.keptRepairs, in: server.b, by: Self.dave, .garbage)
+        try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
+        server.intercept = { _, path, _ in
+            path.last == "parent" && front.contains(path[path.count - 2]) ? (409, ["code": "rotating", "message": "Keys are being rotated."]) : nil
+        }
+        for _ in 0 ..< 2 { await look(b.vault, shelf, in: server.workspace) }
+        #expect((try? server.record(server.f)) == "f.txt")
+        // And those are tried again once the look is through.
+        server.intercept = nil
+        for _ in 0 ..< 2 { await look(b.vault, shelf, in: server.workspace, after: KeptLooks.longRest) }
+        #expect(try front.map(server.record) == (1 ... front.count).map { "\($0).txt" })
     }
 
     // MARK: Asking no more than it has to
@@ -693,6 +836,23 @@ extension OnFakeDrive {
     }
 
     // MARK: What the owner's own writes say
+
+    /*
+     * A new version saved, and its name sealed again with it: the write names the row it was made from, so the owner's own saving
+     * leaves nothing kept. Fails if it doesn't, and every save of a shared file has it looked at again.
+     */
+    @Test func savingANewVersionLeavesNothingToLookAt() async throws {
+        let b = try await bench()
+        let server = b.server
+        for folder in [server.root, server.b] { _ = try await b.vault.listChildren(of: folder) }
+        let g = try #require(await b.vault.item(server.g))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("saved-" + UUID().uuidString)
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = try await b.vault.upload(fileURL: file, name: g.name, mime: nil, in: server.b, replacing: g)
+        #expect(b.sent.bodies("metadata").count == 1 && b.sent.bodies("metadata").first?["changeSeq"] != nil)
+        #expect(b.shelf.isEmpty)
+    }
 
     /* A move and a rename name the number of the row whose key was opened, the move as the same key: the server keeps nothing. */
     @Test func theOwnersMoveAndRenameLeaveNothingToLookAt() async throws {

@@ -1102,6 +1102,48 @@ extension OnFakeDrive {
         }
 
         /*
+         * A listed link whose secret only a former key of its file opens (sealed by a phone that held a swapped key), in the
+         * file's key change: the file opens by itself, and the link goes on under its new key. Fails if the link is sent as one
+         * that can't be sealed again before what the server kept of the file was read: it ends for good, and nobody is told.
+         */
+        @Test func aLinkOnlyAKeptKeyOpensStandsAfterAKeyChange() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let target = try Self.fileRunWithLink(m, link)
+            let other = try randomBytes(length: 32)
+            let shelf = KeptShelf()
+            let (file, workspace) = (m.family.fileId, m.family.workspaceId)
+            let epoch = try #require(m.server.node(file)).keyEpoch
+            let sealed = try linkCreate(ctx: LinkContext(workspaceId: workspace, nodeId: file, keyEpoch: epoch, linkId: link.id), nodeKey: other, password: nil)
+            try m.server.lock.withLock {
+                m.server.rotations.workLinks[file]?[0]["secretEnvelope"] = sealed.secretEnvelope
+                let row = try #require(m.server.tree[file])
+                let parent = try #require(row.parentId)
+                let swapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: file, parentId: parent, parentKeyEpoch: row.parentKeyEpoch, keyEpoch: row.keyEpoch),
+                                           parentKey: try #require(m.server.keyOf(parent)), nodeKey: other)
+                let before = row.placed(row.parentId, parentKeyEpoch: row.parentKeyEpoch, keyEnvelope: base64urlEncode(bytes: swapped), changeSeq: row.changeSeq ?? 1)
+                shelf.keepKey(before, by: m.family.creator.userId, owner: false, seen: false, sameKey: false, above: KeptShelf.ancestors(of: file, in: m.server.tree))
+            }
+            m.server.keptRoute = { [unowned server = m.server] method, rest, _, query in
+                guard method == "GET", rest == ["workspaces", workspace, "kept"] else { return nil }
+                func asked(_ name: String) -> String? { query.first { $0.name == name }?.value }
+                return server.lock.withLock { (200, (try? shelf.page(of: server.tree, after: asked("after"), item: asked("item"))) ?? [:]) }
+            }
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+            let batch = try #require(m.server.sent("/api/drive/nodes/\(file)/rotation/nodes").last?["nodes"] as? [[String: Any]])
+            let rotated = try #require(batch.first { $0["id"] as? String == file }?["rotated"] as? [String: Any])
+            #expect((rotated["unsealableLinks"] as? [Any])?.isEmpty == true)
+            let secret = try #require((rotated["links"] as? [[String: Any]])?.first?["secretEnvelope"] as? String)
+            let key = try #require(m.server.lock.withLock { m.server.keyOf(file) })
+            #expect(throws: Never.self) {
+                try linkSecretOpen(ctx: LinkContext(workspaceId: workspace, nodeId: file, keyEpoch: target.targetEpoch, linkId: link.id), nodeKey: key,
+                                   envelope: try base64urlDecode(value: secret))
+            }
+            #expect(m.phone.vault.areaLedger.rotateDropAll(workspaceId: workspace) == 0)
+        }
+
+        /*
          * A list that doesn't read (damaged, or sealed under another key) doesn't stall the walk: its shares end with the
          * old key, and after the batch lands the list is written again, empty and signed here, over the version served.
          * Fails if the walk stops on it, carries a share it can't judge, or leaves the unreadable list in place.

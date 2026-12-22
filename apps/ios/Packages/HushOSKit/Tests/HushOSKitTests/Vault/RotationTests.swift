@@ -440,6 +440,9 @@ final class FakeDrive: @unchecked Sendable {
     var beforeComplete: (() -> Void)?
     /* The change a create is numbered: past a feed's head, for a test whose device has read one. */
     var madeAt = 1
+    /* The links a key change's work lists, by node id, and each one sealed again: its secret's envelope and the epoch. */
+    var rotationLinks: [String: [[String: Any]]] = [:]
+    private(set) var linksSealed: [String: (secret: String, epoch: UInt64)] = [:]
     /* Keeps what others' moves and renames replace, and numbers every change from the drive's one count, as the server does (KeptShelf.swift). */
     var shelf: KeptShelf?
     func bump(_ old: NodeView) -> Int { shelf?.next() ?? (old.changeSeq ?? 0) + 1 }
@@ -984,7 +987,11 @@ final class FakeDrive: @unchecked Sendable {
             return (200, ["node": try json(nodes[id]!)])
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
-            return nodes[id] == nil ? (404, ["message": "Not here"]) : (200, ["versions": [Any]()])
+            guard let node = nodes[id] else { return (404, ["message": "Not here"]) }
+            guard shelf != nil, let version = node.currentVersion else { return (200, ["versions": [Any]()]) }
+            var row = try json(version) as? [String: Any] ?? [:]
+            (row["current"], row["createdAt"]) = (true, "2026-12-01T00:00:00.000Z")
+            return (200, ["versions": [row]])
         case ("POST", ["parent"]):
             // A move: the node takes its new parent and envelope, unless the test made moves fail.
             if failMoves { return (409, ["message": "Not now"]) }
@@ -1073,6 +1080,7 @@ final class FakeDrive: @unchecked Sendable {
                     if version.unopened == true { row["unopened"] = true }
                     entry["versions"] = [row]
                 }
+                if let links = rotationLinks[node.id] { entry["links"] = links }
                 work.append(entry)
             }
             let next: Any = batch.count < left.count ? batch.last.map(place) as Any : NSNull()
@@ -1130,6 +1138,9 @@ final class FakeDrive: @unchecked Sendable {
                     if refused {
                         results.append(["id": nodeId, "status": "bad-signature"])
                         continue
+                    }
+                    for link in rotated["links"] as? [[String: Any]] ?? [] {
+                        if let id = link["id"] as? String, let secret = link["secretEnvelope"] as? String { linksSealed[id] = (secret, target) }
                     }
                 }
                 // Its key before, kept for what it holds that the walk hasn't reached: still wrapped under it.

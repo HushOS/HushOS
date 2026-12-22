@@ -30,6 +30,8 @@ struct KeptWalk: Sendable {
     var after: String?
     /* Something was confirmed or put right, so the next look may find more to do. */
     var moved = false
+    /* Items tried since its first page, over every pass: each once, so those that come to nothing never keep the ones behind them from their turn. */
+    var tried: Set<String> = []
 }
 
 /* A page of kept items as the server sent it, beside what judges it: the rows a repair is made from. */
@@ -56,14 +58,20 @@ struct KeptPage: Sendable {
     let text: String
     let rows: KeptRows
     let judged: KeptKeys
+    /* The page's rows, by lowercased id. */
+    private let byId: [String: NodeView]
+
+    init(text: String, rows: KeptRows, judged: KeptKeys) {
+        (self.text, self.rows, self.judged) = (text, rows, judged)
+        byId = Dictionary((rows.above + rows.items).map { ($0.node.id.lowercased(), $0.node) }, uniquingKeysWith: { first, _ in first })
+    }
 
     /* An item and the folders above it on the page, itself first. */
     private func path(of id: String) -> [NodeView] {
-        let rows = Dictionary((self.rows.above + self.rows.items).map { ($0.node.id.lowercased(), $0.node) }, uniquingKeysWith: { first, _ in first })
         var path: [NodeView] = []
         var at: String? = id.lowercased()
         var seen: Set<String> = []
-        while let next = at, seen.insert(next).inserted, let node = rows[next] {
+        while let next = at, seen.insert(next).inserted, let node = byId[next] {
             path.append(node)
             at = node.parentId?.lowercased()
         }
@@ -238,10 +246,8 @@ extension Vault {
         do {
             for _ in 0 ..< Self.keptPages {
                 let page = try await keptPage(in: ws, after: pass.after)
-                let (moved, whole) = try await settle(page, in: ws, budget: &budget, walk: walk, restored: restored)
-                pass.moved = pass.moved || moved
                 // Stopped among this page's items: it is read again, what is left of it at its front.
-                guard whole else { break }
+                guard try await settle(page, in: ws, pass: &pass, budget: &budget, walk: walk, restored: restored) else { break }
                 guard let next = page.rows.nextCursor else {
                     keptWalks[ws] = nil
                     keptLooks.ended(ws, at: pass.head, moved: pass.moved)
@@ -270,11 +276,10 @@ extension Vault {
         }
     }
 
-    /* What a page's verdicts ask for, done. `whole`: all of it, or as much as can be now. */
-    private func settle(_ page: KeptPage, in ws: String, budget: inout KeptBudget, walk: @Sendable (RekeyRoot) async -> KeyChange,
-                        restored: @Sendable (RestoredItem) async -> Void) async throws -> (moved: Bool, whole: Bool) {
+    /* What a page's verdicts ask for, done: false when the pass has put as many right as it may. */
+    private func settle(_ page: KeptPage, in ws: String, pass: inout KeptWalk, budget: inout KeptBudget, walk: @Sendable (RekeyRoot) async -> KeyChange,
+                        restored: @Sendable (RestoredItem) async -> Void) async throws -> Bool {
         let verdicts = page.judged.verdicts()
-        var moved = false
         var again: [KeptVerdict] = []
         var alone: Set<String> = []
         var right: [KeptVerdict] = []
@@ -282,12 +287,12 @@ extension Vault {
         var changing = false
         let left = keptLooks.left(in: ws)
         for verdict in verdicts {
+            switch verdict.answer {
             // Tried as it is, and nothing came of it: not again for now, so it never holds up the others.
-            if left[verdict.id.lowercased()] == page.stamp(of: verdict.id) {
-                switch verdict.answer {
-                case .repair, .wait(.alone): continue
-                default: break
-                }
+            case .repair, .wait(.alone):
+                let id = verdict.id.lowercased()
+                if pass.tried.contains(id) || left[id].map({ $0 == page.stamp(of: id) }) ?? false { continue }
+            default: break
             }
             switch verdict.answer {
             case .confirm: right.append(verdict)
@@ -301,31 +306,38 @@ extension Vault {
         }
         if !right.isEmpty {
             let results = try await confirm(right, in: ws)
-            moved = results.contains { $0.status == "confirmed" }
+            if results.contains(where: { $0.status == "confirmed" }) { pass.moved = true }
             let stale = Set(results.filter { $0.reason == "stale" }.map { $0.id.lowercased() })
             again += right.filter { stale.contains($0.id.lowercased()) }
         }
         // Another device's key change, or this one's the app's end cut short: walked to its end first, as any device may.
-        if changing { if try await finishRunningChange(in: ws, walk: walk) { moved = true } else { keptLooks.again(ws) } }
+        if changing { if try await finishRunningChange(in: ws, walk: walk) { pass.moved = true } else { keptLooks.again(ws) } }
         for verdict in broken {
-            if budget.spent { return (moved, false) }
+            if budget.spent { return false }
             budget.repairs += 1
+            pass.tried.insert(verdict.id.lowercased())
             switch try await repair(verdict, on: page, in: ws, walk: walk, restored: restored) {
-            case .done: moved = true
-            case .look: (moved, again) = (true, again + [verdict])
+            case .done: pass.moved = true
+            case .look: (pass.moved, again) = (true, again + [verdict])
             case .changed: again.append(verdict)
             case .left: break
             }
         }
         for verdict in again {
-            if budget.spent { return (moved, false) }
+            if budget.spent { return false }
+            pass.tried.insert(verdict.id.lowercased())
             // Only this device's own tries ran out, with nothing left out by the server: the page has all there is on the item.
             let own = alone.contains(verdict.id) ? keptItemPage(page: page.text, item: verdict.id) : nil
             do {
-                if try await settleAlone(verdict, on: own, stamp: page.stamp(of: verdict.id), in: ws, budget: &budget, walk: walk, restored: restored) { moved = true }
-            } catch is KeptSpent { return (true, false) }
+                if try await settleAlone(verdict, on: own, stamp: page.stamp(of: verdict.id), in: ws, budget: &budget, walk: walk, restored: restored) { pass.moved = true }
+            } catch is KeptSpent {
+                // Its turn wasn't over.
+                pass.tried.remove(verdict.id.lowercased())
+                pass.moved = true
+                return false
+            }
         }
-        return (moved, true)
+        return true
     }
 
     /* One item by itself, read again as it is now: a few times while it goes on changing. Whether anything of it moved, or may soon. */
@@ -493,7 +505,12 @@ extension Vault {
         }
         // Nor can this app's take a name along that nothing opens: such a change would never finish, and hold up every other. What
         // can go back still does, so that the item can be renamed.
-        let newKeys = asksNewKeys && !carries
+        // The page says nothing of a file's versions, and one that nothing opens holds its change open just the same.
+        let newKeys: Bool
+        do { newKeys = if asksNewKeys, !carries { try await versionsOpen(item.node, with: page.judged, in: ws) } else { false } } catch {
+            try setAside(verdict.id, at: stamp, after: error, in: ws)
+            return .left
+        }
         let id = verdict.id.lowercased()
         let family = isFamilyWorkspace(ws)
         let ref = NodeRef(workspaceId: ws, nodeId: id)
@@ -549,6 +566,17 @@ extension Vault {
         return .done
     }
 
+    /* Whether a file's versions each open with a key it has or had: one marked, or that none opens, is no work for this app's key changes. */
+    private func versionsOpen(_ node: NodeView, with kept: KeptKeys, in ws: String) async throws -> Bool {
+        if node.isFolder { return true }
+        return try await api.versions(of: node.id, workspaceId: ws).allSatisfy { version in
+            guard version.unopened != true, let envelope = try? base64urlDecode(value: version.contentKeyEnvelope) else { return false }
+            let ctx = VersionContext(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId)
+            return (try? kept.openVersion(ctx: ctx, keyEpoch: node.keyEpoch, suite: version.contentSuite, envelope: envelope,
+                                          rowSize: version.plaintextSize.flatMap { UInt64($0) })) != nil
+        }
+    }
+
     private func landedAny(_ key: KeptKeyRepair?, _ name: UInt64?) -> Bool { key?.back == true || name != nil }
 
     /* Its keys are still to change: an owed one at its own pace (`OwedKeyChanges`), and looked at again here in some hours. */
@@ -591,6 +619,8 @@ extension Vault {
      * same epoch. What it holds waits for the next sync, which opens it again under its folder's key.
      */
     private func takeAgain(_ node: NodeView) {
+        // A row read since the server answered (a sync, another device's change) stays, with its key.
+        if let held = opened[node.ref], node.isOlder(than: held.node) { return }
         opened[node.ref] = nil
         nodeKeys[node.ref] = nil
         ledgerOpened.remove(node.ref)
@@ -640,53 +670,92 @@ extension Vault {
 }
 
 /*
- * What a key change opens with when an item's own keys don't: everything kept in the drive. A device that still held a swapped
- * key wrote under it, and only the kept copy opens that, so nothing in an item is called broken before each was tried
- * (docs/drive-design.md, "Envelopes kept after a move or a rename"). Read once for a change, when the first thing in it
- * doesn't open, and never inside its turn: judging it can take seconds.
+ * What a key change opens with when an item's own keys don't. A device that still held a swapped key wrote under it, and only
+ * the kept copy opens that, so nothing in an item is called broken before each was tried (docs/drive-design.md, "Envelopes
+ * kept after a move or a rename"): what is kept in the drive, read once for a change when the first thing in it doesn't open,
+ * and past the pages that covers, the item's own page and its folder's. A link's end is for good, so before one the item's own page is
+ * always read, whatever the drive's feed said of anything being kept.
+ *
+ * Read never inside the change's turn: judging a page can take seconds.
  */
 struct KeptSpares {
-    /* Something of the change didn't open, and what is kept hasn't been read. */
-    private(set) var wanted = false
-    private var pages: [KeptKeys]?
-    var ready: Bool { pages != nil }
+    private var drive: [KeptKeys]?
+    /* Every page of the drive's was read, so no item's own has more. */
+    private var whole = false
+    /* By item, once its own page was asked for: empty where nothing is kept of it, or nothing this device may read or judge. */
+    private var own: [String: [KeptKeys]] = [:]
+    private var wantsDrive = false
+    private var wantsOwn: Set<String> = []
 
-    /* Past these, what doesn't open waits until the passes have settled more. */
+    /* Asked for since the last `load`. */
+    var wanted: Bool { wantsDrive || !wantsOwn.isEmpty }
+
     private static let most = 25
 
-    /* Every page's keys, or nil when they have to be read first (`load`). */
-    mutating func all() -> [KeptKeys]? {
-        if pages == nil { wanted = true }
-        return pages
+    /* What may open `node`, which doesn't by itself, or nil when it has to be read first (`load`). */
+    mutating func around(_ node: NodeView) -> [KeptKeys]? {
+        guard let drive else {
+            wantsDrive = true
+            return nil
+        }
+        return whole ? drive : pages(of: [node.id, node.parentId].compactMap { $0 })
+    }
+
+    /* The item's own page first, and what else was read, or nil when that page has to be read first. */
+    mutating func of(_ id: String) -> [KeptKeys]? { pages(of: [id]) }
+
+    private mutating func pages(of ids: [String]) -> [KeptKeys]? {
+        let unread = ids.map { $0.lowercased() }.filter { own[$0] == nil }
+        guard unread.isEmpty else {
+            wantsOwn.formUnion(unread)
+            return nil
+        }
+        return ids.flatMap { own[$0.lowercased()] ?? [] } + (drive ?? [])
     }
 
     mutating func load(_ vault: isolated Vault, in workspaceId: String, root: String) async throws {
-        guard wanted, pages == nil else { return }
+        guard wanted else { return }
         let ws = workspaceId.lowercased()
-        var found: [KeptKeys] = []
-        // Its feed says nothing is kept: nothing is asked.
-        if vault.keptSaid[ws]?.kept != false {
+        if wantsDrive, drive == nil {
+            // The change's own top first, alone, with the judge's larger allowance.
+            try await readOwn(root.lowercased(), vault, in: ws)
+            var found: [KeptKeys] = []
             do {
-                // The change's own top first, alone, with the judge's larger allowance.
-                let own = try await vault.keptPage(in: ws, item: root)
-                if !own.rows.items.isEmpty { found.append(own.judged) }
                 var after: String?
                 for _ in 0 ..< Self.most {
                     let page = try await vault.keptPage(in: ws, after: after)
                     if !page.rows.items.isEmpty { found.append(page.judged) }
                     after = page.rows.nextCursor
-                    if after == nil { break }
+                    if after == nil {
+                        whole = true
+                        break
+                    }
                 }
-            } catch {
-                switch error {
-                // Not this account's to read (a family's member), a server without it, or an answer the judge refuses: nothing more to try.
-                case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _),
-                     is KeptUnjudged: break
-                default: throw error
-                }
+            } catch where Self.nothingThere(error) {
+                // Not to be read at all: no item's own page is either.
+                whole = !(error is KeptUnjudged)
             }
+            drive = found
         }
-        pages = found
+        for id in wantsOwn { try await readOwn(id, vault, in: ws) }
+        (wantsDrive, wantsOwn) = (false, [])
+    }
+
+    private mutating func readOwn(_ id: String, _ vault: isolated Vault, in ws: String) async throws {
+        guard own[id] == nil else { return }
+        do {
+            let page = try await vault.keptPage(in: ws, item: id)
+            own[id] = page.rows.items.isEmpty ? [] : [page.judged]
+        } catch where Self.nothingThere(error) { own[id] = [] }
+    }
+
+    /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */
+    private static func nothingThere(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _),
+             is KeptUnjudged: true
+        default: false
+        }
     }
 }
 

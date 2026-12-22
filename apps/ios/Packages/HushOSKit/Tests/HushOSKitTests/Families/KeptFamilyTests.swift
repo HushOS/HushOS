@@ -152,6 +152,48 @@ extension OnFakeDrive {
             #expect(await b.phone.vault.keptToCheck() == [b.family.workspaceId])
         }
 
+        /* The same member renames `id`, under a key of their choosing. */
+        func renamed(_ b: Bench, _ id: String, to name: String, under key: Data) throws {
+            try b.server.lock.withLock {
+                let old = try #require(b.server.tree[id])
+                let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: b.family.workspaceId, nodeId: id, metadataVersion: old.metadataVersion + 1), nodeKey: key,
+                                              metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:]))
+                b.shelf.keepName(old, by: b.family.creator.userId, owner: false, seen: false)
+                b.server.change(id) { ($0["metadataVersion"], $0["metadataEnvelope"], $0["metadataSignature"]) = (old.metadataVersion + 1, base64urlEncode(bytes: sealed), NSNull()) }
+            }
+        }
+
+        /*
+         * A folder nothing says the right key of, its row held here from before: its first name never opened, its key was swapped and
+         * it was renamed under that, then moved with a key that opens for nobody. Its key change goes to its end with what is kept,
+         * and another item's after it. Fails if the walk stops at its row once the change has begun: no other of the family's could.
+         */
+        @Test func aFolderWhoseRightKeyNothingSaysIsReKeyedAndTheOthersAfterIt() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (family, server) = (b.family, b.server)
+            for folder in [family.rootId, family.docs.id] { _ = try await b.phone.vault.children(of: folder) }
+            let other = try randomBytes(length: 32)
+            try server.lock.withLock {
+                let garbage = base64urlEncode(bytes: try randomBytes(length: 300))
+                server.change(family.docs.id) { $0["metadataEnvelope"] = garbage }
+            }
+            try moved(b, family.docs.id, under: other)
+            let late = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id, parentKey: other,
+                                              key: try randomBytes(length: 32), kind: .file, name: "Late.txt", writer: family.creator, parentKeyEpoch: family.docs.keyEpoch)
+            server.put(late)
+            try renamed(b, family.docs.id, to: "Theirs", under: other)
+            try moved(b, family.docs.id, under: nil)
+            try moved(b, family.fileId, under: nil)
+            _ = await look(b)
+            _ = await look(b, after: KeptLooks.longRest)
+            #expect(server.name(of: family.docs.id) == "Theirs" && server.name(of: b.deep.id) == "Packing.txt" && server.name(of: late.id) == "Late.txt")
+            #expect(!server.running(family.docs.id) && !server.running(family.fileId))
+            #expect(server.node(family.fileId)?.keyEpoch == 200)
+            _ = await look(b)
+            #expect(b.shelf.isEmpty)
+        }
+
         /* An honest move is confirmed under the ledger's keys, and a key that opens for nobody put back, its name with it. */
         @Test func honestMovesAreConfirmedAndGarbageIsPutRight() async throws {
             let b = try await bench()

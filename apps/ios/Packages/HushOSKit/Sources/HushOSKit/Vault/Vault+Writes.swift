@@ -1713,7 +1713,7 @@ extension Vault {
                                                signing: .after(prior))
         try sendingIntoFamily(node.workspaceId)
         let renamed = try await api.rename(nodeId: node.id, workspaceId: node.workspaceId, metadataVersion: node.metadataVersion, keyEpoch: node.keyEpoch,
-                                           metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature)
+                                           metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature, changeSeq: seen(node, under: nodeKey))
         return try adopt(renamed.keeping(node.currentVersion), nodeKey: nodeKey, metadata: final, in: node.workspaceId)
     }
 

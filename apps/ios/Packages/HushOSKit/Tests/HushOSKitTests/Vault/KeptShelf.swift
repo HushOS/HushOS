@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Testing
 @testable import HushOSKit
 
 /*
@@ -51,8 +52,11 @@ final class KeptShelf {
         if first || old.metadataSigner?.id != writer { names[old.id, default: []].append(old) }
     }
 
-    /* As a key change finishes: what it re-keyed has no use for keys from before. */
-    func rekeyed(_ node: NodeView) { keys[node.id]?.removeAll { $0.node.keyEpoch < node.keyEpoch } }
+    /* As a key change finishes: what it re-keyed has no use for keys from before, nor for names under them. */
+    func rekeyed(_ node: NodeView) {
+        keys[node.id]?.removeAll { $0.node.keyEpoch < node.keyEpoch }
+        names[node.id]?.removeAll { $0.keyEpoch < node.keyEpoch }
+    }
 
     func needsNewKeys(_ node: NodeView) -> Bool { node.frozen == true || (keys[node.id] ?? []).contains { $0.repaired && $0.node.keyEpoch == node.keyEpoch } }
 
@@ -208,6 +212,48 @@ extension FakeDrive {
             made.metadataSigner = Signer(id: who)
             nodes[id] = made
             return id
+        }
+    }
+
+    /* `id`'s key swapped for `other` and put back by the same person: both are kept, and what is in it opens under its own. */
+    func swappedAndBack(_ who: String, _ id: String, _ other: Data) throws {
+        let own = try #require(currentKey(id))
+        let folder = try #require(nodes[id]?.parentId)
+        try movedBy(who, id, to: folder, .swapped(other))
+        try movedBy(who, id, to: folder, .swapped(own))
+    }
+
+    /* `count` files in `folder`, each moved by someone else since, whose ids come before every other's: that many kept items at the front. */
+    func keptInFront(_ count: Int, in folder: String, by who: String, _ wrapped: Wrapped = .honest) throws -> [String] {
+        let key = try #require(currentKey(folder))
+        return try (1 ... count).map { n in
+            let id = try addedBy(who, to: folder, under: key, name: "\(n).txt", id: String(format: "00000000-0000-4000-8000-%012d", n))
+            try movedBy(who, id, to: folder, wrapped)
+            return id
+        }
+    }
+
+    /* `id`'s name as these very words, under its own key: as a later app, or a careless one, could write it. */
+    func worded(_ id: String, _ words: String) throws {
+        try locked {
+            guard let old = nodes[id], let shelf else { return }
+            let sealed = try metadataWordsSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: old.metadataVersion), nodeKey: try serverKey(id),
+                                               words: Data(words.utf8))
+            nodes[id] = old.placed(old.parentId, parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, changeSeq: shelf.next(),
+                                   name: (old.metadataVersion, base64urlEncode(bytes: sealed)))
+        }
+    }
+
+    /* `id`'s version as an earlier key change marked it, or with a content key nothing opens. */
+    func spoil(_ id: String, unopened: Bool) throws {
+        try mark(id) { row in
+            let held = try #require(row.currentVersion)
+            var version = VersionView(id: held.id, objectId: held.objectId,
+                                      contentKeyEnvelope: unopened ? held.contentKeyEnvelope : base64urlEncode(bytes: try randomBytes(length: 120)),
+                                      status: held.status, contentSuite: held.contentSuite, chunkCount: held.chunkCount, contentNonce: held.contentNonce,
+                                      plaintextSize: nil, ciphertextSize: nil, readyAt: nil, signer: held.signer, signature: held.signature)
+            if unopened { version.unopened = true }
+            row = row.with(version: .some(version))
         }
     }
 

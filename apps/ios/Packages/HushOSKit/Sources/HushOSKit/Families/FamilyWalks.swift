@@ -184,14 +184,17 @@ extension Vault {
             // listing, a file (an item whose share ended, re-keyed on its own) through its folder's, or, one the listing
             // refuses, found through the folder's change feed.
             if let held = item(NodeRef(workspaceId: workspaceId, nodeId: rootId)), !held.isFolder, let parent = held.node.parentId {
-                try await openFolderChain(parent, in: workspaceId)
+                try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
             } else {
                 do {
                     try await openFolderChain(rootId, in: workspaceId)
                 } catch {
                     if case DriveAPIError.notAuthenticated = error { throw error }
-                    if FamilySync.transient(error) || areaLedger.nodeKey(workspaceId: workspaceId, nodeId: rootId) != nil { throw error }
-                    try await openWalkParent(rootId, in: workspaceId, checkStop: checkStop)
+                    if FamilySync.transient(error) { throw error }
+                    // One whose own row or name doesn't open here is re-keyed with what its former keys open: the folders above it,
+                    // opened with the parents of the work's nodes, are all it needs. Stopping at it would leave the change running,
+                    // and no other of the folder's could begin.
+                    if !Damage.explains(error) { try await openWalkParent(rootId, in: workspaceId, checkStop: checkStop) }
                 }
             }
             var cursor = WorkCursor()
@@ -269,15 +272,15 @@ extension Vault {
                     }
                 }
                 let sending = deferChildren(candidates.filter { !waiting.contains($0.node.id.lowercased()) })
-                let walker = carry == nil ? nil : try await identityKeys()
+                let walker = try await identityKeys()
                 var judged = false
                 let kept = try await FamilyLocks.keys.holding(workspaceId) {
-                    try await sendBatch(sending, rootId: rootId, epoch: epoch, workspaceId: workspaceId, seed: seed, carry: carry.map { ($0.carry, walker!) },
+                    try await sendBatch(sending, rootId: rootId, epoch: epoch, workspaceId: workspaceId, seed: seed, walker: walker, carry: carry?.carry,
                                         totals: &totals, judged: &judged, notCarried: &notCarried, shared: &shared, spares: &spares)
                 }
                 // A batch the server took that the carry judged: this device's mark moves on, and a list that didn't read is
                 // written again, empty, at the version served (its shares ended with the old key); its mark kept once that lands.
-                if judged, let carry, let walker {
+                if judged, let carry {
                     if carry.carry.unreadable() {
                         if !listReplaced {
                             listReplaced = true
@@ -290,8 +293,9 @@ extension Vault {
                 done += kept.count
                 progress(done)
                 // What is kept is still to be read: the work starts over with it, and this page isn't counted as one nothing came of.
-                if spares.wanted, !spares.ready {
+                if spares.wanted {
                     cursor = WorkCursor()
+                    (shared, notCarried) = (false, false)
                     continue
                 }
                 if !cursor.next(applied: kept.count, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
@@ -408,7 +412,7 @@ extension Vault {
      * The ids the server kept (ok or already).
      */
     private func sendBatch(_ sending: [RotationWorkNode], rootId: String, epoch: UInt64, workspaceId: String, seed: Data,
-                           carry: (FamilyCarry, IdentityKeys)?, totals: inout FamilyCarryTotals, judged: inout Bool,
+                           walker: IdentityKeys, carry: FamilyCarry?, totals: inout FamilyCarryTotals, judged: inout Bool,
                            notCarried: inout Bool, shared: inout Bool, spares: inout KeptSpares) async throws -> Set<String> {
         var made: [String] = []
         var kept: Set<String> = []
@@ -426,51 +430,68 @@ extension Vault {
             // Sealed in a format this app doesn't read: it waits, never sealed again as if it were this one.
             if (try? entry.node.checkEnvelopeSuite()) == nil { continue }
             if entry.node.keyEpoch < epoch, entry.marked { continue }
-            let rotated: RotatedNode
-            do {
-                let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
-                if let (judge, walker) = carry, !entry.shares.isEmpty || !entry.links.isEmpty {
-                    // Only shares and links whose record verifies and is on the folder's list are sealed again; the rest end.
-                    let outcome = try Self.kept(node) { node in
-                        try areaLedger.rotateNodeCarrying(workspaceId: workspaceId, node: node, targetEpoch: epoch, walker: walker, carry: judge)
-                    } again: {
-                        _ = areaLedger.rotateDrop(workspaceId: workspaceId, nodeIds: [node.nodeId])
-                    }
-                    carried[entry.node.id.lowercased()] = outcome
-                    rotated = outcome.node
-                } else {
-                    rotated = try areaLedger.rotateNode(workspaceId: workspaceId, node: node, targetEpoch: epoch, signingSeed: seed)
-                }
-            } catch let error as CoreError {
-                // Not broken before every key it and its folder have had was tried.
-                let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
-                let judge = entry.shares.isEmpty && entry.links.isEmpty ? nil : carry?.0
-                if judge != nil || (entry.shares.isEmpty && entry.links.isEmpty), let kept = spares.all() {
-                    let walker = try await identityKeys()
-                    let opened = kept.first { kept in
-                        do { return try areaLedger.rotateNodeWithKept(workspaceId: workspaceId, node: node, targetEpoch: epoch, walker: walker, carry: judge, kept: kept) } catch {
-                            // Opened, and only by a key its folder once had: whoever had that could have put it there.
-                            if (error as? CoreError).map(FamilyWords.message(of:))?.hasPrefix(Self.notCarriedWords) == true { notCarried = true }
-                            throw error
+            let id = entry.node.id
+            let bare = entry.shares.isEmpty && entry.links.isEmpty
+            let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
+            // Only shares and links whose record verifies and is on the folder's list are sealed again; the rest end.
+            let judge = bare ? nil : carry
+            var refused: CoreError?
+            // Opened, and only by a key its folder once had: whoever had that could have put it there.
+            var plantable = false
+            func drop() { _ = areaLedger.rotateDrop(workspaceId: workspaceId, nodeIds: [id]) }
+            /* Its keys made, opened by itself or with `kept` too; nil when it didn't open. */
+            func rotate(_ kept: KeptKeys?) throws -> CarriedNode? {
+                do {
+                    return try Self.kept(node) { node in
+                        if let kept {
+                            return try areaLedger.rotateNodeWithKept(workspaceId: workspaceId, node: node, targetEpoch: epoch, walker: walker, carry: judge, kept: kept)
                         }
-                    }
-                    if let opened {
-                        if judge != nil { carried[entry.node.id.lowercased()] = opened }
-                        made.append(entry.node.id)
-                        batch.append(Self.wire(entry, opened.node, rootId: rootId, epoch: epoch))
-                        continue
-                    }
+                        if let judge { return try areaLedger.rotateNodeCarrying(workspaceId: workspaceId, node: node, targetEpoch: epoch, walker: walker, carry: judge) }
+                        let plain = try areaLedger.rotateNode(workspaceId: workspaceId, node: node, targetEpoch: epoch, signingSeed: seed)
+                        return CarriedNode(node: plain, carried: [], ended: [], fromRemoved: 0)
+                    } again: { drop() }
+                } catch let error as CoreError {
+                    if FamilyWords.message(of: error).hasPrefix(Self.notCarriedWords) { plantable = true }
+                    refused = refused ?? error
+                    return nil
                 }
-                let message = FamilyWords.message(of: error)
-                if message.hasPrefix(Self.notCarriedWords) { notCarried = true }
-                if message.hasPrefix("This item has shares or links") || message.hasPrefix("This item has a share or link") { shared = true }
+            }
+            var rotated = try rotate(nil)
+            // Neither the item nor a link of it is broken before every key it and its folder have had was tried: the server ends a link
+            // for good that is sent as one that can't be sealed again. Shares that couldn't be judged say nothing of what opens it.
+            if rotated.map({ !$0.node.unopenedLinks.isEmpty }) ?? (bare || judge != nil) {
+                guard let pages = rotated == nil ? spares.around(entry.node) : spares.of(id) else {
+                    if rotated != nil { drop() }
+                    continue
+                }
+                var best: KeptKeys?
+                var fewest = rotated?.node.unopenedLinks.count
+                for page in pages {
+                    if rotated != nil { drop() }
+                    rotated = try rotate(page)
+                    guard let left = rotated?.node.unopenedLinks.count else { continue }
+                    if fewest.map({ left < $0 }) ?? true { (best, fewest) = (page, left) }
+                    if left == 0 { break }
+                }
+                if let fewest, fewest > 0 {
+                    if rotated != nil { drop() }
+                    // Opened by one of the drive's pages, a link of it still shut: its own page before that is taken for the end of it.
+                    if spares.of(id) == nil { continue }
+                    // None opened every link: the one that left the fewest, made again.
+                    rotated = try rotate(best)
+                }
+            }
+            guard let rotated else {
+                if plantable { notCarried = true }
+                let message = refused.map(FamilyWords.message(of:)) ?? ""
                 // Its shares couldn't be judged (the folder's list older than this device has seen, or unchecked): it waits, said as shared.
-                if carry != nil, !entry.shares.isEmpty || !entry.links.isEmpty { shared = true }
+                if message.hasPrefix("This item has shares or links") || message.hasPrefix("This item has a share or link") || judge != nil { shared = true }
                 continue
             }
-            made.append(entry.node.id)
-            if !rotated.rewrap, let metadata = rotated.metadata, metadata.signature == nil, metadata.rekey == nil { throw WalkStopped.couldNotSign }
-            batch.append(Self.wire(entry, rotated, rootId: rootId, epoch: epoch))
+            made.append(id)
+            if judge != nil { carried[id.lowercased()] = rotated }
+            if !rotated.node.rewrap, let metadata = rotated.node.metadata, metadata.signature == nil, metadata.rekey == nil { throw WalkStopped.couldNotSign }
+            batch.append(Self.wire(entry, rotated.node, rootId: rootId, epoch: epoch))
         }
         guard !batch.isEmpty else { return [] }
         // The folder's write rules as they stand now, right before the send (DriveAPI's final gate checks again).
@@ -504,6 +525,7 @@ extension Vault {
         again()
         var outcome = try rotate(rest)
         outcome.node.unsealableLinks += first.node.unsealableLinks
+        outcome.node.unopenedLinks += first.node.unopenedLinks
         return outcome
     }
 
