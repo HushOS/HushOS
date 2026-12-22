@@ -2,7 +2,7 @@ import type { DriveNode, ShareMount } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NotificationsAsk } from '@/components/account/notifications-ask';
 import { useDrive } from '@/components/drive/drive-shell';
 import { FileMark } from '@/components/drive/file-mark';
@@ -23,6 +23,7 @@ import {
 } from '@/lib/drive/drive';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { nodeTarget, type Added } from '@/lib/drive/everywhere';
+import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { familyQueryOptions } from '@/lib/families/families-shell';
 import { nameWriter, writerName } from '@/lib/trust/integrity-lines';
 
@@ -112,6 +113,10 @@ function Rows({
     const navigate = useNavigate();
     const queryClient = useQueryClient();
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
+    useClosesWithShare(
+        previewing,
+        useCallback(() => setPreviewing(null), []),
+    );
     const shares = rows.flatMap((row) => ('share' in row ? [row.share] : []));
     const added = rows.flatMap((row) => ('added' in row ? [row.added.node] : []));
     const [menuOpen, setMenuOpen] = useState(false);

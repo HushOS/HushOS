@@ -170,6 +170,7 @@ export function Preview({
     files,
     current,
     onChange,
+    onEnded,
     onDownload,
     onShare,
     onInfo,
@@ -180,6 +181,11 @@ export function Preview({
     files: DriveNode[];
     current: DriveNode | null;
     onChange: (node: DriveNode | null) => void;
+    /*
+     * Given once the files are no longer this person's to open (their share ended): called as soon as
+     * no editor holds anything unsaved. One that does stays until the person closes it.
+     */
+    onEnded?: () => void;
     onDownload: (node: DriveNode) => void;
     /* Where the person may share the file, Share in the header. */
     onShare?: (node: DriveNode) => void;
@@ -327,6 +333,22 @@ export function Preview({
         dirtyNow.current = false;
         onChange(null);
     };
+    const over = editing === null;
+    useEffect(() => {
+        if (!onEnded) return;
+        if (over) return onEnded();
+        const session = liveSession.current;
+        const leave = () => {
+            if (liveSession.current !== session || dirtyNow.current) return;
+            guard.current.discarded = true;
+            liveSession.current = null;
+            setEditing(null);
+        };
+        // A save on its way is waited for: it may still land, or leave its text here unsaved.
+        const finishing = guard.current.finishing?.();
+        if (finishing) void finishing.then((landed) => landed && leave());
+        else leave();
+    }, [onEnded, over]);
     const canEditText =
         current !== null &&
         editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&

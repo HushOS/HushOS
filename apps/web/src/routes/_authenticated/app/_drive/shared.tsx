@@ -14,7 +14,7 @@ import {
     UserXIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useContactFlow } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
@@ -74,6 +74,7 @@ import {
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
+import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { cue } from '@/lib/platform/sounds';
 import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { copySecret } from '@/lib/platform/clipboard';
@@ -185,6 +186,10 @@ function WithMe() {
     const navigate = useNavigate();
     const shares = useQuery(sharedQueryOptions);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
+    useClosesWithShare(
+        previewing,
+        useCallback(() => setPreviewing(null), []),
+    );
     // Each row's menu is what the table gives a share's top item, by the role it was shared
     // with (lib/drive/folder-capabilities.ts): a viewer's changes nothing, an editor's may be
     // renamed, coloured and have its earlier versions handled, as inside the shared folder.
@@ -214,8 +219,8 @@ function WithMe() {
     }, [list.open, queryClient]);
 
     if (shares.isPending) return <SkeletonRows />;
-    if (shares.isError)
-        return <Failed error={shares.error} onRetry={() => void shares.refetch()} />;
+    // Asked again and not answered: the list stays, with whatever is open from it.
+    if (!shares.data) return <Failed error={shares.error} onRetry={() => void shares.refetch()} />;
     if (shares.data.length === 0)
         return (
             <EmptyState
