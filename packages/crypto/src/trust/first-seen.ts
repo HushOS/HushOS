@@ -1,10 +1,18 @@
+import type { ServedKeys } from '../account/identity';
 import {
-    verifyIdentityKeys,
-    verifySuccessionChain,
-    type ServedKeys,
-    type SuccessionLink,
-} from '../account/identity';
-import { keyCommitment, pinKeysOfServed, pinTrust, type GuardEntry, type PinKeys } from './pins';
+    followIdentityLinks,
+    verifyServedIdentity,
+    type MemberLink,
+    type UpgradeLink,
+} from '../account/identity-v3';
+import {
+    keyCommitment,
+    pinKeysOfServed,
+    pinTrust,
+    servedKeyDigest,
+    type GuardEntry,
+    type PinKeys,
+} from './pins';
 
 /*
  * First-seen pins (docs/optional-verification.md 2): the rules that let a
@@ -27,6 +35,11 @@ export { nextGuardEntry, type GuardEntry } from './pins';
  * forward on Ed25519 alone (docs/identity-pq-design.md 2). Null when the rule
  * does not apply (another key, a statement that does not hold, a pin that is
  * verified or first-seen already); the pin is then left as it is.
+ *
+ * Somebody upgraded since has another X25519 key (docs/identity-v3-design.md 2).
+ * Then the old keys their `upgrade` link names are held against the pin, and the
+ * link has to lead to every key served. The ML-DSA key it starts from is the
+ * link's own word, as the statement's is above, so this too is only first-seen.
  */
 export async function firstSeenOfLegacy<T extends PinKeys>(
     userId: string,
@@ -39,15 +52,29 @@ export async function firstSeenOfLegacy<T extends PinKeys>(
         kemPublicKey: string;
         keysSignature: string;
     },
+    upgrade: UpgradeLink | null = null,
 ): Promise<T | null> {
     const trust = await pinTrust(pin);
     if (trust !== 'legacy' && trust !== 'invalid') return null;
+    const mlDsaPublicKeyHash = upgrade && (await servedKeyDigest(upgrade.oldMlDsaPublicKey));
+    const same =
+        pin.encryptionPublicKey === served.encryptionPublicKey &&
+        pin.signingPublicKey === served.signingPublicKey;
     if (
-        pin.encryptionPublicKey !== served.encryptionPublicKey ||
-        pin.signingPublicKey !== served.signingPublicKey
+        !same &&
+        !(
+            upgrade &&
+            mlDsaPublicKeyHash &&
+            (await followIdentityLinks(
+                userId,
+                { ...pin, keyVersion: pin.keyVersion ?? null, mlDsaPublicKeyHash },
+                served,
+                [{ ...upgrade, kind: 'upgrade' }],
+            ))
+        )
     )
         return null;
-    if (!(await verifyIdentityKeys(userId, served))) return null;
+    if (!(await verifyServedIdentity(userId, served))) return null;
     try {
         return { ...pin, ...(await pinKeysOfServed(served, 'seen')) };
     } catch {
@@ -75,7 +102,7 @@ export async function guardAgrees(
     userId: string,
     guard: GuardEntry | null | 'unreadable',
     pin: PinKeys | null,
-    succession: { served: ServedKeys; links: SuccessionLink[] } | null = null,
+    succession: { served: ServedKeys; links: MemberLink[] } | null = null,
 ): Promise<GuardVerdict> {
     if (guard === 'unreadable') return 'unchecked';
     if (guard === null) return 'first-use';
@@ -94,7 +121,7 @@ export async function guardAgrees(
         return 'changed';
     }
     if ((await keyCommitment(served)) !== keys) return 'changed';
-    const valid = await verifySuccessionChain(
+    const followed = await followIdentityLinks(
         userId,
         {
             keyVersion: guard.keyVersion,
@@ -105,5 +132,5 @@ export async function guardAgrees(
         succession.served,
         succession.links,
     );
-    return valid ? 'follows' : 'changed';
+    return followed ? 'follows' : 'changed';
 }

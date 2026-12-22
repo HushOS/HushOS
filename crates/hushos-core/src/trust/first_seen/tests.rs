@@ -8,10 +8,11 @@
 
 use super::*;
 use crate::account::identity::{
-    identity_create, identity_open, identity_succeed, public_identity, IdentityEnvelope,
+    identity_create, identity_open, identity_succeed, public_identity, IdentityEnvelope, KEM_PUBLIC_KEY_BYTES,
 };
 use crate::account::identity::{succession_chain_verify, PinnedKeys};
 use crate::primitives::bytes::{encode, random};
+use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
 use crate::primitives::signatures::{
     keys_statement, metadata_integrity, metadata_sign, sign_hybrid, signing_public_key, succession_statement,
     Integrity, MetadataStatement, NodeKind, TrustedKeys,

@@ -121,8 +121,15 @@ Today's rules would still bother people, and four things have to be fixed in the
 
 - **Follow an upgrade silently.** Today any key replacement waits until the person next opens or shares something with her, and what is shared pauses until then. That is right for new keys after a stolen phone. It is wrong for this. A valid upgrade link is followed on sight, and noted with its date in the contact's details, where a replacement is noted today. What a thief of the old keys gains by the silence is under "On paper".
 - **Don't say she replaced her keys.** Contacts would say so today, for everyone, in one week.
-- **A pin from before ML-DSA** must follow the link too, in the PR that brings the upgrade to the apps (`followIdentityLinks` leaves it alone and says so). Such a person has a new X25519 key now, and today's code calls that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
+- **A pin from before ML-DSA** must follow the link too (`firstSeenOfLegacy`; `followIdentityLinks` leaves it alone). Such a person has a new X25519 key now, and the code before this called that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
 - **Serve the link beside the identity.** Asking for it separately tells the server whom a device has pinned.
+
+What a pin gains by it is two fields, which every app since 1.12 keeps when it saves a pin and none of them reads:
+
+- **`keysUpgradedAt`**, the day it followed an upgrade. It has a field of its own because `keysReplacedAt` is what makes People say somebody replaced their keys.
+- **`replacedKeys`**, each identity the pin has moved on from: its key version, its Ed25519 key and the digest of its ML-DSA key. `previousSigningKeys` can't say this. It has no versions, and an upgrade changes the version and the ML-DSA key and not the Ed25519 one.
+
+Contacts may be so full that a followed upgrade can't be saved. Then it is used and not saved, and the link is checked again the next time.
 
 And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends, and says "Maya's app has to finish updating" when only one side has.
 

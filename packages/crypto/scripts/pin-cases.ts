@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { fingerprint } from '../src/primitives/fingerprint';
 import { keyCommitment, pinKeysOfServed } from '../src/trust/pins';
 
 /*
@@ -194,6 +196,29 @@ for (const [what, change] of [
     );
 }
 
+/* Written out from the digests, not by the function the cases are for. */
+const digest = (length: number, fill: number) =>
+    createHash('sha256').update(new Uint8Array(length).fill(fill)).digest();
+const larger = (print: string) => ({
+    encryptionPublicKey: b64(32, 1),
+    signingPublicKey: b64(32, 2),
+    mlDsaPublicKeyHash: digest(2592, 3).toString('hex'),
+    kemPublicKeyHash: digest(1568, 4).toString('hex'),
+    keyVersion: 3,
+    fingerprint: print,
+});
+const LARGER = {
+    seen: larger(''),
+    verified: larger(
+        await fingerprint(
+            new Uint8Array(32).fill(1),
+            new Uint8Array(32).fill(2),
+            digest(2592, 3),
+            digest(1568, 4),
+        ),
+    ),
+};
+
 const servedPins = [
     { name: 'first-seen', served: served(K1, 3), form: 'seen', expected: await pin(K1, 'seen', 3) },
     {
@@ -201,6 +226,25 @@ const servedPins = [
         served: served(K1, 3),
         form: 'verified',
         expected: await pin(K1, 'verified', 3),
+    },
+    // The larger keys (docs/identity-v3-design.md 1): both of them, never one of each.
+    ...(['seen', 'verified'] as const).map((form) => ({
+        name: `the larger keys, ${form}`,
+        served: { ...served(K1, 3), mlDsaPublicKey: b64(2592, 3), kemPublicKey: b64(1568, 4) },
+        form,
+        expected: LARGER[form],
+    })),
+    {
+        name: 'the larger ML-DSA key beside the smaller ML-KEM key',
+        served: { ...served(K1), mlDsaPublicKey: b64(2592, 3) },
+        form: 'seen',
+        expected: null,
+    },
+    {
+        name: 'the larger ML-KEM key beside the smaller ML-DSA key',
+        served: { ...served(K1), kemPublicKey: b64(1568, 4) },
+        form: 'seen',
+        expected: null,
     },
     {
         name: 'a padded key',

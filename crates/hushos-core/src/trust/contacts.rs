@@ -6,11 +6,10 @@
 //! neither written nor read: it opens as no settings. The server stores the
 //! envelope and a version for compare-and-set.
 
-use crate::account::identity::KEM_PUBLIC_KEY_BYTES;
 use crate::primitives::bytes::{decode, encode, expect_len, random, SecretBytes, KEY_BYTES, NONCE_BYTES};
 use crate::primitives::envelope::{context, open_with_nonce, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
-use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
+use crate::primitives::identity_signatures::is_lattice_pair;
 use hkdf::Hkdf;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -66,7 +65,7 @@ pub fn identity_fingerprint(
 }
 
 /// The version 3 fingerprint from the four public keys themselves, digesting
-/// the ML-DSA (1952 bytes) and ML-KEM (1184 bytes) keys.
+/// the ML-DSA and ML-KEM keys: both of the sizes of one identity version.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn identity_fingerprint_of_keys(
     encryption_public_key: Vec<u8>,
@@ -74,7 +73,7 @@ pub fn identity_fingerprint_of_keys(
     ml_dsa_public_key: Vec<u8>,
     kem_public_key: Vec<u8>,
 ) -> CoreResult<String> {
-    if ml_dsa_public_key.len() != ML_DSA_PUBLIC_KEY_BYTES || kem_public_key.len() != KEM_PUBLIC_KEY_BYTES {
+    if !is_lattice_pair(&ml_dsa_public_key, &kem_public_key) {
         return Err(input("Invalid identity key."));
     }
     identity_fingerprint(
@@ -506,7 +505,9 @@ pub fn settings_open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::identity::KEM_PUBLIC_KEY_BYTES;
     use crate::primitives::bytes::TAG_BYTES;
+    use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
 
     #[test]
     fn the_fingerprint_is_the_web_s_version_3_and_changes_with_any_of_the_four_keys() {
@@ -536,7 +537,15 @@ mod tests {
             .unwrap()
         );
         // A digest is not a key: the full-key form refuses one.
-        assert!(identity_fingerprint_of_keys(vec![1; 32], vec![2; 32], vec![3; 32], kem).is_err());
+        assert!(identity_fingerprint_of_keys(vec![1; 32], vec![2; 32], vec![3; 32], kem.clone()).is_err());
+        // The larger pair has words too; one key of each size has none.
+        let of = |ml_dsa: &[u8], kem: &[u8]| {
+            identity_fingerprint_of_keys(vec![1; 32], vec![2; 32], ml_dsa.to_vec(), kem.to_vec())
+        };
+        let (ml_dsa_87, kem_1024) = (vec![5u8; 2592], vec![6u8; 1568]);
+        assert!(of(&ml_dsa_87, &kem_1024).is_ok());
+        assert!(of(&ml_dsa_87, &kem).is_err());
+        assert!(of(&ml_dsa, &kem_1024).is_err());
         assert_eq!(
             key_digest(b"abc".to_vec()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

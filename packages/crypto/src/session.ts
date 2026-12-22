@@ -12,10 +12,8 @@ import {
 import {
     createIdentity,
     createSuccessor,
-    verifySuccessionChain,
     type PinnedKeys,
     type ServedKeys,
-    type SuccessionLink,
     openIdentityEncryptionKey,
     openIdentityKemKey,
     openIdentitySigningKey,
@@ -25,6 +23,7 @@ import {
     publicIdentity,
     type IdentityEnvelope,
 } from './account/identity';
+import { followIdentityLinks, verifyServedIdentity, type MemberLink } from './account/identity-v3';
 import {
     createGroupSession,
     isGroupMessage,
@@ -291,13 +290,14 @@ type BaseRequests = {
     identitySucceed: { userId: string; identity: IdentityEnvelope };
     /*
      * Whether a contact's served keys follow from their pinned keys through
-     * the succession links the server returned. Pure; needs no unlock.
+     * the links the server returned, and whether they replaced their keys on
+     * the way or only upgraded them. Pure; needs no unlock.
      */
     identityVerifyChain: {
         userId: string;
         pinned: PinnedKeys;
         served: ServedKeys;
-        links: SuccessionLink[];
+        links: MemberLink[];
     };
     /*
      * A version 1 identity upgraded to version 2 (docs/identity-pq-design.md 2):
@@ -306,7 +306,7 @@ type BaseRequests = {
      * open whatever the server answers with (refresh).
      */
     identityUpgrade: { userId: string; identity: IdentityEnvelope };
-    /* Whether a served version 2 identity's keys statement holds; pure, needs no unlock. Not a reason to trust. */
+    /* Whether the keys statement of a served identity of version 2 or 3 holds; pure, needs no unlock. Not a reason to trust. */
     identityVerifyKeys: {
         userId: string;
         identity: {
@@ -1121,7 +1121,7 @@ type BaseResults = {
         history: { keyVersion: number; encryptionPublicKey: string; signingPublicKey: string }[];
     };
     identitySucceed: { identity: IdentityEnvelope; signature: string; consent: string };
-    identityVerifyChain: { valid: boolean };
+    identityVerifyChain: { valid: boolean; replaced: boolean };
     identityUpgrade: { identity: IdentityEnvelope };
     identityVerifyKeys: { valid: boolean };
     settingsKeyCreate: { settingsKey: SettingsKeyEnvelope };
@@ -2952,7 +2952,8 @@ export function createCryptoSession() {
             }
             case 'identityVerifyChain': {
                 const { userId, pinned, served, links } = message.input;
-                return { valid: await verifySuccessionChain(userId, pinned, served, links) };
+                const followed = await followIdentityLinks(userId, pinned, served, links);
+                return { valid: followed !== null, replaced: followed?.replaced ?? false };
             }
             case 'identityUpgrade': {
                 const { userId, identity } = message.input;
@@ -2967,7 +2968,7 @@ export function createCryptoSession() {
             }
             case 'identityVerifyKeys': {
                 const { userId, identity } = message.input;
-                return { valid: await verifyIdentityKeys(userId, identity) };
+                return { valid: await verifyServedIdentity(userId, identity) };
             }
             case 'settingsKeyCreate':
             case 'settingsKeyOpen': {

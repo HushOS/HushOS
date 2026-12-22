@@ -1,4 +1,5 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
+import type { UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
 import type { Capabilities, DriveErrorCode } from './protocol';
 
@@ -867,6 +868,8 @@ export type ServedIdentity = {
     mlDsaPublicKey: string | null;
     kemPublicKey: string | null;
     keysSignature: string | null;
+    /* The link that brought them to these keys, while an upgrade did (docs/identity-v3-design.md 2). */
+    upgrade?: { kind: 'upgrade' } & UpgradeLink;
 };
 /* A share received: the node as a root of its own, and the granter's key to check against a pin. */
 export type SharedWithMeView = {

@@ -4,8 +4,9 @@ import { apiClient, unwrap } from '@/lib/platform/api-client';
 
 const api = () => apiClient().auth;
 /*
- * The server can hold identities of version 3 and their links (docs/identity-v3-design.md 2); this app
- * reads version 2. They pass through here as they come, and are refused where a key is opened or checked.
+ * The server can hold identities of version 3 and their links (docs/identity-v3-design.md 2). This app
+ * follows a contact to them and holds only version 2 ones itself: an identity of its own passes through
+ * here as it comes, and is refused where its keys are opened.
  */
 type Read<Call extends keyof AuthApi> = ReturnType<AuthApi[Call]>;
 
