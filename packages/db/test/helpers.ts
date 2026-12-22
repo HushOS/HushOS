@@ -10,7 +10,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { db } from '../src/client';
-import { listChanges, type CreateLink, type CreateShare } from '../src/drive';
+import type { CreateLink, CreateShare } from '../src/drive';
 import {
     accountKeys,
     accountIdentities,
@@ -129,6 +129,8 @@ export async function ownFeed(input: { workspaceId: string; since: number; limit
         .from(personalWorkspaces)
         .where(eq(personalWorkspaces.workspaceId, input.workspaceId));
     const page = { ...input, userId: owner!.userId };
+    // Not at the top: tests that set the environment first load this file before they do.
+    const { listChanges } = await import('../src/drive');
     await holdOwnWorkspace(page);
     const read = await listChanges(page);
     if (!read) throw new Error('The owner was refused their own feed.');
