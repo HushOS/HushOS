@@ -493,6 +493,30 @@ describe('a frozen item', () => {
         expect(await db.select().from(driveKeptKeys)).toEqual([]);
         expect(await db.select().from(driveKeptSteps)).toEqual([]);
     });
+    test('in a family, a member deletes it for good only while all in it is theirs', async () => {
+        const { folder, top } = await family();
+        const within = await folder.folder(top, 'Within');
+        const [hers, shut] = [
+            await planted(folder, within, carol.userId),
+            await planted(folder, within, carol.userId),
+        ];
+        // Somebody else's work, shut in the folder with the key that opens for nobody.
+        await planted(folder, shut, owner.userId);
+        const run = await start(folder, within);
+        await run.rekey(within, top);
+        for (const item of [hers, shut]) expect(await run.freeze(item)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        const purge = async (item: Item, writer: string) => {
+            const at = { workspaceId: folder.workspaceId, nodeId: item.id, writer };
+            expect(await statusOf(drive.trashNode({ ...at, writer: owner.userId }))).toBe('ok');
+            return statusOf(drive.purgeNode(at));
+        };
+        expect(await purge(hers, carol.userId)).toBe('ok');
+        expect(await purge(shut, carol.userId)).toBe('forbidden');
+        expect((await rowOf(shut.id)).purgedAt).toBeNull();
+        const at = { workspaceId: folder.workspaceId, nodeId: shut.id, writer: owner.userId };
+        expect(await statusOf(drive.purgeNode(at))).toBe('ok');
+    });
 });
 
 const tryFolder = async (on: Device, into: Item, by = on.owner) => {

@@ -335,7 +335,7 @@ describe('a folder a member’s batch gave a key that opens', () => {
         await f.theirs.moves(older.id, fresh.id, await f.keyOf(fresh.id));
         await f.theirs.moves(fresh.id, plans.id);
         await server.trashNode(f.member.userId, f.ws, gone.id);
-        await server.purgeNode(f.member.userId, f.ws, gone.id);
+        await server.purgeNode(f.manager.userId, f.ws, gone.id);
 
         await closes();
         expect(await f.reads(fresh, older)).toEqual(['Made by her', 'Older']);

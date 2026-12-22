@@ -807,7 +807,7 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
 
-**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them. That member can delete the item forever as well, so nothing is added against it.
+**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them.
 
 A confirm is also refused `rotating` while a key change has re-keyed the item and isn't finished.
 
