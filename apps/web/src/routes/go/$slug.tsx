@@ -133,15 +133,18 @@ function OfferPage() {
           })
         : null;
     // Signed in: the code is kept for this account's next checkout, so it applies without typing.
+    // Once a visit: `terms` is a new object after every refresh of the page's data, and asking
+    // again then could bring back a code the checkout has just used.
+    const discounts = terms !== null;
     const [remembered, setRemembered] = useState<'pending' | 'done' | 'failed'>('pending');
     const remembering = useRef<Promise<unknown> | null>(null);
     useEffect(() => {
-        if (!hasSession || !terms) return;
+        if (!hasSession || !discounts) return;
         remembering.current = growthApi.rememberCoupon(landing.code).then(
             () => setRemembered('done'),
             () => setRemembered('failed'),
         );
-    }, [hasSession, terms, landing.code]);
+    }, [hasSession, discounts, landing.code]);
     // Signed in, the plan's button is the checkout itself, once the code is on record.
     const navigate = useNavigate();
     const [starting, setStarting] = useState<string | null>(null);
