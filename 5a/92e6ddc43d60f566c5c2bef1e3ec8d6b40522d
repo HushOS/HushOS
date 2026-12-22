@@ -1,0 +1,141 @@
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_be92c4cb7fa86c 260-261
+packages/db/src/sent-files.ts
+  s_9ed304099a1ee9::t_f19829007a80a6 2-7,9-18,20-95,101-102,106,109-114,125-328
+  s_4677cab5ae2f49::t_8c54da87c23370 329-333
+  s_4677cab5ae2f49::t_50ffadbefaeee0 1,8,19,96-100,103-105,107-108,115-124
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_8747b4e3969584 60
+packages/db/src/add-links-end.ts
+  s_4677cab5ae2f49::t_3fa05eed652229 1,100-109
+  s_4677cab5ae2f49::t_cb3a8e9c9bba99 4-10,21-24,48-99
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_24fccced02934e 1,9,12,236-239,241-270
+  s_4677cab5ae2f49::t_c5b04028c922e2 75-91,151,153-156
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_79c9a7f5670544 17,27,30,33,1333-1334,1335-1337,1340-1353
+  s_4677cab5ae2f49::t_4d26d3599dc8bd 28,1243-1257,1338-1339,1354-1411
+packages/drive/package.json
+  s_4677cab5ae2f49::t_8f5dc4595c8715 10
+  s_4677cab5ae2f49::t_5beb7bcc628441 11
+packages/db/src/add-links.test.ts
+  s_4677cab5ae2f49::t_a9e9b63b70b3b8 106-107
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_2c7770ea81136e 700-703,731-732,753-814
+  s_4677cab5ae2f49::t_d34d766d597dfd 815
+  s_4677cab5ae2f49::t_d3db87e4148872 287-293,306-308,740-743
+apps/web/src/lib/api/guards.test.ts
+  s_4677cab5ae2f49::t_756e0a3f0973b8 64-67
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_53598f01951dfe 1782
+  s_4677cab5ae2f49::t_478a9751e9f2a1 4581-4585,5353-5356
+  s_4677cab5ae2f49::t_9507786530993e 19
+  s_4677cab5ae2f49::t_dad6d98dbd5334 1783,1790-1792,1804,2090,2108,2866,4533,5368-5378
+  s_4677cab5ae2f49::t_61f38802f3c5d2 4042,4076,4124-4125,4128-4226,4268-4269,4272,4279-4281
+  s_4677cab5ae2f49::t_381541ba85b0a6 4282-4283,4286,4702-4703
+packages/db/src/drive.pool.test.ts
+  s_4677cab5ae2f49::t_69f680e058fdc3 34,40,44,52,816-841
+  s_4677cab5ae2f49::t_1eb21630b26c5d 891-918
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_4316ed5b4dd366 1838,1854,1856-1865,2902-2908
+  s_4677cab5ae2f49::t_2c1d80e919b22d 349,388,536,597,600,616,696,1193,2381,2404,2410,2430-2431
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_a43ba3d1328f4e 13,23-25,28-34,36-38,163-166,222-228,230-267,358,363,429,430,475,481-482
+  s_4677cab5ae2f49::t_745375dd240438 3-10,12,35,89-97,216-221,229,268-357,359-362,364-428,431-474,476-480
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_39b5d45ff6db5c 16,515-540
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_9be40bd75e8cc0 6,143-167
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_b189661def8c8f 3,6,14-15,18-19,34,54-60,78,87,91-173
+  s_4677cab5ae2f49::t_952453ce95dc1f 7,16,21-22,25,27,33,37-38,40,230-279
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_490b148989ccbd 76
+packages/drive/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_ac369ce0e54a0d 1-189,200-205,207,209,211,214-215,217,219,222-225,264-364
+  s_4677cab5ae2f49::t_baca3cf7b3083f 190-199,206,208,210,212-213,216,218,220-221,226-263
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_1f066e1c564469 3,24,248-249,251-256,264,270
+  s_4677cab5ae2f49::t_4bf29affedff25 85-87,92-93
+packages/drive/src/sent-files.ts
+  s_4677cab5ae2f49::t_f2a726abd8f11a 1-28,33-34,37-57,60-62,64-70,96-141,147,168-172,176-286
+  s_4677cab5ae2f49::t_9e0b790c3e2c52 29-32,35-36,58-59,63,71-95,142-146,148-162,163,165-167,173-175
+  s_4677cab5ae2f49::t_009c424510d88c 164
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_5f895ce6c3601e 4,7-13
+  s_4677cab5ae2f49::t_5841b423045f0c 5
+apps/web/src/lib/api/add-links-off.test.ts
+  s_4677cab5ae2f49::t_93816b3edfc7f3 47-50
+  s_4677cab5ae2f49::t_0ff53cd821c206 51-53
+packages/db/drizzle/20261222194603_sent_files/snapshot.json
+  s_4677cab5ae2f49::t_dec0d4cb29bf6d 1-587
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_ff48f2f7bb189c 1074-1075
+  s_4677cab5ae2f49::t_733a48207646ad 938-942,945-1000
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_e2f0371435a8a3 1-315,354-511
+  s_4677cab5ae2f49::t_4f519819da6164 512-515
+  s_4677cab5ae2f49::t_19edc2e686bb8b 316-353
+packages/db/src/add-ticket.ts
+  s_4677cab5ae2f49::t_ae5b46c2015908 44-57,64
+packages/db/drizzle/20261222194603_sent_files/migration.sql
+  s_4677cab5ae2f49::t_d4239a19defb5f 1-71
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_cbae38e26939a7 942-951
+  s_4677cab5ae2f49::t_e8116f7bf3fc86 918-920,952-994
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_10f8f5b3bb2a9c 19,931-932,1249-1255,3702
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_9cf0ce10824c52 18-20,1739-1742
+  s_4677cab5ae2f49::t_aa47dbb2a0cec5 8-10,1747-1749
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_694cd06248f2b8 2617-2623
+  s_4677cab5ae2f49::t_a3c58906906801 2611-2616
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_0250e32d951dbe 562,566-577
+  s_4677cab5ae2f49::t_c4e0461a3ff9dd 113-114,269
+  s_4677cab5ae2f49::t_e39ed8e6a6f3e0 578-580
+  s_4677cab5ae2f49::t_57f36a6457ef2b 3,558,582-594
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_c58e79a607abf0 6,13,28,30-33,45,54,259-309
+packages/db/src/drive.purge-batch.test.ts
+  s_4677cab5ae2f49::t_eed84da174a982 13,16,26,633-645
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_cfe3de188b1d45 14
+packages/db/test/signed.ts
+  s_4677cab5ae2f49::t_d31c9dd6066637 6,219-248
+packages/db/drizzle/20261222203957_taken_in/migration.sql
+  s_4677cab5ae2f49::t_c582c7ff92f893 1-9
+packages/db/drizzle/20261222203957_taken_in/snapshot.json
+  s_4677cab5ae2f49::t_d621334f80e9fd 1-123
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_2707f1f39dd3a0 1-402
+packages/db/src/take-in.ts
+  s_4677cab5ae2f49::t_05030e3b6fa682 1-180
+packages/drive/src/take-in.ts
+  s_4677cab5ae2f49::t_41c4d851bda4a0 1-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5a92e6ddc43d60f566c5c2bef1e3ec8d6b40522d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9ed304099a1ee9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af58b8f71d0ee375d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
