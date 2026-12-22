@@ -778,9 +778,14 @@ struct OnThisPhoneView: View {
 
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         Button {
-            if let item = items[entry.keptID] ?? store.everything.first(where: { store.keptID($0).isSame(entry.keptID) }) { Opener.open(item, store: store) { viewing = $0 } }
-            // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is.
-            else { KeptOpener.open(entry, store: store) }
+            Task {
+                // Looked up again: a share's file its owner replaced changes neither version the rows are read by, and would
+                // open here as if the copy kept were the newest.
+                if let fresh = await store.vault.row(of: entry.keptID) { items[entry.keptID] = fresh }
+                if let item = items[entry.keptID] ?? store.everything.first(where: { store.keptID($0).isSame(entry.keptID) }) { Opener.open(item, store: store) { viewing = $0 } }
+                // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is.
+                else { KeptOpener.open(entry, store: store) }
+            }
         } label: {
             if let item = items[entry.keptID] {
                 NodeRow(item: item, note: entry.size.map { formatBytes(Int64($0)) })

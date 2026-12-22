@@ -535,8 +535,8 @@ enum Opener {
             store.notify("You’re offline. Files you keep on this phone open without a connection.")
         } else if store.endsThisSession(error) {
             // The session alert says it. (A late 401 of a session no longer in use says nothing of the one in use.)
-        } else {
-            store.notify("Couldn’t open “\(item.name)”. Check your connection and try again.")
+        } else if let words = ErrorWords.say(error, otherwise: "Try again.") {
+            store.notify("Couldn’t open “\(item.name)”. " + words)
         }
     }
 
@@ -575,13 +575,15 @@ enum KeptOpener {
         guard FileManager.default.fileExists(atPath: Offline.file(for: entry).path), let top = TextPrompt.topController() else { return false }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         let close: Close = { [weak host] then in
-            guard let host, host.presentingViewController != nil else { return }
+            guard let host, host.presentingViewController != nil, !host.isBeingDismissed else { return }
             host.dismiss(animated: true, completion: then)
         }
         var later: (@MainActor () async -> Void)?
         if let newest { later = { await newest(close) } }
         host.rootView = AnyView(KeptCopyViewer(entry: entry, newest: later).environment(store).tint(Alpine.primary))
-        host.modalPresentationStyle = .fullScreen
+        // Over the app, not in place of it: .fullScreen takes the main view off screen, and with it the loop that asks the
+        // server for changes, so a page saying "offline" never learnt it was back online.
+        host.modalPresentationStyle = .overFullScreen
         top.present(host, animated: true)
         return true
     }
