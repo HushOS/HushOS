@@ -494,7 +494,10 @@ describe('the rollback marks’ key', () => {
             settingsKey: other,
             settingsVersion: w.server.version,
         }));
+        const before = fetches();
         await expect(readSettingsForFamilies(USER)).rejects.toThrow(MARKS_UNREADABLE);
+        // At once: asking again is for an answer another tab overtook.
+        expect(fetches()).toBe(before + 1);
     });
 
     test('the same key served is taken, and the marks go on opening', async () => {
