@@ -591,7 +591,7 @@ Steps 2 to 4 are useful alone. Any comparison with other services in the release
 15. **Let owners report what someone added through their link?** Recommended: yes. The operator sees that it came through a link and that the sender is unknown, and removes only that. For a request page, removing ends the link and touches no files.
 16. **On a phone, "add files" links open in the browser, even where the app is installed?** Recommended: yes. It works on every phone from the first day, and the apps still make the links and receive the files. It is an exception to building everything in all apps at once. A screen in the apps, where big files go on in the background, is a later step.
 17. **An edit link pauses when someone else in the family changes the folder's keys, until the person who made it opens HushOS?** Recommended: yes. The alternative keeps a copy of the link's secret where someone who may only view could reach it with our server's help.
-18. **A private note on every link, for its maker?** Decided: yes (section 4). It is never shown to whoever opens the link, and the link's page doesn't name the maker. In a family folder, whether managers can read it is still open. Recommended: no, only the maker.
+18. **A private note on every link, for its maker?** Decided: yes (section 4). It is never shown to whoever opens the link, and the link's page doesn't name the maker. In a family folder managers can't read it: only the maker, since it is there for whoever makes the link to keep track.
 
 ## 17. The formats of "Can add files", and of the note
 
