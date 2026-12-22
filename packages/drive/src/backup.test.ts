@@ -263,6 +263,78 @@ describe('the yes', () => {
     });
 });
 
+describe('a move', () => {
+    const familys = { space: FAMILY, folder: WINTER };
+    const again = [{ from: place, to: familys }];
+    const family = { who: `family:${id(50)}`, shares: [] };
+    const check = (server: { row: Row | null }, at: typeof place, who: string, shares: string[]) =>
+        checkBackupFolder(
+            readBackupRecord(
+                { ...server.row!, age: null },
+                { version: 1, id: id(9), agreed: true, past: [], unread: null },
+                PHONE,
+            ),
+            at,
+            [{ who, shares }],
+        ).do;
+
+    test('to another drive: the phone finds its folder there, open to the family it was told of, in one write', async () => {
+        const { browser, server } = backingUp();
+        const said = (await browser.said([summer], { moving: true }))!;
+        expect(await browser.moved(again, said, [family])).toBe(true);
+        expect(server.puts).toBe(1);
+        const record = server.row!.document as { devices: { to: unknown[] }[] };
+        expect(record.devices[0]!.to).toEqual([familys]);
+        expect(check(server, familys, family.who, [])).toBe('go');
+        expect(check(server, familys, `family:${id(51)}`, [])).toBe('ask');
+    });
+
+    test('of which nothing was said still takes the phone along, and it asks', async () => {
+        const { browser, server } = backingUp();
+        expect(await browser.moved(again, null, [family])).toBe(true);
+        expect(check(server, familys, family.who, [])).toBe('ask');
+    });
+
+    test('that stopped before a folder leaves that one without a yes', async () => {
+        const winter = { space: DRIVE, folder: WINTER };
+        const { browser, server } = backingUp([place, winter]);
+        const both = [summer, node(WINTER, 'Winter', id(20))];
+        const said = (await browser.said(both, { moving: true }))!;
+        expect(said.folders).toHaveLength(2);
+        await browser.moved(again, said, [family]);
+        expect(check(server, familys, family.who, [])).toBe('go');
+        expect(check(server, winter, family.who, [])).toBe('ask');
+    });
+
+    test('within the drive: a yes for whoever has a share there, none for somebody the server left out', async () => {
+        const { browser, server } = backingUp();
+        const said = (await browser.said(summer, { moving: true }))!;
+        const left = `person:${ERIKS}`;
+        await browser.moved([], said, [
+            { who: `person:${SAM}`, shares: [SHARE] },
+            { who: left, shares: [] },
+            { who: `link:${LINK}`, shares: [] },
+        ]);
+        expect(check(server, place, `person:${SAM}`, [SHARE])).toBe('go');
+        expect(check(server, place, `link:${LINK}`, [])).toBe('go');
+        expect(check(server, place, left, [id(26)])).toBe('ask');
+        // Not even as one this browser is about to share with: it sends no photos, and never follows up.
+        expect(JSON.stringify(server.row)).not.toContain(ERIKS);
+    });
+
+    test('of folders no phone backs up to writes nothing', async () => {
+        const { browser, server } = backingUp();
+        const from = { space: DRIVE, folder: SCANS };
+        await browser.moved([{ from, to: familys }], null, []);
+        expect(server.puts).toBe(0);
+    });
+
+    test('of a year’s folder on its own says nothing: new photos stay behind', async () => {
+        const { browser } = backingUp();
+        expect(await browser.said(node(YEAR, '2026', SUMMER), { moving: true })).toBeNull();
+    });
+});
+
 /* A browser without Web Locks: nothing keeps two tabs apart. */
 test('a tab whose write is answered late leaves the mark of what was read since', async () => {
     const { browser, server, phone } = backingUp();

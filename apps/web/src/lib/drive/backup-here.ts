@@ -4,11 +4,14 @@ import {
     type BackupMarks,
     type FolderPath,
 } from '@hushos/drive/backup';
+import type { DriveNode } from '@hushos/drive/client';
 import type { BackupMark, BackupPlace } from '@hushos/crypto/backup-record';
+import type { QueryClient } from '@tanstack/react-query';
 import { sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { clientFor, driveClient } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
+import { settingsQueryOptions } from '@/lib/trust/contacts';
 
 /*
  * The folders this account's phones back photos up to, as the sealed record in the person's own drive has
@@ -86,6 +89,81 @@ export async function soon<T>(read: Promise<T>): Promise<T | null> {
         timer = setTimeout(() => resolve(null), RECORD_WAIT_MS);
     });
     return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
+/* Someone who will see what arrives, as a dialog names them and as the record spells them. */
+export type Seer = {
+    kind: 'family' | 'person' | 'link';
+    /* Empty for somebody only the device's own list has, who isn't a contact. */
+    name: string;
+    who: string;
+    shares: string[];
+};
+/*
+ * Everyone who can open what arrives in `folder`, the family first where it is one's (`family`: null where
+ * the photos were in that family's folders already). People go by the name this account knows them by.
+ */
+export async function seersOf(
+    queryClient: QueryClient,
+    userId: string,
+    folder: DriveNode,
+    family: { groupId: string; name: string } | null,
+): Promise<Seer[]> {
+    const [openers, { settings }] = await Promise.all([
+        clientFor(folder.workspaceId).whoCanOpen(folder),
+        queryClient.fetchQuery(settingsQueryOptions(userId)),
+    ]);
+    const known = new Map(
+        Object.values(settings.contacts).map((pin) => [pin.userId.toLowerCase(), pin.name]),
+    );
+    const people = openers.filter(({ kind }) => kind === 'person');
+    const links = openers.filter(({ kind }) => kind === 'link');
+    return [
+        ...(family
+            ? [
+                  {
+                      kind: 'family' as const,
+                      name: family.name,
+                      who: `family:${family.groupId}`,
+                      shares: [],
+                  },
+              ]
+            : []),
+        ...people.map(({ id, name, shares }) => ({
+            kind: 'person' as const,
+            name: known.get(id) ?? name ?? '',
+            who: `person:${id}`,
+            shares,
+        })),
+        ...links.map(({ id }) => ({
+            kind: 'link' as const,
+            name: '',
+            who: `link:${id}`,
+            shares: [],
+        })),
+    ];
+}
+/*
+ * "Everyone in Lindqvist family, Sam and anyone with the link": all of them, never "and 3 others". Two
+ * people of one first name go by their whole names, so that neither hides the other.
+ */
+export function seen(seers: readonly Seer[], firstName: (name: string) => string) {
+    const people = seers.filter(({ kind }) => kind === 'person');
+    const named = people.map(({ name }) => name).filter(Boolean);
+    const unnamed = people.length - named.length;
+    const names = [
+        ...seers.filter(({ kind }) => kind === 'family').map(({ name }) => `everyone in ${name}`),
+        ...named.map((name) =>
+            named.filter((other) => firstName(other) === firstName(name)).length > 1
+                ? name
+                : firstName(name),
+        ),
+        ...(unnamed === 1 ? ['someone else it’s shared with'] : []),
+        ...(unnamed > 1 ? [`${unnamed} other people it’s shared with`] : []),
+        ...(seers.some(({ kind }) => kind === 'link') ? ['anyone with the link'] : []),
+    ];
+    const list = [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ');
+    return list.charAt(0).toUpperCase() + list.slice(1);
 }
 
 const both = (names: string[], many: string) =>

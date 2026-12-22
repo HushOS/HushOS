@@ -124,6 +124,33 @@ describe('a move across spaces', () => {
         expect(world.queued).toEqual([]);
     });
 
+    test('says which folder was made for which, only once every file in it is on its way', async () => {
+        world.queued.length = 0;
+        const told: { queued: number; folders: { from: DriveNode; to: DriveNode }[] }[] = [];
+        const onFolders = (folders: { from: DriveNode; to: DriveNode }[]) =>
+            void told.push({ queued: world.queued.length, folders });
+        await moveAcross(queryClient, [folder, file], destination, { onFolders });
+        expect(told).toHaveLength(1);
+        expect(told[0]).toMatchObject({
+            queued: 1,
+            folders: [{ from: { id: 'source-folder' }, to: { id: 'made-Plans' } }],
+        });
+        // Its file doesn't go: the old folder is the one that stays, and a phone stays with it.
+        told.length = 0;
+        const made = world.made;
+        const push = made.push.bind(made);
+        made.push = (...entries) => {
+            world.refusal = 'This folder’s keys changed.';
+            return push(...entries);
+        };
+        await expect(
+            moveAcross(queryClient, [folder], destination, { onFolders }),
+        ).rejects.toThrow();
+        expect(told).toEqual([]);
+        world.refusal = null;
+        made.push = push;
+    });
+
     test('a folder made read-only after the move began sends nothing more into it', async () => {
         world.made.length = 0;
         world.queued.length = 0;

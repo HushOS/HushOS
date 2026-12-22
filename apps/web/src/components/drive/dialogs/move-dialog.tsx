@@ -1,9 +1,11 @@
+import type { BackupPlace } from '@hushos/crypto/backup-record';
 import type { DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRightIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { FileMark } from '@/components/drive/file-mark';
+import { firstName } from '@/components/drive/sharing/add-someone';
 import { PendingLabel, Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,6 +16,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { backsUp, backupRecord, seen, seersOf, soon } from '@/lib/drive/backup-here';
 import {
     clientFor,
     copyInto,
@@ -74,6 +77,11 @@ export function MoveDialog({
 
 /* Where the picker is: a folder of one place, or the list of places itself. */
 type At = { folderId: string; workspaceId: string | null } | null;
+
+const placeOf = ({ id, workspaceId }: DriveNode): BackupPlace => ({
+    space: workspaceId,
+    folder: id,
+});
 
 const counted = (count: number, one: string, many: string) =>
     `${count} ${count === 1 ? one : many}`;
@@ -146,11 +154,41 @@ function MovePicker({
         moving.has(destination.id) ||
         (mode === 'move' && sameParent && destination.id === currentParent);
 
+    // The folders a phone backs photos up to among what moves, and who sees them where they go. The button
+    // waits for both, as Share does (`soon`). Not readable, or not in time: nothing is said and no yes
+    // saved, and the phone asks.
+    const [opening] = useState(() => crypto.randomUUID());
+    const backup = useQuery({
+        queryKey: ['backup-moves', opening],
+        queryFn: () => soon(backupRecord(userId).said(nodes, { moving: true })),
+        enabled: mode === 'move' && !fromShare && nodes.some(({ kind }) => kind === 'folder'),
+        staleTime: Infinity,
+        gcTime: 0,
+        retry: false,
+    });
+    const family = across
+        ? (reachable?.find((place) => place.workspaceId === destination.workspaceId)?.family ??
+          null)
+        : null;
+    const seers = useQuery({
+        queryKey: ['backup-moves', opening, destination?.id],
+        queryFn: () => soon(seersOf(queryClient, userId, destination!, family)),
+        enabled: Boolean(backup.data) && destination !== undefined && !toShare && !disabled,
+        staleTime: Infinity,
+        gcTime: 0,
+        retry: false,
+    });
+    const reading = backup.isLoading || seers.isLoading;
+
     async function submit() {
         if (!destination) return;
         setPending(true);
         setProgress(0);
         setError('');
+        // What was said by the press. Written down once the move is done, for as much of it as was.
+        const said = seers.data ? (backup.data ?? null) : null;
+        const open = seers.data ?? [];
+        const again: { from: BackupPlace; to: BackupPlace }[] = [];
         try {
             if (mode === 'copy')
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
@@ -166,14 +204,25 @@ function MovePicker({
                 if (refused) throw new Error(refused);
                 if (across) {
                     const { moveAcross } = await import('@/lib/drive/move-across');
-                    await moveAcross(queryClient, nodes, destination, { onProgress: setProgress });
-                } else
+                    await moveAcross(queryClient, nodes, destination, {
+                        onProgress: setProgress,
+                        onFolders: (folders) =>
+                            again.push(
+                                ...folders.map(({ from, to }) => ({
+                                    from: placeOf(from),
+                                    to: placeOf(to),
+                                })),
+                            ),
+                    });
+                } else {
                     for (const node of nodes) {
                         // Again before each: a family sync may have changed either end meanwhile.
                         const now = moveRefusal(node, destination);
                         if (now) throw new Error(now);
                         await clientFor(node.workspaceId).move(node, destination);
                     }
+                    if (said && open.length) void backupRecord(userId).moved([], said, open);
+                }
                 await invalidateFolders(queryClient, currentParent, destination.id);
             }
             cue('success');
@@ -183,6 +232,8 @@ function MovePicker({
             setError(driveError(error));
             await invalidateFolders(queryClient, currentParent, destination.id);
         } finally {
+            // Also when it stopped partway: what was sent on has another id, and the phone follows it there.
+            if (again.length) void backupRecord(userId).moved(again, said, open);
             setPending(false);
         }
     }
@@ -348,6 +399,12 @@ function MovePicker({
                         });
                     })()}
             </div>
+            {backup.data && seers.data?.length ? (
+                <p className="text-[13px] text-foreground">
+                    {backsUp(backup.data.folders)} {seen(seers.data, firstName)} will see{' '}
+                    {backup.data.folders.length === 1 ? 'its' : 'their'} photos, and new ones.
+                </p>
+            ) : null}
             {across && (
                 <div
                     data-move-across
@@ -374,7 +431,7 @@ function MovePicker({
                 <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
                     Cancel
                 </Button>
-                <Button onClick={() => void submit()} disabled={pending || disabled}>
+                <Button onClick={() => void submit()} disabled={pending || disabled || reading}>
                     <PendingLabel
                         pending={pending}
                         idle={already ? 'Already here' : `${verb} here`}

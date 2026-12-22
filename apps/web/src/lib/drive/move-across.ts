@@ -91,7 +91,14 @@ export async function moveAcross(
     queryClient: QueryClient,
     nodes: DriveNode[],
     destination: DriveNode,
-    options: { onProgress?: (done: number) => void } = {},
+    options: {
+        onProgress?: (done: number) => void;
+        /*
+         * Each folder moved with one of `nodes`, with the one made for it, once every file in it is on its
+         * way: a move that stops before leaves the old one in place.
+         */
+        onFolders?: (folders: { from: DriveNode; to: DriveNode }[]) => void;
+    } = {},
 ) {
     // Asked here, not only of what the picker offered: an editor could trash the original in its
     // owner's drive once its copy stood here.
@@ -159,8 +166,13 @@ export async function moveAcross(
         return id;
     }
 
-    /* Returns the uploads queued for `node` and everything in it. */
-    async function moveTree(node: DriveNode, parent: DriveNode, name: string): Promise<string[]> {
+    /* Returns the uploads queued for `node` and everything in it, and notes each folder made for one. */
+    async function moveTree(
+        node: DriveNode,
+        parent: DriveNode,
+        name: string,
+        folders: { from: DriveNode; to: DriveNode }[],
+    ): Promise<string[]> {
         if (node.kind === 'file') return [await moveFile(node, parent, name)];
         const refused = moveRefusal(node, parent);
         if (refused) throw new Error(refused);
@@ -168,11 +180,12 @@ export async function moveAcross(
             signAs: copySignatureForms(node, 'drive').metadata,
             attributes: node.metadata?.attributes,
         });
+        folders.push({ from: node, to: made! });
         tick();
         const queued: string[] = [];
         const children = await clientFor(node.workspaceId).listFolder(node.id);
         for (const child of children.children)
-            queued.push(...(await moveTree(child, made!, child.name)));
+            queued.push(...(await moveTree(child, made!, child.name, folders)));
         return queued;
     }
 
@@ -182,7 +195,9 @@ export async function moveAcross(
         for (const node of nodes) {
             const name = nextName(node.name, taken);
             taken.add(name);
-            const queued = await moveTree(node, destination, name);
+            const folders: { from: DriveNode; to: DriveNode }[] = [];
+            const queued = await moveTree(node, destination, name, folders);
+            if (folders.length) options.onFolders?.(folders);
             if (node.kind === 'folder') removeWhenMoved(queryClient, node, queued);
         }
     } finally {
