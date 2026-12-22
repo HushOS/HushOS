@@ -99,7 +99,7 @@ jobs:
               timeout-minutes: 3
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: bun scripts/ci-runs.ts tested ci.yml Android
+              run: bun scripts/ci-runs.ts tested ci.yml 'Android (app)' 'Android (unit tests)'
             - name: Classify the changed files
               id: paths
               env:
@@ -497,12 +497,18 @@ jobs:
     # put together with one of the two ABIs the app ships, the phones' own.
     # A push to main runs it even when a pull request run passed the same tree: a cache a pull request saves is
     # read by that pull request alone, so main's run fills the ones they all start from. No deploy waits for it.
+    # In two parts side by side, since neither needs what the other builds. The unit tests' part saves the caches.
     android:
-        name: Android
+        name: Android (${{ matrix.part }})
         needs: changes
         if: needs.changes.outputs.android == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 45
+        strategy:
+            fail-fast: false
+            matrix:
+                # "Changed paths" looks up what main has tested by these names.
+                part: [app, unit tests]
         env:
             # Without the shipped build's whole-program link, over a minute for the two libraries.
             CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -529,7 +535,7 @@ jobs:
               if: steps.core.outputs.cache-hit != 'true'
               with:
                   key: android-${{ steps.with.outputs.tools }}
-                  save-if: ${{ github.ref == 'refs/heads/main' }}
+                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'unit tests' }}
             - uses: ./.github/actions/android-toolchain
               with:
                   native: ${{ steps.core.outputs.cache-hit != 'true' }}
@@ -539,7 +545,7 @@ jobs:
                   apps/android/scripts/build-core.sh arm64-v8a
                   cargo build -p hushos-native --release --locked
             - name: Save the built core
-              if: steps.core.outputs.cache-hit != 'true'
+              if: steps.core.outputs.cache-hit != 'true' && matrix.part == 'unit tests'
               uses: actions/cache/save@v6
               with:
                   path: |
@@ -558,24 +564,27 @@ jobs:
                       ~/.gradle/wrapper
                       ~/.m2/repository/org/robolectric
                   key: android-gradle-${{ hashFiles('apps/android/gradle/**') }}
+            # The unit tests' part too when it is to save the downloads: the app's are among them.
             - name: Build the debug app and compile the device tests
+              if: matrix.part == 'app' || (github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true')
               working-directory: apps/android
               run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin -PcoreAbis=arm64-v8a
             # hostCore would build the library restored above again. A failure's message and trace are in this
             # step's log (testLogging in app/build.gradle.kts).
             - name: Unit tests
               id: tests
+              if: matrix.part == 'unit tests'
               working-directory: apps/android
               run: ./gradlew :app:testDebugUnitTest -x :app:hostCore -PtestForks=3 --continue
             - name: How many tests ran
-              if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+              if: ${{ !cancelled() && matrix.part == 'unit tests' && steps.tests.outcome != 'skipped' }}
               run: |
                   set -o pipefail
                   grep -ho '<testsuite [^>]*' apps/android/app/build/test-results/*/*.xml | tr ' ' '\n' | tr -d '"' |
                       awk -F= '{ n[$1] += $2 } END { printf "%d tests: %d failed, %d skipped\n", n["tests"], n["failures"] + n["errors"], n["skipped"]; exit n["tests"] == 0 }' |
                       tee -a "$GITHUB_STEP_SUMMARY"
             - name: Save Gradle's downloads
-              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests'
               uses: actions/cache/save@v6
               with:
                   path: |
