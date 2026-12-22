@@ -1135,16 +1135,17 @@ export async function getStorageAllowance(userId: string) {
  * active, cannot be deleted until they hand over (`group-holder`), and
  * nothing is changed.
  *
- * `rehearse` does all of it, answers as it would, and rolls back. Asked before
- * anything outside the database ends for the deletion (the plan at Polar), so
- * whatever would refuse or fail it costs the person nothing.
+ * `rehearse` answers as the deletion would and rolls back: `all` of it, or only
+ * the `checks` made before anything is deleted. Asked before anything outside the
+ * database ends for the deletion (the plan at Polar), so whatever would refuse or
+ * fail it costs the person nothing.
  */
 export async function deleteAccount(input: {
     userId: string;
     credentialVersion: number;
     sessionTokenHash: Buffer;
     twoStep?: StepProof;
-    rehearse?: boolean;
+    rehearse?: 'all' | 'checks';
 }): Promise<boolean | 'group-holder' | 'busy' | 'pays' | 'unavailable' | TwoStepRefusal> {
     class Holder extends Error {}
     // They pay for a family's plan: a change to it holds its claim, or it renews (payerHold).
@@ -1160,7 +1161,10 @@ export async function deleteAccount(input: {
             if (departed.status === 'busy') throw new Busy();
             if (departed.status === 'pays') throw new Pays();
             if (departed.status !== 'ok') throw new Holder();
-            if (!(await deleteAccountRow(tx, input))) throw new Refused();
+            const user = await lockForDeletion(tx, input);
+            if (!user) throw new Refused();
+            if (input.rehearse === 'checks') throw new Rehearsed();
+            await deleteAccountRow(tx, user);
             if (input.rehearse) throw new Rehearsed();
             return true;
         });
@@ -1180,7 +1184,8 @@ export async function deleteAccount(input: {
     }
 }
 
-async function deleteAccountRow(
+/* The account under its lock, once its session and its second step allow the deletion. */
+async function lockForDeletion(
     tx: Tx,
     input: {
         userId: string;
@@ -1194,26 +1199,7 @@ async function deleteAccountRow(
         .from(users)
         .where(eq(users.id, input.userId))
         .for('update');
-    if (!user) return false;
-    const [session] = await tx
-        .select({ id: sessions.id })
-        .from(sessions)
-        .innerJoin(
-            opaqueCredentials,
-            and(
-                eq(opaqueCredentials.userId, sessions.userId),
-                eq(opaqueCredentials.version, sessions.credentialVersion),
-            ),
-        )
-        .where(
-            and(
-                eq(sessions.userId, user.id),
-                eq(sessions.tokenHash, input.sessionTokenHash),
-                eq(sessions.credentialVersion, input.credentialVersion),
-                gt(sessions.expiresAt, new Date()),
-            ),
-        );
-    if (!session) return false;
+    if (!user || !(await sessionIsCurrent(tx, input))) return null;
     // With the step on, deletion needs it, after everything else has been checked: what the
     // answer spends commits with the deletion, or rolls back with it.
     await passStepIfOn(tx, {
@@ -1222,6 +1208,10 @@ async function deleteAccountRow(
         sessionTokenHash: input.sessionTokenHash,
         proof: input.twoStep,
     });
+    return user;
+}
+
+async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: string }) {
     const [personal] = await tx
         .select()
         .from(personalWorkspaces)
@@ -1232,7 +1222,6 @@ async function deleteAccountRow(
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
     await forgetInviter(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));
-    return true;
 }
 
 /*
@@ -1250,15 +1239,17 @@ async function forgetInviter(tx: Tx, userId: string) {
         .from(referralCodes)
         .where(eq(referralCodes.userId, userId));
     if (!invite) return;
-    // Kept as it was typed; the code itself is lower case.
-    await tx
-        .update(accountIntents)
-        .set({ referralCode: null })
-        .where(sql`lower(${accountIntents.referralCode}) = ${invite.code}`);
+    // Kept as it was typed; the code itself is lower case. Enrollments first: a sign-up finishing
+    // now copies its enrollment's code to its intent under the enrollment's lock, so this waits for
+    // it, and the intents are read after.
     await tx
         .update(accountEnrollments)
         .set({ intent: sql`${accountEnrollments.intent} - 'referral'` })
         .where(sql`lower(${accountEnrollments.intent}->>'referral') = ${invite.code}`);
+    await tx
+        .update(accountIntents)
+        .set({ referralCode: null })
+        .where(sql`lower(${accountIntents.referralCode}) = ${invite.code}`);
 }
 
 export async function getAccountSetup(userId: string) {

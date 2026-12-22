@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, TransactionRollbackError } from 'drizzle-orm';
 import { afterAll, beforeEach, expect, test } from 'vitest';
-import { registered, sha256, signedIn } from '../test/accounts';
+import { registered, registration, sha256, signedIn } from '../test/accounts';
 import {
     closeDatabase,
     createTestAccount,
@@ -33,6 +33,7 @@ import {
     storageEntitlements,
     users,
     workspaceKeys,
+    workspaces,
 } from './schema';
 
 /*
@@ -57,7 +58,7 @@ async function leaving() {
         userId: user.id,
         email: user.email,
         workspaceId,
-        remove: (options: { rehearse?: boolean } = {}) =>
+        remove: (options: { rehearse?: 'all' | 'checks' } = {}) =>
             auth.deleteAccount({
                 userId: user.id,
                 credentialVersion: 1,
@@ -137,6 +138,81 @@ test('an account that invited someone is deleted; the friend keeps their account
     ).toBe(false);
 });
 
+/* Resolves once `count` statements in this database wait for a lock. */
+const waiting = (count: number) =>
+    expect
+        .poll(
+            async () =>
+                (
+                    await db.execute<{ pid: number }>(
+                        sql`select pid from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+                    )
+                ).rows.length,
+            { timeout: 10_000 },
+        )
+        .toBe(count);
+
+test('a sign-up finishing while its inviter’s account goes keeps no trace of the invite code', async () => {
+    const inviter = await leaving();
+    const code = await growth.ensureReferralCode(inviter.userId);
+    await auth.createEnrollment({
+        purpose: 'register',
+        email: 'friend@hushos.test',
+        normalizedEmail: 'friend@hushos.test',
+        verificationTokenHash: sha256('verification'),
+        expiresAt: new Date(Date.now() + DAY),
+        intent: { referral: code },
+    });
+    await auth.verifyEnrollment(
+        sha256('verification'),
+        sha256('enrollment'),
+        new Date(Date.now() + DAY),
+    );
+    const workspaceId = randomUUID();
+    let signUp!: ReturnType<typeof auth.registerAccount>;
+    let removal!: ReturnType<typeof inviter.remove>;
+    await db
+        .transaction(async (tx) => {
+            // Holds the sign-up after it has copied the code to its intent, before it commits.
+            await tx.insert(workspaces).values({ id: workspaceId, ownerKind: 'personal' });
+            signUp = auth.registerAccount({
+                enrollmentTokenHash: sha256('enrollment'),
+                ...registration(workspaceId),
+            });
+            await waiting(1);
+            removal = inviter.remove();
+            await waiting(2);
+            tx.rollback();
+        })
+        .catch((error: unknown) => {
+            if (!(error instanceof TransactionRollbackError)) throw error;
+        });
+    expect((await signUp).status).toBe('created');
+    expect(await removal).toBe(true);
+    expect(await db.select().from(accountIntents)).toMatchObject([{ referralCode: null }]);
+    expect(await tablesHolding(code)).toEqual([]);
+});
+
+test('a friend whose inviter’s account goes between being counted and being rewarded still gets their storage', async () => {
+    const inviter = await leaving();
+    const code = await growth.ensureReferralCode(inviter.userId);
+    const friend = await createTestAccount();
+    const before = await quotaOf(friend.userId);
+    const referral = await growth.attributeSignup({ userId: friend.userId, code });
+    expect(await inviter.remove()).toBe(true);
+    const grant = () =>
+        growth.grantReferralRewards({
+            referralId: referral!.id,
+            bonusBytes: GIB,
+            signupCapBytes: 5n * GIB,
+        });
+    expect(await grant()).toEqual({ referrer: false, referred: true });
+    expect(await quotaOf(friend.userId)).toBe(before + GIB);
+    // Once, however often it is asked for.
+    expect(await grant()).toEqual({ referrer: false, referred: false });
+    expect(await quotaOf(friend.userId)).toBe(before + GIB);
+});
+
 test('an affiliate’s row deleted by hand leaves the people who signed up through it', async () => {
     const buyer = await createTestAccount();
     const [affiliate] = await db
@@ -162,7 +238,7 @@ test('a rehearsal answers as the deletion would and changes nothing', async () =
     const code = await growth.ensureReferralCode(inviter.userId);
     await invitedBy(code);
     const holding = await tablesHolding(inviter.userId);
-    expect(await inviter.remove({ rehearse: true })).toBe(true);
+    expect(await inviter.remove({ rehearse: 'all' })).toBe(true);
     expect(await tablesHolding(inviter.userId)).toEqual(holding);
     expect((await db.select().from(referrals))[0]).toMatchObject({
         referrerUserId: inviter.userId,
