@@ -1,0 +1,51 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_f800fbe8950938 207
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_38cc0810f335d5 109-110,118-129,390-391,573-574,576,578-581
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_ae8a1b241b3f88 110-112,114,116-117,119-120,158,163-166,171
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRecord.kt
+  s_4677cab5ae2f49::t_3845b621ebef1c 3,26-32,48,62-68
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/WriteBacks.kt
+  s_4677cab5ae2f49::t_387abec4641fb2 519-520
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_a1a6c16191f7ab 2064
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_814942b2526137 539-580
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeyChangeElsewhereTest.kt
+  s_4677cab5ae2f49::t_a30bd2877eac98 174-249
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_4677cab5ae2f49::t_0ea4031cb63e8c 886-890,898,907-911
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_5a5d0fd2ed0535 740
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_a80559034a714d 134-135,457,482-485,488,490-495,509
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_56e397a4d77f08::t_de18a7c7182c56 1487,1489-1501,1528-1530,1532,1536-1537,1543,1546-1549
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeyChangeElsewhereTests.swift
+  s_4677cab5ae2f49::t_a828df8a01744d 128-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1680ea11afceabcbc4695b256ea1e158d2a92980",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_56e397a4d77f08": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ba1-48fa-7b60-95a0-cc1e6d453c02",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
