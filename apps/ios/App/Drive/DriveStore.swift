@@ -765,6 +765,7 @@ final class DriveStore {
 
     isolated deinit {
         if let networkToken { NetworkWatch.shared.stop(networkToken) }
+        if let sharesEndingListener { NotificationCenter.default.removeObserver(sharesEndingListener) }
     }
 
     /*

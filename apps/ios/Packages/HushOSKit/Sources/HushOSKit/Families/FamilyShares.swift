@@ -538,8 +538,13 @@ struct FamilySharesPending: Sendable {
     }
 
     /* The grants owed in a folder (the item key changes started are kept beside them, under `started:`). */
-    func of(_ workspaceId: String) -> [FamilyGrant] {
-        (all()[workspaceId.lowercased()] ?? []).compactMap { key in
+    func of(_ workspaceId: String) -> [FamilyGrant] { Self.grants(all()[workspaceId.lowercased()]) }
+
+    /* The same for what a list is signed by (`repairList`): a file that is there and doesn't read throws, never none owed. */
+    func owed(in workspaceId: String) throws -> [FamilyGrant] { Self.grants(try whole()[workspaceId.lowercased()]) }
+
+    private static func grants(_ keys: [String]?) -> [FamilyGrant] {
+        (keys ?? []).compactMap { key in
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
             return parts.count == 2 ? FamilyGrant(nodeId: parts[0], grantee: parts[1]) : nil
         }
@@ -590,6 +595,13 @@ struct FamilySharesPending: Sendable {
         return took
     }
 
+    /* What is kept: none where there is no file, and one that is there and doesn't read throws. */
+    private func whole() throws -> [String: [String]] {
+        guard let file, FileManager.default.fileExists(atPath: file.path) else { return [:] }
+        guard let data = try? Data(contentsOf: file), let read = try? JSONDecoder().decode([String: [String]].self, from: data) else { throw GuardError.unreadable }
+        return read
+    }
+
     private func change(_ edit: (inout [String: [String]]) -> Void) throws {
         guard let session else { return try store(edit) }
         guard try session.whileOpen({ try store(edit); return true }) == true else { throw GuardError.unsaved }
@@ -598,11 +610,7 @@ struct FamilySharesPending: Sendable {
     private func store(_ edit: (inout [String: [String]]) -> Void) throws {
         guard let file else { throw GuardError.unsaved }
         // One that is there and doesn't read is never written over as none: what it owes would be lost.
-        var held: [String: [String]] = [:]
-        if FileManager.default.fileExists(atPath: file.path) {
-            guard let data = try? Data(contentsOf: file), let read = try? JSONDecoder().decode([String: [String]].self, from: data) else { throw GuardError.unreadable }
-            held = read
-        }
+        var held = try whole()
         edit(&held)
         _ = Unbacked.folder(folder)
         do { try JSONEncoder().encode(held).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } catch { throw GuardError.unsaved }
@@ -770,15 +778,15 @@ extension Vault: FamilySharesLedger {
      * this device ended itself and still owes the list (the core's family_shares_repair). Sealed at the number after the one
      * it was read at and put over it; the mark kept once it is stored. Shares still live that it left off are answered:
      * their item's next key change ends them. None where another write came first; nil where this device can't: someone who
-     * doesn't manage the family (the server refuses them its list), a mark that holds nothing to go by, a request that
-     * failed. A key change this device hasn't taken is thrown, for the family to be checked again.
+     * doesn't manage the family (the server refuses them its list), a mark that holds nothing to go by, one or removals
+     * owed that don't read, a request that failed. A key change this device hasn't taken is thrown, for the family to be checked again.
      */
     func repairList(_ workspaceId: String, read: FamilySharesRead) async throws -> [FamilyLeftOff]? {
         guard let json = read.json, let number = read.number, let groupId = familyAreaGroup[workspaceId.lowercased()] else { return nil }
         do {
             // After the list: a share made since is live and not on it, never the other way round.
             let live = try await GroupsAPI(drive: api).familyLiveShares(groupId).filter { $0.workspaceId.lowercased() == workspaceId.lowercased() }
-            let owed = sharesPending.of(workspaceId)
+            let owed = try sharesPending.owed(in: workspaceId)
             guard let repaired = try areaLedger.familySharesRepair(
                 workspaceId: workspaceId, current: json, documentVersion: number, rosters: try await servedRosters(of: workspaceId),
                 mark: try sharesMarks.read(workspaceId), live: live.compactMap(\.digest),

@@ -1626,6 +1626,25 @@ extension OnFakeDrive {
         }
 
         /*
+         * What this device still owes the list, kept but unreadable, is not "nothing owed": no list is signed without it, and
+         * the shared item waits. Fails if the repair goes on: a share ended here, still served as live, would stay listed.
+         */
+        @Test func removalsOwedThatDoNotReadSignNoList() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let (read, target) = try await Self.atARival(m, link)
+            let pending = FamilySharesPending.shared(for: m.me)
+            let file = pending.folder.appendingPathComponent("\(m.me.lowercased()).family-shares-pending.json")
+            try Data("{".utf8).write(to: file)
+            await #expect(throws: WalkStopped.listWaits) { _ = try await m.phone.vault.resumeItemRotation(target) }
+            #expect(m.server.document(m.family.workspaceId, "family-shares")?.version == read.version + 1, "a list was signed without it")
+            #expect(m.server.running(m.family.fileId))
+            try FileManager.default.removeItem(at: file)
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+        }
+
+        /*
          * An answer for the folder's list without the list in it is no answer, on a phone that never saw one too: the walk stops
          * with nothing sent, a new share isn't signed over it, and Replace keys isn't built without the list. Fails if it reads
          * as "none yet": the link would end as listed nowhere.
