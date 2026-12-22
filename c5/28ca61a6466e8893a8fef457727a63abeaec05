@@ -1,0 +1,21 @@
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_44d95cfd604cc4 17,169-172,174-186,191-193,207,209-217,735-737
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_2287dbe321e897 66-67,142-147,216-219,256
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c528ca61a6466e8893a8fef457727a63abeaec05",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
