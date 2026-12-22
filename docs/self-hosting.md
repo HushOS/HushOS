@@ -867,7 +867,7 @@ An open tab asks `/api/ready` for it every minute while visible, when it comes b
 
 Every page carries one:
 
-- Scripts run only from the app's origin and, for the one inline script that hydrates the router, under a nonce minted per request.
+- Scripts run only from the app's origin and, for the page's own inline scripts, under a nonce minted per request.
 - WebAssembly is allowed (`wasm-unsafe-eval`, for OPAQUE, libsodium, argon2 and pdf.js); `eval` is not.
 - Previews draw from blob and data URLs the page makes itself.
 - Workers and the media player frame come from the app.

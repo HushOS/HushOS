@@ -30,14 +30,18 @@ test('no page reports a Content Security Policy violation', async ({ page }) => 
 
 /*
  * The server draws the sign-in form, and a person can fill it in before the page's script is there
- * to take it. The browser must not send it then: HushOS's server never sees a password. The policy
- * says so, and without the policy (a proxy or an extension can drop it) the address at least never
- * carries what was typed, which would leave it in the history and in a server's log.
+ * to take it. The browser must not send it then: HushOS's server never sees a password. The page's
+ * first inline script stops the submission before it starts, and the policy stops one that starts
+ * anyway: each is proven here without the other. Without both (a proxy or an extension can drop
+ * the policy) the address at least never carries what was typed, which would leave it in the
+ * history and in a server's log.
  */
-for (const policy of [true, false])
-    test(`before the page’s script has loaded, ${policy ? 'Enter sends nothing' : 'and with no policy, Enter puts nothing typed in the address'}`, async ({
-        page,
-    }) => {
+for (const { name, guard, policy } of [
+    { name: 'the page’s first script lets no form go', guard: true, policy: false },
+    { name: 'and past it, the policy lets nothing be sent', guard: false, policy: true },
+    { name: 'and with neither, nothing typed is in the address', guard: false, policy: false },
+])
+    test(`an Enter before the page’s script has loaded: ${name}`, async ({ page }) => {
         const email = 'typed-early@hushos.local';
         const password = 'typed-before-the-script-7';
         const typed = (text: string) =>
@@ -56,13 +60,27 @@ for (const policy of [true, false])
             });
         const blocked: string[] = [];
         await page.exposeFunction('blockedByPolicy', (what: string) => blocked.push(what));
-        await page.addInitScript(() =>
+        const submits: string[] = [];
+        await page.exposeFunction('submitted', (what: string) => submits.push(what));
+        await page.addInitScript((guard) => {
+            const tell = window as unknown as Record<
+                'blockedByPolicy' | 'submitted',
+                (what: string) => void
+            >;
             document.addEventListener('securitypolicyviolation', (event) =>
-                (window as unknown as { blockedByPolicy: (what: string) => void }).blockedByPolicy(
-                    event.effectiveDirective,
-                ),
-            ),
-        );
+                tell.blockedByPolicy(event.effectiveDirective),
+            );
+            // The window hears of a submission before the page's own listener on the document does.
+            if (!guard)
+                window.addEventListener(
+                    'submit',
+                    (event) => event.stopImmediatePropagation(),
+                    true,
+                );
+            window.addEventListener('submit', (event) =>
+                tell.submitted(event.defaultPrevented ? 'prevented' : 'let go'),
+            );
+        }, guard);
         // Not `load`: that waits for the script.
         await page.goto('/login', { waitUntil: 'commit' });
         const address = page.url();
@@ -78,9 +96,13 @@ for (const policy of [true, false])
         );
         // Playwright would wait for the page a submitted form leads to, and a blocked one leads nowhere.
         await page.locator('input[name=password]').press('Enter', { noWaitAfter: true });
+        if (guard) await expect.poll(() => submits).toEqual(['prevented']);
         // The browser did try to send the form, and was either stopped or asked for the next page.
-        await expect.poll(() => blocked.length > 0 || asked.some((ask) => ask.page)).toBe(true);
-        const carried = asked.filter(({ url, body }) => typed(url) || (policy && typed(body)));
+        else
+            await expect.poll(() => blocked.length > 0 || asked.some((ask) => ask.page)).toBe(true);
+        const carried = asked.filter(
+            ({ page, url, body }) => typed(url) || (guard && page) || (policy && typed(body)),
+        );
         expect(carried).toEqual([]);
         expect(page.url()).toBe(address);
     });

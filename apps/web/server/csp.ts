@@ -1,13 +1,14 @@
 /*
  * The Content Security Policy every page ships. Scripts run only from this
- * origin and, for the inline script TanStack writes to hydrate the router,
- * under a nonce minted per request; WebAssembly (OPAQUE, libsodium, argon2,
- * pdf.js) needs `wasm-unsafe-eval`, and nothing needs `unsafe-eval`. Previews
- * draw from blob and data URLs the page makes itself and never from another
- * origin; the only origins the page talks to besides its own are the object
- * store it uploads to and downloads from, and whatever the operator adds.
- * In development the Vite client's inline preamble and its WebSocket are
- * allowed; everything else is the production policy.
+ * origin and, for the inline scripts the page itself carries (the router's own,
+ * and the one in the root route that keeps forms), under a nonce minted per
+ * request; WebAssembly (OPAQUE, libsodium, argon2, pdf.js) needs
+ * `wasm-unsafe-eval`, and nothing needs `unsafe-eval`. Previews draw from blob
+ * and data URLs the page makes itself and never from another origin; the only
+ * origins the page talks to besides its own are the object store it uploads to
+ * and downloads from, and whatever the operator adds. In development the Vite
+ * client's inline preamble and its WebSocket are allowed; everything else is
+ * the production policy.
  */
 
 export type CspInput = {
@@ -61,7 +62,9 @@ export function buildCsp(input: CspInput) {
         // Every form is the page's script's to send, never the browser's own to: until the script
         // has loaded, Enter would hand what was typed to the server, a password included. The
         // forms the server draws also say `method="post"`, so that without this policy (a proxy or
-        // an extension that drops it) nothing typed is ever in an address.
+        // an extension that drops it) nothing typed is ever in an address. The page's first inline
+        // script prevents every submission before it gets here (`keepSubmits`); this stays for when
+        // that one didn't run.
         ['form-action', ["'none'"]],
         ['frame-ancestors', ["'none'"]],
     ];

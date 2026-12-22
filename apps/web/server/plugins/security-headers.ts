@@ -13,7 +13,7 @@ import {
 /*
  * Every response leaves with the security headers, and every page with a
  * Content Security Policy under a nonce minted here per request. The router
- * reads the nonce from the request context to stamp the inline script it
+ * reads the nonce from the request context to stamp the inline scripts it
  * emits; nothing else inline is allowed. The store's origin is derived from
  * the same settings the presigned URLs come from, so the policy and the
  * uploads cannot drift apart.
