@@ -1,0 +1,23 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_e8321ba374d1a8 1005
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_1e995ebe5a686c 10,12-14,36,40,46-47,53-54
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_fc121343de477d 699-701
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e67ad9a0d9e78849b72fd474ccb4f51b56512adc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
