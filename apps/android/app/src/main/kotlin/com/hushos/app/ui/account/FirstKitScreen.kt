@@ -167,7 +167,7 @@ private fun FirstKit(model: DriveViewModel, signingUp: Boolean, onDone: () -> Un
                 if (away) OutlinedButton(enabled = !entering, onClick = check::ask, modifier = wide) { Text(PhraseAskWords.SHOW) }
                 if (current != null) OutlinedButton(enabled = !entering, onClick = { checking = current }, modifier = wide) { Text("I’ll write them down") }
             }
-            if (current != null) Text("Print it, save it or write it down, and keep it somewhere safe.", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
+            if (current != null) Text("Save it or write it down, and keep it somewhere safe.", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
         }
     }
 }

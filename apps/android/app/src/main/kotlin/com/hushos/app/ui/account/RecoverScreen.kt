@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -125,8 +126,26 @@ fun RecoverScreen(model: DriveViewModel, state: DriveState) {
     // Back steps back: out of the scanner or the typed words to the kit choices, from the
     // inbox to the email; only then out of recovery.
     val inner = remember { mutableStateOf<(() -> Unit)?>(null) }
-    val back = { inner.value?.invoke() ?: model.recoveryBack() }
+    // With the link used up, leaving is asked about first: there is no way back in without a new one.
+    val spent = flow.step == DriveViewModel.RecoveryStep.KIT
+    // Keyed: a new link opened over the question starts another reset, which it isn't about.
+    var leaving by rememberSaveable(spent) { mutableStateOf(false) }
+    val back = {
+        val step = inner.value
+        when {
+            step != null -> step()
+            spent -> leaving = !flow.pending
+            else -> model.recoveryBack()
+        }
+    }
     BackHandler(onBack = back)
+    if (leaving && spent) AlertDialog(
+        onDismissRequest = { leaving = false },
+        title = { Text("Leave the reset?") },
+        text = { Text("You’ll need a new link.") },
+        confirmButton = { TextButton(onClick = { leaving = false; model.recoveryBack() }) { Text("Leave") } },
+        dismissButton = { TextButton(onClick = { leaving = false }) { Text("Stay") } },
+    )
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         DestinationBar("", onBack = back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),

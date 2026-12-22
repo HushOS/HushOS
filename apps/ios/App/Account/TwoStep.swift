@@ -104,15 +104,17 @@ private struct StepNote: View {
     let method: StepMethod
     let draft: StepDraft
     let problem: String
+    private var phrase: TypedPhrase { TypedPhrase(draft.phrase) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if method == .phrase {
-                let count = StepDraft.words(draft.phrase).count
-                Text("\(count) of 24 words").monospacedDigit().foregroundStyle(count == 24 ? Alpine.success : Alpine.inkMuted)
+                Text("\(phrase.known) of 24 words").monospacedDigit().foregroundStyle(phrase.valid ? Alpine.success : Alpine.inkMuted)
             }
             // The label and the field say what to type: nothing beneath but what was wrong with it.
-            if !problem.isEmpty { Text(problem).foregroundStyle(Alpine.danger) }
+            // A word that isn't a recovery word is named first, while typing and once sent; the last one may still be on its way.
+            if method == .phrase, let wrong = phrase.problem(typingAt: draft.phrase.utf16.count) { Text(wrong).foregroundStyle(Alpine.danger) }
+            else if !problem.isEmpty { Text(problem).foregroundStyle(Alpine.danger) }
         }
         .font(Theme.Text.footnote)
     }

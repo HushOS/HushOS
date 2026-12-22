@@ -95,6 +95,7 @@ import com.hushos.app.data.account.StepWords
 import com.hushos.app.data.account.TotpEnrolment
 import com.hushos.app.data.account.TwoStep
 import com.hushos.app.data.account.TwoStepStatus
+import com.hushos.app.data.account.TypedPhrase
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
@@ -176,13 +177,14 @@ internal fun StepFields(
     val focusRequester = remember { FocusRequester() }
     if (focus && method != StepMethod.WEBAUTHN && method != StepMethod.DEVICE) LaunchedEffect(method) { runCatching { focusRequester.requestFocus() } }
     val go = KeyboardActions(onGo = { onGo?.invoke() })
+    val phrase = remember(method, draft.phrase) { if (method == StepMethod.PHRASE) TypedPhrase(draft.phrase) else null }
+    // A word that isn't a recovery word is named first, while typing and once sent; the last one may still be on its way.
+    val wrong = phrase?.problem(draft.phrase.length) ?: problem
     val fieldNote: @Composable () -> Unit = {
         Column {
-            if (method == StepMethod.PHRASE) StepDraft.words(draft.phrase).size.let { count ->
-                Text("$count of 24 words", color = if (count == 24) alpine.success else alpine.inkMuted)
-            }
+            phrase?.let { Text("${it.known} of 24 words", color = if (it.valid) alpine.success else alpine.inkMuted) }
             // The label and the field say what to type: nothing beneath but what was wrong with it.
-            if (problem.isNotEmpty()) Text(problem)
+            if (wrong.isNotEmpty()) Text(wrong)
         }
     }
     if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
@@ -213,7 +215,7 @@ internal fun StepFields(
             )
             StepMethod.PHRASE -> OutlinedTextField(
                 value = draft.phrase, onValueChange = { typed -> onDraft(draft.copy(method = method, phrase = typed)) },
-                label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null, textStyle = mono,
+                label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = wrong.isNotEmpty(), supportingText = fieldNote, textStyle = mono,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )

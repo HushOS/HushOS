@@ -19,6 +19,7 @@ struct RecoveryView: View {
     @State private var error = ""
     @State private var resent = false
     @State private var check: Task<Void, Never>?
+    @State private var leaving = false
 
     enum Step: Equatable {
         case email, inbox(String), checking, linkFailed(String), kit(RecoveryEnrollment), done(AppModel.NewWords)
@@ -35,6 +36,8 @@ struct RecoveryView: View {
     }
 
     private var finished: Bool { if case .done = step { return true } else { return false } }
+    /* The link is used up by now, and closing the reset would lose what it opened. */
+    private var linkSpent: Bool { if case .kit = step { return true } else { return false } }
 
     var body: some View {
         NavigationStack {
@@ -57,10 +60,14 @@ struct RecoveryView: View {
             .toolbar {
                 if !finished {
                     // Not while a reset is out: its new words come back to this screen, and closed it would show them nowhere.
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.recoveryDone() }.disabled(model.resetHolds) }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { if linkSpent { leaving = true } else { model.recoveryDone() } }.disabled(model.resetHolds) }
                 }
             }
         }
+        .alert("Leave the reset?", isPresented: $leaving) {
+            Button("Stay", role: .cancel) {}
+            Button("Leave") { model.recoveryDone() }
+        } message: { Text("You’ll need a new link.") }
         .interactiveDismissDisabled()
         .onAppear { if email.isEmpty { email = model.recoveryEmail.isEmpty ? model.lastEmail : model.recoveryEmail } }
         .onChange(of: model.recoveryLink, initial: true) { openLink() }
@@ -77,6 +84,8 @@ struct RecoveryView: View {
         // A screen the model has started over from (`recoveryRun`) is on its way out: the one-use link is the new screen's to spend.
         guard run == model.recoveryRun, let token = model.recoveryLink else { check?.cancel(); return }
         step = .checking
+        // Asked about the reset this link replaces.
+        leaving = false
         check?.cancel()
         check = Task {
             let next: Step
@@ -145,10 +154,10 @@ struct RecoveryView: View {
             Section {
                 Button(action: send) { Text(pending ? "Sending…" : "Send a new link").frame(maxWidth: .infinity) }
                     .buttonStyle(SecondaryCapsuleStyle()).disabled(pending)
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    .bareRow(bottom: 0)
                 Button("Use another email") { resent = false; step = .email }
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
-                    .frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                    .frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden)
             } footer: {
                 Text("Not there? Check your spam folder.")
             }
