@@ -18,6 +18,7 @@ import HushOSCore
  *   parts and their addresses dropped, and it is sealed again from the kept plaintext under the
  *   keys it finds, waiting as before. The web re-attaches the bytes with the content key its
  *   worker still holds; the phone keeps no key between sealing and finishing, so it uploads again;
+ * - sealed again too when the server closed the upload before it landed (`UploadSetback`);
  * - retry: no answer, or a busy server: nothing changes, the queue looks again;
  * - failed: anything else, said in the person's words by the app: a group manager's pause (403
  *   `forbidden`), a refusal, a node gone. The plaintext stays for Retry until the row is dismissed,
@@ -57,9 +58,12 @@ public struct FamilyUpload: Codable, Sendable, Equatable {
     public var keyChangeSince: Date?
     /* A new version that went live but whose name record still carries the old size: what to repair it against. */
     public var published: Vault.Published?
+    /* How often it was begun again because the server closed it (UploadSetback.limit). */
+    public var restarts: Int?
 
     public init(family: Family, folderId: String, name: String, mime: String?, replacingId: String?, replacingVersionId: String?,
-                sealed: Vault.SealedUpload? = nil, etags: [Int: String] = [:], keyChangeSince: Date? = nil, published: Vault.Published? = nil) {
+                sealed: Vault.SealedUpload? = nil, etags: [Int: String] = [:], keyChangeSince: Date? = nil, published: Vault.Published? = nil,
+                restarts: Int? = nil) {
         self.family = family
         self.folderId = folderId
         self.name = name
@@ -70,9 +74,10 @@ public struct FamilyUpload: Codable, Sendable, Equatable {
         self.etags = etags
         self.keyChangeSince = keyChangeSince
         self.published = published
+        self.restarts = restarts
     }
 
-    public static func content(in directory: URL) -> URL { directory.appendingPathComponent("content") }
+    public static func content(in directory: URL) -> URL { QueuedFile.url(in: directory) }
 }
 
 public enum FamilyUploadStep: Sendable {
@@ -81,7 +86,7 @@ public enum FamilyUploadStep: Sendable {
     case landed
     /* Completed on the server, but its row doesn't open in this process (`UploadLanded`): nothing of it to show here. */
     case landedUnopened
-    /* Aborted after a key change reached it in flight: to be sealed again (its `sealed` and `etags` are cleared). */
+    /* Aborted after a key change reached it in flight, or closed by the server: to be sealed again (its `sealed` and `etags` are cleared). What it left goes once that is saved (`QueuedFile`). */
     case reseal
     /* No answer or a busy server: nothing changed. */
     case retry(Error)
@@ -181,8 +186,11 @@ public struct FamilyUploads: Sendable {
         }
     }
 
-    /* Finishes the upload once every part landed (`upload.etags`), from the stored record in any process. */
-    public func finish(_ upload: inout FamilyUpload, in directory: URL) async -> FamilyUploadStep {
+    /*
+     * Finishes the upload once every part landed (`upload.etags`), from the stored record in any process. `asked`: it was
+     * asked for before (UploadSetback).
+     */
+    public func finish(_ upload: inout FamilyUpload, in directory: URL, asked: Bool) async -> FamilyUploadStep {
         guard let sealed = upload.sealed else { return .reseal }
         if let published = upload.published { return await repair(&upload, sealed, published, in: directory) }
         do {
@@ -204,20 +212,19 @@ public struct FamilyUploads: Sendable {
                 await discard(upload, in: directory)
                 return .failed(error)
             }
-            if Self.refusedInFlight(error), FileManager.default.fileExists(atPath: FamilyUpload.content(in: directory).path) {
-                await vault.abortUpload(sealed)
-                // The parts were sealed under the keys the change replaced: none of them is sent again.
-                for item in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-                where item.lastPathComponent != "content" {
-                    try? FileManager.default.removeItem(at: item)
-                }
+            let rekeyed = Self.refusedInFlight(error)
+            switch await vault.setback(of: error, on: sealed, rekeyed: rekeyed, restarts: upload.restarts ?? 0, asked: asked, in: directory, now: now()) {
+            case .startAgain:
+                // Sealed under the keys a change replaced, or for an upload that is closed: none of the parts is sent again.
                 upload.sealed = nil
                 upload.etags = [:]
-                upload.keyChangeSince = upload.keyChangeSince ?? now()
+                if rekeyed { upload.keyChangeSince = upload.keyChangeSince ?? now() } else { upload.restarts = (upload.restarts ?? 0) + 1 }
                 return .reseal
+            case .wait: return .retry(error)
+            case .landed: return .retry(UploadLanded())
+            case .unsure: return .failed(UploadSetback.unsureWords)
+            case .fail: return .failed(error)
             }
-            if Resumable.retryable(error) { return .retry(error) }
-            return .failed(error)
         }
     }
 

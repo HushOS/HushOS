@@ -3,8 +3,8 @@ import Testing
 @testable import HushOSKit
 
 /*
- * Save to HushOS moves the shared file's copy into the queue's folder before sealing it. A seal
- * that stops (cancelled, refused, no answer) must leave the copy where it was and say the file
+ * Save to HushOS puts the shared file into the queue's folder and seals it there. A seal that
+ * stops (cancelled, refused, no answer) must leave the sheet's copy where it was and say the file
  * wasn't saved: a cancellation once left no words, the sheet said Saved, and the copy was gone.
  */
 struct StagedSaveTests {
@@ -16,13 +16,13 @@ struct StagedSaveTests {
         return (copy, root.appendingPathComponent("transfer", isDirectory: true))
     }
 
-    @Test func aCancelledSealPutsTheCopyBackAndSaysItWasntSaved() async throws {
+    @Test func aCancelledSealLeavesTheCopyAndSaysItWasntSaved() async throws {
         let (copy, directory) = try staged()
         do {
             _ = try await StagedSave.seal(copy, in: directory) { content -> Int in
                 #expect(FileManager.default.fileExists(atPath: content.path))
-                // Claimed before the copy moved in, so the queue's sweep leaves it while this process may run.
-                #expect(ShareHandoff.owner(of: directory) == getpid(), "the only copy sat in a folder nobody claimed")
+                // Claimed before the file went in, so the queue's sweep leaves it while this process may run.
+                #expect(ShareHandoff.owner(of: directory) == getpid(), "the file sat in a folder nobody claimed")
                 throw CancellationError()
             }
             Issue.record("a cancelled seal returned")
@@ -46,11 +46,12 @@ struct StagedSaveTests {
         #expect(FileManager.default.fileExists(atPath: copy.path))
     }
 
-    @Test func aSealThatLandsLeavesNoPlaintextBehind() async throws {
+    /* The queue's folder then holds the only copy: an upload the server closes before it lands is sealed again from it. */
+    @Test func aSealedFileStaysForTheQueueAndTheSheetsCopyGoes() async throws {
         let (copy, directory) = try staged()
         let sealed = try await StagedSave.seal(copy, in: directory) { _ in 7 }
         #expect(sealed == 7)
-        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("content").path))
+        #expect(try Data(contentsOf: directory.appendingPathComponent("content")) == Data("the shared photo".utf8))
         #expect(!FileManager.default.fileExists(atPath: copy.path))
     }
 }

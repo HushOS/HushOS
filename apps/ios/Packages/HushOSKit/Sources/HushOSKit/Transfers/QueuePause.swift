@@ -24,14 +24,24 @@ public struct QueuePause: Sendable {
     }
 
     /* What follows a part that didn't land. */
-    public enum Part: Equatable, Sendable { case waits, signAgain, again(after: TimeInterval), givesUp }
+    public enum Part: Equatable, Sendable { case waits, signAgain, looks, joins, again(after: TimeInterval), givesUp }
 
-    /* `failures`: this transfer's since a part last landed, this one counted. */
-    public func part(status: Int, failures: Int) -> Part {
+    /* The tries a transfer's parts have between them. */
+    static let limit = 30
+
+    /*
+     * `failures`: this transfer's since a part last landed, this one counted. `looking`, for an upload's part: whether some
+     * part of it waits for a new address already. The store answers 404 to a part of an upload the server may have closed,
+     * which only the server says, asked for new addresses: one look serves every part missed until then, so a swept upload's
+     * many parts don't use up the tries before it is asked.
+     */
+    public func part(status: Int, failures: Int, looking: Bool? = nil) -> Part {
         if words != nil { return .waits }
         // An address that ran out is signed again, as often as that happens.
         if status == 403 { return .signAgain }
-        return failures > 30 ? .givesUp : .again(after: Resumable.delay(attempt: min(failures, 7)))
+        if status == 404, looking == true { return .joins }
+        if failures > Self.limit { return .givesUp }
+        return status == 404 && looking == false ? .looks : .again(after: Resumable.delay(attempt: min(failures, 7)))
     }
 
     /* Before a pass: a pause of an account that isn't the one signed in any more is over. */

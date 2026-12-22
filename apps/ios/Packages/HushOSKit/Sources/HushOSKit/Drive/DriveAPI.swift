@@ -77,6 +77,8 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     }
 
     public static let noRoom = "This doesn’t fit in your storage. Free up space to upload it."
+    /* What a 409 `expired` says, whatever the server's words: the upload wasn't finished in time and is closed (UploadSetback). */
+    static let uploadExpired = "This upload expired. Start it again."
     /* A refusal with no message of its own (a proxy's error page, an empty body). */
     public static let noReply = "HushOS couldn’t do that just now. Try again in a moment."
 }
@@ -239,6 +241,7 @@ public final class DriveAPI: Sendable {
                 throw DocumentKeyChanged(message: message ?? "This folder’s keys changed. Try again in a moment.")
             }
             if status == 409, body?["code"] as? String == "rotating" { throw DriveAPIError.rotating(message ?? "Keys are being rotated for this folder. Try again in a moment.") }
+            if status == 409, body?["code"] as? String == "expired" { throw DriveAPIError.server(409, DriveAPIError.uploadExpired) }
             if status == 409, body?["code"] as? String == "conflict", (body?["data"] as? [String: Any])?["conflicted"] as? Bool == true {
                 throw DriveAPIError.conflicted(message ?? "This file changed while it was uploading.")
             }

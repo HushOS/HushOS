@@ -252,9 +252,8 @@ final class SaveModel {
             let id = UUID()
             do {
                 Unbacked.folder(ShareHandoff.transfers)
-                // Failing or cancelled before the note is written, the copy is put back for Try again (StagedSave). A family
-                // folder's keeps its plaintext there for the queue, which seals it again after a key change.
-                let note = try await StagedSave.seal(copy, in: ShareHandoff.directory(id), keep: target.family != nil) { content in
+                // Failing or cancelled before the note is written, the sheet still has the copy for Try again (StagedSave).
+                let note = try await StagedSave.seal(copy, in: ShareHandoff.directory(id)) { content in
                     let thumbnail = Thumbnails.make(for: content, mime: item.mime)
                     let sealed: Vault.SealedUpload
                     if let family = target.family {

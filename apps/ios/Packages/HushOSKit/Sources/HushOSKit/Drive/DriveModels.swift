@@ -193,6 +193,8 @@ public struct UploadView: Codable, Sendable {
     public let versionId: String
     public let status: String
     public let chunkCount: Int
+    /* When the server closes it if it hasn't landed. */
+    public var expiresAt: String? = nil
 }
 
 public struct UploadBegun: Codable, Sendable {

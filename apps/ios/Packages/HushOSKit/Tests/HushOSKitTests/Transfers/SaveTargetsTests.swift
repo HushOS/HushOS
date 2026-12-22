@@ -96,7 +96,7 @@ extension OnFakeDrive {
             server.listed = false
             let refused = Unbacked.folder(Unbacked.transfers).appendingPathComponent(UUID().uuidString, isDirectory: true)
             do {
-                _ = try await StagedSave.seal(copy, in: refused, keep: true) { _ in
+                _ = try await StagedSave.seal(copy, in: refused) { _ in
                     var upload = FamilyUpload(family: try #require(folder.family), folderId: folder.id, name: "receipt.txt", mime: "text/plain",
                                               replacingId: nil, replacingVersionId: nil)
                     try await targets.sealFamily(&upload, in: refused, thumbnail: nil)
