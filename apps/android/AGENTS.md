@@ -159,6 +159,15 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - sheet and dialog targets, typed passwords and links, and upload questions are `retain`ed (Compose runtime-retain: kept in memory, never written to the saved-state bundle);
     - ids and choices without names are `rememberSaveable`.
 
+### Windows
+
+- The app switcher shows a blank page for HushOS (`RecentsPicture`, `ui/WindowPrivacy.kt`), whichever activity it is.
+    - From Android 13, `setRecentsScreenshotEnabled(false)`: no picture is kept, and screenshots inside the app work as always.
+    - Android 10 to 12 is best effort, from the pause on: only `FLAG_SECURE` does it there, held from the activity's pause until it is back, and the picture may be taken earlier. Not tried on a device or an image that old.
+    - Opened straight from HushOS, the switcher shows the app itself, still running; the blank page is what's kept once it is behind another app or the home screen.
+    - Claim no more than that anywhere: the app switcher is covered "on Android 13 and later".
+- `FLAG_SECURE` is held, never set: `SecureFlag.hold` and `release`, by name. It goes when nobody holds it, so a page of secrets and a pause don't take each other's away.
+
 ## What the app does
 
 The same four tabs as iOS: Home, Files, Shared and Account.

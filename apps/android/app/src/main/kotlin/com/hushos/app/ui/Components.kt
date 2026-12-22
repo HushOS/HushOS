@@ -495,10 +495,10 @@ internal fun SecureWindow() {
         generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull()?.window
     }
     androidx.compose.runtime.DisposableEffect(window) {
-        // A window that was secure already (the file picker's sign-in is, for its whole life) is left that way afterwards.
-        val was = window != null && (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { if (!was) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+        // Held, not set: a window someone else keeps secure too (the file picker's sign-in, for its whole life) stays that way afterwards.
+        val holder = Any()
+        window?.let { SecureFlag.hold(it, holder) }
+        onDispose { window?.let { SecureFlag.release(it, holder) } }
     }
 }
 
