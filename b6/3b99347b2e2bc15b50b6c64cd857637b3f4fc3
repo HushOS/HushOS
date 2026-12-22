@@ -99,6 +99,10 @@ apps/web/src/lib/families/visitor-standing.ts
   s_4677cab5ae2f49::t_613c0afbee8ff1 1-31
 apps/web/src/routes/pricing/route.tsx
   s_4677cab5ae2f49::t_b6f6a8e0192a1c 1,28,320,801,828-834
+apps/web/src/components/site/home/line.tsx
+  s_4677cab5ae2f49::t_a1fd8ce117d163 17-21,67,73
+apps/web/src/routes/index.tsx
+  s_4677cab5ae2f49::t_b544c90c546e6d 175,244
 ---
 {
   "schema_version": "authorship/3.0.0",

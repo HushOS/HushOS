@@ -69,6 +69,7 @@ apps/web/src/identities.css
   s_4677cab5ae2f49::t_17c67cd0a2898d 307-318,320-323,325-328,354-366
   s_4677cab5ae2f49::t_619b5e806bfedb 158-165,166-167,204-211,272-306
   s_4677cab5ae2f49::t_958897ae21b64d 628-674
+  s_4677cab5ae2f49::t_3b1c9a4fe07aa7 319,324,329-338
 apps/web/src/lib/site/in-app.ts
   s_4677cab5ae2f49::t_2cd70ad01bd555 9-15
 apps/web/src/lib/site/security.ts
@@ -125,6 +126,12 @@ apps/web/src/components/site/pricing/fit-answer.test.ts
   s_4677cab5ae2f49::t_b4602c1ef354f8 3,138-155
 apps/web/src/components/site/pricing/fit-planner.tsx
   s_4677cab5ae2f49::t_5b0994b3353663 2,4,6,8,12-13,15-16,25-26,41-42,45,54,77,86-87,105,180-208,210-219,234-235,249-250,253,269-270,272-277,295,297-305,310,312,319-326,340,348-349,353,358,365-368,370,373-413,415-417,420,423-430,432
+apps/web/src/components/site/home/lease.tsx
+  s_4677cab5ae2f49::t_0343cf08d4a464 73,168
+apps/web/src/components/site/home/line.tsx
+  s_4677cab5ae2f49::t_f62f26780429ef 87
+apps/web/src/routes/index.tsx
+  s_4677cab5ae2f49::t_2e84f165021efa 465
 ---
 {
   "schema_version": "authorship/3.0.0",
