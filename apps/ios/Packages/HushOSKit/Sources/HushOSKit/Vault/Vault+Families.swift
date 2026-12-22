@@ -369,13 +369,19 @@ extension Vault {
      * session that the ledger doesn't hold (its family forgotten since) takes nothing until the
      * family is opened again; it never falls back to the personal key path.
      */
-    func familyTarget(_ workspaceId: String) throws -> Bool {
+    func familyTarget(_ workspaceId: String) async throws -> Bool {
+        try await guardsStored(workspaceId)
+        return try familyTargetNow(workspaceId)
+    }
+
+    /* The same with nothing awaited, for what already waited (`guardsStored`). */
+    private func familyTargetNow(_ workspaceId: String) throws -> Bool {
         guard isFamilyWorkspace(workspaceId) else {
             WriteIntent.record(workspaceId, family: false)
             return false
         }
         guard areaLedger.isArea(workspaceId: workspaceId) else { throw FamilyWriteError.notOpen }
-        try requireGuardKept(workspaceId)
+        try requireGuardKeptNow(workspaceId)
         try areaLedger.requireWritable(workspaceId: workspaceId)
         WriteIntent.record(workspaceId, family: true)
         return true
@@ -394,8 +400,9 @@ extension Vault {
         #endif
         // What the screens know of a write held to it, asked of them here and not only as the write began.
         if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
-        // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         let id = workspaceId.lowercased()
+        try await guardsStored(id)
+        // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         if heldUnderOwedGuard(id) { throw GuardError.unsaved }
         // A copy writes only where it was checked to stay within its place, as both sides were classed then (CopyBinding).
         if let bound = CopyBinding.current, !bound.holds(id, isFamily: isFamilyWorkspace) {
@@ -406,7 +413,7 @@ extension Vault {
         if id == shownWorkspace?.workspaceId.lowercased(), rowsAheadOfServer || workspace == nil { throw CatchingUp() }
         guard isFamilyWorkspace(id) else { return }
         guard WriteIntent.decision(id) == true else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
-        _ = try familyTarget(id)
+        _ = try familyTargetNow(id)
     }
 
     /* A write's body, with its own record of what it decided at entry (WriteIntent), for the final gate. */
@@ -434,7 +441,12 @@ extension Vault {
      * acceptance handed back isn't stored (docs/optional-verification.md 2.8); reading goes on. A
      * family folder whose family isn't known here is refused while any family's guard is owed.
      */
-    func requireGuardKept(_ workspaceId: String) throws {
+    func requireGuardKept(_ workspaceId: String) async throws {
+        try await guardsStored(workspaceId)
+        try requireGuardKeptNow(workspaceId)
+    }
+
+    private func requireGuardKeptNow(_ workspaceId: String) throws {
         guard !familyGuardOwed.isEmpty else { return }
         let id = workspaceId.lowercased()
         // Any family that named it and still owes its guard holds it, the proven family's or not.
@@ -452,21 +464,76 @@ extension Vault {
      * Right before a write leaves for the server, after every await of its own (a key from the server,
      * a signature, a lookup): a sync may have committed and failed to store its guard meanwhile.
      */
-    func sendingIntoFamily(_ workspaceId: String) throws {
+    func sendingIntoFamily(_ workspaceId: String) async throws {
         // A folder a member list named but not proven a family's (a share, maybe) waits for the guard too, as a family folder.
-        if isFamilyWorkspace(workspaceId) || heldAreaGroups[workspaceId.lowercased()] != nil { try requireGuardKept(workspaceId) }
+        if isFamilyWorkspace(workspaceId) || heldAreaGroups[workspaceId.lowercased()] != nil { try await requireGuardKept(workspaceId) }
     }
 
-    /* Raised before an acceptance of `groupId` commits; whether it was raised already (an earlier guard still owed). */
-    @discardableResult
-    func oweFamilyGuard(_ groupId: String) -> Bool { !familyGuardOwed.insert(groupId.lowercased()).inserted }
+    /*
+     * Waits while a check of a family that holds the workspace is between its commit and its guard. That passes in a moment
+     * and is no full phone: a write waits for it, and is then judged by what the check came to, so nothing is sealed under
+     * a list this phone hasn't kept. At once with no check running, a guard left owed by one that failed included. One still
+     * running past the wait refuses the write as merely late (`GuardError.late`), never in the words for a full phone.
+     */
+    private func guardsStored(_ workspaceId: String) async throws {
+        let until = ContinuousClock.now + guardWait
+        while guardStoring(workspaceId.lowercased()) {
+            guard ContinuousClock.now < until else { throw GuardError.late }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
 
-    /* The guard an acceptance handed back is stored (or there was none): writes into the family go on. */
-    func familyGuardKept(_ groupId: String) { familyGuardOwed.remove(groupId.lowercased()) }
+    private func guardStoring(_ id: String) -> Bool {
+        let running = Set(familyGuardDebts.filter { $0.value.left == nil }.map(\.key.groupId))
+        if running.isEmpty { return false }
+        guard isFamilyWorkspace(id) || heldAreaGroups[id] != nil else { return false }
+        let groups = (heldAreaGroups[id] ?? []).union(familyAreaGroup[id].map { [$0] } ?? [])
+        // A family folder whose family isn't known here is held by any family's guard (`requireGuardKept`).
+        return groups.isEmpty || !groups.isDisjoint(with: running)
+    }
+
+    /*
+     * Raised before an acceptance of `groupId` commits: this acceptance's own debt, ended by it alone (`familyGuardKept`,
+     * `familyGuardLeft`). Two checks of a family overlap (FamilySync is re-entrant), and one that ends says nothing of the other.
+     */
+    func oweFamilyGuard(_ groupId: String) -> GuardDebt {
+        let debt = GuardDebt(groupId: groupId.lowercased())
+        familyGuardDebts[debt] = .running
+        return debt
+    }
+
+    /*
+     * This acceptance's guard is stored (or it handed none back, or it never committed): its debt goes, and so does any left
+     * owed that the guard now stored covers. Never another acceptance's that still runs.
+     */
+    func familyGuardKept(_ debt: GuardDebt) async {
+        familyGuardDebts[debt] = nil
+        guard familyGuardDebts.contains(where: { $0.key.groupId == debt.groupId && $0.value.left != nil }),
+              case .held(let stored) = await heldFamilyGuard(debt.groupId) else { return }
+        for case (let other, .left(let pin, let history)) in familyGuardDebts where other.groupId == debt.groupId {
+            if Self.guardCovers(debt.groupId, stored, pin, history) { familyGuardDebts[other] = nil }
+        }
+    }
+
+    /* The guard this acceptance's core handed back couldn't be stored: it stays owed, the barrier up, until a stored one covers it. */
+    func familyGuardLeft(_ debt: GuardDebt, _ pin: GroupPin, of history: PinHistory) { familyGuardDebts[debt] = .left(pin, history) }
+
+    /* The core let go of the family: what was left owed is owed no more (nothing is written under its chains). */
+    func familyGuardsForgotten(_ groupId: String) {
+        familyGuardDebts = familyGuardDebts.filter { $0.key.groupId != groupId.lowercased() || $0.value.left == nil }
+    }
+
+    private static func guardCovers(_ groupId: String, _ stored: GroupPin, _ owed: GroupPin, _ history: PinHistory) -> Bool {
+        switch try? mergePin(groupId: groupId, current: stored, next: owed, history: history, opened: []) {
+        case .behind?: true
+        case .merged(let pin)?: !pinAhead(current: stored, next: pin)
+        case .conflict?, nil: false
+        }
+    }
 
     /* The key of a family folder node a write puts something under (its metadata, a version), at the epoch it was opened at. */
-    func writableKey(of item: Opened) throws -> Data {
-        try requireGuardKept(item.node.workspaceId)
+    func writableKey(of item: Opened) async throws -> Data {
+        try await requireGuardKept(item.node.workspaceId)
         guard let held = try areaLedger.writableNodeKey(workspaceId: item.node.workspaceId, nodeId: item.id) else {
             throw DriveAPIError.server(500, "Open the containing folder first.")
         }
@@ -535,4 +602,17 @@ enum WriteIntent {
     @TaskLocal static var entry: WriteEntry?
     static func record(_ workspaceId: String, family: Bool) { entry?.record(workspaceId, family: family) }
     static func decision(_ workspaceId: String) -> Bool? { entry?.decision(workspaceId) }
+}
+
+/* One acceptance's guard debt: raised before its core commits, and that acceptance's alone to end. */
+struct GuardDebt: Hashable, Sendable {
+    let groupId: String
+    private let id = UUID()
+
+    enum Standing: Sendable {
+        case running
+        /* The guard its core handed back and couldn't be stored, with its chain's history: owed until a stored guard covers it. */
+        case left(GroupPin, PinHistory)
+        var left: GroupPin? { if case .left(let pin, _) = self { pin } else { nil } }
+    }
 }

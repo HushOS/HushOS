@@ -207,7 +207,7 @@ See `docs/optional-verification.md` 3.2, 3.3, 6.8.
 - `FamilyGuard.swift`, in `local/guard/<slot>.families.json`. A conflicting history is refused (`FamilyGuardConflict`).
 - Every `accept_served`, `join_first_use`, `accept_joining` and `forget_group` gets it read afresh (`Vault.heldFamilyGuard`). A store that doesn't read is `.unreadable`.
 - The two-phase forget is `forgetInCore`. Sign-out deletes the guard through `AccountStore`.
-- The barrier is `Vault.familyGuardOwed`. While raised, `familyTarget`, `writableKey` and a family upload's completion refuse with the storage words. A failed store leaves it raised until a later sync stores the guard.
+- The barrier is `Vault.familyGuardOwed`. While raised, `familyTarget`, `writableKey` and a family upload's completion refuse. Writes wait in `guardsStored` for the checks counted in `familyGuardTurns` (`beginGuardTurn`, `endGuardTurn`), then refuse with `GuardError.unsaved`, or `.late` after `guardWait`. A failed store leaves it raised until a later sync stores the guard.
 
 ## Family checks
 

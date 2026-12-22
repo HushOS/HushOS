@@ -24,7 +24,6 @@ import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.holdAsFamilyWorkspaces
 import com.hushos.app.data.vault.isFamilyWorkspace
-import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.app.data.vault.refuseFamilyWrite
 import com.hushos.app.data.vault.sweepFamilyCopies
 import org.json.JSONObject
@@ -576,7 +575,7 @@ class FamilySyncTest {
         server.shareWithMe(shared)
         server.pinGrace()
         // What the accept path holds when the member list names the share's workspace, its guard not yet stored.
-        val debt = phone.vault.oweFamilyGuard(family.groupId)
+        val debt = family.leaveGuardOwed(phone.vault)
         phone.vault.holdAsFamilyWorkspaces(listOf(server.graceWorkspace), family.groupId)
         assertNotNull("a share was mounted under a barrier still up", phone.vault.mountShares().single().error)
         phone.vault.familyGuardKept(debt)
@@ -597,7 +596,7 @@ class FamilySyncTest {
         val other = UUID.randomUUID().toString()
         val phone = family.phone()
         phone.vault.holdAsFamilyWorkspaces(listOf(server.graceWorkspace), other)
-        val debt = phone.vault.oweFamilyGuard(family.groupId)
+        val debt = family.leaveGuardOwed(phone.vault)
         phone.vault.holdAsFamilyWorkspaces(listOf(server.graceWorkspace), family.groupId)
         assertThrows(GuardUnsaved::class.java) { phone.vault.refuseFamilyWrite(server.graceWorkspace) }
         phone.vault.familyGuardKept(debt)

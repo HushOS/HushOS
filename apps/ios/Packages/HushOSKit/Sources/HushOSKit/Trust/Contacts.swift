@@ -479,8 +479,8 @@ extension Vault {
         let contact = grantee.contact
         let keys = try await identityKeys()
         let (share, record) = try await writing { () async throws -> (ShareView, SignedShareRecord) in
-            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
-            let nodeKey = try writableKey(of: item)
+            guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            let nodeKey = try await writableKey(of: item)
             let record = try areaLedger.familyShareRecord(
                 workspaceId: workspaceId, nodeId: item.id,
                 grantee: .user(userId: contact.userId.lowercased(), encryptionPublicKey: grantee.publicKey, kemPublicKey: grantee.kem),
@@ -488,7 +488,7 @@ extension Vault {
             )
             let ctx = ShareContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
             let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
-            try sendingIntoFamily(workspaceId)
+            try await sendingIntoFamily(workspaceId)
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
             let body: [String: Any] = [

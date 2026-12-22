@@ -1120,6 +1120,44 @@ extension OnFakeDrive {
             #expect(!ResealTo.contains(maya))
         }
 
+        /*
+         * A share of an older form waits to be sealed again, and another device took it back since this phone last read the
+         * settings: nothing is sealed to her. Fails if the pass goes by the copy a looking reader holds.
+         */
+        @Test func aPassSealsNothingTakenBackSinceTheSettingsWereRead() async throws {
+            defer { done() }
+            let served = try makeIdentity(maya).envelope
+            let server = server(maya: served)
+            let phone = await phone(server)
+            _ = try await phone.vault.addContact(email: "maya@example.com")
+            let (workspace, nodeId) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+            var document = try server.document(root: root)
+            document["sharing"] = ["shares": [nodeId: [maya]], "links": [String: Any]()]
+            try server.replace(document, root: root)
+            let view: [String: Any] = ["id": nodeId, "workspaceId": workspace, "kind": "file", "keyEpoch": 3, "parentKeyEpoch": 1, "keyEnvelope": "k",
+                                       "metadataVersion": 1, "metadataEnvelope": "m"]
+            let node = try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: view))
+            server.sharesMine = [[
+                "id": "share-1", "role": "viewer", "keyEpoch": 3, "createdAt": "2026-10-30T00:00:00Z", "suite": 3,
+                "grantee": ["id": maya, "name": "Maya Lind", "email": "maya@example.com"], "node": view,
+                "granteeIdentity": [
+                    "keyVersion": served.keyVersion, "identityVersion": Int(served.version), "encryptionPublicKey": served.encryptionPublicKey,
+                    "signingPublicKey": served.signingPublicKey, "mlDsaPublicKey": served.mlDsa!.publicKey, "kemPublicKey": served.kem!.publicKey,
+                    "keysSignature": served.keysSignature!,
+                ],
+            ]]
+            ResealPending.clear()
+            _ = try await phone.vault.hold(node, nodeKey: try randomBytes(length: 32),
+                                            metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
+            await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
+            // The pickers and the sharing page read the settings, and keep what they read for a moment.
+            #expect(try await phone.vault.sharingLedger().holdsShare(node: nodeId, grantee: maya))
+            document["sharing"] = ["shares": [String: Any](), "links": [String: Any]()]
+            try server.replace(document, root: root)
+            #expect(try await phone.vault.upgradeShares().rotated == 0)
+            #expect(server.resealed.isEmpty)
+        }
+
         @Test func aPassNeverClearsAKeyReplacementThatStartedWhileItRan() async throws {
             defer { done() }
             let identity = try makeIdentity(maya)

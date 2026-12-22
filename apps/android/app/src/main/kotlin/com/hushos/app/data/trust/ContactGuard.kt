@@ -38,13 +38,18 @@ import java.io.File
 object GuardWords {
     const val UNREADABLE = "HushOS couldn’t check this right now."
     const val UNSAVED = "This couldn’t be saved here. Free up some space, then try again."
+    /* A family's guard still being stored after the wait (awaitingGuards): nothing says this phone is full. */
+    const val LATE = "This family is still being checked. Try again in a moment."
     /* Another writer moved an entry between an act's read and its write (the web's TrustMovedError words). */
     const val MOVED = "Your contacts changed on another device. Try again."
 }
 
 class GuardUnreadable : Refused("Nothing was changed", GuardWords.UNREADABLE)
 
-class GuardUnsaved : Refused("Nothing was changed", GuardWords.UNSAVED)
+open class GuardUnsaved(words: String = GuardWords.UNSAVED) : Refused("Nothing was changed", words)
+
+/* Not stored yet, by a check still running: refused all the same, in words that blame no full phone. */
+class GuardLate : GuardUnsaved(GuardWords.LATE)
 
 class GuardRaced : Refused("Nothing was changed", GuardWords.MOVED)
 

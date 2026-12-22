@@ -33,6 +33,8 @@ class FamilySessionState internal constructor(val userId: String) {
      * it, or its own vault's core lets the family go. Shared by every vault of the session, whose acceptances run apart.
      */
     val guardDebts = ConcurrentHashMap<String, MutableSet<GuardDebt>>()
+    /* How long a write waits for one of them that is still running (Vault.awaitingGuards), in every vault of the session. */
+    @Volatile internal var guardWaitMs = 10_000L
     /*
      * Each family's latest check that ended, whichever vault ran it: its number while it ended accepted. One that got no
      * answer, was refused, or let the family go takes it away. What the kept copies' rule asks (FamilyKeeps, mayJudge).

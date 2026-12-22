@@ -262,11 +262,12 @@ extension Vault {
         // Owed work (a key replacement's re-seal, whose marker this pass clears, or re-seals to followed keys, which it
         // acknowledges) is judged over what is shared and recorded now, so a share another device made since an
         // earlier read is never skipped by a pass that then says it is done. Otherwise the sharing listing's request,
-        // when one is on its way, and the settings a looking reader holds will do: a share missed is found next time.
+        // when one is on its way, will do, and so will the settings a looking reader holds unless a key is to be sealed:
+        // a share missed is found next time, but one taken back since is never sealed again.
         let owed = pending || !requested.isEmpty
         let reply = try await sharedByMeAnswer(join: !owed)
         if reply.shares.isEmpty && requested.isEmpty { ResealPending.clear(for: keys.signingPublicKey); return (outcome, nil) }
-        let settings = owed ? try await loadSettings() : try await settingsToLook()
+        let settings = owed || reply.shares.contains { $0.suite != 4 } ? try await loadSettings() : try await settingsToLook()
         let ledger = settings.ledger
         var looked: [String: Contact] = [:]
         var sealed: [String: (publicKey: Data, kem: Data)] = [:]
