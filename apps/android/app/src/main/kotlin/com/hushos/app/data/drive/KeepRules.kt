@@ -42,6 +42,17 @@ object KeepRules {
         error is Unreachable || error is NotAuthenticated || error is SessionEnded || error is FamilyFailure ||
             error is kotlin.coroutines.cancellation.CancellationException
 
+    /* The record of a kept file replaced since: `version` is the one the file is at now. */
+    fun outdated(kept: List<Offline.Entry>, key: Offline.Key, version: String?): Offline.Entry? =
+        kept.firstOrNull(key::names)?.takeIf { version != null && !it.versionId.equals(version, ignoreCase = true) }
+
+    /*
+     * The older copy that may open in place of a version this phone hasn't got: only when `error`, what asking the server
+     * for that version came to, is that the server couldn't be reached. Any answer (refused, gone, signed out) opens nothing.
+     */
+    fun olderCopy(kept: List<Offline.Entry>, key: Offline.Key, version: String?, error: Throwable?): Offline.Entry? =
+        outdated(kept, key, version)?.takeIf { error != null && com.hushos.app.data.platform.Problems.offline(error) }
+
     /* The folder row's line when some of its files couldn't be kept. */
     fun folderLine(failures: Int): String? = when (failures) {
         0 -> null

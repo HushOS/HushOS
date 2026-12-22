@@ -94,6 +94,27 @@ extension OfflineStore {
         }
     }
 
+    /* Offline, a file replaced since still opens as it was kept; an answer from the server, a refusal most of all, never does that. */
+    @Test func anOlderCopyOpensOnlyWhileTheServerCannotBeReached() throws {
+        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            let id = UUID().uuidString.lowercased(), drive = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
+            let first = file(id, UUID().uuidString.lowercased(), drive: drive, name: "Letter.txt"), second = file(id, UUID().uuidString.lowercased(), drive: drive, name: "Letter.txt")
+            let away = DriveAPIError.transport("No connection.")
+            try keep(first, "version one")
+            let older = try #require(Offline.olderCopy(of: second, after: away))
+            #expect(try String(contentsOf: Offline.file(for: older), encoding: .utf8) == "version one")
+            #expect(Offline.olderCopy(of: second, after: AuthError.message(AuthError.unreachable)) != nil)
+            for answer: Error in [DriveAPIError.forbidden("No."), .server(403, "No."), .notFound("Gone."), .server(500, "Down."), .notAuthenticated()] as [DriveAPIError] {
+                #expect(Offline.olderCopy(of: second, after: answer) == nil)
+            }
+            // The version kept is the current one, or the file is another drive's of the same id: neither is an older copy.
+            #expect(Offline.olderCopy(of: first, after: away) == nil)
+            #expect(Offline.olderCopy(of: file(id, UUID().uuidString.lowercased(), drive: other, name: "Letter.txt"), after: away) == nil)
+            try FileManager.default.removeItem(at: Offline.file(for: older))
+            #expect(Offline.olderCopy(of: second, after: away) == nil)
+        }
+    }
+
     /*
      * A copy an earlier version kept, in the folder named by its id alone, still opens where it is, and its next version goes
      * there too; a share's file of that id is kept beside it, and once removed nothing of it is left. Fails if an update

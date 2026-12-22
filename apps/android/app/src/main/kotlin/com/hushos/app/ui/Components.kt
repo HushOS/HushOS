@@ -191,9 +191,12 @@ fun FieldLabel(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MaterialTheme.typography.titleSmall, color = Alpine.colors.ink, modifier = modifier)
 }
 
+/* Said wherever a kept copy opens in place of a version this phone hasn't got. */
+const val OLDER_COPY = "You’re offline. This is an older version."
+
 /* Kept from today's line, restyled as a quiet strip in the list rather than a bar across the top. */
 @Composable
-fun OfflineCapsule(modifier: Modifier = Modifier) {
+fun OfflineCapsule(modifier: Modifier = Modifier, older: Boolean = false) {
     val alpine = Alpine.colors
     Row(
         modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2).fillMaxWidth()
@@ -203,7 +206,7 @@ fun OfflineCapsule(modifier: Modifier = Modifier) {
     ) {
         Icon(Icons.Outlined.CloudOff, null, tint = alpine.inkMuted, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(AlpineSpace.S3))
-        Text("You’re offline. Showing what’s on this phone.", style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
+        Text(if (older) OLDER_COPY else "You’re offline. Showing what’s on this phone.", style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
     }
 }
 

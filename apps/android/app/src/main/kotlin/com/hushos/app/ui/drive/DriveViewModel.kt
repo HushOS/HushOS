@@ -26,6 +26,7 @@ import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.viewerMark
 import com.hushos.app.data.vault.viewerStands
 import com.hushos.app.data.vault.keptAdmits
+import com.hushos.app.data.drive.KeepRules
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
@@ -121,6 +122,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
@@ -270,6 +272,8 @@ data class DriveState(
     val notice: Notice? = null,
     /* A Markdown file open in the app's own viewer (MarkdownViewer), over every screen. */
     val reading: Reading? = null,
+    /* A kept copy older than its file is now that only another app can show: asked about before it goes there. */
+    val olderAsk: Reading? = null,
     /* A zip open as its list (ArchiveScreen), over every screen: never decrypted to a file, nor handed to another app. */
     val archive: ArchiveSubject? = null,
     /* Images and PDFs open in the app's own viewer (ImageViewer), paged through the list they were opened from. */
@@ -529,6 +533,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch { Offline.changes.drop(1).collect { if (state.value.gate == Gate.SIGNED_IN) { refreshOffline(); closeRemovedReading(); sayRemovedKept() } } }
         // Started without a network: say so at once rather than after the first request fails.
         if (connectivity.activeNetwork == null) _state.update { it.copy(unreachable = true) }
+        viewModelScope.launch { state.map { it.unreachable }.distinctUntilChanged().collect { if (!it) showNewest() } }
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
         // A push said another device is asking this one to confirm it's you: its requests are read at once, wherever the app is.
         viewModelScope.launch { com.hushos.app.data.account.ApprovalPushes.arrivals.drop(1).collect { approvals.load() } }
@@ -3674,7 +3679,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     fun showViewer(item: Opened, among: List<Opened>): Boolean {
         val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, among) ?: return false
-        _state.update { it.copy(viewing = viewing) }
+        if (!opensOlder(item) { _state.update { it.copy(viewing = viewing) } }) _state.update { it.copy(viewing = viewing) }
         return true
     }
     fun closeViewer() {
@@ -3684,6 +3689,66 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The row Move to Trash resolves `id` to (by id alone, this account's own first): what it would really move. */
     fun resolveById(id: String): Opened? = vault?.nodes?.find(id)
+
+    /*
+     * A kept file replaced since: whether the server answers says what opens. Reached, the file opens the usual way
+     * (`usual`); not reached, the copy this phone still has does, by its record and under a line saying it is an older
+     * version. Nothing is edited from it, so nothing made from it is saved over the version this phone hasn't got. False
+     * for any other file, which opens as before.
+     */
+    private fun opensOlder(item: Opened, usual: () -> Unit): Boolean {
+        val vault = vault ?: return false
+        val version = item.node.currentVersion?.id
+        fun here(entry: Offline.Entry) = vault.keptAdmits(entry.workspaceId, entry.id) && Offline.file(context, entry).exists()
+        KeepRules.outdated(state.value.offline, keepKey(item), version)?.takeIf(::here) ?: return false
+        viewModelScope.launch {
+            val error = unanswered(item)
+            if (this@DriveViewModel.vault !== vault) return@launch
+            val entry = KeepRules.olderCopy(state.value.offline, keepKey(item), version, error)?.takeIf(::here)
+            if (entry == null) usual() else showOlder(entry, item, usual)
+        }
+        return true
+    }
+
+    /* What asking the server for `item`'s current version came to, when that is an error; it says whether it was reached. */
+    private suspend fun unanswered(item: Opened): Throwable? {
+        val vault = vault ?: return null
+        val version = item.node.currentVersion?.id ?: return null
+        val error = withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { vault.api.versionUrl(version, item.node.workspaceId) } }.exceptionOrNull()
+        if (error != null && com.hushos.app.data.platform.Problems.offline(error)) _state.update { it.copy(unreachable = true) }
+        return error
+    }
+
+    /* The file whose older copy is on screen, and how it opens the usual way once the server answers again. */
+    private var older: Pair<Opened, () -> Unit>? = null
+
+    private fun showOlder(entry: Offline.Entry, item: Opened, usual: () -> Unit) {
+        older = item to usual
+        if (showKeptArchive(entry, older = true) || showKeptViewer(entry, listOf(entry), older = true)) return
+        val file = Offline.file(context, entry)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
+        val reading = Reading(entry.name, uri, mimeFor(entry.name, entry.mime), entry.id, entry.workspaceId, older = true)
+        val markdown = com.hushos.app.data.editor.MarkdownDocument
+        // Another app's page can't say what it shows, so it is said before the copy goes there.
+        if (markdown.handles(reading.name, reading.mime) && file.length() <= markdown.LIMIT) _state.update { it.copy(reading = reading) }
+        else _state.update { it.copy(olderAsk = reading) }
+    }
+    fun closeOlderAsk() = _state.update { it.copy(olderAsk = null) }
+
+    /* Back online: the file as it is now takes the older copy's place, unless that was closed meanwhile. */
+    private suspend fun showNewest() {
+        val (item, usual) = older ?: return
+        fun shown() = state.value.run { archive?.older == true || viewing?.older == true || reading?.older == true || olderAsk != null }
+        if (shown() && unanswered(item)?.let(com.hushos.app.data.platform.Problems::offline) == true) return
+        if (older?.first !== item) return
+        older = null
+        if (!shown()) return
+        if (state.value.archive?.older == true) closeArchive()
+        if (state.value.viewing?.older == true) closeViewer()
+        if (state.value.reading?.older == true) closeReading()
+        closeOlderAsk()
+        usual()
+    }
 
     /* This phone's kept copy of `item`'s version, if any, and whether a kept copy of it may leave now (keptMayLeave). */
     fun keptCopyOf(item: Opened): java.io.File? = vault?.keptCopy(item)
@@ -3697,7 +3762,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * kept files as that list shows them) from their kept copies, with or without a row of the tree yet. False for
      * anything else, which opens as before.
      */
-    fun showKeptViewer(entry: Offline.Entry, among: List<Offline.Entry>): Boolean {
+    fun showKeptViewer(entry: Offline.Entry, among: List<Offline.Entry>, older: Boolean = false): Boolean {
         val vault = vault ?: return false
         // The tree's row only when it is the version kept; otherwise the record's own name and type, as the copy is.
         fun row(e: Offline.Entry): Opened = e.workspaceId?.let { vault.item(it, e.id) }?.takeIf { it.node.currentVersion?.id == e.versionId && !isGone(it) }
@@ -3711,7 +3776,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // it needs it, never all of them at the tap.
         val kept = (rows + (entry to opened)).filter { (e, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) in keys && vault.keptAdmits(e.workspaceId, e.id) }
             .associate { (e, r) -> com.hushos.app.ui.viewers.ViewerPages.key(r) to com.hushos.app.ui.viewers.KeptCopy(e.name, e.mime) { Offline.file(context, e) } }
-        _state.update { it.copy(viewing = viewing.copy(fromKept = keys, kept = kept)) }
+        _state.update { it.copy(viewing = viewing.copy(fromKept = keys, kept = kept, older = older)) }
         return true
     }
 
@@ -3807,6 +3872,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A zip opens as its list in the app (ArchiveScreen); false for anything else, which opens as before. */
     fun showArchive(item: Opened): Boolean {
         if (item.isFolder || !com.hushos.app.data.transfers.ArchiveTree.isArchive(item.name, item.metadata.mime)) return false
+        return opensOlder(item) { openCurrentArchive(item) } || openCurrentArchive(item)
+    }
+
+    private fun openCurrentArchive(item: Opened): Boolean {
         // A family file as it is now (another member may have replaced it): read again before the
         // session opens, and the screen then names and sends that row, never the stale one tapped.
         return showArchive(ArchiveSubject.of(item)) { resolved ->
@@ -3821,10 +3890,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * A zip kept on this phone, by its record alone ("On this phone"): opened from the kept copy, read
      * by range into memory, offline included; never handed to another app.
      */
-    fun showKeptArchive(entry: Offline.Entry): Boolean {
+    fun showKeptArchive(entry: Offline.Entry, older: Boolean = false): Boolean {
         if (!com.hushos.app.data.transfers.ArchiveTree.isArchive(entry.name, entry.mime)) return false
         val file = Offline.file(context, entry)
-        return showArchive(ArchiveSubject(entry.id, entry.name, kept = file, workspace = entry.workspaceId, size = entry.size, mime = entry.mime)) {
+        return showArchive(ArchiveSubject(entry.id, entry.name, kept = file, workspace = entry.workspaceId, size = entry.size, mime = entry.mime, older = older)) {
             // Its workspace and node from its record: a proof that the workspace is a family's (which purges the copy)
             // closes it, and the screen drops what it showed.
             // Refused against every revocation the session holds, then scoped to it, as a drive row's zip is: a forget or a
@@ -5283,11 +5352,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* `quiet`: a caller that says itself what went wrong (Send a copy) gets no offline notice. */
     suspend fun download(asked: Opened, version: VersionListView? = null, quiet: Boolean = false): Uri? = downloadOpened(asked, version, quiet)?.first
 
+    /* On this phone, a kept file replaced since: opened as any list opens it, never silently from the older copy. */
+    fun openReplaced(item: Opened) {
+        if (!showArchive(item) && !showViewer(item, emptyList())) viewModelScope.launch { if (!opensOlder(item) { viewModelScope.launch { openNewest(item) } }) openNewest(item) }
+    }
+
+    private suspend fun openNewest(item: Opened) {
+        val (uri, now) = downloadOpened(item, mayBeOlder = false) ?: return
+        com.hushos.app.ui.openWith(context, uri, mimeOf(now), this, now.name, now.id, now.node.workspaceId)
+    }
+
     /*
      * The copy and the row it was made from, which may be newer than the one tapped (a family file another member
      * replaced): its name and type are the ones an app is handed, never the tapped row's.
      */
-    suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false): Pair<Uri, Opened>? {
+    suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null): Pair<Uri, Opened>? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(tapped) } ?: run {
@@ -5295,6 +5374,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return null
         }
         if (version == null) currentVault?.keptCopy(asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
+        // Kept, but replaced since: nothing is handed back, and it opens from here once the server was asked.
+        if (mayBeOlder && opensOlder(asked) { viewModelScope.launch { openNewest(asked) } }) return null
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
         // folder is listed again first (another member may have replaced it); then whichever is newer, the row or what the
         // vault holds, names the version and the path. A retry after "It changed meanwhile" so reads the newer one.

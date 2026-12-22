@@ -1,5 +1,4 @@
 import HushOSKit
-import QuickLook
 import SwiftUI
 
 /*
@@ -629,10 +628,6 @@ struct TrashView: View {
 struct OnThisPhoneView: View {
     @Environment(DriveStore.self) private var store
     @State private var action: NodeAction?
-    /* The kept file Quick Look shows. */
-    @State private var preview: Offline.Entry?
-    /* A kept zip with only its offline record: opened in the archive viewer from its copy. */
-    @State private var keptArchive: Offline.Entry?
     @State private var viewing: Opened?
     @State private var showing: Opened?
     /* The opened items behind the rows, for a full row and Send a copy. */
@@ -770,8 +765,6 @@ struct OnThisPhoneView: View {
             FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId)
         }
         .nodeActionSheets(action: $action, store: store)
-        .quickLookPreview(Binding(get: { preview.map(Offline.file(for:)) }, set: { if $0 == nil { preview = nil } }))
-        .fullScreenCover(item: $keptArchive) { entry in KeptArchiveViewer(entry: entry).environment(store) }
         .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }, store: store)
         .task(id: "\(store.offlineVersion)-\(store.catalogueVersion)") {
             var shut: Set<Offline.KeptID> = []
@@ -786,10 +779,8 @@ struct OnThisPhoneView: View {
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         Button {
             if let item = items[entry.keptID] ?? store.everything.first(where: { store.keptID($0).isSame(entry.keptID) }) { Opener.open(item, store: store) { viewing = $0 } }
-            // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is. A zip opens as its list,
-            // read from that copy by range into memory; anything else in QuickLook.
-            else if ArchiveEntries.handles(name: entry.name, mime: entry.mime) { keptArchive = entry }
-            else { show(entry) }
+            // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is.
+            else { KeptOpener.open(entry, store: store) }
         } label: {
             if let item = items[entry.keptID] {
                 NodeRow(item: item, note: entry.size.map { formatBytes(Int64($0)) })
@@ -809,18 +800,6 @@ struct OnThisPhoneView: View {
             }
         }
         .buttonStyle(.plain)
-    }
-
-    /* In Quick Look, until it is closed or its copy goes from this phone, whichever process took it. */
-    private func show(_ entry: Offline.Entry) {
-        preview = entry
-        // Not the list's own task: the preview covers the list.
-        Task {
-            while preview == entry {
-                try? await Task.sleep(for: .seconds(1))
-                if preview == entry, !Offline.isKept(entry.keptID) { preview = nil }
-            }
-        }
     }
 
     private func removeFolder(_ folder: Offline.KeptFolder) {
@@ -929,48 +908,5 @@ private struct RestoreProblemBanner: View {
         }
         let top = Set(problem.moved.map(\.top)).count == 1 ? first.top : "their family folders"
         return "\(problem.moved.count) items went back to \(top): their folders are still in the Trash."
-    }
-}
-
-/* A kept zip with only its offline record, opened as its list from the copy on this phone: the viewer's header, the archive below. */
-private struct KeptArchiveViewer: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(DriveStore.self) private var store
-    let entry: Offline.Entry
-    /* The kept file on its way to another app (Send a copy). */
-    @State private var sending: URL?
-
-    var body: some View {
-        NavigationStack {
-            ArchiveScreen(kept: Offline.file(for: entry), name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button { dismiss() } label: { HeaderWord(text: "Done") }
-                    }
-                    ToolbarItem(placement: .principal) {
-                        Text(entry.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
-                    }
-                    // The way on for a zip HushOS can't open (or one the person wants elsewhere): the kept file itself,
-                    // as a drive row's Send a copy hands on its own.
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(action: send) { HeaderIcon(symbol: "square.and.arrow.up") }
-                            .accessibilityLabel("Send a copy")
-                    }
-                }
-                .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } })) {
-                    if let sending { ActivityView(url: sending) { self.sending = nil } }
-                }
-        }
-    }
-
-    /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
-    private func send() {
-        let file = Offline.file(for: entry)
-        guard ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
-            store.notify(FamilyWords.openAgain)
-            return
-        }
-        sending = file
     }
 }

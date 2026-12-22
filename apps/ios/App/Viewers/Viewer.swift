@@ -512,7 +512,11 @@ enum Opener {
         guard store.opening[item.ref] == nil else { return }
         // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.
         if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
-            show(item)
+            // One kept and replaced since: whether the server answers says which copy there is to read.
+            guard Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil else { return show(item) }
+            Task {
+                guard let error = await store.unanswered(item), openOlder(item, after: error, store: store, show: show) else { return show(item) }
+            }
             return
         }
         Task {
@@ -520,15 +524,132 @@ enum Opener {
                 _ = try await store.fetch(item)
                 show(item)
             } catch {
-                if store.offline {
-                    store.notify("You’re offline. Files you keep on this phone open without a connection.")
-                } else if store.endsThisSession(error) {
-                    // The session alert says it. (A late 401 of a session no longer in use says nothing of the one in use.)
-                } else {
-                    store.notify("Couldn’t open “\(item.name)”. Check your connection and try again.")
-                }
+                if openOlder(item, after: error, store: store, show: show) { return }
+                refused(item, error, store: store)
             }
         }
+    }
+
+    private static func refused(_ item: Opened, _ error: Error, store: DriveStore) {
+        if store.offline {
+            store.notify("You’re offline. Files you keep on this phone open without a connection.")
+        } else if store.endsThisSession(error) {
+            // The session alert says it. (A late 401 of a session no longer in use says nothing of the one in use.)
+        } else {
+            store.notify("Couldn’t open “\(item.name)”. Check your connection and try again.")
+        }
+    }
+
+    /*
+     * Offline, a kept file replaced since: the copy this phone still has opens, by its record, under a line saying it is an
+     * older version. Nothing is edited from it, so nothing made from it is saved over the version this phone hasn't got.
+     * Back online that version takes its place.
+     */
+    private static func openOlder(_ item: Opened, after error: Error, store: DriveStore, show: @escaping (Opened) -> Void) -> Bool {
+        guard let entry = Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) else { return false }
+        return KeptOpener.open(entry, store: store) { close in
+            do {
+                if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
+                    if let error = await store.unanswered(item) { throw error }
+                } else {
+                    _ = try await store.fetch(item)
+                }
+                close { show(item) }
+            } catch {
+                // Still not reached: the older copy stays, and so does its line. Any answer ends it.
+                if Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) == nil { close { refused(item, error, store: store) } }
+            }
+        }
+    }
+}
+
+/* A kept file opened by its record alone, in its own viewer (KeptCopyViewer). */
+@MainActor
+enum KeptOpener {
+    /* Closes the page a kept copy is on, then runs what is handed to it; neither when the person closed it already. */
+    typealias Close = @MainActor (@escaping @MainActor () -> Void) -> Void
+
+    /* `newest`: given for an older copy, and run once the phone is back online. False when its copy isn't on this phone. */
+    @discardableResult
+    static func open(_ entry: Offline.Entry, store: DriveStore, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
+        guard FileManager.default.fileExists(atPath: Offline.file(for: entry).path), let top = TextPrompt.topController() else { return false }
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        let close: Close = { [weak host] then in
+            guard let host, host.presentingViewController != nil else { return }
+            host.dismiss(animated: true, completion: then)
+        }
+        var later: (@MainActor () async -> Void)?
+        if let newest { later = { await newest(close) } }
+        host.rootView = AnyView(KeptCopyViewer(entry: entry, newest: later).environment(store).tint(Alpine.primary))
+        host.modalPresentationStyle = .fullScreen
+        top.present(host, animated: true)
+        return true
+    }
+}
+
+/*
+ * A kept file by its offline record alone: a zip as its list, read from the copy by range into memory, anything else in
+ * Quick Look, under the viewer's header. Closes when its copy goes from this phone, whichever process took it.
+ */
+private struct KeptCopyViewer: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(DriveStore.self) private var store
+    let entry: Offline.Entry
+    /* Set for a copy older than the file is now: tried when the phone is back online, to put the newer one here. */
+    let newest: (@MainActor () async -> Void)?
+    /* The kept file on its way to another app (Send a copy). */
+    @State private var sending: URL?
+
+    private var file: URL { Offline.file(for: entry) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if newest != nil {
+                    OfflineCapsule(text: "You’re offline. This is an older version.").padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
+                }
+                if ArchiveEntries.handles(name: entry.name, mime: entry.mime) {
+                    ArchiveScreen(kept: file, name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
+                } else {
+                    QuickLookView(url: file)
+                }
+            }
+            .background(Alpine.ground.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { HeaderWord(text: "Done") }
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(entry.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
+                }
+                // The way on for one HushOS can't show (or one the person wants elsewhere): the kept file itself,
+                // as a drive row's Send a copy hands on its own.
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: send) { HeaderIcon(symbol: "square.and.arrow.up") }
+                        .accessibilityLabel("Send a copy")
+                }
+            }
+            .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } })) {
+                if let sending { ActivityView(url: sending) { self.sending = nil } }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if !Offline.isKept(entry.keptID) { return dismiss() }
+            }
+        }
+        .task(id: store.offline) { if !store.offline { await newest?() } }
+    }
+
+    /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
+    private func send() {
+        guard ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
+            store.notify(FamilyWords.openAgain)
+            return
+        }
+        sending = file
     }
 }
 

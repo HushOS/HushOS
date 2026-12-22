@@ -48,6 +48,8 @@ data class ArchiveSubject(
     val size: Long? = item?.size,
     /* Its type: a kept copy's from its record, which has no row to read it from. */
     val mime: String? = item?.metadata?.mime,
+    /* A kept copy older than the file is now, shown while the server can't be reached. */
+    val older: Boolean = false,
 ) {
     /* A tar or tar.gz, by its name or type: listing reads all of it. */
     val tar: Boolean get() = com.hushos.app.data.transfers.ArchiveTree.isTar(name, mime)

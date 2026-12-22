@@ -41,6 +41,21 @@ class KeepRulesTest {
         assertTrue(KeepRules.due(null, now))
     }
 
+    /* Offline, a file replaced since still opens as it was kept; an answer from the server, a refusal most of all, never does that. */
+    @Test
+    fun anOlderCopyOpensOnlyWhileTheServerCannotBeReached() {
+        val entry = Offline.Entry("f", "Letter.txt", "one", 1, null, "2026-12-22T00:00:00Z", "drive")
+        val kept = listOf(entry)
+        val key = Offline.Key("f", "drive")
+        assertEquals(entry, KeepRules.olderCopy(kept, key, "two", Unreachable()))
+        for (answer in listOf(ApiError(403, "No."), ApiError(500, "Down."), NotFound("Gone."), NotAuthenticated())) assertNull(KeepRules.olderCopy(kept, key, "two", answer))
+        // The server answered with the version itself.
+        assertNull(KeepRules.olderCopy(kept, key, "two", null))
+        // The version kept is the current one, or the file is another drive's of the same id: neither is an older copy.
+        assertNull(KeepRules.olderCopy(kept, key, "one", Unreachable()))
+        assertNull(KeepRules.olderCopy(kept, Offline.Key("f", "other"), "two", Unreachable()))
+    }
+
     @Test
     fun retryTriesNowButAFurtherFailureStillWaitsLonger() {
         val twice = KeepRules.failed(KeepRules.failed(null, "f", "d", "a", "x", now), "f", "d", "a", "x", now)

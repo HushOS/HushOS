@@ -414,6 +414,27 @@ public enum Offline {
         return url
     }
 
+    /* The record of a kept file replaced since, while the copy it was kept as is still on this phone. */
+    public static func outdatedCopy(of item: Opened, family groupId: String? = nil) -> Entry? {
+        guard let version = item.node.currentVersion?.id, let entry = entry(KeptID(item, family: groupId)), entry.versionId.lowercased() != version.lowercased(),
+              FileManager.default.fileExists(atPath: file(for: entry).path) else { return nil }
+        return entry
+    }
+
+    /*
+     * The older copy that may open in place of a version this phone hasn't got: only when `error`, what asking the server for
+     * that version came to, is that the server couldn't be reached. Any answer (refused, gone, signed out) opens nothing.
+     */
+    public static func olderCopy(of item: Opened, family groupId: String? = nil, after error: Error) -> Entry? {
+        isUnreachable(error) ? outdatedCopy(of: item, family: groupId) : nil
+    }
+
+    static func isUnreachable(_ error: Error) -> Bool {
+        if case DriveAPIError.transport = error { return true }
+        if case AuthError.message(let text) = error { return text == AuthError.unreachable }
+        return false
+    }
+
     /*
      * `folder`: the kept folder it comes with. A refresh passes none and keeps what was recorded. `family`:
      * the family whose folder it is in. `byDrive`: which folder its copy was put in (`isByDrive`, as it was when that was chosen).

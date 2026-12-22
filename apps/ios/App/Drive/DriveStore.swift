@@ -3205,6 +3205,18 @@ final class DriveStore {
         return file
     }
 
+    /* What asking the server for `item`'s current version came to, when that is an error; it says whether it was reached. */
+    func unanswered(_ item: Opened) async -> Error? {
+        guard let version = item.node.currentVersion?.id else { return nil }
+        do {
+            _ = try await vault.api.versionURL(version, workspaceId: item.node.workspaceId)
+            return nil
+        } catch {
+            if case DriveAPIError.transport = error { offline = true }
+            return error
+        }
+    }
+
     /* The gate a copy of `item` is made under (FamilyCopyGate): a family folder's item's, else one that lets it through. */
     private func copyGate(_ item: Opened) -> FamilyCopyGate {
         vault.copyGate(familyWorkspace: isFamily(item) ? item.node.workspaceId : nil)
