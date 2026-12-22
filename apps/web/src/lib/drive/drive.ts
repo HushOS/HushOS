@@ -689,8 +689,8 @@ export function recentEverywhere(
     return recentAcrossSpaces(driveClient, spaces.entries(), limit, keep, fresher);
 }
 /* What others added to the family folders open on this device (`addedAcross`). */
-export function addedByOthers(byOther: (node: DriveNode) => boolean, limit: number) {
-    return addedAcross(spaces.entries(), byOther, limit);
+export function addedByOthers(madeBy: (node: DriveNode) => string | null, limit: number) {
+    return addedAcross(spaces.entries(), madeBy, limit);
 }
 /* Every catalogue's records judged again, one's own and each family folder's (`recheckAcross`). */
 export function recheckAllIntegrity() {

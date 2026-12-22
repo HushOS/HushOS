@@ -1,3 +1,4 @@
+import { recentAcross, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions, useQuery } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -21,6 +22,11 @@ const world = vi.hoisted(() => ({
     acted: [] as string[],
     /* The files the preview's arrows step through. */
     previewFiles: [] as string[],
+    /* The file open in the viewer, and the one the address asks for. */
+    previewing: null as string | null,
+    asked: undefined as string | undefined,
+    /* Tells Home that something of From others' is open over it. */
+    layer: (_open: boolean) => {},
     /* What the transfers panel holds. */
     uploads: [] as object[],
 }));
@@ -40,7 +46,7 @@ vi.mock('@/lib/drive/drive', () => ({
         // A family folder's catalogue whose pull failed never settles.
         rowSettled: () => (workspaceId === 'family' ? false : world.settled),
     }),
-    driveClient: { ancestorsOf: () => [] },
+    driveClient: { ancestorsOf: () => [], parentOf: () => null },
     folderQueryOptions: () =>
         queryOptions({
             queryKey: ['top'],
@@ -50,10 +56,12 @@ vi.mock('@/lib/drive/drive', () => ({
     formatAgo: () => 'today',
     groupOfSpace: () => null,
     // What the top folder's listing and the pending rows add, ahead of the catalogues' rows.
-    recentEverywhere: (_limit: number, _keep: unknown, fresher: object[] = []) => [
-        ...fresher,
-        ...world.rows,
-    ],
+    // By the rule the app collapses by, so a longer list is another list.
+    recentEverywhere: (limit: number, _keep: unknown, fresher: DriveNode[] = []) =>
+        recentAcross(
+            [{ nodes: [...fresher, ...(world.rows as DriveNode[])], parentOf: () => null }],
+            limit,
+        ),
     useCatalogueState: () => ({ phase: world.phase }),
     useCataloguesVersion: () => 0,
     wantRecent: () => {},
@@ -98,7 +106,12 @@ vi.mock('@/components/drive/add-menu', () => ({
     AddFirst: () => null,
     DROP_HINT: '',
 }));
-vi.mock('@/components/drive/from-others', () => ({ FromOthers: () => null }));
+vi.mock('@/components/drive/from-others', () => ({
+    FromOthers: ({ onLayer }: { onLayer: (open: boolean) => void }) => {
+        world.layer = onLayer;
+        return null;
+    },
+}));
 vi.mock('@/components/drive/restored-line', () => ({
     RestoredLine: () => null,
     RestoredLineWith: () => null,
@@ -106,8 +119,9 @@ vi.mock('@/components/drive/restored-line', () => ({
 }));
 vi.mock('@/components/drive/details-panel', () => ({ DetailsPanel: () => null }));
 vi.mock('@/components/drive/viewers/preview', () => ({
-    Preview: ({ files }: { files: { id: string }[] }) => {
+    Preview: ({ files, current }: { files: { id: string }[]; current: { id: string } | null }) => {
         world.previewFiles = files.map((file) => file.id);
+        world.previewing = current?.id ?? null;
         return null;
     },
 }));
@@ -125,7 +139,7 @@ vi.mock('@tanstack/react-router', () => ({
     Link: () => null,
     useNavigate: () => () => {},
     useRouter: () => ({}),
-    useSearch: () => ({}),
+    useSearch: () => ({ preview: world.asked }),
 }));
 globalThis.ResizeObserver ??= class {
     observe() {}
@@ -189,6 +203,8 @@ beforeEach(() => {
         settled: true,
         acted: [],
         previewFiles: [],
+        previewing: null,
+        asked: undefined,
         uploads: [],
     });
     forgetFamilyIndex();
@@ -462,4 +478,41 @@ describe.each([
         await tryEverything(['pending:upload:u1']);
         expect(world.acted).toEqual([]);
     });
+});
+
+/*
+ * Home asks for six rows and the viewer for fifty. A folder that comes into the longer list stands
+ * in for its files, the one just opened among them.
+ */
+test('a tile opens its file even where the longer list folds that file into its folder', async () => {
+    world.families = [];
+    const at = (id: string, minutes: number, more: object = {}) => ({
+        ...recentRow(id, 'mine'),
+        updatedAt: new Date(Date.UTC(2026, 11, 1, 12, 60 - minutes)).toISOString(),
+        ...more,
+    });
+    world.rows = [
+        at('report', 0, { parentId: 'work' }),
+        ...['a', 'b', 'c', 'd', 'e'].map((id, index) => at(id, index + 1)),
+        at('work', 10, { kind: 'folder' }),
+        at('older', 20),
+    ];
+    world.asked = 'report';
+    await show();
+    expect(world.previewing).toBe('report');
+    // Its arrows go on past what Home shows.
+    expect(world.previewFiles).toEqual(['report', 'a', 'b', 'c', 'd', 'e', 'older']);
+});
+
+test('nothing on Home acts on the picked tile while something of From others is open', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine')];
+    await show();
+    act(() => world.layer(true));
+    await tryEverything(['mine']);
+    expect(isPicked('mine')).toBe(true);
+    expect(world.acted).toEqual([]);
+    act(() => world.layer(false));
+    await press('Delete');
+    expect(world.acted).toEqual(['trash mine']);
 });

@@ -43,6 +43,7 @@ function client(catalogue: Catalogue, phase: 'ready' | 'opening' | 'failed' = 'r
         recentNodes: (keep, fresher) => catalogue.recentNodes(keep, fresher),
         parentOf: (id) => catalogue.parentOf(id),
         ancestorsOf: (id) => catalogue.ancestors(id),
+        rowSettled: () => true,
     };
 }
 

@@ -69,7 +69,7 @@ import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
 import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
-import { isTyping, keyLabel } from '@/components/drive/shortcuts';
+import { inLayer, isTyping, keyLabel } from '@/components/drive/shortcuts';
 import { AddFirst, AddMenu, DROP_HINT } from '@/components/drive/add-menu';
 import {
     UploadInputs,
@@ -871,8 +871,11 @@ export function FolderView({ folderId }: { folderId: string }) {
     useHotkey('D', () => download(selection), { enabled: idle });
     useHotkey('I', toggleInfo, { enabled });
     useHotkey('T', () => can.tags && setTagging(selection), { enabled: idle });
-    useHotkey('Backspace', () => can.change && void trash(selection), { enabled });
-    useHotkey('Delete', () => can.change && void trash(selection), { enabled });
+    const trashPicked = (event: KeyboardEvent) => {
+        if (can.change && !inLayer(event.target)) void trash(selection);
+    };
+    useHotkey('Backspace', trashPicked, { enabled });
+    useHotkey('Delete', trashPicked, { enabled });
     /* This folder itself: what may be added to it, and whether Shared with is shown. */
     const folderNode = crumbs.at(-1);
     const thisFolder = folderCapabilities(

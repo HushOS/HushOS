@@ -22,7 +22,7 @@ import {
     useCataloguesVersion,
 } from '@/lib/drive/drive';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
-import { nodeTarget } from '@/lib/drive/everywhere';
+import { nodeTarget, type Added } from '@/lib/drive/everywhere';
 import { familyQueryOptions } from '@/lib/families/families-shell';
 import { nameWriter, writerName } from '@/lib/trust/integrity-lines';
 
@@ -50,17 +50,18 @@ function sharedBy(share: ShareMount) {
     };
 }
 
-type Row = { at: string } & ({ share: ShareMount } | { node: DriveNode });
+type Row = { at: string } & ({ share: ShareMount } | { added: Added });
 
-export function FromOthers({ now }: { now: number }) {
+/* `onLayer`: something of these rows is open over the page, whose own shortcuts then rest. */
+export function FromOthers({ now, onLayer }: { now: number; onLayer: (open: boolean) => void }) {
     const { userId } = useDrive();
     const shares = useQuery(sharedQueryOptions);
     const catalogues = useCataloguesVersion();
     const added = useMemo(
         () =>
             addedByOthers((node) => {
-                const writer = nameWriter(node);
-                return writer !== null && writer.id.toLowerCase() !== userId.toLowerCase();
+                const writer = nameWriter(node)?.id.toLowerCase() ?? null;
+                return writer === userId.toLowerCase() ? null : writer;
             }, ROWS),
         // The version stands in for the catalogues' contents, which it follows.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -68,7 +69,7 @@ export function FromOthers({ now }: { now: number }) {
     );
     const rows = [
         ...(shares.data ?? []).map((share): Row => ({ at: share.createdAt, share })),
-        ...added.map((node): Row => ({ at: node.createdAt, node })),
+        ...added.map((entry): Row => ({ at: entry.at, added: entry })),
     ]
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
         .slice(0, ROWS);
@@ -88,7 +89,7 @@ export function FromOthers({ now }: { now: number }) {
             >
                 From others
             </SectionTitle>
-            <Rows rows={rows} now={now} />
+            <Rows rows={rows} now={now} onLayer={onLayer} />
             {(shares.data?.length ?? 0) > 0 && <NotificationsAsk key={userId} userId={userId} />}
         </section>
     );
@@ -98,13 +99,22 @@ export function FromOthers({ now }: { now: number }) {
  * One list by date of two kinds of row, each with menus of its own: what may be done to a share
  * received differs from what a family folder's item allows (list-actions.tsx).
  */
-function Rows({ rows, now }: { rows: Row[]; now: number }) {
+function Rows({
+    rows,
+    now,
+    onLayer,
+}: {
+    rows: Row[];
+    now: number;
+    onLayer: (open: boolean) => void;
+}) {
     const { userId, rootId } = useDrive();
     const navigate = useNavigate();
     const queryClient = useQueryClient();
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const shares = rows.flatMap((row) => ('share' in row ? [row.share] : []));
-    const added = rows.flatMap((row) => ('node' in row ? [row.node] : []));
+    const added = rows.flatMap((row) => ('added' in row ? [row.added.node] : []));
+    const [menuOpen, setMenuOpen] = useState(false);
 
     const editors = new Set(
         shares
@@ -133,6 +143,13 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
             if (target) void navigate(target);
         },
     });
+    const layer = menuOpen || previewing !== null || forShares.open || forAdded.open;
+    useEffect(() => {
+        if (!layer) return;
+        onLayer(true);
+        // Closed, or gone with the page's rows.
+        return () => onLayer(false);
+    }, [layer, onLayer]);
     // The names the family's list gives its members, for someone who isn't a contact.
     const groupId = added[0] ? (familySpaceOf(added[0])?.groupId ?? '') : '';
     const detail = useQuery({ ...familyQueryOptions(userId, groupId), enabled: groupId !== '' });
@@ -185,10 +202,11 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
                 }
                 when={capital(formatAgo(share.createdAt, now))}
                 entries={opened ? forShares.entriesFor(node) : null}
+                onMenu={setMenuOpen}
             />
         );
     };
-    const addedRow = (node: DriveNode) => {
+    const addedRow = ({ node, at, settled }: Added) => {
         const space = familySpaceOf(node);
         const writer = nameWriter(node);
         const family = { name: space?.family ?? '', members };
@@ -207,15 +225,17 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
                 mark={<UnverifiedMark node={node} variant="icon" />}
                 person={who ? { name: who, seed: writer.id } : null}
                 words={who ? `${firstName(who)} added it to ${place}` : `Added to ${place}`}
-                when={capital(formatAgo(node.createdAt, now))}
+                when={capital(formatAgo(at, now))}
                 entries={forAdded.entriesFor(node)}
+                onMenu={setMenuOpen}
+                inert={!settled}
             />
         );
     };
     return (
         <>
             <ul aria-labelledby="from-others" className="flex flex-col border-t border-rule">
-                {rows.map((row) => ('share' in row ? sharedRow(row.share) : addedRow(row.node)))}
+                {rows.map((row) => ('share' in row ? sharedRow(row.share) : addedRow(row.added)))}
             </ul>
             {forShares.dialogs}
             {forAdded.dialogs}
@@ -242,6 +262,8 @@ function OtherRow({
     words,
     when,
     entries,
+    onMenu,
+    inert = false,
 }: {
     node: DriveNode;
     name: ReactNode;
@@ -251,10 +273,15 @@ function OtherRow({
     when: string;
     /* Its menu; null for a share not opened yet. */
     entries: MenuEntry[][] | null;
+    onMenu: (open: boolean) => void;
+    /* Drawn from the device's copy, not yet the server's: nothing acts on it. */
+    inert?: boolean;
 }) {
     return (
         <li
             data-from-others={node.id}
+            inert={inert}
+            aria-busy={inert || undefined}
             className="grid min-h-14 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-rule py-1 pr-3 pl-5 hover:bg-hover sm:pr-5 sm:pl-8 md:grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_7rem_auto] md:gap-x-4"
         >
             <FileMark node={node} size="list" />
@@ -277,7 +304,7 @@ function OtherRow({
                 {when}
             </span>
             {entries ? (
-                <NodeMoreMenu name={node.name} entries={entries} />
+                <NodeMoreMenu name={node.name} entries={entries} onOpenChange={onMenu} />
             ) : (
                 <span className="size-9" />
             )}

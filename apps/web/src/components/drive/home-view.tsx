@@ -1,4 +1,10 @@
-import { tagsOf, type DriveNode, type Tag, type TagRegistry } from '@hushos/drive/client';
+import {
+    tagsOf,
+    type DriveNode,
+    type RecentNode,
+    type Tag,
+    type TagRegistry,
+} from '@hushos/drive/client';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
@@ -41,7 +47,7 @@ import {
 } from '@/components/drive/recent-tiles';
 import { SectionTitle } from '@/components/drive/section-title';
 import { Preview } from '@/components/drive/viewers/preview';
-import { isTyping } from '@/components/drive/shortcuts';
+import { inLayer, isTyping } from '@/components/drive/shortcuts';
 import { Swatch } from '@/components/drive/tags/tag-colour';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import {
@@ -104,6 +110,15 @@ function ancestorsOf(node: DriveNode) {
     }
 }
 
+/* A file of My files by its id, as this device has it, wherever it is; null for anything else. */
+function ownFile(id: string): RecentNode | null {
+    const parent = driveClient.parentOf(id);
+    const file = parent
+        ? driveClient.localListing(parent)?.children.find((child) => child.id === id)
+        : undefined;
+    return file?.kind === 'file' ? { ...file, recentAt: file.updatedAt } : null;
+}
+
 /* Whether a row is a family folder's: it opens in that folder, and reads that folder's tag list. */
 const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
@@ -136,11 +151,11 @@ function RecentView({ page }: { page: RecentPage }) {
     const catalogues = useCataloguesVersion();
     const familyIndex = useFamilyIndex(userId);
     const search = useSearch({ strict: false }) as { preview?: string };
-    // Home draws only its tiles, unless a file is open over it: the viewer's arrows go through
-    // everything recent, and a link to one may be to an older one.
-    const limit = home && !search.preview ? MOST_TILES : LIMIT;
+    // Home draws only its tiles; the viewer open over it goes through everything recent.
+    const limit = home ? MOST_TILES : LIMIT;
+    const asked = search.preview;
     // Recent's rows open first in every catalogue, family folders' as they come.
-    useEffect(() => wantRecent(limit), [catalogues, limit]);
+    useEffect(() => wantRecent(asked ? LIMIT : limit), [catalogues, limit, asked]);
     const top = useQuery(folderQueryOptions(rootId));
     // Folders being made in the top folder and files on their way into it, drawn at once and
     // never acted on (lib/drive/pending-rows.ts).
@@ -159,21 +174,27 @@ function RecentView({ page }: { page: RecentPage }) {
     // The catalogue knows every folder; the top folder's own listing is fresher right after
     // something is added here, and a row put back is ahead of it until the refresh, so both win
     // for the items they hold. A folder stands in for what it holds, after the tag.
-    const recent = useMemo(() => {
+    const [recent, viewable] = useMemo(() => {
         const keep = (node: DriveNode) =>
             !gone.has(node.id) &&
             // What was inside a folder trashed from here goes with it, not into the folder's place:
             // its folders as its own place's catalogue knows them (a family folder's too).
             (gone.size === 0 || !ancestorsOf(node).some((folder) => gone.has(folder.id))) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
-        return recentEverywhere(limit, keep, [
-            ...pendingRows,
-            ...back.values(),
-            ...(top.data?.children ?? []),
-        ]);
+        const fresher = [...pendingRows, ...back.values(), ...(top.data?.children ?? [])];
+        const shown = recentEverywhere(limit, keep, fresher);
+        if (!asked) return [shown, shown];
+        // More rows is another list, not a longer one: a folder that comes into it stands in for a
+        // file shown here (collapseRecent). The viewer keeps those shown, and goes on to the rest.
+        const known = new Set(shown.map((row) => row.id));
+        const rest = recentEverywhere(LIMIT, keep, fresher).filter((row) => !known.has(row.id));
+        const files = [...shown, ...rest];
+        // The file asked for opens even where its folder stands in for it, or it is older.
+        const file = files.some((row) => row.id === asked) ? null : ownFile(asked);
+        return [shown, file && !gone.has(file.id) ? [...files, file] : files];
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows, limit]);
+    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows, limit, asked]);
     const [pane, setPane] = useState<HTMLElement | null>(null);
     const layout = tileLayout(useWidthInRem(pane));
     const [detailsOpen, setDetailsOpen] = useState(false);
@@ -203,10 +224,10 @@ function RecentView({ page }: { page: RecentPage }) {
                 return false;
             }
         };
-        return new Set(recent.filter((row) => !settled(row)).map((row) => row.id));
+        return new Set(viewable.filter((row) => !settled(row)).map((row) => row.id));
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [recent, top.data, back, catalogue, catalogues]);
+    }, [viewable, top.data, back, catalogue, catalogues]);
     // Only settled rows can be selected, so no key, menu or bar acts on the others.
     const ids = useMemo(
         () => rows.filter((row) => !unsettled.has(row.id)).map((row) => row.id),
@@ -238,11 +259,11 @@ function RecentView({ page }: { page: RecentPage }) {
     const previewing = useMemo(
         () =>
             search.preview && !unsettled.has(search.preview)
-                ? (recent.find(
+                ? (viewable.find(
                       (row) => row.id === search.preview && row.kind === 'file' && !inFamily(row),
                   ) ?? null)
                 : null,
-        [recent, search.preview, unsettled],
+        [viewable, search.preview, unsettled],
     );
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
@@ -298,7 +319,9 @@ function RecentView({ page }: { page: RecentPage }) {
     });
     const { trashing, download } = list;
     const can = list.capsOf(selection);
-    const enabled = !(creating || list.open || paletteOpen || previewing !== null);
+    // A row's ⋯ menu, or something of From others', open over the page.
+    const [layer, setLayer] = useState(false);
+    const enabled = !(creating || list.open || paletteOpen || previewing !== null || layer);
     // Nothing else acts on a selection while part of it is on its way to the trash.
     const idle = enabled && !trashing;
     // Each as the menu offers it for the selection, by every item's own place.
@@ -313,8 +336,11 @@ function RecentView({ page }: { page: RecentPage }) {
         enabled: enabled && Boolean(top.data?.folder),
     });
     useHotkey('T', () => list.tag(selection), { enabled: idle });
-    useHotkey('Backspace', () => can.trash && void list.trash(selection), { enabled });
-    useHotkey('Delete', () => can.trash && void list.trash(selection), { enabled });
+    const trashPicked = (event: KeyboardEvent) => {
+        if (can.trash && !inLayer(event.target)) void list.trash(selection);
+    };
+    useHotkey('Backspace', trashPicked, { enabled });
+    useHotkey('Delete', trashPicked, { enabled });
     // Enter on a focused link or button is that control's, not the selection's,
     // except a selected row's own name or thumbnail: Enter there opens the row when it is
     // the whole selection, and otherwise keeps the selection the button's click would collapse.
@@ -686,6 +712,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                                             <NodeMoreMenu
                                                                 name={node.name}
                                                                 entries={entries}
+                                                                onOpenChange={setLayer}
                                                             />
                                                         </td>
                                                     </ContextMenuTrigger>
@@ -703,7 +730,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                 </p>
                             )}
                             {/* After the page's own rows, so it never holds them up. */}
-                            {home && !loading && <FromOthers now={now} />}
+                            {home && !loading && <FromOthers now={now} onLayer={setLayer} />}
                         </div>
                         {wide && detailsOpen && (
                             <DetailsPanel
@@ -726,7 +753,7 @@ function RecentView({ page }: { page: RecentPage }) {
             )}
 
             {/* A new account can have something from others already. */}
-            {firstRun && home && <FromOthers now={now} />}
+            {firstRun && home && <FromOthers now={now} onLayer={setLayer} />}
 
             {selection.length > 0 && (
                 <NodeSelectionBar
@@ -758,7 +785,7 @@ function RecentView({ page }: { page: RecentPage }) {
             <Preview
                 // One's own files: a family folder's open in their folder, never over Home. The
                 // arrows step only to settled ones, as only those open here.
-                files={recent.filter(
+                files={viewable.filter(
                     (row) => row.kind === 'file' && !inFamily(row) && !unsettled.has(row.id),
                 )}
                 current={previewing}

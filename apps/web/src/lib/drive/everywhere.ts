@@ -19,7 +19,13 @@ import { ROOT_LABEL } from '@hushos/drive/protocol';
 
 export type Searchable = Pick<
     DriveClient,
-    'search' | 'recentNodes' | 'parentOf' | 'ancestorsOf' | 'catalogueState' | 'settling'
+    | 'search'
+    | 'recentNodes'
+    | 'parentOf'
+    | 'ancestorsOf'
+    | 'catalogueState'
+    | 'settling'
+    | 'rowSettled'
 >;
 
 /* A family folder as search and Recent reach it. */
@@ -124,30 +130,60 @@ export function recentAcrossSpaces(
     );
 }
 
+/* What came with a folder: made within a day of it, by whoever made it. */
+const CAME_WITH_MS = 24 * 60 * 60_000;
+
+/* Something added: when, and whether it may be acted on yet (DriveClient.rowSettled). */
+export type Added = { node: DriveNode; at: string; settled: boolean };
+
 /*
  * What other people added to the family folders open here, newest first, as Home's From others
  * says it: items as they were made (at their first metadata version, so its writer is who made
- * them) by someone `byOther` accepts. What came inside a folder counted here is that folder.
+ * them), where `madeBy` names someone. A folder and what came with it are one row, the folder,
+ * at the newest of them. What was added to it later, or by somebody else, is a row of its own:
+ * the folder says neither who nor when.
  */
 export function addedAcross(
     spaces: readonly FamilySpace[],
-    byOther: (node: DriveNode) => boolean,
+    madeBy: (node: DriveNode) => string | null,
     limit: number,
-) {
+): Added[] {
     const made = reachable(spaces)
         .flatMap(({ client }) =>
             client
-                .recentNodes((node) => node.metadataVersion === 1 && byOther(node))
-                .map((node) => ({ node, client })),
+                .recentNodes((node) => node.metadataVersion === 1 && madeBy(node) !== null)
+                .map((node) => ({
+                    node,
+                    client,
+                    by: madeBy(node),
+                    at: Date.parse(node.createdAt),
+                })),
         )
-        .sort((a, b) => Date.parse(b.node.createdAt) - Date.parse(a.node.createdAt));
-    const counted = new Set(made.map(({ node }) => node.id));
-    const shown: DriveNode[] = [];
-    for (const { node, client } of made) {
-        if (shown.length === limit) break;
-        if (!client.ancestorsOf(node.id).some((folder) => counted.has(folder.id))) shown.push(node);
+        .sort((a, b) => b.at - a.at);
+    const byId = new Map(made.map((entry) => [entry.node.id, entry]));
+    type Made = (typeof made)[number];
+    /* The topmost folder an item came with, or itself. */
+    const cameWith = (entry: Made): Made => {
+        for (const { id } of entry.client.ancestorsOf(entry.node.id)) {
+            const folder = byId.get(id);
+            if (folder?.by === entry.by && Math.abs(entry.at - folder.at) <= CAME_WITH_MS)
+                return cameWith(folder);
+        }
+        return entry;
+    };
+    // Newest first, so each row is met at the newest thing it stands for.
+    const rows = new Map<string, Added>();
+    for (const entry of made) {
+        if (rows.size === limit) break;
+        const { node, client } = cameWith(entry);
+        if (!rows.has(node.id))
+            rows.set(node.id, {
+                node,
+                at: entry.node.createdAt,
+                settled: client.rowSettled(node.id),
+            });
     }
-    return shown;
+    return [...rows.values()];
 }
 
 /*

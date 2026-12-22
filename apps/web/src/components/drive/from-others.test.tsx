@@ -1,7 +1,7 @@
 import type { DriveNode, ShareMount } from '@hushos/drive/client';
 import type { NodeIntegrity } from '@hushos/drive/trust';
 import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 
@@ -12,11 +12,15 @@ import { beforeEach, expect, test, vi } from 'vitest';
  */
 const ME = 'a0000000-0000-4000-8000-000000000001';
 const JONAS = 'a0000000-0000-4000-8000-000000000002';
+const AT = '2026-12-22T00:00:00.000Z';
 const world = vi.hoisted(() => ({ shares: [] as unknown[], added: [] as unknown[] }));
 
 vi.mock('@/lib/drive/drive', () => ({
     // As the catalogues do it: what the page accepts as someone else's.
-    addedByOthers: (byOther: (node: unknown) => boolean) => world.added.filter(byOther),
+    addedByOthers: (madeBy: (node: unknown) => string | null) =>
+        world.added
+            .filter((node) => madeBy(node) !== null)
+            .map((node) => ({ node, at: AT, settled: true })),
     driveKeys: { shared: ['shared'] },
     familySpaceOf: () => ({ groupId: 'family', family: 'Lindqvist family', folder: 'Household' }),
     formatAgo: () => 'today',
@@ -49,14 +53,17 @@ vi.mock('@/components/drive/list-actions', () => ({
 }));
 vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
 vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
-vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
+vi.mock('@/components/drive/viewers/preview', () => ({
+    Preview: ({ current, onChange }: { current: unknown; onChange: (node: null) => void }) =>
+        current ? <button onClick={() => onChange(null)}>Close the viewer</button> : null,
+}));
 vi.mock('@/components/account/notifications-ask', () => ({ NotificationsAsk: () => null }));
 vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
 vi.mock('@/lib/drive/everywhere', () => ({ nodeTarget: () => null }));
 
 const { FromOthers } = await import('./from-others');
 
-const AT = '2026-12-22T00:00:00.000Z';
+const layers = vi.fn();
 const file = (name: string, more: object = {}) =>
     ({ id: name, workspaceId: 'w', kind: 'file', name, createdAt: AT, ...more }) as DriveNode;
 const added = (integrity: Partial<NodeIntegrity> | 'pending' | null) =>
@@ -87,7 +94,7 @@ const KNOWN = share({
 async function show() {
     render(
         <QueryClientProvider client={new QueryClient()}>
-            <FromOthers now={Date.parse(AT)} />
+            <FromOthers now={Date.parse(AT)} onLayer={layers} />
         </QueryClientProvider>,
     );
     await act(async () => {});
@@ -152,4 +159,14 @@ test('whose signature checked is named, for a share and for a family file', asyn
     await show();
     expect(screen.getByTitle('Jonas shared this with you')).toBeInTheDocument();
     expect(screen.getByTitle('Jonas added it to Household')).toBeInTheDocument();
+});
+
+/* Home rests its own shortcuts meanwhile: Delete in the viewer would trash the tile picked behind it. */
+test('the page is told while a shared file is open over it, and once it is closed', async () => {
+    layers.mockClear();
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: 'Plans.md' }));
+    expect(layers).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Close the viewer' }));
+    expect(layers).toHaveBeenLastCalledWith(false);
 });

@@ -395,9 +395,18 @@ function SubmenuEntry({ entry, className }: { entry: MenuEntry; className?: stri
 }
 
 /* And as the row's ⋯ button, for people who never right-click. */
-export function NodeMoreMenu({ name, entries }: { name: string; entries: MenuEntry[][] }) {
+export function NodeMoreMenu({
+    name,
+    entries,
+    onOpenChange,
+}: {
+    name: string;
+    entries: MenuEntry[][];
+    /* For a page whose own shortcuts rest while the menu is open. */
+    onOpenChange?: (open: boolean) => void;
+}) {
     return (
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={onOpenChange}>
             <DropdownMenuTrigger render={<RowMenuButton aria-label={`More for ${name}`} />}>
                 <EllipsisIcon className="size-5" aria-hidden="true" />
             </DropdownMenuTrigger>
