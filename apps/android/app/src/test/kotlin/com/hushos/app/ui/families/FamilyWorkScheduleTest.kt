@@ -49,7 +49,8 @@ class FamilyWorkScheduleTest {
         val scheduled = ArrayList<Boolean>()
         override fun item(id: String): Opened? = vault.item(id)
         override fun updateState(change: (DriveState) -> DriveState) = state.update(change)
-        override fun lostSession() {}
+        @Volatile var lost = 0
+        override fun lostSession() { lost++ }
         override fun familyWork(inFamily: Boolean) { scheduled.add(inFamily) }
         @Volatile var soon = 0
         override fun walkSoon() { soon++ }
@@ -222,7 +223,8 @@ class FamilyWorkScheduleTest {
 
     /*
      * A manager's list of what is shared outside the family, read as a key change starts and again as it ends: the first read is
-     * answered last, still with a share the change ended meanwhile. Fails if it puts that share back on the page, with its End.
+     * answered last, still with a share the change ended meanwhile. Fails if it puts that share back on the page, with its End;
+     * if "End this share?" about it stays open once it is off the list; or if a 401 the first read hears is dropped with its list.
      */
     @Test
     fun aReadOfTheSharesThatEndsLateNeverPutsAnEndedOneBack() {
@@ -237,31 +239,44 @@ class FamilyWorkScheduleTest {
             .put("nodeId", family.fileId).put("createdAt", "2026-12-01T10:00:00.000Z").put("role", "viewer")
             .put("sharedBy", org.json.JSONObject().put("id", family.creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org"))
             .put("grantee", org.json.JSONObject().put("id", server.grace.id).put("name", "Grace Hopper").put("email", "grace@example.org"))
-        val asked = java.util.concurrent.atomic.AtomicInteger()
-        val answered = java.util.concurrent.atomic.AtomicInteger()
-        val arrived = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
+        fun list(vararg rows: org.json.JSONObject) = 200 to org.json.JSONObject()
+            .put("shares", org.json.JSONArray(rows.toList())).put("links", org.json.JSONArray())
+        val answers = java.util.concurrent.LinkedBlockingQueue<Pair<Int, org.json.JSONObject>>()
+        val hold = java.util.concurrent.atomic.AtomicReference<Pair<java.util.concurrent.CountDownLatch, java.util.concurrent.CountDownLatch>?>()
         server.beforeAnswer = { method, at ->
-            if (method == "GET" && at == path && asked.incrementAndGet() == 1) { arrived.countDown(); release.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+            if (method == "GET" && at == path) hold.getAndSet(null)?.let { (arrived, release) -> arrived.countDown(); release.await(20, java.util.concurrent.TimeUnit.SECONDS) }
         }
         val served = server.extraRoutes
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "GET" && segments.joinToString("/") == path) {
-                val rows = org.json.JSONArray().apply { if (answered.incrementAndGet() == 2) put(ended) }
-                200 to org.json.JSONObject().put("shares", rows).put("links", org.json.JSONArray())
-            } else served?.invoke(method, segments, query, body)
+            if (method == "GET" && segments.joinToString("/") == path) answers.remove() else served?.invoke(method, segments, query, body)
         }
-        val first = model.loadOutside(family.groupId)
-        assertTrue(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS))
-        try {
-            runBlocking { model.loadOutside(family.groupId).join() }
-            assertEquals("the later read is shown", emptyList<Any>(), model.sharedOutside[family.groupId])
-        } finally {
-            release.countDown()
+        fun shown() = model.sharedOutside[family.groupId]?.map { it.first.id }
+        // A read held while another is asked for and answered with an empty list; then the held one gets `late`.
+        fun overtaken(late: Pair<Int, org.json.JSONObject>, meanwhile: () -> Unit = {}) {
+            answers.addAll(listOf(list(), late))
+            val (arrived, release) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+            hold.set(arrived to release)
+            val first = model.loadOutside(family.groupId)
+            try {
+                assertTrue(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                runBlocking { model.loadOutside(family.groupId).join() }
+                assertEquals("the later read is shown", emptyList<String>(), shown())
+                meanwhile()
+            } finally {
+                release.countDown()
+            }
+            runBlocking { first.join() }
+            assertTrue("both reads were answered", answers.isEmpty())
         }
-        runBlocking { first.join() }
-        assertEquals("both reads were answered", 2, answered.get())
-        assertEquals("the earlier read put the ended share back", emptyList<Any>(), model.sharedOutside[family.groupId])
+        answers.add(list(ended))
+        runBlocking { model.loadOutside(family.groupId).join() }
+        assertEquals(listOf(ended.getString("id")), shown())
+        model.askEnd(family.groupId, model.sharedOutside.getValue(family.groupId).single().first)
+        overtaken(list(ended)) { assertEquals("asked about a share that is gone", null, model.endAsk) }
+        assertEquals("the earlier read put the ended share back", emptyList<String>(), shown())
+        assertEquals(0, host.lost)
+        overtaken(401 to org.json.JSONObject().put("message", "Sign in again."))
+        assertEquals("the earlier read's 401 was dropped", 1, host.lost)
     }
 
     /* Fails if an unlisted family whose removal got no answer cancels the background check. */

@@ -1183,10 +1183,18 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val sync = s.owner.families
             sync.outsideShares(groupId).map { it to runCatching { s.owner.familyItemNamed(it.workspaceId, it.nodeId)?.name }.getOrNull() }
         }
-        if (result == null || !gate.current(s) || outsideReads[groupId] != read) return@launch
-        result.onSuccess { sharedOutside[groupId] = it; outsideErrors.remove(groupId) }.onFailure { error ->
+        if (result == null || !gate.current(s)) return@launch
+        // The session's end counts whichever read heard it; only an earlier read's list and words are dropped.
+        if (result.exceptionOrNull() is NotAuthenticated) { model.lostSession(); return@launch }
+        if (outsideReads[groupId] != read) return@launch
+        result.onSuccess { rows ->
+            sharedOutside[groupId] = rows
+            outsideErrors.remove(groupId)
+            // A question about a share that ended meanwhile goes with its row; one being ended here closes when that is answered.
+            endAsk?.let { ask -> if (!ask.busy && ask.groupId == groupId && rows.none { it.first.id == ask.share.id }) endAsk = null }
+        }.onFailure { error ->
             error.rethrowIfCancelled()
-            if (error is NotAuthenticated) model.lostSession() else outsideErrors[groupId] = FamilyWords.error(error)
+            outsideErrors[groupId] = FamilyWords.error(error)
         }
     }
 

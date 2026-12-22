@@ -57,6 +57,11 @@ fun ownReasonToWalk(area: FamilyArea): Boolean {
 fun FamilyArea.walkTarget(): WalkTarget? =
     rotation?.takeIf { ownReasonToWalk(this) }?.let { WalkTarget(workspaceId, it.id, it.nodeId, it.targetEpoch) }
 
+/* The key changes running in the family's folders, each by its own id: one ending as another starts in the same folder makes another set. */
+val FamilyView.keyChanges: Set<String> get() = areas.mapNotNull { area ->
+    area.rotation?.let { "${area.workspaceId}:${it.id ?: "${it.nodeId}@${it.targetEpoch}"}".lowercase() }
+}.toSet()
+
 /*
  * What a walk did with the shares and links it met (docs/family-sharing-design.md 3, "What the walker reports"): carried
  * under the new keys (their record verified and on the folder's list), ended (anything else), and how many carried records

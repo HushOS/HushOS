@@ -125,7 +125,7 @@ struct FamilySharingSections: View {
                 SectionTitle("Shared outside the family")
             }
             // Read again when a folder's key change ends as well, whichever device finished it: it ends shares and links, and moves no member list.
-            .task(id: [summary.id, view.rosterDigest] + view.areas.filter(\.rotating).map(\.workspaceId).sorted()) { await load() }
+            .task(id: [summary.id, view.rosterDigest] + view.areas.compactMap(\.keyChange).sorted()) { await load() }
         }
     }
 
@@ -187,6 +187,8 @@ struct FamilySharingSections: View {
             guard mine == reads else { return }
             listing = read
             names = found
+            // A question about a share that ended meanwhile goes with its row.
+            if let asked = ending, !read.rows.contains(where: { $0.id == asked.id }) { ending = nil }
             listError = nil
         } catch {
             guard mine == reads else { return }

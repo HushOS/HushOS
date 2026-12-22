@@ -66,6 +66,12 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
         return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
     }
 
+    /* The key change running here by its own id: one ending as another starts in the folder reads differently. Nil when none runs. */
+    public var keyChange: String? {
+        guard let rotation else { return rotating ? workspaceId : nil }
+        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch).key
+    }
+
     /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine): only something out of the ordinary. */
     public var line: String? {
         // Its top folder didn't open through the ledger (a key the member list never committed to, NOT_COMMITTED_ROOT): Couldn't check.
