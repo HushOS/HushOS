@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -111,6 +112,47 @@ class FamilyWalksTest {
         val sends = server.rotationBatches.size
         assertEquals(WalkEnd.ENDED_ELSEWHERE, phone.sync.walk(family.groupId, target))
         assertEquals(sends, server.rotationBatches.size)
+    }
+
+    /*
+     * A file's name an earlier key change took along since nothing opened it: the walk leaves the file, re-keys the rest, and
+     * isn't finished. Fails if it is sealed again, here where the name happens to open.
+     */
+    @Test
+    fun aWalkLeavesWhatWasTakenAlongUnopened() {
+        val phone = opened()
+        server.node(family.fileId).metadataUnopened = true
+        family.replaceKeys()
+        val target = accepted(phone).areas.single().walkTarget()!!
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        assertTrue(server.running(family.rootId))
+        for (id in listOf(sub, deep)) assertEquals("$id at the new keys", 100L, server.node(id).keyEpoch)
+        assertFalse(server.node(family.fileId).keyEpoch == 100L)
+    }
+
+    /*
+     * The server takes nothing of the first page (another device is at those rows: each comes back stale, again and again), and
+     * the rest of the folder is past it. The walk goes on past the page and re-keys the rest; once the page is taken, all of it
+     * is done. Fails if a page refused whole is asked for again from the start, which hides everything after it and ends the walk.
+     */
+    @Test
+    fun aPageTheServerRefusesWholeHidesNothingAfterIt() {
+        val phone = opened()
+        family.replaceKeys()
+        val target = accepted(phone).areas.single().walkTarget()!!
+        server.rotationBatch = 1
+        // The first row under the top folder changes each time it is sent, until the others are through.
+        var first: String? = null
+        var sends = 0
+        server.beforeRotationSend = { ids ->
+            if (++sends > 60) throw java.io.IOException("The same page again and again")
+            val id = ids.single()
+            if (first == null) first = id
+            val others = listOf(family.fileId, sub, deep) - setOfNotNull(first)
+            if (id == first && others.any { server.node(it).keyEpoch != 100L && server.node(it).parentId != first }) server.touch(id)
+        }
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        walkedEverything()
     }
 
     /*

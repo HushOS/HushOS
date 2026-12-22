@@ -3,6 +3,7 @@ package com.hushos.app.data.drive
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyEpoch
+import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.isFamilyWorkspace
 import java.util.concurrent.ConcurrentHashMap
 
@@ -95,6 +96,7 @@ private fun Vault.buildArea(workspaceId: String, groupId: String, previous: Area
     var cursor = 0
     while (true) {
         val page = api.changes(workspaceId, cursor, AREA_FEED_PAGE)
+        heardKept(workspaceId, page.kept, page.head)
         for (change in page.changes) when (change.kind) {
             "node" -> change.node?.let { latest[it.id] = it }
             "tombstone" -> change.nodeId?.let { latest.remove(it); index.tombstones.add(it) }
@@ -126,6 +128,7 @@ private fun Vault.pullArea(index: AreaIndex): Boolean {
     var first = true
     while (true) {
         val page = api.changes(index.workspaceId, cursor, AREA_FEED_PAGE)
+        heardKept(index.workspaceId, page.kept, page.head)
         if (first && page.resync && cursor > 0) {
             areaIndexes[index.workspaceId.lowercase()] = buildArea(index.workspaceId, index.groupId, previous = index)
             return true

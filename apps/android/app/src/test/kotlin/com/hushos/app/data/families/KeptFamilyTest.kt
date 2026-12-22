@@ -1,0 +1,317 @@
+package com.hushos.app.data.families
+
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.KeptShelf
+import com.hushos.app.data.LiveVaults
+import com.hushos.app.data.Wrapped
+import com.hushos.app.data.addedBy
+import com.hushos.app.data.drive.indexAreas
+import com.hushos.app.data.linkUnder
+import com.hushos.app.data.movedBy
+import com.hushos.app.data.rekeyedBy
+import com.hushos.app.data.renamedBy
+import com.hushos.app.data.vault.KeptLooks
+import com.hushos.app.data.vault.RestoredItem
+import com.hushos.app.data.vault.checkKept
+import com.hushos.app.data.vault.heardKept
+import com.hushos.app.data.vault.keptToCheck
+import com.hushos.core.LinkContext
+import com.hushos.core.SharingPolicy
+import com.hushos.core.base64urlDecode
+import com.hushos.core.linkSecretOpen
+import com.hushos.core.randomBytes
+import org.json.JSONObject
+import com.hushos.core.nodeWrap
+import com.hushos.core.base64urlEncode
+import com.hushos.core.NodeKeyContext
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/*
+ * A family manager's phone and what the server kept of a family folder's items when someone else's move or rename replaced it
+ * (vault/Kept.kt): as in the owner's drive, with every key in the core's ledger. The iPhone's twin is KeptFamilyTests.swift.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class KeptFamilyTest {
+    private val dave = "db3965a1-151b-4107-8d6e-69e93070d0a9"
+    private val server = FakeDrive()
+    private val shelf = KeptShelf()
+    private lateinit var family: FamilyFixture
+    private lateinit var phone: FamilyFixture.Phone
+    private lateinit var sub: String
+    private lateinit var deep: String
+
+    @Before
+    fun signIn() {
+        FamilyFixture.signIn(server, "kept-family-test")
+        family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        sub = server.folder(family.rootId, "Trips")
+        deep = server.file(sub, "Packing.txt", "marker-deep".toByteArray())
+        LiveVaults.app = null
+        phone = family.phone()
+        accepted()
+        server.shelf = shelf
+    }
+
+    @After
+    fun close() = server.close()
+
+    private fun accepted() = (phone.sync.sync(family.summary) as? FamilyState.Accepted)?.view ?: throw AssertionError("not accepted")
+
+    /* Managers may share, and the family's list of shares is stored as the server stores it. */
+    private fun letShare() {
+        family.storePin(family.pin(family.mayaManages()))
+        phone = family.phone()
+        accepted()
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(family.summary, SharingPolicy.EVERYONE))
+        accepted()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            if (method == "PUT" && path.joinToString("/") == "drive/workspaces/${family.workspaceId}/documents/$FAMILY_SHARES_KIND") {
+                val held = family.documents[FAMILY_SHARES_KIND]?.first ?: 0
+                if (body.getInt("version") != held) 409 to JSONObject().put("code", "stale").put("message", "stale")
+                else { family.documents[FAMILY_SHARES_KIND] = (held + 1) to body.getString("envelope"); 200 to JSONObject() }
+            } else served?.invoke(method, path, query, body)
+        }
+    }
+
+    private var clock = 1_800_000_000_000L
+    private fun look(after: Long = 60_000): List<RestoredItem> {
+        clock += after
+        phone.vault.keptNow = { clock }
+        phone.vault.heardKept(family.workspaceId, !shelf.isEmpty, server.head)
+        return ArrayList<RestoredItem>().also { restored -> for (ws in phone.vault.keptToCheck()) phone.vault.checkKept(ws, restored::add) }
+    }
+
+    /*
+     * A folder's key swapped, and a file put in it by a phone that saw the other: the manager's phone puts the right key back
+     * through the ledger and gives the folder new ones, and both files open under them. Fails if the family's walk calls what
+     * only the kept key opens broken, or if the ledger goes on answering with the swapped key, which has the same epoch.
+     */
+    @Test
+    fun aSwappedFolderIsPutRightWithWhatWasPutInIt() {
+        val other = randomBytes(32u)
+        server.movedBy(dave, sub, family.rootId, Wrapped.Swapped(other))
+        val late = server.addedBy(dave, sub, other, "Late.txt")
+        assertEquals(listOf(RestoredItem(family.workspaceId, sub, dave)), look())
+        assertEquals(listOf("Trips", "Packing.txt", "Late.txt"), listOf(sub, deep, late).map { server.record(it).name })
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * A folder nothing says the right key of, its row held here from before: its first name never opened, its key was swapped and
+     * it was renamed under that, then moved with a key that opens for nobody. Its key change goes to its end with what is kept,
+     * and another item's after it. Fails if the walk stops at its row once the change has begun: no other of the family's could.
+     */
+    @Test
+    fun aFolderWhoseRightKeyNothingSaysIsReKeyedAndTheOthersAfterIt() {
+        phone.vault.listChildren(sub, family.workspaceId)
+        val other = randomBytes(32u)
+        server.node(sub).metadataEnvelope = base64urlEncode(randomBytes(300u))
+        server.movedBy(dave, sub, family.rootId, Wrapped.Swapped(other))
+        val late = server.addedBy(dave, sub, other, "Late.txt")
+        server.renamedBy(dave, sub, "Theirs", other)
+        server.movedBy(dave, sub, family.rootId, Wrapped.Garbage)
+        server.movedBy(dave, family.fileId, family.rootId, Wrapped.Garbage)
+        look()
+        look(after = KeptLooks.LONG_REST)
+        assertEquals(listOf("Theirs", "Packing.txt", "Late.txt"), listOf(sub, deep, late).map { server.record(it).name })
+        assertFalse(server.running(sub))
+        assertFalse(server.running(family.fileId))
+        assertTrue(shelf.isEmpty)
+    }
+
+    /* The same for a folder in the Trash, which no listing shows: its change is found through the folder's feed. */
+    @Test
+    fun aKeyChangeOfAFolderInTheTrashIsFinished() {
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        server.trash(sub)
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
+        assertFalse(server.running(sub))
+        assertEquals("Packing.txt", server.record(deep).name)
+    }
+
+    /*
+     * A file that opens by itself with a link only a former key of it opens, in its folder's key change: the link stands, under
+     * the file's new key. Fails if the link goes out as one that can't be sealed again before what is kept was read: the server
+     * ends it, and nobody is told.
+     */
+    @Test
+    fun aLinkOnlyAKeptKeyOpensStandsAfterAKeyChange() {
+        letShare()
+        for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        phone.vault.createLink(phone.vault.item(family.workspaceId, deep)!!, null, null)
+        val made = server.linksMade.single()
+        val link = made.getString("linkId")
+        val (own, other) = server.keyOf(deep) to randomBytes(32u)
+        server.movedBy(dave, deep, sub, Wrapped.Swapped(other))
+        server.movedBy(dave, deep, sub, Wrapped.Swapped(own))
+        phone.vault.heardKept(family.workspaceId, false, server.head)
+        server.rotationLinks[deep] = mutableListOf(server.linkUnder(other, deep, link).put("record", made.get("record")))
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
+        val (secret, epoch) = server.linksNow.getValue(link)
+        assertEquals(server.node(deep).keyEpoch, epoch)
+        linkSecretOpen(LinkContext(family.workspaceId, deep, epoch.toULong(), link), server.keyOf(deep), base64urlDecode(secret))
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /*
+     * The same for a link that comes once every page of what is kept was read, on a file those pages open: the file's own page
+     * has the link's key, and they don't. Fails if that page is read and its keys not tried: the link ends for good.
+     */
+    @Test
+    fun aLinkMadeOnceTheDriveWasReadStandsAfterAKeyChange() {
+        letShare()
+        for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        phone.vault.createLink(phone.vault.item(family.workspaceId, deep)!!, null, null)
+        val made = server.linksMade.single()
+        val link = made.getString("linkId")
+        val other = randomBytes(32u)
+        server.movedBy(dave, deep, sub, Wrapped.Garbage)
+        // A phone that never opened the file.
+        phone = family.phone()
+        accepted()
+        var late = false
+        server.dropReply = { _, path ->
+            if (!late && path.endsWith("/kept") && shelf.asked.last().startsWith("page:")) {
+                late = true
+                server.movedBy(dave, deep, sub, Wrapped.Swapped(other))
+                server.rotationLinks[deep] = mutableListOf(server.linkUnder(other, deep, link).put("record", made.get("record")))
+                server.movedBy(dave, deep, sub, Wrapped.Garbage)
+            }
+            false
+        }
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
+        assertTrue(late)
+        val (secret, epoch) = server.linksNow.getValue(link)
+        assertEquals(server.node(deep).keyEpoch, epoch)
+        linkSecretOpen(LinkContext(family.workspaceId, deep, epoch.toULong(), link), server.keyOf(deep), base64urlDecode(secret))
+    }
+
+    /*
+     * A new version whose completion lost its answer, the file given new keys before it was asked again: named under those, and a
+     * key that isn't the row's never said to be. Fails if the name goes under the key from before, with the row's number: the
+     * server would drop the last name that opens.
+     */
+    @Test
+    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() = savedAcrossAKeyChange(listOf(deep))
+
+    /* The same, the file's folder given new keys with it, as a folder's key change does. */
+    @Test
+    fun aVersionWhoseAnswerWasLostIsNamedAfterItsFoldersKeyChangeToo() = savedAcrossAKeyChange(listOf(sub, deep))
+
+    private fun savedAcrossAKeyChange(rekeyed: List<String>) {
+        for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        val held = phone.vault.item(family.workspaceId, deep)!!
+        val key = server.keyOf(deep)
+        assertEquals(listOf(held.node.changeSeq, null), listOf(key, randomBytes(32u)).map { phone.vault.seen(held.node, it) })
+        val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
+        var lost = false
+        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; rekeyed.forEach { id -> server.rekeyedBy(dave, id) } } } }
+        phone.vault.upload(file, "Packing.txt", "text/plain", sub, held)
+        assertTrue(lost)
+        assertEquals("Packing.txt" to 10uL, server.record(deep).let { it.name to it.size })
+    }
+
+    /* An honest move is confirmed under the ledger's keys, and a key that opens for nobody put back. */
+    @Test
+    fun honestMovesAreConfirmedAndGarbageIsPutRight() {
+        val (epoch, before) = server.node(family.fileId).keyEpoch to server.node(sub).keyEpoch
+        server.movedBy(dave, family.fileId, family.rootId)
+        server.movedBy(dave, sub, family.rootId, Wrapped.Garbage)
+        assertEquals(listOf(sub), look().map { it.nodeId })
+        assertEquals(listOf(family.fileId), shelf.confirmed.first().map { it.first })
+        assertEquals(epoch, server.node(family.fileId).keyEpoch)
+        assertNotEquals(before, server.node(sub).keyEpoch)
+        assertEquals("Packing.txt", server.record(deep).name)
+        look()
+        assertTrue(shelf.isEmpty)
+    }
+
+    /* The folder's own feed says something is kept, as its index reads it. */
+    @Test
+    fun theFoldersFeedSaysThatSomethingIsKept() {
+        val areas = mapOf(family.workspaceId to family.groupId)
+        phone.vault.indexAreas(areas)
+        assertEquals(emptyList<String>(), phone.vault.keptToCheck())
+        server.movedBy(dave, sub, family.rootId, Wrapped.Garbage)
+        phone.vault.indexAreas(areas)
+        assertEquals(listOf(family.workspaceId), phone.vault.keptToCheck())
+        // And as a phone reads that feed for the first time.
+        val other = family.phone()
+        (other.sync.sync(family.summary) as? FamilyState.Accepted) ?: throw AssertionError("not accepted")
+        other.vault.indexAreas(areas)
+        assertEquals(listOf(family.workspaceId), other.vault.keptToCheck())
+    }
+
+    /*
+     * The page's top folder opens to another key than the member list held here names (someone changed the family's keys, and
+     * this phone hasn't caught up): the judge refuses it, and that passes once the phone has. So the page is asked for again
+     * after the rest, nothing in the drive changed. Fails if the refusal reads as a page no honest server sends.
+     */
+    @Test
+    fun aFamilysKeysChangingWhileJudgingIsAskedAgain() {
+        server.movedBy(dave, sub, family.rootId, Wrapped.Garbage)
+        server.extraRoutes = { method, path, query, _ ->
+            if (method != "GET" || path.last() != "kept") null else {
+                val page = shelf.page(server::node, server::foldersAbove, query["after"], query["item"])
+                val above = page.getJSONArray("above")
+                for (n in 0 until above.length()) {
+                    val node = above.getJSONObject(n).getJSONObject("node")
+                    if (node.getString("id") != family.rootId) continue
+                    node.put("keyEnvelope", base64urlEncode(nodeWrap(NodeKeyContext(family.workspaceId, family.rootId, family.workspaceId, node.getLong("parentKeyEpoch").toULong(),
+                        node.getLong("keyEpoch").toULong()), family.areaKey, randomBytes(32u))))
+                }
+                200 to page
+            }
+        }
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertEquals(1, shelf.asked.size)
+        look(after = KeptLooks.LONG_REST)
+        assertEquals(2, shelf.asked.size)
+        server.extraRoutes = null
+        assertEquals(listOf(sub), look(after = KeptLooks.LONG_REST).map { it.nodeId })
+    }
+
+    /*
+     * The item's key change is refused as another one runs (`rotating`), its key already back: it gets new keys at a later look
+     * though nothing about it changed. Fails if such a refusal sets the item aside.
+     */
+    @Test
+    fun aKeyChangeRefusedAsAnotherRunsIsTriedAgain() {
+        val before = server.node(sub).keyEpoch
+        server.movedBy(dave, sub, family.rootId, Wrapped.Garbage)
+        server.extraRoutes = { method, path, _, _ -> if (method == "POST" && path.last() == "rotation") 409 to JSONObject().put("code", "rotating").put("message", "Keys are being rotated.") else null }
+        assertEquals(listOf(sub), look().map { it.nodeId })
+        look(after = KeptLooks.LONG_REST)
+        server.extraRoutes = null
+        look(after = KeptLooks.LONG_REST)
+        assertTrue(server.node(sub).keyEpoch != before)
+        look()
+        assertTrue(shelf.isEmpty)
+    }
+
+    /* A folder this phone may not write now (its family let go of meanwhile) is neither read nor written, and waits for its check. */
+    @Test
+    fun aFolderThatIsHeldBackWaits() {
+        server.movedBy(dave, sub, family.rootId, Wrapped.Garbage)
+        phone.vault.areaLedger.uncommit(family.groupId, false)
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertEquals(emptyList<String>(), shelf.asked)
+        accepted()
+        assertEquals(listOf(sub), look().map { it.nodeId })
+    }
+}

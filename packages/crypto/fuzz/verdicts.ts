@@ -51,6 +51,7 @@ import {
 } from '../src/account/identity';
 import { decode, encode } from '../src/primitives/keys';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
+import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
 import {
     keysStatement,
@@ -173,6 +174,7 @@ export const TARGETS = [
     'record_integrity',
     'origin_open',
     'area_ledger',
+    'kept',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2135,6 +2137,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return originOpen(data);
         case 'area_ledger':
             return withJson(data, areaLedger);
+        case 'kept':
+            return withJson(data, kept);
     }
 }
 
@@ -2156,6 +2160,137 @@ async function areaLedger(value: Doc): Promise<Verdict | undefined> {
                 'a key envelope the ledger made opens to its key',
             );
     return { ok: true, out: { outcomes } };
+}
+
+/* A page as the core reads one (kept.rs): every field the judge uses, of its kind; others are passed over. */
+const whole = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+/* What the core's reader takes for a number it makes no rule of: the judge's own checks come after. */
+const u64 = (value: unknown) =>
+    Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** 64;
+const isText = (value: unknown) => typeof value === 'string';
+const maybe = (is: (value: unknown) => boolean) => (value: unknown) => value == null || is(value);
+const every = (is: (value: unknown) => boolean) => (value: unknown) =>
+    Array.isArray(value) && value.every(is);
+const fields = (shape: Record<string, (value: unknown) => boolean>) => (value: unknown) =>
+    isObject(value) && Object.entries(shape).every(([name, is]) => is(value[name]));
+const isFlag = (value: unknown) => typeof value === 'boolean';
+/* A mark a server from before it leaves out, and none sends as null. */
+const isMark = (value: unknown) => value === undefined || isFlag(value);
+const isPerson = fields({ id: isText });
+const isKeptItem = fields({
+    node: fields({
+        id: isText,
+        parentId: (value) => value === null || isText(value),
+        keyEpoch: u64,
+        parentKeyEpoch: u64,
+        keyEnvelope: isText,
+        prevKeyEnvelope: maybe(isText),
+        prevKeyEpoch: maybe(u64),
+        prevParentKeyEpoch: maybe(u64),
+        metadataVersion: u64,
+        metadataEnvelope: isText,
+        metadataUnopened: isMark,
+        metadataSigner: maybe(isPerson),
+        trashedAt: maybe(isText),
+        changeSeq: u64,
+        envelopeSuite: (value) => whole(value) && (value as number) < 2 ** 32,
+    }),
+    needsNewKeys: isFlag,
+    keys: every(
+        fields({
+            keyEpoch: u64,
+            keyEnvelope: isText,
+            parentId: isText,
+            parentKeyEpoch: u64,
+            replacedBy: maybe(isPerson),
+        }),
+    ),
+    names: every(
+        fields({
+            keyEpoch: u64,
+            metadataVersion: u64,
+            metadataEnvelope: isText,
+            unopened: isMark,
+        }),
+    ),
+});
+const isKeptPage = fields({
+    items: every(isKeptItem),
+    above: every(isKeptItem),
+    steps: every(
+        fields({
+            nodeId: isText,
+            keyEpoch: u64,
+            keyEnvelope: isText,
+            parentId: (value) => value === null || isText(value),
+            parentKeyEpoch: u64,
+            previous: isFlag,
+        }),
+    ),
+    cut: isFlag,
+});
+
+/*
+ * A page of kept keys and names (crates/hushos-core/fixtures/kept-cases.md), judged: the verdicts with
+ * every key each item had, and what a repair would write with. Invariants as the core's target states.
+ */
+async function kept(value: Doc): Promise<Verdict | undefined> {
+    const key = (text: unknown) => {
+        try {
+            return typeof text === 'string' ? decode(text, 32) : undefined;
+        } catch {
+            return undefined;
+        }
+    };
+    if (!Array.isArray(value.workspaceKeys) || !isText(value.workspaceId)) return undefined;
+    const workspaceKeys: { version: number; key: Uint8Array }[] = [];
+    for (const held of value.workspaceKeys) {
+        const opened = isObject(held) ? key(held.key) : undefined;
+        if (!opened || !whole(held.version)) return undefined;
+        workspaceKeys.push({ version: held.version, key: opened });
+    }
+    let family: KeptInput['family'] = null;
+    if (value.family != null) {
+        const topKey = isObject(value.family) ? key(value.family.topKey) : undefined;
+        if (!topKey || !whole((value.family as Doc).version)) return undefined;
+        family = { version: (value.family as Doc).version as number, topKey };
+    }
+    if (value.tries != null && !(whole(value.tries) && (value.tries as number) < 2 ** 32))
+        return undefined;
+    if (!isKeptPage(value.page)) return refused;
+    const page = value.page as KeptInput['page'];
+    return either(
+        () =>
+            judgeKept({
+                workspaceId: value.workspaceId as string,
+                workspaceKeys,
+                family,
+                page,
+                ...(value.tries == null ? {} : { tries: value.tries as number }),
+            }),
+        ({ verdicts, right, names, keys }) => {
+            // An item named twice is read at the later one's epoch, as the core's `keys_had`.
+            const epochs = new Map(page.items.map(({ node }) => [node.id, node.keyEpoch]));
+            return verdicts.map((verdict, at) => {
+                const had = (keys.get(keptRef(verdict.id, epochs.get(verdict.id)!)) ?? [])
+                    .map((held) => encode(held.key))
+                    .sort();
+                if (verdict.do === 'confirm')
+                    invariant(
+                        had.length === 1 && !page.cut && !page.items[at]!.needsNewKeys,
+                        'confirmed while another key may be needed',
+                    );
+                const put = right.get(verdict.id);
+                invariant(!put || had.includes(encode(put.key)), 'put back a key it never had');
+                return {
+                    ...verdict,
+                    keys: had,
+                    right: put ? encode(put.key) : null,
+                    named: names.get(verdict.id)?.name ?? null,
+                };
+            });
+        },
+    );
 }
 
 /*

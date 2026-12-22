@@ -313,6 +313,8 @@ struct FolderView: View {
         }
         .onDisappear { NoticeCenter.shared.bars[folderId] = nil }
         .onAppear { if !selecting && store.clipboard != nil { NoticeCenter.shared.bars[folderId] = 72 } }
+        // The list it was opened from goes only after this: its row is still among those on screen.
+        .onAppear { store.sawRestored(folder: folderId) }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -667,6 +669,7 @@ struct FolderView: View {
     }
 
     private func open(_ item: Opened) {
+        store.sawRestored(item)
         Opener.open(item, store: store) { viewing = $0 }
     }
 }

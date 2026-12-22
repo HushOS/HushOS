@@ -181,3 +181,10 @@ path = "fuzz_targets/area_ledger.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "kept"
+path = "fuzz_targets/kept.rs"
+test = false
+doc = false
+bench = false

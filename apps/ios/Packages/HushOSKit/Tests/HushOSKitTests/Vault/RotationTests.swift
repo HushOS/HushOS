@@ -422,9 +422,9 @@ final class FakeDrive: @unchecked Sendable {
     var beforeRotationSend: (([String]) throws -> Void)?
     /* Each node's key as the server's envelopes hold it now, at its key epoch, and the ones before a re-key by epoch. */
     private var keys: [String: Data] = [:]
-    private var previousKeys: [String: [UInt64: Data]] = [:]
+    var previousKeys: [String: [UInt64: Data]] = [:]
     /* A rotation still running keeps its target: starting it again resumes it, as the server does. */
-    private var running: [String: UInt64] = [:]
+    private(set) var running: [String: UInt64] = [:]
     /* Every client-chosen id a create sent, with its kind and seed, in order: what the server derived and compared. */
     var minted: [(kind: IdKind, id: String, seed: String)] = []
     /* Upload begins as sent, and the uploads they started. */
@@ -440,6 +440,17 @@ final class FakeDrive: @unchecked Sendable {
     var beforeComplete: (() -> Void)?
     /* The change a create is numbered: past a feed's head, for a test whose device has read one. */
     var madeAt = 1
+    /* The links a key change's work lists, by node id, and each one sealed again: its secret's envelope and the epoch. */
+    var rotationLinks: [String: [[String: Any]]] = [:]
+    private(set) var linksSealed: [String: (secret: String, epoch: UInt64)] = [:]
+    /* Keeps what others' moves and renames replace, and numbers every change from the drive's one count, as the server does (KeptShelf.swift). */
+    var shelf: KeptShelf?
+    func bump(_ old: NodeView) -> Int { shelf?.next() ?? (old.changeSeq ?? 0) + 1 }
+    /* Whether a write names the item's change number; nil (stale) for another. Only a drive that numbers as the server does holds a write to it. */
+    private func seen(_ old: NodeView, _ sent: [String: Any]) -> Bool? {
+        guard shelf != nil, let named = (sent["changeSeq"] as? NSNumber)?.intValue else { return false }
+        return named == old.changeSeq ? true : nil
+    }
     /* Nodes in the trash: nothing under one is listed (409 `trashed`), and a save held to a folder finds it gone. */
     var trashed: Set<String> = []
     private func inTrash(_ id: String) -> Bool { trashed.contains(id) || ancestors(of: id).contains { trashed.contains($0.id) } }
@@ -548,7 +559,7 @@ final class FakeDrive: @unchecked Sendable {
         let sealed = try metadataSeal(ctx: ctx, nodeKey: fresh, metadata: try metadataOpen(ctx: ctx, nodeKey: key, envelope: try base64urlDecode(value: old.metadataEnvelope)))
         var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: target, parentKeyEpoch: under,
                                keyEnvelope: base64urlEncode(bytes: envelope), metadataVersion: old.metadataVersion, metadataEnvelope: base64urlEncode(bytes: sealed),
-                               currentVersion: old.currentVersion, trashedAt: old.trashedAt, changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+                               currentVersion: old.currentVersion, trashedAt: old.trashedAt, changeSeq: bump(old), createdAt: nil, updatedAt: nil)
         updated.metadataSigner = writer
         updated.metadataSignature = base64urlEncode(bytes: try metadataSign(
             signingSeed: identity.signingSeed, statement: MetadataStatement(workspaceId: workspace, nodeId: id, kind: old.isFolder ? .folder : .file, metadataVersion: old.metadataVersion),
@@ -640,7 +651,7 @@ final class FakeDrive: @unchecked Sendable {
         var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch,
                                parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, metadataVersion: old.metadataVersion + 1,
                                metadataEnvelope: "AAAA", currentVersion: old.currentVersion, trashedAt: nil,
-                               changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+                               changeSeq: bump(old), createdAt: nil, updatedAt: nil)
         updated.metadataSigner = old.metadataSigner
         updated.metadataSignature = old.metadataSignature
         nodes[id] = updated
@@ -655,7 +666,7 @@ final class FakeDrive: @unchecked Sendable {
         var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch,
                                parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, metadataVersion: version,
                                metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: old.currentVersion, trashedAt: nil,
-                               changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+                               changeSeq: bump(old), createdAt: nil, updatedAt: nil)
         updated.metadataSigner = writer
         updated.metadataSignature = base64urlEncode(bytes: try metadataSign(
             signingSeed: identity.signingSeed, statement: MetadataStatement(workspaceId: workspace, nodeId: id, kind: old.isFolder ? .folder : .file, metadataVersion: version),
@@ -676,7 +687,7 @@ final class FakeDrive: @unchecked Sendable {
     }
 
     /* A node's key from the server's envelopes: its parent's key at the epoch it is wrapped under (one before a re-key, kept). */
-    private func serverKey(_ id: String) throws -> Data {
+    func serverKey(_ id: String) throws -> Data {
         guard let node = nodes[id] else { throw DriveAPIError.notFound("No node \(id)") }
         var parentKey = workspaceKey
         if let parent = node.parentId, let above = nodes[parent] {
@@ -714,7 +725,7 @@ final class FakeDrive: @unchecked Sendable {
         return nil
     }
 
-    private func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
+    func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
 
     /* As the server checks every create before anything else: the seed must derive the id for this workspace and kind. */
     private func made(_ kind: IdKind, _ id: Any?, _ seed: Any?) -> Bool {
@@ -737,13 +748,15 @@ final class FakeDrive: @unchecked Sendable {
     private func rewrapped(_ old: NodeView, under parent: String, _ sent: [String: Any]) -> NodeView? {
         let named = (sent["keyEpoch"] as? NSNumber)?.uint64Value
         wrapsNamed.append(named)
-        guard named == nil || named == old.keyEpoch, let parentEpoch = (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value,
+        guard let seen = seen(old, sent), named == nil || named == old.keyEpoch, let parentEpoch = (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value,
               parentEpoch == nodes[parent]?.keyEpoch, let envelope = sent["keyEnvelope"] as? String else { return nil }
+        shelf?.keepKey(old, by: session.userId, owner: true, seen: seen, sameKey: sent["sameKey"] as? Bool == true, above: ancestors(of: old.id))
         return NodeView(
             id: old.id, workspaceId: old.workspaceId, parentId: parent, kind: old.kind, keyEpoch: old.keyEpoch, parentKeyEpoch: parentEpoch,
             keyEnvelope: envelope, metadataVersion: old.metadataVersion, metadataEnvelope: old.metadataEnvelope, currentVersion: nil, trashedAt: nil,
-            changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil
+            changeSeq: bump(old), createdAt: nil, updatedAt: nil
         )
+        .with(recordOf: shelf == nil ? nil : old)
     }
 
     /* A new node as the server stores it from a create, signed by the owner. */
@@ -879,7 +892,7 @@ final class FakeDrive: @unchecked Sendable {
                 var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch,
                                        parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, metadataVersion: old.metadataVersion,
                                        metadataEnvelope: old.metadataEnvelope, currentVersion: version, trashedAt: nil,
-                                       changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+                                       changeSeq: bump(old), createdAt: nil, updatedAt: nil)
                 updated.metadataSigner = old.metadataSigner
                 updated.metadataSignature = old.metadataSignature
                 nodes[nodeId] = updated
@@ -897,7 +910,7 @@ final class FakeDrive: @unchecked Sendable {
         }
     }
 
-    private func ancestors(of id: String) -> [NodeView] {
+    func ancestors(of id: String) -> [NodeView] {
         var out: [NodeView] = []
         var cursor = nodes[id]?.parentId
         while let current = cursor, let node = nodes[current] { out.insert(node, at: 0); cursor = node.parentId }
@@ -940,10 +953,11 @@ final class FakeDrive: @unchecked Sendable {
         if let answer = try answerCreate(request, parts: parts, body: body) { return answer }
         // The drive as the server serves it, with the key change running in it, if one is.
         if parts.count == 3, parts[2] == "workspace", request.httpMethod == "GET" {
-            var view = try json(WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nodes[root])) as? [String: Any] ?? [:]
+            var view = try json(WorkspaceView(workspaceId: workspace, changeSeq: shelf?.head, grant: nil, root: nodes[root])) as? [String: Any] ?? [:]
             view["rotation"] = running.first.map { ["nodeId": $0.key, "targetEpoch": $0.value] as [String: Any] } ?? NSNull()
             return (200, view)
         }
+        if let answer = try answerKept(request, parts: parts, body: body) { return answer }
         if parts.count == 5, parts[2] == "workspaces", parts[4] == "epochs" {
             target = max(target, 1) + 1
             return (200, ["from": target, "to": target])
@@ -973,7 +987,11 @@ final class FakeDrive: @unchecked Sendable {
             return (200, ["node": try json(nodes[id]!)])
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
-            return nodes[id] == nil ? (404, ["message": "Not here"]) : (200, ["versions": [Any]()])
+            guard let node = nodes[id] else { return (404, ["message": "Not here"]) }
+            guard shelf != nil, let version = node.currentVersion else { return (200, ["versions": [Any]()]) }
+            var row = try json(version) as? [String: Any] ?? [:]
+            (row["current"], row["createdAt"]) = (true, "2026-12-01T00:00:00.000Z")
+            return (200, ["versions": [row]])
         case ("POST", ["parent"]):
             // A move: the node takes its new parent and envelope, unless the test made moves fail.
             if failMoves { return (409, ["message": "Not now"]) }
@@ -1016,14 +1034,16 @@ final class FakeDrive: @unchecked Sendable {
             let sent = try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any] ?? [:]
             guard let old = nodes[id], let envelope = sent["metadataEnvelope"] as? String,
                   (sent["metadataVersion"] as? NSNumber)?.uint64Value == old.metadataVersion else { return (409, ["message": "Changed"]) }
+            guard let seen = seen(old, sent) else { return Self.stale }
             guard let kind = try statement(metadata: envelope, signature: sent["metadataSignature"] as? String,
                                            node: (workspace, id, old.kind, old.metadataVersion + 1))
             else { return (400, ["message": "This change was not signed by your keys"]) }
             statements["rename:" + id] = kind
+            shelf?.keepName(old, by: session.userId, owner: true, seen: seen)
             var renamed = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: old.keyEpoch,
                                    parentKeyEpoch: old.parentKeyEpoch, keyEnvelope: old.keyEnvelope, metadataVersion: old.metadataVersion + 1,
                                    metadataEnvelope: envelope, currentVersion: old.currentVersion, trashedAt: nil,
-                                   changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+                                   changeSeq: bump(old), createdAt: nil, updatedAt: nil)
             renamed.metadataSigner = writer
             renamed.metadataSignature = sent["metadataSignature"] as? String
             nodes[id] = renamed
@@ -1035,11 +1055,13 @@ final class FakeDrive: @unchecked Sendable {
             running[id] = target
             return (200, ["rotation": ["nodeId": id, "targetEpoch": target]])
         case ("GET", ["rotation", "work"]):
-            let due = subtree(id).filter { $0.keyEpoch < target }.sorted { (ancestors(of: $0.id).count, $0.id) < (ancestors(of: $1.id).count, $1.id) }
+            // What was set aside, and what is in it, is no work of a change that wasn't started for it.
+            let due = subtree(id).filter { $0.keyEpoch < target && ($0.frozen != true && !ancestors(of: $0.id).contains { $0.frozen == true }) }.sorted { (ancestors(of: $0.id).count, $0.id) < (ancestors(of: $1.id).count, $1.id) }
             if due.isEmpty {
                 running[id] = nil
                 // Finished: the keys before are dropped, as finishRotation does.
-                for node in subtree(id) where node.prevKeyEnvelope != nil { nodes[node.id] = node.with(prev: .some(nil)) }
+                for node in subtree(id) where node.prevKeyEnvelope != nil { nodes[node.id] = shelf == nil ? node.with(prev: .some(nil)) : node.unchained }
+                for node in subtree(id) { shelf?.rekeyed(node) }
             }
             // Past a node a walk couldn't apply, as packages/db's listRotationWork takes `after`: by depth, then id.
             func place(_ node: NodeView) -> String { String(format: "%03d:", ancestors(of: node.id).count) + node.id }
@@ -1055,8 +1077,10 @@ final class FakeDrive: @unchecked Sendable {
                                               "contentSuite": version.contentSuite, "plaintextSize": NSNull()]
                     if let signer = version.signer { row["signer"] = ["id": signer.id] }
                     if let signature = version.signature { row["signature"] = signature }
+                    if version.unopened == true { row["unopened"] = true }
                     entry["versions"] = [row]
                 }
+                if let links = rotationLinks[node.id] { entry["links"] = links }
                 work.append(entry)
             }
             let next: Any = batch.count < left.count ? batch.last.map(place) as Any : NSNull()
@@ -1115,16 +1139,22 @@ final class FakeDrive: @unchecked Sendable {
                         results.append(["id": nodeId, "status": "bad-signature"])
                         continue
                     }
+                    for link in rotated["links"] as? [[String: Any]] ?? [] {
+                        if let id = link["id"] as? String, let secret = link["secretEnvelope"] as? String { linksSealed[id] = (secret, target) }
+                    }
                 }
                 // Its key before, kept for what it holds that the walk hasn't reached: still wrapped under it.
                 // One whose envelope opens for nobody under its label has no key before to keep (the real server opens nothing).
-                if rotated != nil, let before = planted.contains(nodeId) ? try? serverKey(nodeId) : try serverKey(nodeId) { previousKeys[nodeId, default: [:]][old.keyEpoch] = before }
+                if rotated != nil {
+                    if let before = planted.contains(nodeId) || shelf != nil ? try? serverKey(nodeId) : try serverKey(nodeId) { previousKeys[nodeId, default: [:]][old.keyEpoch] = before }
+                    shelf?.names[nodeId] = nil
+                }
                 nodes[nodeId] = NodeView(
                     id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind,
                     keyEpoch: rotated == nil ? old.keyEpoch : target, parentKeyEpoch: (wire["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? old.parentKeyEpoch,
                     keyEnvelope: wire["keyEnvelope"] as? String ?? old.keyEnvelope, metadataVersion: old.metadataVersion,
                     metadataEnvelope: rotated?["metadataEnvelope"] as? String ?? old.metadataEnvelope,
-                    currentVersion: version, trashedAt: nil, changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil
+                    currentVersion: version, trashedAt: nil, changeSeq: bump(old), createdAt: nil, updatedAt: nil
                 )
                 // Served beside the new key until the run finishes, as rotateNodeIn stores it.
                 nodes[nodeId]?.prevKeyEnvelope = rotated == nil ? old.prevKeyEnvelope : old.prevKeyEnvelope ?? old.keyEnvelope

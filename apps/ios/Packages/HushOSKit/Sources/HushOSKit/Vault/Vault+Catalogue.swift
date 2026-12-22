@@ -29,6 +29,12 @@ public enum CatalogueState: Equatable, Sendable {
     case failed(String)
 }
 
+/* What a page of the feed says of the drive beside its rows, which the crate reads. */
+private struct FeedSays: Decodable {
+    var kept: Bool?
+    var head: Int?
+}
+
 extension Vault {
     /*
      * The mirror one session (or read of it) at a time in this process (docs/client-design.md section 2): a crate session
@@ -340,7 +346,9 @@ extension Vault {
                         let answer: FeedAnswer
                         do {
                             // Never more than the crate asks for; a test asks for less, as a server may serve.
-                            answer = .page(try await api.changesBody(workspaceId: workspaceId, since: since, limit: min(limit, UInt32(clamping: feedPage))))
+                            let body = try await api.changesBody(workspaceId: workspaceId, since: since, limit: min(limit, UInt32(clamping: feedPage)))
+                            if let said = try? decoder.decode(FeedSays.self, from: Data(body.utf8)) { heard(kept: said.kept, head: said.head, of: workspaceId) }
+                            answer = .page(body)
                         } catch {
                             lastError = error
                             answer = .failed(Self.failure(error))

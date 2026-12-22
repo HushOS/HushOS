@@ -99,10 +99,11 @@ fun NodeTile(
     val who = shownWho(model, state, item)
     val kept = model.keptMark(item, state)
     val keepProblem = keepProblemOf(model, state, item)
+    val restored = model.restoredLine(item, state)
     // The row's line without the date: a file's size; a folder says what it is when nothing else does.
     val time = if (away) "Not on this phone" else item.size?.let { formatBytes(it) } ?: if (item.isFolder && who == null) "Folder" else null
     val spoken = state.opening[item.id]?.let { "Opening, ${(it * 100).toInt()}%" }
-        ?: listOfNotNull(who?.label(), if (kept) "Kept on this phone" else null, time, keepProblem).joinToString(", ")
+        ?: listOfNotNull(restored, who?.label(), if (kept) "Kept on this phone" else null, time, keepProblem).joinToString(", ")
     val tint = alpine.tint
     val presses = remember { MutableInteractionSource() }
     Box {
@@ -115,7 +116,7 @@ fun NodeTile(
                         drawRoundRect(tint, Offset(-out, -out), Size(size.width + out * 2, size.height + out * 2), CornerRadius(AlpineRadius.Sheet.toPx()))
                     }
                 }
-                .combinedClickable(interactionSource = presses, indication = null, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = if (onActions != null) "Actions" else null)
+                .combinedClickable(interactionSource = presses, indication = null, onClick = { if (restored != null && !selecting) model.sawRestored(item); onClick() }, onLongClick = onLongClick, onLongClickLabel = if (onActions != null) "Actions" else null)
                 // One element to a screen reader: the name and the line, whether it is selected, and the sheet as an action.
                 .clearAndSetSemantics {
                     contentDescription = listOf(item.name, spoken).filter { it.isNotEmpty() }.joinToString(", ")
@@ -139,7 +140,7 @@ fun NodeTile(
             }
             Column(Modifier.padding(top = 6.dp).alpha(if (away) 0.5f else 1f)) {
                 Text(item.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                ItemLine(model, state, item, who, time, keepProblem, maxLines = 1, color = alpine.inkMuted)
+                ItemLine(model, state, item, who, time, keepProblem, maxLines = 1, color = alpine.inkMuted, restored = restored)
             }
         }
         // The press ripple, rounded like the picture, on its own layer: clipping the tile itself would cut the line's first letter at the corner.

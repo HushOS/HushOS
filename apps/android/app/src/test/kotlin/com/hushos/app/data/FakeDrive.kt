@@ -211,6 +211,8 @@ class FakeDrive : AutoCloseable {
         var signer: String, var signature: String,
         /* What a family folder's walk kept of the version's writer (RekeyView): served as `rekey`, the signature then none. */
         var rekey: JSONObject? = null,
+        /* A key change took it along as it was: nothing opened it. */
+        var unopened: Boolean = false,
     ) {
         fun json(): JSONObject = JSONObject().put("id", id).put("objectId", objectId).put("contentKeyEnvelope", contentKeyEnvelope).put("status", "ready")
             .put("contentSuite", suite.toInt()).put("chunkCount", chunkCount).put("contentNonce", contentNonce).put("plaintextSize", JSONObject.NULL)
@@ -242,6 +244,9 @@ class FakeDrive : AutoCloseable {
         var metadataRekey: JSONObject? = null
         /* The envelope suite served: a later one is a row this app can't open (NewerFormat). */
         var envelopeSuite: Int = ENVELOPE_SUITE
+        /* What a key change that went by it set: its name taken along unopened, or the whole item left as it was. */
+        var metadataUnopened = false
+        var frozen = false
 
         fun json(): JSONObject = JSONObject().put("id", id).put("workspaceId", workspaceId).put("parentId", parentId ?: JSONObject.NULL).put("kind", kind)
             .put("keyEpoch", keyEpoch).put("parentKeyEpoch", parentKeyEpoch).put("keyEnvelope", keyEnvelope)
@@ -251,6 +256,8 @@ class FakeDrive : AutoCloseable {
             .put("metadataSigner", JSONObject().put("id", signer)).put("metadataSignature", signature.ifEmpty { null } ?: JSONObject.NULL)
             .put("metadataRekey", metadataRekey ?: JSONObject.NULL)
             .apply {
+                if (metadataUnopened) put("metadataUnopened", true)
+                if (frozen) put("frozen", true)
                 previous?.let { (envelope, epoch, parentEpoch) -> put("prevKeyEnvelope", envelope).put("prevKeyEpoch", epoch).put("prevParentKeyEpoch", parentEpoch) }
             }
     }
@@ -688,6 +695,8 @@ class FakeDrive : AutoCloseable {
         val named = if (sent.has("keyEpoch")) sent.getLong("keyEpoch") else null
         wrapsNamed.add(named)
         if ((named != null && named != node.keyEpoch) || sent.getLong("parentKeyEpoch") != parent.keyEpoch) return false
+        val seen = asSeen(node, sent) ?: return false
+        shelf?.keepKey(node, userId, owner = true, seen = seen, sameKey = sent.optBoolean("sameKey"), above = above(node))
         node.parentId = parent.id
         node.parentKeyEpoch = parent.keyEpoch
         node.keyEnvelope = sent.getString("keyEnvelope")
@@ -782,6 +791,17 @@ class FakeDrive : AutoCloseable {
     private fun objectUrl(objectId: String) = "$origin/store/objects/$objectId"
     private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.version?.takeIf { it.id == id }?.let { n to it } }
     private fun bump(node: Node) { node.changeSeq = changeSeq++ }
+
+    /* Keeps what others' moves and renames replace, as the server does (KeptShelf.kt), from when it is set. */
+    @Volatile var shelf: KeptShelf? = null
+    /* The last change number given out, as the feed says it. */
+    val head: Int get() = synchronized(lock) { changeSeq - 1 }
+    /* A change by someone else's device, numbered as any. */
+    fun write(change: () -> Node) = synchronized(lock) { bump(change()) }
+    fun put(node: Node) = synchronized(lock) { nodes[node.id] = node; bump(node) }
+    fun foldersAbove(node: Node): List<Node> = synchronized(lock) { above(node) }
+    /* Whether a move, restore or rename names the item's change number: null (`stale`) for another, false for none. */
+    private fun asSeen(node: Node, sent: JSONObject): Boolean? = if (!sent.has("changeSeq")) false else true.takeIf { sent.getInt("changeSeq") == node.changeSeq }
     /* The folders above `node`, its parent first. */
     private fun above(node: Node): List<Node> = generateSequence(node.parentId?.let { nodes[it] }) { it.parentId?.let { id -> nodes[id] } }.toList()
 
@@ -904,8 +924,13 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("changes", JSONArray(page.map { it.second }))
                     .put("nextCursor", page.maxOfOrNull { it.first } ?: since).put("hasMore", changed.size > page.size)
                     // As the server answers a cursor older than the newest tombstone it dropped; zero is starting over already.
-                    .put("resync", since in 1 until tombstonesDroppedThrough))
+                    .put("resync", since in 1 until tombstonesDroppedThrough)
+                    .apply { shelf?.let { put("kept", !it.isEmpty).put("head", head) } })
             }
+            // A server that keeps nothing has no such route (packages/drive answers 501 for a Drive route it doesn't define).
+            get && at("drive", "workspaces", "*", "kept") -> shelf?.let { ok(it.page(::node, ::above, query["after"], query["item"])) }
+                ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
+            post && at("drive", "workspaces", "*", "kept", "confirm") -> shelf?.let { ok(it.confirm(body) { id -> nodes[id] }) }
             post && at("drive", "nodes", "*", "parent") -> {
                 val node = node(segments[2])
                 if (!rewrap(node, node(body.getString("parentId")), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
@@ -963,6 +988,7 @@ class FakeDrive : AutoCloseable {
             get && at("drive", "nodes", "*", "versions") -> nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
                 ok(JSONObject().put("versions", JSONArray(node.versions.map {
                     it.json().put("status", "ready").put("current", it.id == node.version?.id).put("createdAt", "2026-10-01T00:00:00Z")
+                        .apply { if (it.unopened) put("unopened", true) }
                 })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
@@ -981,6 +1007,8 @@ class FakeDrive : AutoCloseable {
                 val node = node(segments[2])
                 if (body.getLong("metadataVersion") != node.metadataVersion) return conflict("Changed since you read it")
                 if (body.getLong("keyEpoch") != node.keyEpoch) return conflict("Wrong key epoch")
+                val seen = asSeen(node, body) ?: return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
+                shelf?.keepName(node, userId, owner = true, seen = seen)
                 node.metadataEnvelope = body.getString("metadataEnvelope")
                 node.signature = body.getString("metadataSignature")
                 node.signer = userId
@@ -1120,8 +1148,13 @@ class FakeDrive : AutoCloseable {
                 val order = ArrayList<Node>()
                 val queue = ArrayDeque(listOf(node(segments[2])))
                 while (queue.isNotEmpty()) queue.removeFirst().also { order.add(it); queue.addAll(children(it.id)) }
-                val todo = order.filter { it.id !in rotation.applied }
-                if (todo.isEmpty()) rotation.finished = true
+                // What was set aside, and what is in it, is no work of a change that wasn't started for it.
+                val todo = order.filter { node -> node.id !in rotation.applied && !node.frozen && above(node).none { it.frozen } }
+                if (todo.isEmpty()) {
+                    rotation.finished = true
+                    // Finished: the keys before go, and what was kept of those, as finishRotation drops them.
+                    shelf?.let { kept -> for (node in order) { node.previous = null; kept.rekeyed(node) } }
+                }
                 // Past the cursor, the last node of the page before, as the server's (depth, id) goes on.
                 val rest = query["after"]?.let { last -> order.drop(order.indexOfFirst { it.id == last } + 1).filter { it in todo } } ?: todo
                 val batch = rotationBatch?.let { rest.take(it) } ?: rest
@@ -1129,6 +1162,7 @@ class FakeDrive : AutoCloseable {
                     node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
                         JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
                             .put("plaintextSize", JSONObject.NULL).put("signer", JSONObject().put("id", v.signer)).put("signature", v.signature)
+                            .apply { if (v.unopened) put("unopened", true) }
                     })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray(rotationLinks[node.id].orEmpty()))
                 }
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)).put("nodes", JSONArray(work))
@@ -1157,9 +1191,10 @@ class FakeDrive : AutoCloseable {
                     val rotated = wire.optJSONObject("rotated")
                     // Its key before, kept for the children the walk hasn't reached: they are still wrapped under it.
                     if (rotated != null) {
-                        // A node a test planted under a key its label doesn't name has no key before that opens.
-                        if (node.id in planted) runCatching { keyOf(node.id) }.getOrNull()?.let { previousKeys[node.id to node.keyEpoch] = it }
+                        // A node a test planted under a key its label doesn't name, or one with kept keys, may have no key before that opens.
+                        if (node.id in planted || shelf != null) runCatching { keyOf(node.id) }.getOrNull()?.let { previousKeys[node.id to node.keyEpoch] = it }
                         else previousKeys[node.id to node.keyEpoch] = keyOf(node.id)
+                        shelf?.names?.remove(node.id)
                         if (node.previous == null) node.previous = Triple(node.keyEnvelope, node.keyEpoch, node.parentKeyEpoch)
                     }
                     node.parentKeyEpoch = wire.getLong("parentKeyEpoch")

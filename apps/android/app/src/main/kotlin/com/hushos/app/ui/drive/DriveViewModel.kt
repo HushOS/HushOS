@@ -87,6 +87,8 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.StorageBreakdown
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.checkKept
+import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.ui.NoticeQueue
 import com.hushos.app.ui.account.ApprovalInbox
@@ -301,6 +303,8 @@ data class DriveState(
     val recentSearches: List<String> = emptyList(),
     /* The signing keys this account trusts (its own, and checked contacts'): no row is marked while they load, and every row is when they failed. */
     val trust: com.hushos.app.data.trust.TrustState = com.hushos.app.data.trust.TrustState.Loading,
+    /* Items this phone put right after someone's move or rename, said on their rows and in Info until they are looked at. */
+    val restored: com.hushos.app.data.drive.RestoredMarks = com.hushos.app.data.drive.RestoredMarks(),
     /* Shares being sealed again (after a key replacement, or for a grantee's new keys): nodes done of how many. */
     val resealing: Pair<Int, Int>? = null,
 ) {
@@ -668,6 +672,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 gate = Gate.SIGNED_IN, sessionPending = session != null, user = user, linkWaiting = false, step = null, stepNotice = null,
                 allowance = if (same) it.allowance else null, billing = if (same) it.billing else null,
                 twoStep = if (same) it.twoStep else null,
+                restored = com.hushos.app.data.drive.RestoredMarks.read(com.hushos.app.data.drive.RestoredMarks.file(context)),
             )
         }
         // Words checked on this phone while no session was left to say so, when they were this account's on this
@@ -1762,6 +1767,59 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }
         // The family folders' feeds with this drive's: what changed there reaches search and Recent too.
         indexFamilies()
+        // Behind everything, and only once a sync reached the server.
+        if (touched != null) settleKept()
+    }
+
+    private var settlingKept = false
+
+    /* What someone else's moves and renames replaced, in this drive and in families managed here, looked through and put right (vault/Kept.kt). */
+    private fun settleKept() {
+        if (settlingKept) return
+        settlingKept = true
+        viewModelScope.launch {
+            try {
+                val vault = vault
+                var restored = false
+                val changed = quietly { it.keptToCheck().map { ws -> it.checkKept(ws) { item -> restored = true; markRestored(it) { marks -> marks.with(item) } } }.any { moved -> moved } }
+                // What went back is in its folder again, and what changed keys is read under them.
+                if (changed == true && this@DriveViewModel.vault === vault && (restored || vault?.catalogueState != CatalogueState.READY)) afterRotation()
+            } finally {
+                settlingKept = false
+            }
+        }
+    }
+
+    /* The marks changed and written down while `of` is this phone's account: nothing is, once it was signed out. */
+    /* A family folder this phone no longer has takes its marks with it. */
+    override fun forgetRestoredIn(workspaces: Collection<String>) {
+        vault?.let { of -> markRestored(of) { it.withoutWorkspaces(workspaces) } }
+    }
+
+    private fun markRestored(of: Vault, change: (com.hushos.app.data.drive.RestoredMarks) -> com.hushos.app.data.drive.RestoredMarks) {
+        synchronized(of.familyCopiesLock) {
+            if (of.closed || vault !== of) return
+            _state.update { it.copy(restored = change(it.restored)) }
+            runCatching { state.value.restored.save(com.hushos.app.data.drive.RestoredMarks.file(context)) }
+        }
+    }
+
+    /* "Restored after Carol’s change", on an item this phone put right, until it is looked at. */
+    fun restoredLine(item: Opened, state: DriveState): String? {
+        // Its folders are climbed only for an item that has a mark.
+        if (!state.restored.has(item.node.workspaceId, item.id)) return null
+        val ws = item.node.workspaceId
+        val above = generateSequence(item.node.parentId) { itemIn(ws, it)?.node?.parentId }.take(256).toList()
+        return state.restored.words(ws, item.id, above, vault?.api?.session?.userId.orEmpty()) { who ->
+            // As this person's contacts have them, else as the family's member list does.
+            ((state.trust as? com.hushos.app.data.trust.TrustState.Ready)?.trust?.writer(who) as? com.hushos.app.data.trust.Writer.Contact)?.name
+                ?: if (families.isFamilyItem(item)) families.memberName(who) else null
+        }
+    }
+
+    /* The row that says so was opened, or the Info that does closed: it has been read. Nothing for an item whose line isn't shown. */
+    fun sawRestored(item: Opened) {
+        if (restoredLine(item, state.value) != null) vault?.let { of -> markRestored(of) { it.without(item.node.workspaceId, listOf(item.id)) } }
     }
 
     private val refreshingKept = HashSet<String>()
@@ -4518,7 +4576,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
         updateTrash(place) { it.copy(working = it.working + ids) }
-        val result = TrashRuns.purge(rows, landed = { gone -> updateTrash(place) { it.without(gone).copy(working = it.working - gone) } }) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate) } }
+        val result = TrashRuns.purge(rows, landed = { gone -> updateTrash(place) { it.without(gone).copy(working = it.working - gone) } }) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = it.working - ids) }
         if (result.stopped) return@launch
         val failed = rows.size - result.gone.size
@@ -4545,7 +4603,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val result = TrashRuns.purge(
             plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },
             landed = { gone -> updateTrash(place) { it.without(gone) } },
-        ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate) } }
+        ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
         var left = result.gone.size < plan.going.size
         if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
         if (!result.stopped) settleTrash(run)
