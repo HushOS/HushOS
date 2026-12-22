@@ -175,6 +175,19 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server answers every marking with "someone left": three calls are signed, then it is said, and nothing stays kept.
+         * Fails if finishing the leaving starts again inside itself, a new signed call for every answer.
+         */
+        @Test func aServerThatKeepsSayingSomeoneLeftIsAskedThreeTimes() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let before = Self.length(m)
+            Self.script(m, Array(repeating: { (409, ["code": "left-due", "message": "Someone left the family."]) }, count: 8))
+            #expect(try await Self.due(m).said == [ManageWords.keepsChanging(m.summary.name)])
+            #expect(try Self.calls(m).count == 3 && m.kept.isEmpty && Self.length(m) == before)
+        }
+
+        /*
          * A folder deleted from the family owes nobody new keys: only the live ones are gathered. Fails if a deleted folder is
          * asked for, which the server no longer serves, and the leaving can never be finished.
          */
