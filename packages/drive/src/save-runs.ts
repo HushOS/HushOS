@@ -100,7 +100,7 @@ export function resultSignatures(sources: ResultSources): UploadSignatures {
 
 /* Why a run did not start: nothing was made. */
 /* A reply naming another item than the one written: no answer to file (Android's checkWritten). */
-export const OTHER_ITEM = 'HushOS answered with a different item, so nothing was saved.';
+export const OTHER_ITEM = 'HushOS answered with a different item. Refresh to see what was saved.';
 
 /* A result asked into a folder of another workspace than the run's: refused, nothing made. */
 export const OUTSIDE_RUN = 'Save this one on its own.';
