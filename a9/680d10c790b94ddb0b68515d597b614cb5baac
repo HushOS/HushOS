@@ -1,0 +1,25 @@
+apps/web/src/lib/billing/invite.test.ts
+  s_4677cab5ae2f49::t_19ea0d45bbba8e 1-2,45-89
+apps/web/src/lib/billing/invite.ts
+  s_4677cab5ae2f49::t_ff83a2a5ae1b9a 40-46,48,53-54,59,63,69-70,72,74,80-87,89,92,97
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_4677cab5ae2f49::t_3de4fd3c376d64 19,59-83,92,96,100,102,106,112-124,128,138,160,182,309-322,377,460
+e2e/referrals.spec.ts
+  s_4677cab5ae2f49::t_2bcbf3c18c928b 137-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a9680d10c790b94ddb0b68515d597b614cb5baac",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
