@@ -57,6 +57,12 @@ type Row = { at: string } & ({ share: ShareMount } | { added: Added });
 export function FromOthers({ now, onLayer }: { now: number; onLayer: (open: boolean) => void }) {
     const { userId } = useDrive();
     const shares = useQuery(sharedQueryOptions);
+    // Here, not with the rows: the last share ending takes those away before they could say so.
+    const [previewing, setPreviewing] = useState<DriveNode | null>(null);
+    useClosesWithShare(
+        previewing,
+        useCallback(() => setPreviewing(null), []),
+    );
     const catalogues = useCataloguesVersion();
     const added = useMemo(
         () =>
@@ -90,7 +96,13 @@ export function FromOthers({ now, onLayer }: { now: number; onLayer: (open: bool
             >
                 From others
             </SectionTitle>
-            <Rows rows={rows} now={now} onLayer={onLayer} />
+            <Rows
+                rows={rows}
+                now={now}
+                onLayer={onLayer}
+                previewing={previewing}
+                setPreviewing={setPreviewing}
+            />
             {(shares.data?.length ?? 0) > 0 && <NotificationsAsk key={userId} userId={userId} />}
         </section>
     );
@@ -104,19 +116,18 @@ function Rows({
     rows,
     now,
     onLayer,
+    previewing,
+    setPreviewing,
 }: {
     rows: Row[];
     now: number;
     onLayer: (open: boolean) => void;
+    previewing: DriveNode | null;
+    setPreviewing: (node: DriveNode | null) => void;
 }) {
     const { userId, rootId } = useDrive();
     const navigate = useNavigate();
     const queryClient = useQueryClient();
-    const [previewing, setPreviewing] = useState<DriveNode | null>(null);
-    useClosesWithShare(
-        previewing,
-        useCallback(() => setPreviewing(null), []),
-    );
     const shares = rows.flatMap((row) => ('share' in row ? [row.share] : []));
     const added = rows.flatMap((row) => ('added' in row ? [row.added.node] : []));
     const [menuOpen, setMenuOpen] = useState(false);

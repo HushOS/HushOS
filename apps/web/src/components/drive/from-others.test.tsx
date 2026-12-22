@@ -62,6 +62,7 @@ vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
 vi.mock('@/lib/drive/everywhere', () => ({ nodeTarget: () => null }));
 
 const { FromOthers } = await import('./from-others');
+const { toast } = await import('@/components/ui/toast');
 
 const layers = vi.fn();
 const file = (name: string, more: object = {}) =>
@@ -91,9 +92,9 @@ const KNOWN = share({
     granter: { id: 'maya', name: 'Maya' } as never,
 });
 
-async function show() {
+async function show(client = new QueryClient()) {
     render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
             <FromOthers now={Date.parse(AT)} onLayer={layers} />
         </QueryClientProvider>,
     );
@@ -169,4 +170,24 @@ test('the page is told while a shared file is open over it, and once it is close
     expect(layers).toHaveBeenLastCalledWith(true);
     fireEvent.click(screen.getByRole('button', { name: 'Close the viewer' }));
     expect(layers).toHaveBeenLastCalledWith(false);
+});
+
+/* The last share takes the whole section with it: the viewer once went without a word. */
+test.each([
+    ['the only one', []],
+    ['one of several', [share({})]],
+])('a file open from a share that ends, %s, closes and says so once', async (_what, left) => {
+    const client = new QueryClient();
+    const said = vi.spyOn(toast, 'add');
+    world.shares = [KNOWN, ...left];
+    await show(client);
+    fireEvent.click(screen.getByRole('button', { name: 'Plans.md' }));
+    world.shares = left;
+    await act(async () => {
+        await client.refetchQueries({ queryKey: ['shared'] });
+        await new Promise((done) => setTimeout(done));
+    });
+    expect(screen.queryByRole('button', { name: 'Close the viewer' })).toBeNull();
+    expect(said.mock.calls).toEqual([[{ title: '“Plans.md” is no longer shared with you.' }]]);
+    said.mockRestore();
 });
