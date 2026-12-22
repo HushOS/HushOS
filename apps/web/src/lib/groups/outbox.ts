@@ -195,6 +195,19 @@ export async function loadOutbox(ctx: GroupContext, groupId?: string) {
     return { entries, notices };
 }
 
+/*
+ * An entry read before the family's lock was taken, as the outbox holds it now, for a caller holding
+ * that lock: whoever held it meanwhile may have dropped the change (refused, or let go of knowingly)
+ * or rebuilt it. Null when it's gone or its call is another: the copy read before is never saved or
+ * sent again.
+ */
+async function stillKept(ctx: GroupContext, listed: OutboxEntry) {
+    const { entries, notices } = await loadOutbox(ctx, listed.groupId);
+    const entry = entries.find((at) => at.id === listed.id);
+    const same = entry !== undefined && canonical(entry.body) === canonical(listed.body);
+    return { entry: same ? entry : null, notices };
+}
+
 /* Canonical JSON (keys sorted at every level), so two bodies compare by content, not key order. */
 function canonical(value: unknown): string {
     if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -670,23 +683,29 @@ async function refused(
 /*
  * Sends one outbox entry under the group's write lock, acting on every
  * answer as the table above says. An earlier version's admission awaiting
- * its check is never sent.
+ * its check is never sent. For an entry its caller has just made: one read
+ * from the outbox is read again under the lock first (resumeOutbox).
  */
 export function sendChainCall(ctx: GroupContext, entry: OutboxEntry): Promise<SendOutcome> {
     return ctx.lock(entry.groupId, () => sendLocked(ctx, entry));
 }
 
 /*
- * At every open: whatever the outbox holds is sent again as it is, and a
- * creation committed but not yet pinned is finished. An earlier version's
- * admission awaiting its check is never sent; the family page drops it.
+ * At every open: whatever the outbox holds is sent again as it is, read under
+ * the family's lock (stillKept), and a creation committed but not yet pinned is
+ * finished. An earlier version's admission awaiting its check is never sent; the
+ * family page drops it.
  */
 export async function resumeOutbox(ctx: GroupContext) {
     const outcomes = new Map<string, SendOutcome>();
     const { entries, notices } = await loadOutbox(ctx);
     for (const entry of entries) {
         if (entry.state === 'awaiting-check') continue;
-        outcomes.set(entry.id, await sendChainCall(ctx, entry));
+        await ctx.lock(entry.groupId, async () => {
+            const kept = await stillKept(ctx, entry);
+            notices.push(...kept.notices);
+            if (kept.entry) outcomes.set(entry.id, await sendLocked(ctx, kept.entry));
+        });
     }
     return { outcomes, notices };
 }
@@ -702,8 +721,12 @@ export async function dropHeldBack(ctx: GroupContext, groupId: string): Promise<
     for (const entry of (await loadOutbox(ctx, groupId)).entries) {
         if (entry.state !== 'awaiting-check' || entry.route.kind !== 'admit') continue;
         const { userId } = entry.route;
-        await ctx.lock(groupId, () => discard(ctx, entry));
-        notices.push({ kind: 'admission-dropped', groupId, userId });
+        await ctx.lock(groupId, async () => {
+            // Dropped meanwhile by "Let them in", which signed a new one: nothing to say.
+            if (!(await stillKept(ctx, entry)).entry) return;
+            await discard(ctx, entry);
+            notices.push({ kind: 'admission-dropped', groupId, userId });
+        });
     }
     return notices;
 }

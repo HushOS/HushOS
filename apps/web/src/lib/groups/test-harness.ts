@@ -3,6 +3,7 @@ import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
 import { GroupApiError, type ChainHead, type GroupsApi } from './api';
 import {
     familyGuardOf,
+    groupWriteLock,
     type GroupContext,
     type GroupOperation,
     type GroupSettings,
@@ -396,5 +397,26 @@ export function harness(
         mirrorsDeleted,
         results,
         guard,
+    };
+}
+
+/*
+ * Gives `contexts` (one tab, or several of one account) the app's own turns at a family's lock.
+ * What it returns runs `work` and resolves once that work waits for a turn someone else has, so a
+ * test can have what the outbox held then change before it gets it.
+ */
+export function takingTurns(...contexts: GroupContext[]) {
+    let turns = 0;
+    let waits = () => {};
+    const lock: GroupContext['lock'] = (groupId, work) => {
+        if (turns++ > 0) waits();
+        return groupWriteLock(groupId, work).finally(() => turns--);
+    };
+    for (const ctx of contexts) ctx.lock = lock;
+    return async <T>(work: () => Promise<T>) => {
+        const waiting = new Promise<void>((resolve) => (waits = resolve));
+        const done = work();
+        await waiting;
+        return { done };
     };
 }

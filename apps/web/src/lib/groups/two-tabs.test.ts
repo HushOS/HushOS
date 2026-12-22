@@ -8,6 +8,7 @@ import { familyGuardOf, type GroupContext } from './context';
 import { createFamily, resumeOutbox, stageChange } from './outbox';
 import { createMemoryGroupStore } from './store';
 import { syncGroup } from './sync';
+import { takingTurns } from './test-harness';
 import { account, bytes } from './worker-testkit';
 
 /*
@@ -33,6 +34,8 @@ async function family() {
     let created: CreateGroupBody | null = null;
     /* Sends of route 21 that get no answer (the server stores nothing). */
     let lostSends = 0;
+    /* What the next send of route 21 waits for, then is refused with 426 (nothing stored). */
+    let refuseOnce: (() => Promise<unknown>) | null = null;
     /* Route 1: answers lost after storing, then a refusal of the resend (checked before the replay). */
     let createAnswers: ('lost' | 'refused')[] = [];
     const head = () => ({
@@ -58,6 +61,12 @@ async function family() {
             if (lostSends > 0) {
                 lostSends--;
                 throw new GroupApiError('no answer', 0, null, null);
+            }
+            if (refuseOnce) {
+                const first = refuseOnce;
+                refuseOnce = null;
+                await first();
+                throw new GroupApiError('refused', 426, 'unsupported', null);
             }
             rosters.push(call.roster);
             return head();
@@ -143,6 +152,9 @@ async function family() {
         loseNextSends: (count: number) => {
             lostSends = count;
         },
+        refuseNextArea: (first: () => Promise<unknown>) => {
+            refuseOnce = first;
+        },
         answerCreate: (answers: ('lost' | 'refused')[]) => {
             createAnswers = answers;
         },
@@ -175,6 +187,29 @@ describe('two tabs of one account', () => {
         // Tab A regains focus. Its worker still holds the staged roster the server now serves.
         const synced = await syncGroup(a, groupId);
         expect(synced).toMatchObject({ status: 'accepted', view: { rosterVersion: 2 } });
+    });
+
+    test('a change refused in one tab is not sent by another that read it before and was waiting', async () => {
+        const f = await family();
+        const a = await f.tab();
+        const { groupId } = await createFamily(a, 'Lindqvist');
+        const b = await f.tab();
+        expect((await syncGroup(b, groupId)).status).toBe('accepted');
+
+        // Tab B opens while tab A's new folder is on its way to the server, which refuses it.
+        const waitsFor = takingTurns(a, b);
+        let opened: { done: ReturnType<typeof resumeOutbox> } | undefined;
+        f.refuseNextArea(async () => (opened = await waitsFor(() => resumeOutbox(b))));
+        const staged = await stageChange(a, groupId, { kind: 'area', name: 'Photos' });
+        expect(staged).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'refused', code: 'unsupported' },
+        });
+        await opened!.done;
+        // The folder the person was told couldn't be made isn't, now or at the next open.
+        await resumeOutbox(b);
+        expect(f.rosters).toHaveLength(1);
+        expect(await f.store.outbox(ALICE, groupId)).toEqual([]);
     });
 });
 
