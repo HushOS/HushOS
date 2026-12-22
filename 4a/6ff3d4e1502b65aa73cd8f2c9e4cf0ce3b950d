@@ -1,0 +1,19 @@
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_1a98fa6a1f6b80 475-476,491,540
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4a6ff3d4e1502b65aa73cd8f2c9e4cf0ce3b950d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
