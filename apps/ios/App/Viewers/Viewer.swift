@@ -232,6 +232,9 @@ struct FileViewer: View {
             let through = await store.throughShare(item)
             guard !Task.isCancelled else { return }
             if through {
+        .onAppear { store.shareOnScreen = received != nil }
+        .onChange(of: received != nil) { _, now in store.shareOnScreen = now }
+        .onDisappear { store.shareOnScreen = false }
                 seenShared = (item.ref, Offline.isKept(store.keptID(item)))
             } else if let seen = seenShared, seen.ref == item.ref {
                 // What was kept is told of as it is removed (DriveStore.dropUnshared).

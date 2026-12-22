@@ -525,6 +525,8 @@ final class DriveStore {
     @ObservationIgnored private var sharesListed = false
     var mountsError: String?
     var mountsLoaded = false
+    /* A file out of a share is in the viewer, which says so: a zip read there leaves no copy to be asked about. */
+    @ObservationIgnored var shareOnScreen = false
     /* Moved on by each answer of what is shared with this account. */
     private(set) var mountsSeen = 0
     var busy = false
@@ -2355,7 +2357,7 @@ final class DriveStore {
         sayFamilyRemovals()
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
-                || !TemporaryCopies.shareCopies().isEmpty else { return }
+                || !TemporaryCopies.shareCopies().isEmpty || shareOnScreen else { return }
         if let look = await refreshMounts() { await settleKeptShares(look) }
         refreshKeptFolders(includingShares: true)
     }

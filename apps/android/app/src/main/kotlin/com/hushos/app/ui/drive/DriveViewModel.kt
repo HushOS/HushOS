@@ -1982,11 +1982,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val entries = Offline.entries(context)
         val files = own != null && entries.any(::keptFromShare)
         val copies = if (withShares) ShareCopies.opened(context.cacheDir) else emptySet()
-        if (folders.isEmpty() && !(withShares && (files || copies.isNotEmpty()))) return
+        val open = withShares && shareOnScreen()
+        if (folders.isEmpty() && !(withShares && (files || copies.isNotEmpty() || open))) return
         val from = vault
         viewModelScope.launch {
             val shared = folders.filter { it.shareRoot != null }
-            if (withShares && (shared.isNotEmpty() || files || copies.isNotEmpty())) quietly { it.mountShares() }?.let { mounts ->
+            if (withShares && (shared.isNotEmpty() || files || copies.isNotEmpty() || open)) quietly { it.mountShares() }?.let { mounts ->
                 val before = state.value.shares
                 // Shared shows them too: a row left at an older version would open what is kept of that one as if it were current.
                 _state.update { it.copy(shares = mounts) }
@@ -2000,6 +2001,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             } ?: return@launch
             for (folder in stale) com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot)
         }
+    }
+
+    /* Whether something out of a share is on screen: read into memory, it may leave no copy to be asked about. */
+    private fun shareOnScreen(): Boolean {
+        val open = state.value
+        val shares = open.shares.orEmpty().mapTo(HashSet()) { it.share.workspaceId.lowercase() }
+        return (open.viewing?.pages.orEmpty().map { it.node.workspaceId } + open.archive?.workspace + open.reading?.workspace).any { it?.lowercase() in shares }
     }
 
     /*
