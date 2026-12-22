@@ -135,6 +135,7 @@ import {
 import {
     CHUNK_SIZE,
     CONTENT_SUITE,
+    KEY_ENVELOPE_BYTES,
     chunkCount,
     chunkPlaintextLength,
     contentLength,
@@ -3011,7 +3012,7 @@ export function createCryptoSession() {
                 const secret = decode(message.input.secret, 32);
                 try {
                     const key = await openLinkKey(
-                        decode(message.input.linkEnvelope, 72),
+                        decode(message.input.linkEnvelope, KEY_ENVELOPE_BYTES),
                         secret,
                         password,
                         decode(message.input.salt, 16),

@@ -29,6 +29,7 @@
         "./join-session": "./src/groups/join-session.ts",
         "./record-acceptance": "./src/trust/record-acceptance.ts",
         "./rekeyed-scope": "./src/groups/rekeyed-scope.ts",
+        "./sizes": "./src/primitives/sizes.ts",
         "./signatures": "./src/primitives/signatures.ts",
         "./ids": "./src/primitives/ids.ts",
         "./shares": "./src/drive/shares.ts",

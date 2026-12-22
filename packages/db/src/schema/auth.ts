@@ -1,3 +1,4 @@
+import { SIZES } from '@hushos/crypto/sizes';
 import { sql } from 'drizzle-orm';
 import {
     check,
@@ -14,6 +15,7 @@ import {
     uuid,
     type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
+import { bytes } from './bytes';
 
 export const bytea = customType<{ data: Buffer; driverData: Buffer }>({
     dataType: () => 'bytea',
@@ -416,11 +418,11 @@ export const accountIdentities = pgTable(
         ),
         check(
             'account_identities_kem_valid',
-            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (${table.kemPublicKey} is not null and ${table.kemSeedNonce} is not null and ${table.encryptedKemSeed} is not null and octet_length(${table.kemPublicKey}) = 1184 and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = 80 and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = 64))`,
+            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (${table.kemPublicKey} is not null and ${table.kemSeedNonce} is not null and ${table.encryptedKemSeed} is not null and octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = ${bytes(SIZES.mlKem[768].wrappedSeed)} and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = ${bytes(SIZES.ed25519.signature)}))`,
         ),
         check(
             'account_identities_ml_dsa_valid',
-            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null) or (${table.version} = 2 and ${table.kemPublicKey} is not null and ${table.kemSignature} is null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and octet_length(${table.mlDsaPublicKey}) = 1952 and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = 48 and octet_length(${table.keysSignature}) = 3373)`,
+            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null) or (${table.version} = 2 and ${table.kemPublicKey} is not null and ${table.kemSignature} is null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = ${bytes(SIZES.mlDsa[65].wrappedSeed)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)})`,
         ),
         check(
             'account_identities_lengths_valid',
@@ -486,7 +488,7 @@ export const accountIdentityHistory = pgTable(
         primaryKey({ columns: [table.userId, table.keyVersion] }),
         check(
             'account_identity_history_consent_valid',
-            sql`${table.successionConsent} is null or (${table.version} = 2 and octet_length(${table.successionConsent}) = 6746)`,
+            sql`${table.successionConsent} is null or (${table.version} = 2 and octet_length(${table.successionConsent}) = ${bytes(SIZES.identity[2].successionConsent)})`,
         ),
         check(
             'account_identity_history_versions_valid',
@@ -494,15 +496,15 @@ export const accountIdentityHistory = pgTable(
         ),
         check(
             'account_identity_history_kem_valid',
-            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (octet_length(${table.kemPublicKey}) = 1184 and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = 80 and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = 64))`,
+            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = ${bytes(SIZES.mlKem[768].wrappedSeed)} and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = ${bytes(SIZES.ed25519.signature)}))`,
         ),
         check(
             'account_identity_history_ml_dsa_valid',
-            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null and ${table.newMlDsaPublicKey} is null and octet_length(${table.successionSignature}) = 64) or (${table.version} = 2 and ${table.kemPublicKey} is not null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and ${table.newMlDsaPublicKey} is not null and octet_length(${table.mlDsaPublicKey}) = 1952 and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = 48 and octet_length(${table.keysSignature}) = 3373 and octet_length(${table.newMlDsaPublicKey}) = 1952 and octet_length(${table.successionSignature}) = 3373)`,
+            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null and ${table.newMlDsaPublicKey} is null and octet_length(${table.successionSignature}) = ${bytes(SIZES.ed25519.signature)}) or (${table.version} = 2 and ${table.kemPublicKey} is not null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and ${table.newMlDsaPublicKey} is not null and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = ${bytes(SIZES.mlDsa[65].wrappedSeed)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.successionSignature}) = ${bytes(SIZES.identity[2].hybridSignature)})`,
         ),
         check(
             'account_identity_history_lengths_valid',
-            sql`octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.encryptionPublicKey}) = 32 and octet_length(${table.encryptionPrivateKeyNonce}) = 24 and octet_length(${table.encryptedEncryptionPrivateKey}) = 48 and octet_length(${table.signingPublicKey}) = 32 and octet_length(${table.signingSeedNonce}) = 24 and octet_length(${table.encryptedSigningSeed}) = 48 and octet_length(${table.newEncryptionPublicKey}) = 32 and octet_length(${table.newSigningPublicKey}) = 32 and octet_length(${table.newKemPublicKey}) = 1184`,
+            sql`octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.encryptionPublicKey}) = 32 and octet_length(${table.encryptionPrivateKeyNonce}) = 24 and octet_length(${table.encryptedEncryptionPrivateKey}) = 48 and octet_length(${table.signingPublicKey}) = 32 and octet_length(${table.signingSeedNonce}) = 24 and octet_length(${table.encryptedSigningSeed}) = 48 and octet_length(${table.newEncryptionPublicKey}) = 32 and octet_length(${table.newSigningPublicKey}) = 32 and octet_length(${table.newKemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)}`,
         ),
     ],
 );

@@ -1,0 +1,116 @@
+import { SIZES } from '@hushos/crypto/sizes';
+import { sql } from 'drizzle-orm';
+import { expect, it } from 'vitest';
+import { db } from './client';
+
+/*
+ * What a migrated database refuses by length, read back from its own constraints, against the table
+ * the clients seal by. The schema's text comes from that table, but only a migration changes a
+ * database: a size moved without one is a server that refuses every write of the new length, and an
+ * old suite left out of the list is one whose stored rows no longer pass.
+ */
+const ed25519 = [SIZES.ed25519.signature];
+const hybrid = [SIZES.identity[2].hybridSignature];
+const kem = SIZES.mlKem[768];
+const mlDsa = SIZES.mlDsa[65];
+const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3]];
+const shares = Object.values(SIZES.share);
+const writer = [SIZES.writerSignature[1]];
+const key = [SIZES.keyEnvelope];
+
+const EXPECTED: Record<string, readonly number[]> = {
+    'account_identities.kem_public_key': [kem.publicKey],
+    'account_identities.encrypted_kem_seed': [kem.wrappedSeed],
+    'account_identities.kem_signature': ed25519,
+    'account_identities.ml_dsa_public_key': [mlDsa.publicKey],
+    'account_identities.encrypted_ml_dsa_seed': [mlDsa.wrappedSeed],
+    'account_identities.keys_signature': hybrid,
+    'account_identity_history.kem_public_key': [kem.publicKey],
+    'account_identity_history.encrypted_kem_seed': [kem.wrappedSeed],
+    'account_identity_history.kem_signature': ed25519,
+    'account_identity_history.ml_dsa_public_key': [mlDsa.publicKey],
+    'account_identity_history.encrypted_ml_dsa_seed': [mlDsa.wrappedSeed],
+    'account_identity_history.keys_signature': hybrid,
+    'account_identity_history.new_kem_public_key': [kem.publicKey],
+    'account_identity_history.new_ml_dsa_public_key': [mlDsa.publicKey],
+    'account_identity_history.succession_signature': [...ed25519, ...hybrid],
+    'account_identity_history.succession_consent': [SIZES.identity[2].successionConsent],
+    'area_grants.envelope': [SIZES.group[1].areaGrant],
+    'group_key_seals.envelope': [SIZES.group[1].keySeal],
+    'group_invitations.signature': hybrid,
+    'group_key_successions.ed25519_signature': ed25519,
+    'group_key_successions.ml_dsa_signature': [mlDsa.signature],
+    'group_key_successions.new_ml_dsa_public_key': [mlDsa.publicKey],
+    'group_key_successions.signer_ml_dsa_public_key': [mlDsa.publicKey],
+    'group_key_successions.signer_signature': hybrid,
+    'group_rosters.ed25519_signature': ed25519,
+    'group_rosters.ml_dsa_signature': [mlDsa.signature],
+    'group_rosters.signer_ml_dsa_public_key': [mlDsa.publicKey],
+    'group_rosters.signer_signature': hybrid,
+    'groups.first_ml_dsa_public_key': [mlDsa.publicKey],
+    'drive_kept_keys.key_envelope': key,
+    'drive_kept_steps.key_envelope': key,
+    'drive_links.link_envelope': key,
+    'drive_links.record_ml_dsa_key': [mlDsa.publicKey],
+    'drive_links.record_signature': hybrid,
+    'drive_nodes.key_envelope': key,
+    'drive_nodes.prev_key_envelope': key,
+    'drive_nodes.metadata_signature': writer,
+    'drive_nodes.metadata_origin_key_envelope': key,
+    'drive_nodes.metadata_origin_signature': writer,
+    'drive_nodes.metadata_rekey_signature': writer,
+    'drive_origin_drops.origin_key_envelope': key,
+    'drive_origin_drops.origin_signature': writer,
+    'drive_origin_drops.previous_envelope': versions,
+    'drive_origin_drops.previous_rekey_signature': writer,
+    'drive_report_items.key_envelope': key,
+    'drive_report_items.content_key_envelope': versions,
+    'drive_report_items.metadata_signature': writer,
+    'drive_report_items.version_signature': writer,
+    'drive_report_keys.key_envelope': Object.values(SIZES.report),
+    'drive_shares.share_envelope': shares,
+    'drive_shares.prev_share_envelope': shares,
+    'drive_shares.record_ml_dsa_key': [mlDsa.publicKey],
+    'drive_shares.record_signature': hybrid,
+    'file_versions.content_key_envelope': versions,
+    'file_versions.signature': writer,
+    'file_versions.origin_envelope': versions,
+    'file_versions.origin_key_envelope': key,
+    'file_versions.origin_signature': writer,
+    'file_versions.rekey_signature': writer,
+};
+
+/*
+ * Lengths no suite changes: a content nonce, an XChaCha20 nonce, a digest or a 32-byte public key, a
+ * wrapped 32-byte secret, a link's secret in its two forms. A new length of any other size fails
+ * here until it is in the table, or in this list.
+ */
+const FIXED = new Set([16, 24, 32, 48, 104, 136]);
+
+it('holds a migrated database to the table', async () => {
+    const { rows } = await db.execute<{ name: string; definition: string }>(sql`
+        select c.conrelid::regclass::text as name, pg_get_constraintdef(c.oid) as definition
+        from pg_constraint c
+        where c.contype = 'c' and c.connamespace = 'public'::regnamespace
+            -- Sign-in's second step has no suites: its codes and proofs are its own.
+            and c.conrelid::regclass::text not like 'two\\_step%'
+    `);
+    const found: Record<string, Set<number>> = {};
+    for (const { name, definition } of rows)
+        for (const match of definition.matchAll(
+            /octet_length\((\w+)\) = (?:(\d+)|ANY \(ARRAY\[([\d, ]+)\]\))/g,
+        ))
+            for (const length of (match[2] ?? match[3]!).split(', ').map(Number)) {
+                const column = `${name}.${match[1]}`;
+                if (FIXED.has(length) && !(column in EXPECTED)) continue;
+                (found[column] ??= new Set()).add(length);
+            }
+    expect(
+        Object.fromEntries(
+            Object.entries(found).map(([column, lengths]) => [
+                column,
+                [...lengths].sort((a, b) => a - b),
+            ]),
+        ),
+    ).toEqual(EXPECTED);
+});

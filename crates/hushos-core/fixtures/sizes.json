@@ -1,0 +1,28 @@
+{
+    "mlKem": {
+        "768": {
+            "seed": 64,
+            "wrappedSeed": 80,
+            "publicKey": 1184,
+            "secretKey": 2400,
+            "ciphertext": 1088
+        }
+    },
+    "mlDsa": {
+        "65": {
+            "seed": 32,
+            "wrappedSeed": 48,
+            "publicKey": 1952,
+            "secretKey": 4032,
+            "signature": 3309
+        }
+    },
+    "ed25519": { "publicKey": 32, "signature": 64 },
+    "identity": { "2": { "hybridSignature": 3373, "successionConsent": 6746 } },
+    "group": { "1": { "seed": 64, "keySeal": 4597, "areaGrant": 4565 } },
+    "share": { "1": 72, "2": 1160, "3": 1256, "4": 4565 },
+    "report": { "1": 112, "2": 1224 },
+    "keyEnvelope": 72,
+    "versionEnvelope": { "1": 72, "2": 84, "3": 84 },
+    "writerSignature": { "1": 64 }
+}

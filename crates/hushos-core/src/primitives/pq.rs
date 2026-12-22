@@ -11,14 +11,15 @@
 
 use crate::primitives::bytes::expect_len;
 use crate::primitives::error::{input, CoreResult};
+use crate::primitives::sizes::ML_DSA_65;
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, Seed, Signature, VerifyingKey,
 };
 use zeroize::Zeroize as _;
 
-pub(crate) const ML_DSA_SEED_BYTES: usize = 32;
-pub(crate) const ML_DSA_PUBLIC_KEY_BYTES: usize = 1952;
-pub(crate) const ML_DSA_SIGNATURE_BYTES: usize = 3309;
+pub(crate) const ML_DSA_SEED_BYTES: usize = ML_DSA_65.seed;
+pub(crate) const ML_DSA_PUBLIC_KEY_BYTES: usize = ML_DSA_65.public_key;
+pub(crate) const ML_DSA_SIGNATURE_BYTES: usize = ML_DSA_65.signature;
 
 fn signing_key(seed: &[u8]) -> CoreResult<ExpandedSigningKey<MlDsa65>> {
     expect_len("ML-DSA seed", seed, ML_DSA_SEED_BYTES).map_err(|_| input("Invalid key seed."))?;

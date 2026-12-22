@@ -34,7 +34,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /* 32 bytes of Ed25519 seed, then 32 of ML-DSA-65 key generation seed (ξ). */
-pub(crate) const GROUP_SEED_BYTES: usize = 64;
+pub(crate) const GROUP_SEED_BYTES: usize = crate::primitives::sizes::GROUP_1_SEED;
 /*
  * The FIPS 204 context of the group key's ML-DSA half. A person's identity
  * signs under `hushos/identity/v1`, so neither key's signature can stand in
@@ -1027,9 +1027,9 @@ const KEY_SEAL_INFO: &[u8] = b"hushos/group/key-seal/v1";
 const AREA_GRANT_INFO: &[u8] = b"hushos/group/area-grant/v1";
 
 #[cfg(test)]
-const GROUP_KEY_SEAL_BYTES: usize = crate::drive::shares::hybrid_seal_bytes(GROUP_SEED_BYTES); // 4597
+const GROUP_KEY_SEAL_BYTES: usize = crate::drive::shares::hybrid_seal_bytes(GROUP_SEED_BYTES);
 #[cfg(test)]
-const AREA_GRANT_BYTES: usize = crate::drive::shares::hybrid_seal_bytes(32); // 4565
+const AREA_GRANT_BYTES: usize = crate::drive::shares::hybrid_seal_bytes(32);
 
 /// What a key seal binds: the group, the key version, the holder and the
 /// identity it is sealed to, who sealed it, and the sealer's latest accepted

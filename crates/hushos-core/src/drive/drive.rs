@@ -11,6 +11,7 @@ use crate::primitives::envelope::{
     context, open, open_key, open_with_nonce, opening_key, rekey, seal, seal_with_nonce,
 };
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::sizes;
 use blake2::digest::consts::U32;
 use blake2::digest::{Mac, Update, VariableOutput};
 use blake2::{Blake2bMac, Blake2bVar};
@@ -22,9 +23,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use zeroize::Zeroizing;
 
-pub(crate) const KEY_ENVELOPE_BYTES: usize = NONCE_BYTES + KEY_BYTES + TAG_BYTES; // 72
-const VERSION_RECORD_BYTES: usize = KEY_BYTES + 8 + 4;
-pub(crate) const VERSION_ENVELOPE_BYTES: usize = NONCE_BYTES + VERSION_RECORD_BYTES + TAG_BYTES; // 84
+pub(crate) const KEY_ENVELOPE_BYTES: usize = sizes::KEY_ENVELOPE;
+const VERSION_RECORD_BYTES: usize = sizes::VERSION_RECORD;
+pub(crate) const VERSION_ENVELOPE_BYTES: usize = sizes::VERSION_ENVELOPE;
 const METADATA_MAX_BYTES: usize = 4096;
 /* The longest metadata envelope: the padded maximum, its nonce and its tag. */
 pub(crate) const METADATA_ENVELOPE_MAX_BYTES: usize = NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES;
