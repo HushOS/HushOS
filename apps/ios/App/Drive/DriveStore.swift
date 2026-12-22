@@ -1208,7 +1208,7 @@ final class DriveStore {
 
     /*
      * The share, of those just listed, that names `item` or holds it. Nil is no word that it ended: a folder above it may
-     * not be held here just now (its keys are changing). `stillShared` asks that of the share that held it.
+     * not be held here just now (its keys are changing). `shareEnded` asks that of the share that held it.
      */
     func throughShare(_ item: Opened) async -> NodeRef? {
         for share in mounts.map(\.place) {
@@ -1217,7 +1217,15 @@ final class DriveStore {
         return nil
     }
 
-    func stillShared(_ share: NodeRef) -> Bool { mounts.contains { $0.place == share } }
+    /*
+     * Whether `item`, which `share` held, is no longer shared. A file can be shared by itself and with a folder above it that
+     * isn't known here, so while anything else of that drive is shared, only the server's answer for the file ends it.
+     */
+    func shareEnded(_ share: NodeRef, holding item: Opened) async -> Bool {
+        guard !mounts.contains(where: { $0.place == share }) else { return false }
+        guard mounts.contains(where: { $0.place.workspaceId == share.workspaceId }) else { return true }
+        return await vault.sharedItemGone(item.ref, isFolder: item.isFolder)
+    }
 
     /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
     struct SharesLook {

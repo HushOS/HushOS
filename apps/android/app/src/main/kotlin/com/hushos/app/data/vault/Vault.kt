@@ -2066,8 +2066,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
      * is only as the share was last listed, so it doesn't decide. No answer says nothing.
      */
-    fun sharedFileGone(entry: Offline.Entry): Boolean = try {
-        entry.workspaceId?.let { saidGone(it, entry.id, folder = false) } == true
+    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { sharedItemGone(it, entry.id, folder = false) } == true
+
+    /* The same for something open out of a share: it may be shared by itself and with a folder above it. */
+    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
+        saidGone(workspaceId, id, folder)
     } catch (_: NotFound) {
         false
     } catch (_: ApiError) {
