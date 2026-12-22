@@ -1,0 +1,35 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_3678d81d925ab5 372
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_5a22333574c932 120-121,159,176-178,590-611,617,624,630-634,640,752-785,957,1157,1574,1653,1657,2121-2124
+apps/web/src/components/drive/from-others.tsx
+  s_4677cab5ae2f49::t_39483cafa41e79 5,26,116-119
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_456351371c3648 173,184-188,336-351
+apps/web/src/lib/drive/share-ended.test.tsx
+  s_4677cab5ae2f49::t_176b9fe416c6f7 1-124
+apps/web/src/lib/drive/share-ended.ts
+  s_4677cab5ae2f49::t_050092c208f1fd 1-68
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_aa1b834f99e4b0 17,77,189-192,222-223
+e2e/areas.ts
+  s_4677cab5ae2f49::t_5beb39f1cfed96 188-193
+e2e/sharing.spec.ts
+  s_4677cab5ae2f49::t_a96a5de06dc0f8 278-285,301-313
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4437364c91a9ad1c7a3305e14bd7721c33744b51",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
