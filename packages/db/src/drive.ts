@@ -6662,13 +6662,15 @@ export const SHARE_FEED_SCAN = 2000;
  * included, merged with the share's membership events. Only what was inside
  * the share is shown: a live node by its chain, a tombstone by the ancestors
  * recorded when it was purged (older tombstones, which have none, are never
- * shown). The cursor is sealed (see share-cursor.ts), so neither the changes
- * nor the cursor tell a grantee what the owner did elsewhere or how often; a
- * missing cursor starts from the beginning and a tampered one is refused.
- * Each poll looks at a bounded number of the owner's changes and may stop
- * after any of them, sound for the reason listChanges gives. Revoked means
- * there is nothing more to say. The share is read in the page's own snapshot:
- * one that ended since the poll arrived takes the page with it.
+ * shown). What an operator removed, or anything in a removed folder, reads as
+ * deleted: nothing of it is handed over, and a device that holds it drops it.
+ * The cursor is sealed (see share-cursor.ts), so neither the changes nor the
+ * cursor tell a grantee what the owner did elsewhere or how often; a missing
+ * cursor starts from the beginning and a tampered one is refused. Each poll
+ * looks at a bounded number of the owner's changes and may stop after any of
+ * them, sound for the reason listChanges gives. Revoked means there is nothing
+ * more to say. The share is read in the page's own snapshot: one that ended
+ * since the poll arrived takes the page with it.
  */
 export async function listShareChanges(input: {
     shareId: string;
@@ -6749,7 +6751,14 @@ export async function listShareChanges(input: {
                         (chain.node.id === share.nodeId ||
                             chain.ancestors.some((a) => a.id === share.nodeId))
                     )
-                        kept.push({ seq: position, change: { kind: 'node', nodeId: row.id } });
+                        kept.push({
+                            seq: position,
+                            // No share opens what an operator removed, nor anything in it: gone, for
+                            // this device, as a deletion is.
+                            change: chain.removed
+                                ? { kind: 'tombstone', nodeId: row.id, parentId: row.parentId }
+                                : { kind: 'node', nodeId: row.id },
+                        });
                 }
                 if (kept.length === limit) break;
             }
