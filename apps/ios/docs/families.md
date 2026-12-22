@@ -250,6 +250,12 @@ See `docs/optional-verification.md` 3.4, 7.2.
 ### Sending kept calls
 
 - `sendKept`, by [the shared rules](../../../docs/families-clients.md#sending), its bytes through `GroupsAPI.sendCall`. The family-write number is `groupWriteLevel`.
+- A call whose folder moved (`OutboxStep.rebuild`) is built again as on [Android](../../android/docs/families.md#rebuilds-and-rechecks): `rebuildKept` and `finishRecheck` in FamilyRebuild.swift, over its own entry and under the same id.
+- What goes with a build is in the entry's own file, written in one go (`KeptCall`); a call with nothing beside its entry is kept as the bare entry:
+    - the documents to read once more before it is sent (`recheck`);
+    - those it carries on empty, said once it lands (`UnsaidEnd` kind `cleared`, `KeptEnd.cleared`, `DriveStore.sayKeptEnds`);
+    - this phone's marks of the folders' lists of shares, kept once it lands.
+- Tests: `FamilyRebuildTests`.
 - What a full call left owed is `fillDueGrants`, best effort (`GroupDetail.due`); a not-member from routes 3, 6 or 22 lets go of the family (`.wiped`). `resumeOutbox` fills `due.grants` at every open too, so a fill that got no answer (or a kill between the landing and it) finishes then. Test: `FullCallTests`.
 - `not-member` is `removedInTurn`, published.
 - Route 17's refusals say their own words (`ManageWords.call`).
@@ -283,7 +289,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - `FamilySync.seeShares` runs at the end of `rekeyDueItems`. Who has left unmarked is `departing`: route 3's `due.markLeft`, or someone the member list still says is in the family whom route 3 no longer lists as active, held to route 3's `head.version`. This app removes nobody and marks nobody left (the web and Android do, and read the lists under the removal's hold).
 - What a check asks for (`DriveStore.startRekeys`) runs one pass per family at a time through `FamilyPasses`: asked for while one runs, only the latest is kept and runs once after it, and a session that ended starts neither. Tests: `FamilyPassesTests`.
 - New keys for an item: `Vault.rekeyFamilyItem`, then `walkFamilyFolder`, which starts at a file through its folder. The top folder is `.top`, another change `.busy`. What is due is `FamilySync.rekeyDueItems`, after every family check and in the background pass; an item's change still named is `FamilyArea.itemWalkTarget`.
-- A top folder left due gets Replace keys (`FamilySync.replaceKeys`, FamilyReplaceKeys.swift: route 29's root, an epoch drawn through the family's write gate, the folder's documents and the shares' records in an `AreaRotation`, the core's `area_rotation_body` staged and sent on route 24); the walk from the new top follows as any key change's. It keeps each `carries[].mark` once it lands.
+- A top folder left due gets Replace keys (`FamilySync.replaceKeys`, FamilyReplaceKeys.swift: route 29's root, an epoch drawn through the family's write gate, the folder's documents and the shares' records in an `AreaRotation`, the core's `area_rotation_body` staged and sent on route 24); the walk from the new top follows as any key change's. One kept for the same folder goes first, and its landing is the change made.
 - Walks: `rotate_node_carrying` with the batch's `FamilyCarry` (`familyCarry(_:judgedBy:)`), wired back as `shares`/`links`/`unsealableLinks`. A list the carry found unreadable is written again by `family_shares_replace`. A link the core couldn't seal has its item sealed once more without it (`Vault.kept`, after `rotate_drop`). `WalkOutcome.walked(FamilyCarryTotals)` is said to a manager on the family page (`FamilySharingWords.carried`); a list that doesn't verify is `WalkStopped.shared`.
 - Received: `SharedWithMeView.family`, `FamilyShareFrom.line` and `.holds`, under the maker's keys as `trustGranter` vouches for them.
 - Who can open: `FamilyWhoCanOpen`, which says "Couldn’t load everyone who can open this." Expired links open nothing. Rows are `WorkspaceGrants.line` (`DriveStore.familyGrants`, from `GET /workspaces/:id/grants`, read after each family check, share and end). `FolderCapabilities.whoCanOpen`: my files and every family folder, never someone else's.

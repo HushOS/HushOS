@@ -1433,6 +1433,12 @@ final class FamilyServer: @unchecked Sendable {
                 return nil
             }
             if let refusal { return refusal }
+        } else {
+            let (hook, reads) = lock.withLock { () -> ((@Sendable (String, Int) -> Void)?, Int) in
+                manage.documentGets[parts[5], default: 0] += 1
+                return (manage.beforeDocumentGet, manage.documentGets[parts[5]]!)
+            }
+            hook?(parts[5], reads)
         }
         return lock.withLock {
             if method == "GET", manage.failDocumentGets > 0 {

@@ -83,6 +83,11 @@ final class ManageStub: @unchecked Sendable {
     var recordHistory: [String: [[String: Any]]] = [:]
     /* Route 24 calls (Replace keys), their bodies. */
     var areaRotationCalls: [Data] = []
+    /* Scripted answers for route 24, oldest first (nil: as the server would); then applied as the server would. */
+    var areaRotationAnswers: [@Sendable () -> (Int, Any)?] = []
+    /* Runs as a document is read, with its kind and how often that kind was read, before it is answered. */
+    var beforeDocumentGet: (@Sendable (String, Int) -> Void)?
+    var documentGets: [String: Int] = [:]
     /* GET /groups/:id/shares (the managers' list of every share and link): its answer; none set, an empty list. */
     var familyListing: (Int, Any)?
     /* What a read of any of a folder's documents answers in place of what is stored: a body with something missing. */
@@ -433,10 +438,12 @@ extension FamilyServer {
                 }
             }
             if method == "POST", parts[5] == "rotations" {
-                return lock.withLock {
+                let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in
                     manage.areaRotationCalls.append((try? JSONSerialization.data(withJSONObject: sent)) ?? Data())
-                    return apply(sent, userId: "")
+                    return manage.areaRotationAnswers.isEmpty ? nil : manage.areaRotationAnswers.removeFirst()
                 }
+                if let answer = scripted?() { return answer }
+                return lock.withLock { apply(sent, userId: "") }
             }
         }
         // DELETE /api/drive/shares/:id and /api/drive/links/:id

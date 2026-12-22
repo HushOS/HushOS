@@ -184,7 +184,9 @@ extension DriveStore {
      */
     func sayKeptEnds(_ session: Session) async {
         guard current(session), let ends = try? await inFamily(session, { try await $0.keptEnds() }), !ends.isEmpty, current(session) else { return }
-        for kept in ends { handOver(kept.end, route: kept.route, groupId: kept.groupId, session: session) }
+        for kept in ends {
+            if let words = kept.cleared { manageNotices.untilRead(words) } else { handOver(kept.end, route: kept.route, groupId: kept.groupId, session: session) }
+        }
         _ = try? await inFamily(session, { try await $0.dropKeptEnds(ends) })
     }
 

@@ -72,6 +72,11 @@ public enum ManageWords {
     public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."
     public static let poolFull = "Their files don’t fit in the family’s free space. Free up space, then let them in."
 
+    /* A folder's document that didn't open while its keys were replaced (the web's and Android's words). */
+    static func cleared(_ kind: String) -> String {
+        "A family folder’s \(kind == "tags" ? "tags" : "settings") couldn’t be opened while its keys were replaced, and started again empty."
+    }
+
     static func changesLost(_ family: String) -> String {
         "A change to \(family) was lost before it was sent. Make it again."
     }
@@ -437,14 +442,19 @@ extension FamilySync {
      * anyone else's is `other`, untouched. An admission giving other roles than Let them in last
      * showed for its person (`confirmRoles`) never goes: it is dropped unsent, `stale`.
      */
-    func sendKept(_ groupId: String, outboxId: String, entry: String, only: ChainRoute?, saysLater: Bool = false) async throws -> CallEnd {
-        var sends = 0
+    func sendKept(_ groupId: String, outboxId: String, entry kept: String, only: ChainRoute?, saysLater: Bool = false) async throws -> CallEnd {
+        var resends = 0
         var fixes = 0
+        // A rotating call built again is kept over the old entry, under the same id.
+        var entry = kept
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
         // first, then its entry goes: a crash in between says it once (one per outbox id), and a relaunch loses nothing.
         func drop(_ end: CallEnd, _ route: ChainRoute?) async throws {
             // A call that landed changed the family: a pass's folder listing from before it is asked for again.
-            if end == .landed { landings &+= 1 }
+            if end == .landed {
+                landings &+= 1
+                try await landedKept(groupId, outboxId: outboxId)
+            }
             if saysLater, let unsaid = FamilyRecords.UnsaidEnd(outboxId: outboxId, end: end, route: route) {
                 try records.keepUnsaid(userId: userId, groupId: groupId, unsaid)
             }
@@ -507,8 +517,16 @@ extension FamilySync {
                     try await drop(.stale, route)
                     return .stale
                 }
+                // Documents this build carried on empty are read once more before it is ever sent, and it is read again.
+                if let held = try records.outboxKept(userId: userId, groupId: groupId, outboxId: outboxId), let recheck = held.recheck {
+                    do {
+                        entry = try await finishRecheck(groupId, outboxId: outboxId, held, body: body, recheck)
+                    } catch {
+                        return try Self.rebuildWaits(error)
+                    }
+                    continue
+                }
                 let answer = try await api.sendCall(groupId, route: route, body: body)
-                sends += 1
                 switch outboxStep(status: UInt16(clamping: max(0, answer.status)), code: answer.code) {
                 case .landed:
                     try await drop(.landed, route)
@@ -516,9 +534,23 @@ extension FamilySync {
                     // A call owing more grants than fit carried a full 256: the rest go now, on route 22.
                     if Self.fullOfGrants(body), let end = try await fillDueGrants(groupId) { return end }
                     return .landed
-                case .resend, .rebuild:
-                    if sends >= Self.sendsPerCall { return .pending(ManageWords.call(answer, family: familyName(groupId))) }
-                    try await Task.sleep(for: Self.resendPause * sends)
+                case .resend:
+                    resends += 1
+                    if resends >= Self.sendsPerCall { return .pending(ManageWords.call(answer, family: familyName(groupId))) }
+                    try await Task.sleep(for: Self.resendPause * resends)
+                case .rebuild:
+                    // Refused for good as it is: a folder it rotates moved. Built again over its own entry, then sent.
+                    fixes += 1
+                    let words = ManageWords.call(answer, family: familyName(groupId))
+                    if fixes > Self.fixesPerCall { return .pending(words) }
+                    do {
+                        switch try await rebuildKept(groupId, outboxId: outboxId, entry: entry, body: body, answer: answer, words: words) {
+                        case .kept(let again): entry = again
+                        case .unsent(let words): return .pending(words)
+                        }
+                    } catch {
+                        return try Self.rebuildWaits(error)
+                    }
                 case .sendGrants:
                     fixes += 1
                     if fixes > Self.fixesPerCall { return .pending(ManageWords.grantsDue) }
@@ -543,6 +575,18 @@ extension FamilySync {
                 }
             }
         }
+    }
+
+    /*
+     * What goes with a call that landed, before its entry goes: its marks of the folders' lists of shares are this phone's
+     * from now on (one that can't be kept takes nothing back), and the documents it carried on empty are kept to be said.
+     */
+    private func landedKept(_ groupId: String, outboxId: String) async throws {
+        guard let kept = try records.outboxKept(userId: userId, groupId: groupId, outboxId: outboxId) else { return }
+        for (workspaceId, stored) in kept.marks { try? await vault.keepMark(workspaceId, stored.mark) }
+        let words = Set(kept.cleared.map { ManageWords.cleared($0.kind) }).sorted()
+        guard !words.isEmpty else { return }
+        try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: outboxId, cleared: words.joined(separator: " ")))
     }
 
     /* The family synced from inside its turn (`run`, not `sync`, which would wait for this turn), its letting go published. */
@@ -877,7 +921,7 @@ extension FamilySync {
                 }
                 // What it does first, so no entry is ever kept without it.
                 if let operation { try records.outboxNoteOperation(userId: userId, groupId: groupId, outboxId: call.outboxId, operation.rawValue) }
-                try records.outboxPut(userId: userId, groupId: groupId, outboxId: call.outboxId, entry: call.entry)
+                try records.outboxPut(userId: userId, groupId: groupId, outboxId: call.outboxId, KeptCall(call))
                 try Self.afterKeeping?()
                 try kept?()
                 return .call(call)
@@ -898,6 +942,8 @@ extension FamilySync {
         public let outboxId: String
         public let route: ChainRoute?
         public let end: CallEnd
+        /* A key change that landed with a folder's document started again empty: the words to say. */
+        public var cleared: String?
     }
 
     /*
@@ -907,7 +953,9 @@ extension FamilySync {
      */
     public func keptEnds() throws -> [KeptEnd] {
         try records.unsaidList(userId: userId).compactMap { kept in
-            kept.end.said.map { KeptEnd(groupId: kept.groupId, outboxId: kept.end.outboxId, route: $0.route, end: $0.end) }
+            kept.end.said.map {
+                KeptEnd(groupId: kept.groupId, outboxId: kept.end.outboxId, route: $0.route, end: $0.end, cleared: kept.end.kind == "cleared" ? kept.end.words : nil)
+            }
         }
     }
 

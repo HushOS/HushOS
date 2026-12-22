@@ -364,7 +364,7 @@ struct FamilySharesMarks: Sendable {
     }
 
     /* The core's SeenList, `records` included: what lets a later check judge a removed person's shares. */
-    private struct Seen: Codable {
+    private struct Seen: Codable, Equatable {
         let rosterVersion: UInt64
         let listVersion: UInt64
         let digest: String
@@ -372,6 +372,15 @@ struct FamilySharesMarks: Sendable {
         init(_ seen: SeenList) { (rosterVersion, listVersion, digest, records) = (seen.rosterVersion, seen.listVersion, seen.digest, seen.records) }
         var seen: SeenList { SeenList(rosterVersion: rosterVersion, listVersion: listVersion, digest: digest, records: records) }
     }
+
+    /* A mark kept beside a roster call until it lands (KeptCall). */
+    struct Stored: Codable, Equatable {
+        private let seen: [Seen]
+        private let documentVersion: UInt64?
+        init(_ mark: FamilySharesMark) { (seen, documentVersion) = (mark.seen.map(Seen.init), mark.documentVersion) }
+        var mark: FamilySharesMark { FamilySharesMark(seen: seen.map(\.seen), documentVersion: documentVersion) }
+    }
+
     private var file: URL? {
         guard FamilyRecords.valid(userId.lowercased()) else { return nil }
         return folder.appendingPathComponent("\(userId.lowercased()).family-shares.json")
