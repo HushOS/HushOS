@@ -1,0 +1,27 @@
+packages/db/drizzle/20261222175513_link_note/migration.sql
+  s_4677cab5ae2f49::t_6e904d3a651c05 2-4,6,10-32
+packages/db/drizzle/20261222175513_link_note/snapshot.json
+  s_4677cab5ae2f49::t_2fdf746052bf0c 5-6,32-62,91-97
+packages/db/src/ended-grants.test.ts
+  s_4677cab5ae2f49::t_b3e42390730e67 81,140,282,311-320,333-334,348-349
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_52ae85c44fe90d 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_fa890622018019 695
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7f76fe97d9b9ace583685866c902deada4f3a804",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
