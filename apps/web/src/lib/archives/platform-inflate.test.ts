@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { configure } from '@zip.js/zip.js/lib/zip-core-native.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FIXTURE_DIR } from '../../../../../e2e/fixtures/archives/make';
+import { FIXTURE_DIR, writeZip } from '../../../../../e2e/fixtures/archives/make';
 import { ZipArchive } from './zip-archive';
 
 /*
@@ -21,15 +21,21 @@ function platform(Decoder: unknown) {
 }
 afterEach(() => platform(real));
 
-/* A raw deflate decoder, strict about bytes after the end or not, counting the streams asked of it. */
+/*
+ * A raw deflate decoder, strict about bytes after the end or not, counting the streams asked of it
+ * and the longest piece written to one.
+ */
 function decoder(strict: boolean) {
-    const made = { count: 0 };
+    const made = { count: 0, longest: 0 };
     function Decoder(format: string) {
         if (format !== 'deflate-raw') throw new TypeError(`Unsupported format: ${format}`);
         made.count++;
         const parts: Uint8Array[] = [];
         return new TransformStream<Uint8Array, Uint8Array>({
-            transform: (chunk) => void parts.push(chunk.slice()),
+            transform(chunk) {
+                made.longest = Math.max(made.longest, chunk.length);
+                parts.push(chunk.slice());
+            },
             flush(out) {
                 const packed = Buffer.concat(parts);
                 const { buffer, engine } = inflateRawSync(packed, { info: true }) as unknown as {
@@ -45,8 +51,10 @@ function decoder(strict: boolean) {
     return { Decoder, made };
 }
 
-async function read(name: string, path: string) {
-    const bytes = new Uint8Array(readFileSync(join(FIXTURE_DIR, name)));
+const read = (name: string, path: string) =>
+    readFrom(new Uint8Array(readFileSync(join(FIXTURE_DIR, name))), path);
+
+async function readFrom(bytes: Uint8Array, path: string) {
     const archive = await ZipArchive.open({
         size: bytes.length,
         read: async (offset, length) => bytes.slice(offset, offset + length),
@@ -65,8 +73,20 @@ describe('the decoder a zip’s entries go through', () => {
         await expect(read('trailing.zip', 'trailing.txt')).rejects.toMatchObject({
             code: 'damaged',
         });
-        // No platform decodes Deflate64: that one still opens.
+        // No platform decodes Deflate64: that one still opens, through zip.js's own.
+        const before = made.count;
         await expect(read('basic.zip', 'deflate64.txt')).resolves.not.toBe('');
+        expect(made.count).toBe(before);
+    });
+
+    it('is handed 16 KiB at a time, which bounds what one write can make', async () => {
+        const { Decoder, made } = decoder(true);
+        platform(Decoder);
+        const text = Array.from({ length: 100_000 }, (_, i) => i).join(' ');
+        const zip = writeZip([{ name: 'numbers.txt', data: Buffer.from(text), method: 8 }]);
+        expect(zip.length).toBeGreaterThan(128 * 1024);
+        await expect(readFrom(zip, 'numbers.txt')).resolves.toBe(text);
+        expect(made.longest).toBe(16 * 1024);
     });
 
     it('is never one that takes bytes after the end, which the core refuses', async () => {
