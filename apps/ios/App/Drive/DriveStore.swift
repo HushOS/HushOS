@@ -1074,6 +1074,12 @@ final class DriveStore {
         }
     }
 
+    /*
+     * By me read its own list: the next answer is held against what is on screen, not against the last ask. A share made
+     * writes nothing to the feed, so By me could show one the last ask never saw, and its end then looked like no change.
+     */
+    func showing(byMe rows: [SharedByMe]) { listed = SharingRefresh.listing(rows) }
+
     /* One item by id, from the catalogue or anything listed this session. */
     /*
      * The workspace a folder lives in, as what is drawn says: its rows, a family's top folder, or its

@@ -423,6 +423,7 @@ struct SharedView: View {
             } catch {
                 // Left before it answered: what was shown stays.
                 guard let words = ErrorWords.say(error) else { return }
+                store.showing(byMe: mine)
                 mineError = words
             }
             mineLoaded = true

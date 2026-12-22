@@ -2095,8 +2095,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== asked) return null
         val (shares, links) = mine
         val access = accessOf(shares, links, now)
-        // With its password and its end: By me says both, so a link given another end is a changed list.
-        return access to SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> "${link.id} ${link.hasPassword} ${link.expiresAt}" })
+        return access to listingOf(shares.map { it.first }, links.map { it.first })
     }
 
     private suspend fun loadAccess() {
@@ -2110,6 +2109,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (relist) marked.copy(accessLoads = s.accessLoads + 1) else marked
         }
     }
+    // With its password and its end: By me says both, so a link given another end is a changed list.
+    private fun listingOf(shares: List<OwnedShare>, links: List<com.hushos.app.data.drive.LinkView>) =
+        SharingRefresh.listing(shares.map { it.id to it.role }, links.map { "${it.id} ${it.hasPassword} ${it.expiresAt}" })
+
 
     /* Everything search can look through: the whole drive once the catalogue is built, else what this session opened. */
     fun searchable(): List<Opened> {
@@ -2964,6 +2967,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                              closed: () -> Unit): OwnedShare =
         granting(cleaned, "Couldn’t share. Check your connection and try again.",
             made = { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
+        ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
             vault.share(cleaned.item, grantee, role, cleaned.versionId, onSend)
         }.share
 
