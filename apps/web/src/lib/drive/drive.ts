@@ -21,7 +21,7 @@ import {
     sharingLedger,
     trustedSigners,
     trustGrantee,
-    trustGranter,
+    trustGranters,
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
@@ -85,7 +85,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     writeGate,
     onWait: sayWaiting,
     onKept: saidKept,
-    trustGranter,
+    trustGranters,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
     // migration can't be saved for room is sealed to its own keys unsaved, never left out.
     trustGrantee: async (granteeUserId, served) =>

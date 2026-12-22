@@ -70,7 +70,7 @@ async function setup(
     extra: {
         api?: Record<string, unknown>;
         signers?: () => Promise<never>;
-        trustGranter?: DriveClientOptions['trustGranter'];
+        trustGranters?: DriveClientOptions['trustGranters'];
         ledger?: DriveClientOptions['ledger'];
         trustGrantee?: DriveClientOptions['trustGrantee'];
         /* Runs while a share is sealed in the worker. */
@@ -155,7 +155,7 @@ async function setup(
         familyShares: extra.familyShares,
         mirror,
         signers: extra.signers ?? (async () => ({})),
-        trustGranter: extra.trustGranter,
+        trustGranters: extra.trustGranters,
         ledger: extra.ledger,
         trustGrantee: extra.trustGrantee,
         openIdentity: extra.openIdentity ?? (() => identity.promise),
@@ -545,8 +545,8 @@ describe('changes asked of the server', () => {
                     ],
                 }),
             },
-            trustGranter: async (granter) => {
-                pinned.push(granter.id);
+            trustGranters: async (asked) => {
+                pinned.push(...asked.map(({ granter }) => granter.id));
                 throw new Error('Not pinned in this test.');
             },
         });

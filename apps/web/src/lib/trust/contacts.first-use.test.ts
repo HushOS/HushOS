@@ -93,8 +93,18 @@ const {
     setContactGuard,
     trustedSigners,
     trustGrantee,
-    trustGranter,
+    trustGranters,
 } = contacts;
+
+/* One person's answer from the listing's: their keys, or what refused them thrown. */
+async function trustGranter(
+    granter: Parameters<typeof trustGranters>[0][number]['granter'],
+    { explicit = false } = {},
+) {
+    const [answer] = await trustGranters([{ granter, explicit }]);
+    if (answer && 'keys' in answer) return answer.keys;
+    throw answer?.error;
+}
 
 /* The guard sealed by this account's own worker, as the app seals it (lib/trust/contacts.ts guardSealer). */
 type Device = Awaited<ReturnType<Awaited<ReturnType<typeof account>>['device']>>;
@@ -1182,6 +1192,98 @@ describe('listing what was shared, and opening it', () => {
             'Open this to add Maya to your contacts.',
         );
         expect(w.server.saves).toBe(saves);
+    });
+});
+
+describe('a listing with shares from several people', () => {
+    const [JONAS, JONAS_EMAIL] = ['a1a1a1a1-0000-4000-8000-0000000000d4', 'jonas@example.com'];
+    const signers = (answers: Awaited<ReturnType<typeof trustGranters>>) =>
+        answers.map((answer) => ('keys' in answer ? answer.keys.signingPublicKey : null));
+    const listed = (...people: ContactIdentity[]) =>
+        people.map((served) => ({ granter: granter(served), explicit: false }));
+
+    test('everybody already met is judged on one read of the settings', async () => {
+        const w = await world();
+        const jonas = await person(JONAS, JONAS_EMAIL, 'Jonas Weber');
+        await trustGranters(listed(w.maya, jonas));
+        auth.settings.mockClear();
+        expect(signers(await trustGranters(listed(w.maya, jonas, w.maya)))).toEqual([
+            w.maya.signingPublicKey,
+            jonas.signingPublicKey,
+            w.maya.signingPublicKey,
+        ]);
+        expect(auth.settings).toHaveBeenCalledTimes(1);
+        // The next listing reads for itself: another device may have saved since.
+        await trustGranters(listed(w.maya));
+        expect(auth.settings).toHaveBeenCalledTimes(2);
+    });
+
+    test('one person’s changed keys are refused, and nobody else’s', async () => {
+        const w = await world();
+        const jonas = await person(JONAS, JONAS_EMAIL, 'Jonas Weber');
+        await trustGranters(listed(w.maya, jonas));
+        const answers = await trustGranters(listed(await startOver(w), jonas));
+        expect(answers[0]).toEqual({ error: expect.any(AccountChangedError) });
+        expect(signers(answers)).toEqual([null, jonas.signingPublicKey]);
+    });
+
+    test('a pin saved for one of them is what the next share of theirs is judged on', async () => {
+        const w = await world();
+        const other = await person(MAYA, MAYA_EMAIL, 'Maya Lindqvist');
+        // Never met, and served with two sets of keys in one listing: only the first is trusted.
+        const answers = await trustGranters(listed(w.maya, other));
+        expect(signers(answers)).toEqual([w.maya.signingPublicKey, null]);
+        expect(answers[1]).toEqual({ error: expect.any(AccountChangedError) });
+        expect((await w.stored()).contacts[MAYA]!.signingPublicKey).toBe(w.maya.signingPublicKey);
+    });
+
+    test('a removal another device saved while one was pinned holds for the next', async () => {
+        const w = await world();
+        const jonas = await person(JONAS, JONAS_EMAIL, 'Jonas Weber');
+        await trustGranters(listed(jonas));
+        w.server.beforeNextSave = async () =>
+            w.replace({
+                ...(await w.stored()),
+                contacts: {},
+                removedContacts: { [JONAS]: new Date().toISOString() },
+            });
+        const answers = await trustGranters(listed(w.maya, jonas));
+        expect(answers[1]).toEqual({ error: expect.any(GranterWaitingError) });
+        expect((await w.stored()).contacts[JONAS]).toBeUndefined();
+    });
+
+    test('keys another device pinned after that one read are met, not saved over', async () => {
+        const w = await world();
+        await trustGranters(listed(w.maya));
+        const theirs = await person(JONAS, JONAS_EMAIL, 'Jonas Weber');
+        const pin = {
+            userId: JONAS,
+            email: JONAS_EMAIL,
+            name: 'Jonas Weber',
+            ...(await pinOfServed(
+                {
+                    ...theirs,
+                    mlDsaPublicKey: theirs.mlDsaPublicKey!,
+                    kemPublicKey: theirs.kemPublicKey!,
+                },
+                'seen',
+            )),
+            pinnedAt: new Date().toISOString(),
+            firstSeen: 'shared-with-me' as const,
+        };
+        const served = auth.settings.getMockImplementation()!;
+        auth.settings.mockImplementationOnce(async () => {
+            const before = await served();
+            const settings = await w.stored();
+            await w.replace({ ...settings, contacts: { ...settings.contacts, [JONAS]: pin } });
+            return before;
+        });
+        // Maya needs no save, so nothing here has said the settings moved when Jonas’s turn comes.
+        const answers = await trustGranters(
+            listed(w.maya, await person(JONAS, JONAS_EMAIL, 'Jonas Weber')),
+        );
+        expect(answers[1]).toEqual({ error: expect.any(AccountChangedError) });
+        expect((await w.stored()).contacts[JONAS]!.signingPublicKey).toBe(theirs.signingPublicKey);
     });
 });
 
