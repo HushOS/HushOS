@@ -2968,12 +2968,8 @@ test.describe.serial('signing up for a family plan from the pricing page', () =>
         await expect(page).toHaveURL(/\/register\?plan=/);
         const chosen = page.locator('[data-chosen-plan="family"]');
         await expect(chosen).toContainText(`${planTierName(tier!)} · `, { timeout: 60_000 });
-        await expect(chosen).toContainText(
-            `A family plan with ${tier!.includedMembers} members included.`,
-        );
-        await expect(chosen).toContainText(
-            'You name your family and pay after your account is set up.',
-        );
+        await expect(chosen).toContainText(`${tier!.includedMembers} members included.`);
+        await expect(chosen).toContainText('You pay after your account is set up.');
 
         await registerAccount(page, 'Rosa Ekström', undefined, {
             viaCurrentPage: true,
