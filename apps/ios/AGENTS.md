@@ -191,6 +191,15 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Nothing names a file on the Lock Screen. The Live Activity and transfer notifications carry counts, and a finished summary's second line says where a tap goes (Android's words).
 - The app covers itself in the app switcher (`PrivacyCover`, a window above sheets).
 - `PhraseGrid` hides the words while the screen is captured.
+- Nothing shows the 24 words before `PhraseCheck` says so (`HushOSKit/Account/PhraseCheck.swift`; Android's `PhraseCheck.kt` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
+    - It asks the phone (`ScreenLock`: Face ID, Touch ID or the passcode), every time a screen of words opens.
+    - No passcode on the phone: the password of the account the words are of (`Vault.checkPassword`), whoever Files has signed in since. Too many wrong tries is a no, never the way to the password.
+    - `Foreground` counts the times the app went to the background. The check, the kit's share sheet and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
+    - Going to the background ends all of it: the words, an answer under way, the kit, a typed password. Coming back asks. Face ID's own prompt only makes the app inactive.
+    - Words made just now are shown at once, once (`AppModel.takePhraseMade`, `PhraseCheck.made`).
+    - Words only in memory, with no certain session, are shown on a phone that can't check: they are nowhere else.
+    - A new screen of words uses `PhraseSections` and `phraseGate`.
+    - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
 - Copies to the pasteboard are local-only and expire.
 
 ### Keyboards and password fields
@@ -483,11 +492,11 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - The new words are withheld only when the server answered a refusal (a 4xx in its own words): then, and only then, `notReset` or `notRotated` is said after the server's reason (`Reset.refusal`). Once the request has left without one they are always shown (`Reset.settle`): a look that found the account as it was is not proof, the commit can land a second later.
     - Whether they are shown as the account's or with "keep both" (`certain` false) is judged by the salt this change generated, never by whether the sign-in worked and never by version numbers: the session envelope's `wrappingSalt`, or the step's `phrase.wrappingSalt`, is this change's only if it was made. Another salt ends the probe's session unstored and leaves the step unanswered.
     - A rotation's look can sign in on the account as it was (the password is the same): that session is kept (`Reset.Proved.unconfirmed`), the person stays in the app, and the words are shown with "keep both". A reset's is ended.
-    - Nothing after the last request may throw but an answered refusal; what the phone remembers is written best effort (`Auth.rotated`).
+    - Nothing after the last request may throw but an answered refusal; what the phone remembers is written best effort (`Auth.rotated`), and only while that account is still the one signed in (`Auth.whileSignedIn`).
 - Rotate account key shows the new words before a sign-in only when no session came of the rotation's own (`RotatedKeys.user` nil). `CheckWordsView(records: false)` checks them without a session, and `AppModel.signIn(holding:)` answers a step that names them. Stopping the app while they are held loses them.
     - Words shown with no session (after a rotation or a reset) say what the web's panel does (`apps/web/src/components/account/new-phrase.tsx`), from `StepWords.newPhrase…`. Change the wording there and on the web together.
 - `OwnChange` (`AppModel.ownChange`) is what mutes "You’ve been signed out" for this phone's own rotation: raised before the request (`begin`), dropped on failure, held while the words are up and the sign-in after is out. `signedIn` clears it.
-    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one.
+    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one: judged by the session it is recorded under, never by whom the sign-in answered for, since Files can store another meanwhile.
 - After a reset that gave no session, the words are shown all the same and sign-in follows (`AppModel.recoveredSignedOut`): the app leaves the session it showed (another account's is signed out) and opens sign-in with the recovered address filled. A reset nothing could confirm says `resetUncertain`, and then `signInAfterUncertainReset`.
     - From the reset's request until its words are saved, a sign-up or reset link waits (`AppModel.resetHolds`), as one does while an account is being made.
 - Backup codes are shared through `CodesShare`, whose sheet has no Copy: Copy on the page (`copyBriefly`) is the only way they reach the clipboard.

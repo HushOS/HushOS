@@ -285,7 +285,7 @@ extension Auth {
 
     /* Sends under the session and returns whatever came back, any status; throws only when nothing did. */
     static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, as owner: SharedKeychain.Session? = nil) async throws -> SessionReply {
-        let session = try testSession ?? owner ?? session()
+        let session = try owner ?? session()
         guard !SessionVerdicts.isOut(session) else { throw AuthError.sessionEnded(session: session.tag) }
         guard let url = URL(string: session.origin + path) else { throw AuthError.message("Bad HushOS address.") }
         var request = URLRequest(url: url)
@@ -537,6 +537,9 @@ extension Auth {
      */
     /* A rotation's new recovery words, the key for the kit file, and what is known of the change. */
     public struct RotatedKeys {
+        /* The account whose key was rotated, on its server, and its address: whoever this phone is signed in to by now. */
+        public let owner: AccountOwner
+        public let email: String
         public let phrase: String
         public let recovery: [String: Any]
         /* The new phrase's version, for recording that it was checked. */
@@ -563,11 +566,13 @@ extension Auth {
     public static func rotateKeysKit(email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
+        // One session for the whole change: another account can sign in through the Files app while a reply is out.
+        let asked = try session()
         let login = try opaqueStartLogin(password: password)
         let registration = try opaqueStartRegistration(password: password)
         let challenge = try await call("/api/auth/security/start", method: "POST", body: [
             "action": "master-key", "startLoginRequest": login.request, "registrationRequest": registration.request,
-        ])
+        ], as: asked)
         guard let attemptToken = challenge["attemptToken"] as? String, let loginResponse = challenge["loginResponse"] as? String,
               let registrationResponse = challenge["registrationResponse"] as? String, let userId = challenge["userId"] as? String,
               let envelopeJson = challenge["envelope"] as? [String: Any], let recoveryJson = challenge["recovery"] as? [String: Any],
@@ -608,11 +613,12 @@ extension Auth {
         ]
         if let settingsKey { body["settingsKey"] = json(settingsKey) }
         if let twoStep { body["twoStep"] = try twoStep.json() }
-        let asked = try testSession ?? session()
         // Everything the caller needs is made before the request goes: nothing after it may throw but an answered refusal.
         let phrase = recovery.phrase
         let kit = json(recovery.envelope)
         let memory = try? deviceRemember(userId: userId, accountKey: newRoot, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
+        // Another account signed in on this phone while the challenge was out: nothing of this one's is changed any more.
+        guard AccountOwner(try session()) == AccountOwner(asked) else { throw AuthError.message(StepWords.signedOutMeanwhile) }
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it.
         let sent = try finishSent(try? await request("/api/auth/security/finish", method: "POST", body: body, as: asked))
         let proved: Reset.Proved
@@ -622,9 +628,21 @@ extension Auth {
                                  envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, keepsSession: true)
             }
         }
-        return try rotated(phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
-                           settled: Reset.settle(sent: sent, proved: proved)) { memory in
-            try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+        let owner = AccountOwner(userId: userId, origin: asked.origin)
+        return try await rotated(owner: owner, email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
+                                 settled: Reset.settle(sent: sent, proved: proved)) { memory in
+            try await whileSignedIn(owner) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
+        }
+    }
+
+    /*
+     * `write` in one step with a look at who is signed in, under the lock sign-ins and wipes take (`SessionLock`): not made
+     * once another account has signed in through the Files app, whose own it would replace, or after this one's wipe.
+     */
+    static func whileSignedIn(_ owner: AccountOwner, patience: Duration = .seconds(15), signedIn: () -> SignedInAnswer = { AccountOwner.signedInAnswer },
+                              write: () throws -> Void) async throws {
+        _ = try await SessionLock.hold(patience: patience) { _ in
+            if signedIn() == .account(owner) { try write() }
         }
     }
 
@@ -656,14 +674,14 @@ extension Auth {
      * the envelope it was handed). Best effort: a keychain that refuses the write costs an unlock later, never
      * the new phrase, which is returned whatever `remember` does.
      */
-    static func rotated(phrase: String, recovery: [String: Any], recoveryVersion: UInt64, memory: DeviceMemory?, settled: Reset.Settled,
-                        remember: (DeviceMemory) throws -> Void) throws -> RotatedKeys {
+    static func rotated(owner: AccountOwner, email: String, phrase: String, recovery: [String: Any], recoveryVersion: UInt64, memory: DeviceMemory?, settled: Reset.Settled,
+                        remember: (DeviceMemory) async throws -> Void) async throws -> RotatedKeys {
         switch settled {
         case .refused(let said):
             throw AuthError.message(Reset.refusal(said, notMade: StepWords.notRotated))
         case .show(let user, let certain):
-            if certain, user == nil, let memory { try? remember(memory) }
-            return RotatedKeys(phrase: phrase, recovery: recovery, recoveryVersion: recoveryVersion, certain: certain, user: user)
+            if certain, user == nil, let memory { try? await remember(memory) }
+            return RotatedKeys(owner: owner, email: email, phrase: phrase, recovery: recovery, recoveryVersion: recoveryVersion, certain: certain, user: user)
         }
     }
 }

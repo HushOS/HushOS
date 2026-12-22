@@ -58,6 +58,7 @@ import Testing
         private let lock = NSLock()
         private var set = false
         func raise() { lock.withLock { set = true } }
+        func lower() { lock.withLock { set = false } }
         var isSet: Bool { lock.withLock { set } }
     }
 
@@ -99,6 +100,38 @@ import Testing
         let descriptor = open(file, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         try #require(flock(descriptor, LOCK_EX | LOCK_NB) == 0)
         return descriptor
+    }
+
+    /*
+     * A rotation of the account that was here is about to write what this phone remembers of it when the Files sheet signs
+     * someone else in, or the account is wiped. Fails if it writes without the lock, or without looking again under it: the
+     * next account's remembered device would be the last one's, or the wiped one's back on the phone.
+     */
+    @Test func whatIsRememberedOfAnAccountIsWrittenOnlyWhileItIsTheOneSignedIn() async throws {
+        let phone = phone, owner = AccountOwner(ended)
+        for next in [someoneElse, nil] {
+            phone.stored = .read(ended)
+            phone.keep("old")
+            let sheet = try holder(), over = Flag()
+            tried.lower()
+            let writing = Task {
+                try await locked {
+                    try await Auth.whileSignedIn(owner, patience: .seconds(600), signedIn: { .account(phone.session.map(AccountOwner.init)) }) { phone.keep("rotated") }
+                }
+                over.raise()
+            }
+            try await Self.until { tried.isSet || over.isSet }
+            #expect(phone.data == "old", "written while the sheet held the lock")
+            phone.stored = .read(next)
+            phone.keep("next")
+            close(sheet)
+            try await writing.value
+            #expect(phone.data == "next")
+        }
+        // Its own session still there: written.
+        phone.stored = .read(ended)
+        try await locked { try await Auth.whileSignedIn(owner, patience: .seconds(600), signedIn: { .account(phone.session.map(AccountOwner.init)) }) { phone.keep("rotated") } }
+        #expect(phone.data == "rotated")
     }
 
     /*

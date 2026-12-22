@@ -83,9 +83,9 @@ public enum RecoveryKit {
 }
 
 extension Auth {
-    /* The recovery envelope as the server keeps it, for the kit's last block. */
-    public static func recoveryEnvelopeJSON() async throws -> [String: Any] {
-        let reply = try await call("/api/auth/recovery-key")
+    /* The recovery envelope as the server keeps it, for the kit's last block: of the account the kit's words are of. */
+    public static func recoveryEnvelopeJSON(as owner: SharedKeychain.Session) async throws -> [String: Any] {
+        let reply = try await call("/api/auth/recovery-key", as: owner)
         guard let json = reply["recovery"] as? [String: Any] else { throw AuthError.message("This account has no recovery key.") }
         return json
     }
@@ -124,8 +124,12 @@ public enum RecoveryCheck {
 }
 
 extension Auth {
-    /* The phrase is saved: what the web and Android send after the check; the server refuses an older phrase's version. */
-    public static func confirmRecovery(recoveryVersion: UInt64) async throws {
-        _ = try await call("/api/auth/recovery-key/confirm", method: "POST", body: ["recoveryVersion": recoveryVersion])
+    /*
+     * The phrase is saved: what the web and Android send after the check; the server refuses an older phrase's version.
+     * Under the session of the account the words are of, never whichever is stored by now: that one's phrase, often of
+     * the same version, would count as saved when nobody saved it.
+     */
+    public static func confirmRecovery(recoveryVersion: UInt64, as owner: SharedKeychain.Session) async throws {
+        _ = try await call("/api/auth/recovery-key/confirm", method: "POST", body: ["recoveryVersion": recoveryVersion], as: owner)
     }
 }

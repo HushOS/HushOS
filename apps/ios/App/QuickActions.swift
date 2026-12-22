@@ -38,6 +38,15 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         MainActor.assumeIsolated { PrivacyCover.show(in: scene) }
     }
 
+    /* The app is off the screen: what was for the person in front (the recovery phrase, its kit) goes now. */
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        MainActor.assumeIsolated { Foreground.shared.left(); KitShare.close() }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        MainActor.assumeIsolated { Foreground.shared.entered() }
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         MainActor.assumeIsolated { PrivacyCover.hide() }
     }

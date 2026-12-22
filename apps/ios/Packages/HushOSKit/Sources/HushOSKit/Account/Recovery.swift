@@ -318,6 +318,8 @@ public struct RecoveryEnrollment: Sendable, Equatable {
 
 /* What a finished recovery leaves: the account signed in under the new password, and the phrase to save. */
 public struct RecoveredAccount: Sendable {
+    /* The account that was reset, on the server it was asked at: whoever this phone is signed in to by now. */
+    public let owner: AccountOwner
     public let userId: String
     public let email: String
     /* Nil when the reset is done and the sign-in after it is not: the words are shown all the same, then sign-in. */
@@ -559,7 +561,7 @@ extension Auth {
             throw AuthError.message(Reset.refusal(said, notMade: StepWords.notReset))
         case .show(let user, let certain):
             let recovery = (try? JSONSerialization.data(withJSONObject: json(fresh.envelope))) ?? Data()
-            return RecoveredAccount(userId: userId, email: enrollment.email, user: user, phrase: fresh.phrase,
+            return RecoveredAccount(owner: AccountOwner(userId: userId, origin: origin), userId: userId, email: enrollment.email, user: user, phrase: fresh.phrase,
                                     recoveryVersion: fresh.envelope.recoveryVersion, recovery: recovery, certain: certain)
         }
     }

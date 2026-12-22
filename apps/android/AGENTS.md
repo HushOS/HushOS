@@ -286,7 +286,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - After a held reset the app leaves the session it showed (another account's is signed out) and opens sign-in with the recovered address filled (`DriveState.signInEmail`).
     - After held words, `Auth.signInHolding` answers a step that names their recovery key with them; any other step is the person's.
 - `OwnChange` is what mutes "You’ve been signed out" for this phone's own rotation, password change or reset: raised before the request (`begin`), dropped on failure, held while the words are up and the sign-in after is out. `signedIn` clears it.
-    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one.
+    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one: judged by the session it is recorded under, never by whom the sign-in answered for, since a file picker can store another meanwhile.
 - `TwoStep.confirmAuthenticator` takes only the server's two answers (`TwoStep.confirmed`): `{ backupCodes }` turned the step on, `{ replaced: true }` replaced the app, or added one beside keys (`AppSetup`). Anything else with a 200, `{}` included, is a lost reply: the page says it can't tell whether the app was added, and the settings are read again.
 - A lost change says what is unknown, in the web's sentence (`StepWords.lost`).
 - The other replies are read the same way, by the web's readers: `Auth.done` (`{ success: true }`), `TwoStep.enrolment`, `TwoStep.removed`, `TwoStep.codes`. Turning the step on without codes in the reply is lost too.
@@ -496,6 +496,18 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - A recovery's new words use the same marker, so an app stopped on them shows them again too.
 - A sign-up link opened while signed in is not used: a notice says to sign out first, and the link stays good.
     - It waits for the server to answer for the stored session (`sessionPending`): one that has ended uses the link. Test: `aSignUpLinkWaitsForTheSessionCheck`.
+
+### The recovery phrase on screen
+
+- Nothing shows the 24 words before `PhraseCheck` says so (`data/account/PhraseCheck.kt`; iPhone's `PhraseCheck.swift` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
+    - It asks the phone (`ScreenLock`: a face, a finger or the PIN), every time a page of words opens.
+    - No screen lock on the phone: the password of the account the words are of, through the vault that reads them, whoever a file picker has signed in since. Too many wrong tries is a no, never the way to the password.
+    - `Foreground` counts the times the app left the screen (`MainActivity`; a rotation is not leaving). The check and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
+    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen (Android 10 does).
+    - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
+    - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
+- A new page of words uses `PhraseGate` and `PhraseAsk`.
+- It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
 
 ## Data and sync
 

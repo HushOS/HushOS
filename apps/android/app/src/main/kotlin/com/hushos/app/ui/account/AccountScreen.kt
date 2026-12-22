@@ -1,6 +1,7 @@
 package com.hushos.app.ui.account
 
 import androidx.compose.runtime.retain.retain
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
+import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
@@ -588,21 +590,21 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var kit by remember { mutableStateOf<DriveViewModel.RecoveryKit?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    // The phone's check comes before the words, however this page was reached (its row, a picker's "Save your recovery
+    // words", words left unchecked at an earlier start); only words made just now are shown without it.
+    val check = retain { model.phraseCheck(fresh) }
     var saved by rememberSaveable { mutableStateOf(false) }
-    var checking by rememberSaveable { mutableStateOf(false) }
-    var attempt by remember { mutableStateOf(0) }
+    // The words being picked back out of the kit: they stay while the app is away, so the kit can be looked at elsewhere.
+    var checking by retain { mutableStateOf<DriveViewModel.RecoveryKit?>(null) }
     SecureWindow()
-    LaunchedEffect(attempt) { failed = false; kit = model.recoveryKit(); if (kit == null) failed = true }
+    PhraseGate(check, inFront = checking == null)
     // The kit file is only on this phone while this page is open.
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
-    val current = kit
-    if (checking && current != null) {
-        BackHandler { checking = false }
-        CheckWordsScreen(current.phrase, onBack = { checking = false }) {
+    checking?.let { kept ->
+        BackHandler { checking = null }
+        CheckWordsScreen(kept.phrase, onBack = { checking = null }) {
             scope.launch {
-                when (model.confirmRecovery(current)) {
+                when (model.confirmRecovery(kept)) {
                     true -> { model.notify("Recovery phrase saved"); onDone() }
                     false -> model.notify("Couldn’t record that. Check your connection and try again.")
                     // The session ended: sign-in is on screen now, and the words come first after it.
@@ -620,13 +622,10 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                 else "These 24 words get you back in if you forget your password. Keep them somewhere private and offline.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
             )
-            when {
-                failed -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    Text("Your recovery phrase didn’t open. Try again.", color = alpine.danger)
-                    Button(onClick = { attempt++ }) { Text("Try again") }
-                }
-                current == null -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            when (val state = check.state.collectAsStateWithLifecycle().value) {
+                !is PhraseCheck.State.Shown -> PhraseAsk(check, state)
                 else -> {
+                    val current = state.words
                     PhraseWords(current.phrase)
                     // One filled button a screen: while the check below is offered, it is that one.
                     val checkOffered = fresh || !current.confirmed
@@ -646,7 +645,7 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                             Checkbox(checked = saved, onCheckedChange = null)
                             Text("I’ve saved my kit or written the words down, somewhere private.", modifier = Modifier.padding(start = AlpineSpace.S3))
                         }
-                        Button(enabled = saved, onClick = { checking = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Button(enabled = saved, onClick = { checking = current }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                             Text(if (firstKit) "Continue" else if (fresh) "I’ve saved it" else "Check three words")
                         }
                     }
@@ -910,7 +909,9 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
     var saved by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
+    val check = retain { model.phraseCheck(held) }
     SecureWindow()
+    PhraseGate(check, inFront = !checking)
     if (checking) {
         BackHandler { checking = false }
         CheckWordsScreen(phrase, onBack = { checking = false }) { model.notify("Recovery phrase saved"); onDone() }
@@ -922,6 +923,9 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             // Nothing confirmed the change was made: the old words are not said to be dead.
             Text(held.lead, style = MaterialTheme.typography.bodyMedium, color = if (held.certain) alpine.inkMuted else alpine.warning)
+            // The app was away: its own check first. On a phone that can't check they are shown, since they are nowhere else.
+            val state = check.state.collectAsStateWithLifecycle().value
+            if (state !is PhraseCheck.State.Shown) { PhraseAsk(check, state); return@Column }
             PhraseWords(phrase)
             Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 OutlinedButton(onClick = { shareKit(context, held.email, held.userId, kit) }) { Text("Save the kit") }
