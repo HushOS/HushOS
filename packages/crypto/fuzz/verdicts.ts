@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import sodium from 'libsodium-wrappers';
 import { encodeStatement, parseStatement } from '../src/primitives/canonical';
 import { deviceSessionStatement } from '../src/account/device-identity';
 import { CryptoError } from '../src/primitives/errors';
@@ -49,8 +50,16 @@ import {
     type ServedKeys,
     type SuccessionLink,
 } from '../src/account/identity';
+import { decryptKey, encryptKey } from '../src/primitives/aead';
 import { decode, encode } from '../src/primitives/keys';
 import { openRecovery } from '../src/account/recovery';
+import {
+    openPhoto,
+    PHOTO_BODY_BYTES,
+    refillPhoto,
+    sealPhoto,
+    UNKNOWN_PHOTO,
+} from '../src/drive/photo';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
@@ -139,6 +148,7 @@ import {
     coreRosterCalls,
     groups,
     people,
+    photoCases,
     shareGrantee,
     signed,
     web,
@@ -177,6 +187,7 @@ export const TARGETS = [
     'area_ledger',
     'kept',
     'recovery_phrase',
+    'photo',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2169,7 +2180,49 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return withJson(data, kept);
         case 'recovery_phrase':
             return recoveryPhrase(data);
+        case 'photo':
+            return photo(data);
     }
+}
+
+/*
+ * The sealed `photo` value (src/drive/photo.ts). Starting with a printable byte, or empty: the value's own
+ * text, a character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a
+ * writer would and opened. Nothing is skipped. Invariants: whatever the body says, it opens;
+ * what was read seals and reads the same again; filling in nothing leaves every byte.
+ */
+async function photo(data: Uint8Array): Promise<Verdict> {
+    const cases = photoCases();
+    const key = decode(cases.contentKey, 32);
+    const ctx = { workspaceId: cases.workspaceId, objectId: cases.objectId };
+    const owner = { userId: cases.userId, accountKey: decode(cases.accountKey, 32) };
+    if (!data.length || data[0]! >= 0x20) {
+        const text = Array.from(data, (byte) => String.fromCharCode(byte)).join('');
+        const read = await openPhoto(text, key, ctx, owner);
+        return ok(read.state === 'open' ? { details: read.details, own: read.own } : read.state);
+    }
+    await sodium.ready;
+    const body = new Uint8Array(PHOTO_BODY_BYTES);
+    body.set(data.subarray(0, PHOTO_BODY_BYTES));
+    const subkey = sodium.crypto_kdf_derive_from_key(32, 3, 'hushphot', key);
+    const context = new TextEncoder().encode(
+        JSON.stringify(['hushos/drive/photo', 1, ctx.workspaceId, ctx.objectId]),
+    );
+    const nonce = new Uint8Array(24);
+    const sealed = await encryptKey(body, subkey, nonce, context);
+    const value = `1.${encode(new Uint8Array([...nonce, ...sealed]))}`;
+    const opened = await openPhoto(value, key, ctx, owner);
+    if (opened.state === 'later') return ok('later');
+    invariant(opened.state === 'open', 'a sealed body opens');
+    const again = await openPhoto(await sealPhoto(opened.details, key, ctx, null), key, ctx, owner);
+    invariant(
+        isDeepStrictEqual(again, { ...opened, own: false }),
+        'what was read seals and reads the same again',
+    );
+    const refilled = decode((await refillPhoto(value, UNKNOWN_PHOTO, key, ctx, null))!.slice(2));
+    const kept = await decryptKey(refilled.subarray(24), subkey, refilled.subarray(0, 24), context);
+    invariant(sameBytes(kept, body), 'a refill with nothing known changes nothing');
+    return ok({ details: opened.details, own: opened.own });
 }
 
 /*

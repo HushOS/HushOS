@@ -81,6 +81,10 @@ pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
 pub(crate) const VERSION_RECORD: usize = KEY_BYTES + 8 + 4;
 pub(crate) const VERSION_ENVELOPE: usize = sealed(VERSION_RECORD);
 
+/// What a file's record says of its bytes (drive/photo.rs), before it is sealed: one length whatever it says.
+pub(crate) const PHOTO_BODY: usize = 131;
+pub(crate) const PHOTO_1: usize = sealed(PHOTO_BODY);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +130,7 @@ mod tests {
                 "report": { "1": REPORT_1, "2": REPORT_2 },
                 "keyEnvelope": KEY_ENVELOPE,
                 "versionEnvelope": { "1": KEY_ENVELOPE, "2": VERSION_ENVELOPE, "3": VERSION_ENVELOPE },
+                "photo": { "1": PHOTO_1 },
                 "writerSignature": { "1": ED25519.signature },
             }),
             shared,

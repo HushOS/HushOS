@@ -94,6 +94,12 @@ const DOCUMENT_KIND = /^[a-z][a-z0-9-]{0,31}$/;
 export const ATTRIBUTE_KEY = /^[a-z][a-z0-9_-]{0,31}$/;
 export const ATTRIBUTES_MAX_KEYS = 32;
 export type NodeAttributes = Record<string, string>;
+/*
+ * The sealed `photo` value (photo.ts), carried like any other attribute with one exception: where a
+ * record would pass METADATA_MAX_BYTES with it, it is left out and the record saved without. It can be
+ * worked out again from the file; an upload or a new name must never fail for it.
+ */
+export const PHOTO_ATTRIBUTE = 'photo';
 
 export type NodeMetadata = {
     name: string;
@@ -458,7 +464,13 @@ export async function sealMetadata(
     };
     // None is no field at all: such a record seals exactly as one from before attributes.
     if (Object.keys(attributes).length) clean.attributes = attributes;
-    const plaintext = new TextEncoder().encode(JSON.stringify(clean));
+    const written = () => new TextEncoder().encode(JSON.stringify(clean));
+    let plaintext = written();
+    if (plaintext.length > METADATA_MAX_BYTES && attributes[PHOTO_ATTRIBUTE] !== undefined) {
+        const { [PHOTO_ATTRIBUTE]: _, ...others } = attributes;
+        clean.attributes = Object.keys(others).length ? others : undefined;
+        plaintext = written();
+    }
     if (plaintext.length > METADATA_MAX_BYTES)
         throw new CryptoError(
             clean.attributes

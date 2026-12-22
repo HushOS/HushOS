@@ -43,6 +43,8 @@ function read(relative: string): Json {
 export const core = () => read('packages/crypto/src/__fixtures__/core.json');
 /* crates/hushos-core/fixtures/web.json: records this twin sealed. */
 export const web = () => read('crates/hushos-core/fixtures/web.json');
+/* crates/hushos-core/fixtures/photo-cases.json: the `photo` value as a third implementation writes it. */
+export const photoCases = () => read('crates/hushos-core/fixtures/photo-cases.json');
 /* packages/crypto/src/__fixtures__/core-groups.json: the group history, seals and cases. */
 export const groups = () => read('packages/crypto/src/__fixtures__/core-groups.json');
 /* crates/hushos-core/fixtures/web-groups.json: the same history as this twin signed it. */

@@ -36,6 +36,7 @@ pub use drive::drive::*;
 pub use drive::kept::*;
 pub use drive::links::*;
 pub use drive::made::*;
+pub use drive::photo::*;
 pub use drive::reports::*;
 pub use drive::shares::*;
 pub use groups::area_ledger::*;
@@ -205,6 +206,16 @@ pub mod fuzzing {
         envelope: &[u8],
     ) -> Option<Vec<u8>> {
         crate::primitives::signatures::version_statement_as(form, statement, envelope)
+    }
+
+    /// A `photo` value whose body is these bytes, whatever they say (photo.rs).
+    pub fn photo_seal_body(body: &[u8], content_key: &[u8], ctx: &crate::PhotoContext) -> Option<String> {
+        crate::drive::photo::seal_body(body, content_key, ctx, &[0; 24]).ok()
+    }
+
+    /// A `photo` value's body, or none when it doesn't open or is a later app's.
+    pub fn photo_open_body(value: &str, content_key: &[u8], ctx: &crate::PhotoContext) -> Option<Vec<u8>> {
+        crate::drive::photo::body_of(value, content_key, ctx)
     }
 
     /// An envelope's plaintext exactly as sealed, under `key` and `aad`, or none.
