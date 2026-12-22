@@ -780,7 +780,7 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
 /*
  * Replace sharing keys: a new identity, signed by the current one (a succession), so the people who checked this
  * account's words follow it without comparing from scratch; what this account shared is sealed again under it.
- * Nothing about the password, the phrase or the files changes, so no password is asked.
+ * The password and the phrase stay as they are, so no password is asked.
  */
 @Composable
 private fun ReplaceKeysScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
@@ -790,6 +790,8 @@ private fun ReplaceKeysScreen(model: DriveViewModel, state: DriveState, onBack: 
     AccountPage("Replace sharing keys", onBack = if (pending) null else onBack) {
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             Text("Your twelve words change.", style = MaterialTheme.typography.bodyLarge)
+            // What the old keys signed no longer verifies, one's own files too (docs/integrity-design.md, "Retired keys").
+            Text("Your files show Unverified afterwards.", style = MaterialTheme.typography.bodyLarge)
             error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.danger) }
             Button(enabled = !pending && state.resealing == null, onClick = {
                 pending = true; error = null

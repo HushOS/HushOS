@@ -963,6 +963,8 @@ struct ReplaceKeysSheet: View {
                 Section {} header: {
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                         Text("Your twelve words change.").foregroundStyle(Alpine.ink)
+                        // What the old keys signed no longer verifies, one's own files too (docs/integrity-design.md, "Retired keys").
+                        Text("Your files show Unverified afterwards.").foregroundStyle(Alpine.ink)
                     }
                     .font(Theme.Text.callout).textCase(nil)
                 }
