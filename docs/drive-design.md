@@ -920,8 +920,8 @@ What it asks about:
 
 - `nodes.created_by`: who added it.
 - `file_versions.written_by`: who uploaded that version. A key change signs versions again and leaves this alone, so the signer doesn't answer the question.
-- **When in doubt it is null, "not known", and then only a manager may delete it.** The migration filled it in for versions in personal drives that no key change can have touched. Every version in a family folder from before it is "not known", because a finished move leaves no trace of who wrote what was moved.
-- **A file moved in from a place where the mover couldn't have deleted it** has no known writer either, so a move doesn't make someone else's file theirs to delete. The move itself does take the original away.
+- **When in doubt it is null, "not known", and then only a manager may delete it.** Every version from before the column is, since neither its signer (a key change signs again) nor anything else says for certain who wrote it. In a personal drive that costs the owner nothing.
+- **A file moved in from a place where the mover couldn't have deleted it** has no known writer either, so a move doesn't make someone else's file theirs to delete. That is asked as the move finishes, not as it starts. The move itself does take the original away.
 - **A folder is looked through** up to 25,000 items a request; past that, what isn't settled counts as not theirs.
 
 What people see:
@@ -975,7 +975,7 @@ Each node in the batch:
 - `trashedAt` is when the caller's own trash moved it. One trashed at another time was put back by someone and trashed again: `changed`. One not in the Trash is `not-trashed`, as ever, and stays where it is.
 - Under the purge's own lock the server looks at what is there now, in one query however many nodes. Each item must be where it was made, at the metadata version it was made with, with its one version, no upload begun onto it, no live share or link, and not in the Trash on its own. A key change is nobody's change; a tag isn't seen, since it is kept in the workspace's sealed document, not with the item.
 - It looks through at most 25,000 items a request (`MAX_MADE_ITEMS`; 0.14 s on a laptop, of the 2 s the lock may be held). A node of more is `changed`, and what is past the request's share is `busy`.
-- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. `busy` ones are sent again with the same `made`.
+- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. So does one that isn't theirs alone to delete, refused `forbidden`. Either ends the run: it is not asked again. `busy` ones are sent again with the same `made`.
 - Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
 - A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
 
