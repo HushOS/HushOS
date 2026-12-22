@@ -785,7 +785,7 @@ struct LinkBrowserView: View {
             downloading = item.id
             defer { downloading = nil }
             do { try await linkVault.download(item, to: file) } catch {
-                if !ErrorWords.isCancellation(error) { store.notify("Couldn’t open “\(item.name)”. Check your connection and try again.") }
+                if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
                 return nil
             }
         }

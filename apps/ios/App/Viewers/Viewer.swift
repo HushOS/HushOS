@@ -22,6 +22,8 @@ struct FileViewer: View {
     @State private var familyTries = 0
     @State private var url: URL?
     @State private var failed = false
+    /* Why, in words: the server's own reason when it answered. */
+    @State private var failure = ""
     @State private var attempt = 0
     @State private var action: NodeAction?
     /* The text editor over the file on screen (TextEditorScreen). */
@@ -187,7 +189,10 @@ struct FileViewer: View {
                 try Task.checkCancellation()
                 fetched = (sniffKey(current), kind)
                 url = copy
-            } catch where !ErrorWords.isCancellation(error) { failed = true } catch {}
+            } catch {
+                guard let words = ErrorWords.say(error, otherwise: "Try again.") else { return }
+                (failure, failed) = (words, true)
+            }
             // A file of no kind it knows whose bytes read as text (an extensionless README): offered Edit, as the web's
             // viewer does after its sniff. The editor reads and checks it again for itself.
             if let url, version == nil, !TextEditing.opens(current), ItemKind.of(current) == nil, (current.size ?? 0) <= TextEditing.limit {
@@ -282,7 +287,7 @@ struct FileViewer: View {
             }
         } else if failed {
             EmptyStateView(title: "“\(current.name)” couldn’t be opened",
-                           message: store.offline ? "You’re offline. Files kept on this phone still open." : "Check your connection and try again.") {
+                           message: store.offline ? "You’re offline. Files kept on this phone still open." : failure) {
                 Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
             }
         } else {
