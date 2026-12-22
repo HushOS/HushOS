@@ -6502,7 +6502,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ws = folder.workspaceId;
         const page = await api.children(ws, folder.id);
         const chain = await decorate([...page.ancestors, page.folder]);
-        const folders = foldersOver(chain, ancestorsOf(folder.id));
+        const folders = foldersOver(folder.id, chain, ancestorsOf(folder.id));
         // A folder that is above it on this device alone, and there no more, has none.
         const unlessGone = <T>(asked: Promise<T[]>) =>
             asked.catch((error: unknown) => {

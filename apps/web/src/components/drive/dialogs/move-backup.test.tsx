@@ -80,7 +80,13 @@ const SAID = {
     folders: [{ place: place('summer'), name: 'Summer', here: true, devices: ['Maya’s iPhone'] }],
     asked: { record: 'r', undone: 0 },
 };
-const sam: Seer = { kind: 'person', name: 'Sam Berg', who: 'person:sam', shares: ['s1'] };
+const sam: Seer = {
+    kind: 'person',
+    contact: 'Sam Berg',
+    email: 'sam@example.com',
+    who: 'person:sam',
+    shares: ['s1'],
+};
 const all: Seer = { kind: 'family', name: 'Lindqvist family', who: 'family:g', shares: [] };
 beforeEach(() => {
     said.mockReset().mockResolvedValue(SAID);
@@ -175,12 +181,12 @@ test('a move that stopped partway is no yes for the folders that stayed', async 
     expect(moved).not.toHaveBeenCalled();
 });
 
-test('to a family: it is named whole, and the phone is told of what was sent, also when the rest failed', async () => {
+test('to a family: it is named whole, and the phone is told of a folder only once it is through', async () => {
     seersOf.mockResolvedValue([all]);
     const made = node('new-summer', 'Summer', 'f', 'family-ws');
-    moveAcross.mockImplementation(async (_client, _nodes, _to, { onFolders }) => {
-        onFolders([{ from: summer, to: made }]);
-        throw new Error('Too large.');
+    let through!: () => void;
+    moveAcross.mockImplementation(async (_client, _nodes, _to, { onMoved }) => {
+        through = () => onMoved([{ from: summer, to: made }]);
     });
     const user = show([summer, winter]);
     await toFamily(user);
@@ -194,7 +200,11 @@ test('to a family: it is named whole, and the phone is told of what was sent, al
         name: 'Lindqvist family',
     });
     await user.click(button());
-    await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(moveAcross).toHaveBeenCalledTimes(1));
+    // The dialog is done, the files are on their way.
+    cleanup();
+    expect(moved).not.toHaveBeenCalled();
+    through();
     expect(moved).toHaveBeenCalledWith(
         [{ from: place('summer'), to: place('new-summer', 'family-ws') }],
         SAID,

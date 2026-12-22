@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 /*
  * A move between one's own files and a family folder makes everything again
@@ -15,6 +15,10 @@ const world = vi.hoisted(() => ({
     queued: [] as { name?: string; attributes?: unknown; move?: unknown }[],
     /* The write state either end has as each item goes: a family sync may change it mid-move. */
     refusal: null as string | null,
+    /* What the uploads say, whether the folder's file is still in it, and what went to the Trash. */
+    said: new Set<(event: { type: string; item: { id: string } }) => void>(),
+    left: false,
+    trash: vi.fn(async () => {}),
 }));
 
 const folderAttributes = { colour: 'blue', 'zz-unknown': 'from a newer client' };
@@ -40,7 +44,9 @@ const folder = {
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: (workspaceId: string) => ({
         photoOf: async ({ id }: DriveNode) => ({ of: id, from: workspaceId }),
-        listFolder: async (id: string) => ({ children: id === 'source-folder' ? [file] : [] }),
+        listFolder: async (id: string) => ({
+            children: id === 'source-folder' && !world.left ? [file] : [],
+        }),
         createFolderPath: async (
             _parent: DriveNode,
             [name]: string[],
@@ -70,8 +76,13 @@ vi.mock('@/lib/viewers/previews', () => ({
     readAll: async () => ({ bytes: new Uint8Array(12), truncated: false }),
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({ thumbnailBytes: async () => null }));
-vi.mock('@/lib/drive/transfers/transfers', () => ({ onTransferEvent: () => () => {} }));
-vi.mock('@/lib/drive/drive-api', () => ({ driveApi: {} }));
+vi.mock('@/lib/drive/transfers/transfers', () => ({
+    onTransferEvent: (hear: (event: { type: string; item: { id: string } }) => void) => {
+        world.said.add(hear);
+        return () => world.said.delete(hear);
+    },
+}));
+vi.mock('@/lib/drive/drive-api', () => ({ driveApi: { trash: world.trash } }));
 vi.mock('@/lib/families/families', () => ({ familiesSyncQueryOptions: () => ({}) }));
 vi.mock('@/lib/families/families-shell', () => ({
     activeFamily: () => null,
@@ -124,31 +135,64 @@ describe('a move across spaces', () => {
         expect(world.queued).toEqual([]);
     });
 
-    test('says which folder was made for which, only once every file in it is on its way', async () => {
-        world.queued.length = 0;
-        const told: { queued: number; folders: { from: DriveNode; to: DriveNode }[] }[] = [];
-        const onFolders = (folders: { from: DriveNode; to: DriveNode }[]) =>
-            void told.push({ queued: world.queued.length, folders });
-        await moveAcross(queryClient, [folder, file], destination, { onFolders });
-        expect(told).toHaveLength(1);
-        expect(told[0]).toMatchObject({
-            queued: 1,
-            folders: [{ from: { id: 'source-folder' }, to: { id: 'made-Plans' } }],
-        });
-        // Its file doesn't go: the old folder is the one that stays, and a phone stays with it.
-        told.length = 0;
-        const made = world.made;
-        const push = made.push.bind(made);
-        made.push = (...entries) => {
-            world.refusal = 'This folder’s keys changed.';
-            return push(...entries);
+    describe('says which folder was made for which', () => {
+        const onMoved = vi.fn();
+        const say = (type: string, id = 'upload-1') => {
+            for (const hear of world.said) hear({ type, item: { id } });
         };
-        await expect(
-            moveAcross(queryClient, [folder], destination, { onFolders }),
-        ).rejects.toThrow();
-        expect(told).toEqual([]);
-        world.refusal = null;
-        made.push = push;
+        async function started() {
+            world.queued.length = 0;
+            world.said.clear();
+            world.left = false;
+            world.trash.mockReset().mockResolvedValue(undefined);
+            onMoved.mockReset();
+            await moveAcross(queryClient, [folder, file], destination, { onMoved });
+            expect(onMoved).not.toHaveBeenCalled();
+        }
+        afterEach(() => void (world.left = false));
+        const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+        test('once its files are there and the old one is in the Trash, not when they are queued', async () => {
+            await started();
+            say('progress');
+            await settled();
+            expect(onMoved).not.toHaveBeenCalled();
+            world.left = true;
+            say('done');
+            await vi.waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+            expect(world.trash).toHaveBeenCalledWith('mine', 'source-folder');
+            expect(onMoved.mock.calls[0]![0]).toMatchObject([
+                { from: { id: 'source-folder' }, to: { id: 'made-Plans' } },
+            ]);
+        });
+
+        test.each(['failed', 'cancelled', 'lost'])(
+            'never when a file’s upload is %s, which leaves the old one',
+            async (type) => {
+                await started();
+                world.left = true;
+                say(type);
+                say('done');
+                await settled();
+                expect(world.trash).not.toHaveBeenCalled();
+                expect(onMoved).not.toHaveBeenCalled();
+            },
+        );
+
+        test('never when a photo arrived in the old one meanwhile, or it can’t go to the Trash', async () => {
+            await started();
+            say('done');
+            await settled();
+            expect(onMoved).not.toHaveBeenCalled();
+
+            await started();
+            world.left = true;
+            world.trash.mockRejectedValue(new Error('Offline.'));
+            say('done');
+            await vi.waitFor(() => expect(world.trash).toHaveBeenCalled());
+            await settled();
+            expect(onMoved).not.toHaveBeenCalled();
+        });
     });
 
     test('a folder made read-only after the move began sends nothing more into it', async () => {

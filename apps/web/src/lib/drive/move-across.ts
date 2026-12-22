@@ -94,10 +94,11 @@ export async function moveAcross(
     options: {
         onProgress?: (done: number) => void;
         /*
-         * Each folder moved with one of `nodes`, with the one made for it, once every file in it is on its
-         * way: a move that stops before leaves the old one in place.
+         * Each folder moved with one of `nodes`, with the one made for it, once the move has gone through:
+         * every file landed and the old folder is in the Trash. Never for one whose old folder stays, so
+         * neither for a move that failed partway nor for one a reload finished (removeWhenMoved).
          */
-        onFolders?: (folders: { from: DriveNode; to: DriveNode }[]) => void;
+        onMoved?: (folders: { from: DriveNode; to: DriveNode }[]) => void;
     } = {},
 ) {
     // Asked here, not only of what the picker offered: an editor could trash the original in its
@@ -197,8 +198,8 @@ export async function moveAcross(
             taken.add(name);
             const folders: { from: DriveNode; to: DriveNode }[] = [];
             const queued = await moveTree(node, destination, name, folders);
-            if (folders.length) options.onFolders?.(folders);
-            if (node.kind === 'folder') removeWhenMoved(queryClient, node, queued);
+            if (node.kind === 'folder')
+                removeWhenMoved(queryClient, node, queued, () => options.onMoved?.(folders));
         }
     } finally {
         await invalidateFolders(queryClient, destination.id);
@@ -232,7 +233,12 @@ async function refuseLarge(node: DriveNode): Promise<void> {
  * nobody moved. One whose move failed or was cancelled stays, with whatever
  * didn't move. Kept in this tab only: after a reload an emptied folder stays.
  */
-function removeWhenMoved(queryClient: QueryClient, folder: DriveNode, queued: string[]) {
+function removeWhenMoved(
+    queryClient: QueryClient,
+    folder: DriveNode,
+    queued: string[],
+    onMoved: () => void,
+) {
     const waiting = new Set(queued);
     const finish = async () => {
         stop();
@@ -246,6 +252,7 @@ function removeWhenMoved(queryClient: QueryClient, folder: DriveNode, queued: st
             }
         }
         await driveApi.trash(folder.workspaceId, folder.id);
+        onMoved();
         await invalidateFolders(queryClient, folder.parentId);
     };
     const stop = onTransferEvent((event) => {

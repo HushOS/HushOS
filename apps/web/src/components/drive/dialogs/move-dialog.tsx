@@ -188,7 +188,7 @@ function MovePicker({
         // What was said by the press. Written down once the move is done, for as much of it as was.
         const said = seers.data ? (backup.data ?? null) : null;
         const open = seers.data ?? [];
-        const again: { from: BackupPlace; to: BackupPlace }[] = [];
+        const record = backupRecord(userId);
         try {
             if (mode === 'copy')
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
@@ -206,12 +206,16 @@ function MovePicker({
                     const { moveAcross } = await import('@/lib/drive/move-across');
                     await moveAcross(queryClient, nodes, destination, {
                         onProgress: setProgress,
-                        onFolders: (folders) =>
-                            again.push(
-                                ...folders.map(({ from, to }) => ({
+                        // Long after this is closed, maybe: each folder once it is through. The phone goes
+                        // on backing up to one that isn't.
+                        onMoved: (folders) =>
+                            void record.moved(
+                                folders.map(({ from, to }) => ({
                                     from: placeOf(from),
                                     to: placeOf(to),
                                 })),
+                                said,
+                                open,
                             ),
                     });
                 } else {
@@ -221,7 +225,7 @@ function MovePicker({
                         if (now) throw new Error(now);
                         await clientFor(node.workspaceId).move(node, destination);
                     }
-                    if (said && open.length) void backupRecord(userId).moved([], said, open);
+                    if (said && open.length) void record.moved([], said, open);
                 }
                 await invalidateFolders(queryClient, currentParent, destination.id);
             }
@@ -232,8 +236,6 @@ function MovePicker({
             setError(driveError(error));
             await invalidateFolders(queryClient, currentParent, destination.id);
         } finally {
-            // Also when it stopped partway: what was sent on has another id, and the phone follows it there.
-            if (again.length) void backupRecord(userId).moved(again, said, open);
             setPending(false);
         }
     }
@@ -400,7 +402,7 @@ function MovePicker({
                     })()}
             </div>
             {backup.data && seers.data?.length ? (
-                <p className="text-[13px] text-foreground">
+                <p className="text-[13px] text-foreground wrap-anywhere">
                     {backsUp(backup.data.folders)} {seen(seers.data, firstName)} will see{' '}
                     {backup.data.folders.length === 1 ? 'its' : 'their'} photos, and new ones.
                 </p>

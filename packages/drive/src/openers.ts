@@ -16,8 +16,8 @@ import type { DriveNode } from './client';
 export type Opener = {
     kind: 'person' | 'link';
     id: string;
-    /* As the server spells a person's name; null for somebody only the device's list has. */
-    name: string | null;
+    /* A person's address, by the server's word; null for somebody only the device's list has. */
+    email: string | null;
     /* A person's live shares, as the server names them. */
     shares: string[];
 };
@@ -26,17 +26,21 @@ export type Noted = { nodeId: string; grantee: string };
 
 /*
  * The folder and all above it, by what the server answers now (`chain`, the drive's top folder first) and by
- * the copy of the tree the device has. Throws where the answer doesn't lead to the top, or doesn't open: a folder that was
+ * the copy of the tree the device has. Throws where the answer is of another folder, doesn't lead to the
+ * top, or doesn't open: a folder that was
  * left out may be the shared one.
  */
 export function foldersOver(
+    asked: string,
     chain: readonly Pick<DriveNode, 'id' | 'parentId' | 'openError'>[],
     known: readonly Pick<DriveNode, 'id'>[],
 ): string[] {
     const path = [...chain].reverse();
-    const whole = path.every(
-        ({ parentId, openError }, at) => !openError && parentId === (path[at + 1]?.id ?? null),
-    );
+    const whole =
+        path[0]?.id === asked &&
+        path.every(
+            ({ parentId, openError }, at) => !openError && parentId === (path[at + 1]?.id ?? null),
+        );
     if (!whole) throw new Error('Who can open this folder can’t be told.');
     return [...new Set([...path, ...known].map(({ id }) => id))];
 }
@@ -55,14 +59,14 @@ export async function openersOf(
         ...folders.map((id) => Promise.all([from.shares(id), from.links(id)])),
     ]);
     const openers = new Map<string, Opener>();
-    const add = (kind: Opener['kind'], id: string, name: string | null = null, share?: string) => {
+    const add = (kind: Opener['kind'], id: string, email: string | null = null, share?: string) => {
         const key = `${kind}:${id.toLowerCase()}`;
-        const opener = openers.get(key) ?? { kind, id: id.toLowerCase(), name, shares: [] };
+        const opener = openers.get(key) ?? { kind, id: id.toLowerCase(), email, shares: [] };
         openers.set(key, opener);
         if (share) opener.shares.push(share);
     };
     for (const [shares, links] of served) {
-        for (const { id, grantee } of shares) add('person', grantee.id, grantee.name, id);
+        for (const { id, grantee } of shares) add('person', grantee.id, grantee.email, id);
         for (const { id } of links) add('link', id);
     }
     for (const { nodeId, grantee } of noted) {

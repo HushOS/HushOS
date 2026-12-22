@@ -36,6 +36,7 @@ async function drive() {
         links: {} as Record<string, unknown[]>,
         fails: null as DriveApiError | null,
         unread: '',
+        folder: node(SUMMER, TRIPS),
     };
     const ledger = {
         shares: {} as Record<string, string[]>,
@@ -66,7 +67,7 @@ async function drive() {
                 changeSeq: 0,
             }),
             children: async () => ({
-                folder: node(SUMMER, TRIPS),
+                folder: server.folder,
                 ancestors: server.chain,
                 children: [],
                 nextCursor: null,
@@ -90,7 +91,10 @@ async function drive() {
         ask: () => client.whoCanOpen({ id: SUMMER, workspaceId: WS }),
     };
 }
-const share = (id: string, who: string) => ({ id, grantee: { id: who, name: `${who}’s name` } });
+const share = (id: string, who: string) => ({
+    id,
+    grantee: { id: who, name: `Not ${who}`, email: `${who.toLowerCase()}@example.com` },
+});
 
 test('the people and links of the folder and of all above it, each person once with every share', async () => {
     const { server, ask } = await drive();
@@ -106,11 +110,16 @@ test('the people and links of the folder and of all above it, each person once w
     expect(found).toContainEqual({
         kind: 'person',
         id: SAM,
-        name: 'sam’s name',
+        email: 'sam@example.com',
         shares: ['s1', 's2'],
     });
-    expect(found).toContainEqual({ kind: 'person', id: ERIK, name: 'erik’s name', shares: ['s3'] });
-    expect(found).toContainEqual({ kind: 'link', id: LINK, name: null, shares: [] });
+    expect(found).toContainEqual({
+        kind: 'person',
+        id: ERIK,
+        email: 'erik@example.com',
+        shares: ['s3'],
+    });
+    expect(found).toContainEqual({ kind: 'link', id: LINK, email: null, shares: [] });
 });
 
 test('somebody the server leaves out is there by the device’s own list, with no share to agree to', async () => {
@@ -118,8 +127,8 @@ test('somebody the server leaves out is there by the device’s own list, with n
     ledger.shares = { [TRIPS]: [SAM], elsewhere: [ERIK] };
     ledger.links = { [LINK]: ROOT, 'link-2': 'elsewhere' };
     expect(await ask()).toEqual([
-        { kind: 'person', id: SAM, name: null, shares: [] },
-        { kind: 'link', id: LINK, name: null, shares: [] },
+        { kind: 'person', id: SAM, email: null, shares: [] },
+        { kind: 'link', id: LINK, email: null, shares: [] },
     ]);
 });
 
@@ -131,6 +140,10 @@ test('a folder above it that the server leaves out, or that doesn’t open, is n
     server.chain = [node(TRIPS, ROOT)];
     await expect(ask()).rejects.toThrow('can’t be told');
     server.chain = whole;
+    // Another folder's listing, whole in itself: whoever Summer is shared with isn't in it.
+    server.folder = node('scans', TRIPS);
+    await expect(ask()).rejects.toThrow('can’t be told');
+    server.folder = node(SUMMER, TRIPS);
     server.unread = TRIPS;
     await expect(ask()).rejects.toThrow('can’t be told');
 });

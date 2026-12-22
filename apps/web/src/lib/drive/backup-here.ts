@@ -91,17 +91,24 @@ export async function soon<T>(read: Promise<T>): Promise<T | null> {
     return Promise.race([read, late]).finally(() => clearTimeout(timer));
 }
 
+/* Someone a dialog names: a contact by the name this account keeps, anyone else by their address. */
+export type Named = { contact: string | null; email: string | null };
+/*
+ * Their first name for a contact, as the Share dialog says it too. A name only the server gives is never
+ * said here: it would read like a contact's. Empty for somebody only the device's own list has.
+ */
+export const calledBy = ({ contact, email }: Named, firstName: (name: string) => string) =>
+    contact ? firstName(contact) : (email ?? '');
+
 /* Someone who will see what arrives, as a dialog names them and as the record spells them. */
-export type Seer = {
-    kind: 'family' | 'person' | 'link';
-    /* Empty for somebody only the device's own list has, who isn't a contact. */
-    name: string;
-    who: string;
-    shares: string[];
-};
+export type Seer = { who: string; shares: string[] } & (
+    | { kind: 'family'; name: string }
+    | ({ kind: 'person' } & Named)
+    | { kind: 'link' }
+);
 /*
  * Everyone who can open what arrives in `folder`, the family first where it is one's (`family`: null where
- * the photos were in that family's folders already). People go by the name this account knows them by.
+ * the photos were in that family's folders already).
  */
 export async function seersOf(
     queryClient: QueryClient,
@@ -113,11 +120,9 @@ export async function seersOf(
         clientFor(folder.workspaceId).whoCanOpen(folder),
         queryClient.fetchQuery(settingsQueryOptions(userId)),
     ]);
-    const known = new Map(
+    const contacts = new Map(
         Object.values(settings.contacts).map((pin) => [pin.userId.toLowerCase(), pin.name]),
     );
-    const people = openers.filter(({ kind }) => kind === 'person');
-    const links = openers.filter(({ kind }) => kind === 'link');
     return [
         ...(family
             ? [
@@ -129,41 +134,38 @@ export async function seersOf(
                   },
               ]
             : []),
-        ...people.map(({ id, name, shares }) => ({
-            kind: 'person' as const,
-            name: known.get(id) ?? name ?? '',
-            who: `person:${id}`,
-            shares,
-        })),
-        ...links.map(({ id }) => ({
-            kind: 'link' as const,
-            name: '',
-            who: `link:${id}`,
-            shares: [],
-        })),
+        ...openers.map(({ kind, id, email, shares }): Seer => {
+            const who = `${kind}:${id}`;
+            return kind === 'link'
+                ? { kind, who, shares }
+                : { kind, contact: contacts.get(id) ?? null, email, who, shares };
+        }),
     ];
 }
 /*
  * "Everyone in Lindqvist family, Sam and anyone with the link": all of them, never "and 3 others". Two
- * people of one first name go by their whole names, so that neither hides the other.
+ * contacts of one first name go by their whole names, so that neither hides the other.
  */
 export function seen(seers: readonly Seer[], firstName: (name: string) => string) {
-    const people = seers.filter(({ kind }) => kind === 'person');
-    const named = people.map(({ name }) => name).filter(Boolean);
+    const people = seers.filter((seer) => seer.kind === 'person');
+    const named = people.filter(({ contact, email }) => contact ?? email);
     const unnamed = people.length - named.length;
     const names = [
-        ...seers.filter(({ kind }) => kind === 'family').map(({ name }) => `everyone in ${name}`),
-        ...named.map((name) =>
-            named.filter((other) => firstName(other) === firstName(name)).length > 1
-                ? name
-                : firstName(name),
-        ),
+        ...seers.flatMap((seer) => (seer.kind === 'family' ? [`everyone in ${seer.name}`] : [])),
+        ...named.map((person) => {
+            const called = calledBy(person, firstName);
+            const shared = named.filter((other) => calledBy(other, firstName) === called);
+            return shared.length > 1 && person.contact ? person.contact : called;
+        }),
         ...(unnamed === 1 ? ['someone else it’s shared with'] : []),
         ...(unnamed > 1 ? [`${unnamed} other people it’s shared with`] : []),
         ...(seers.some(({ kind }) => kind === 'link') ? ['anyone with the link'] : []),
     ];
     const list = [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ');
-    return list.charAt(0).toUpperCase() + list.slice(1);
+    // A name or an address that comes first stays as it is written.
+    return named.length && !seers.some(({ kind }) => kind === 'family')
+        ? list
+        : list.charAt(0).toUpperCase() + list.slice(1);
 }
 
 const both = (names: string[], many: string) =>
