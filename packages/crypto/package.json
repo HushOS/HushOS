@@ -15,6 +15,7 @@
         "./recovery": "./src/account/recovery.ts",
         "./two-step": "./src/account/two-step.ts",
         "./two-step/server": "./src/account/two-step-server.ts",
+        "./account-key-seal/server": "./src/account/account-key-seal-server.ts",
         "./identity": "./src/account/identity.ts",
         "./consent-due": "./src/account/consent-due.ts",
         "./drive": "./src/drive/drive.ts",

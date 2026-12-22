@@ -1,6 +1,6 @@
 import type { SignupIntent } from '@hushos/auth/protocol';
 import type { Catalogue, FamilyPlan } from '@hushos/billing/api';
-import { planTierName } from '@hushos/billing/protocol';
+import { familyPlaces, planTierName } from '@hushos/billing/protocol';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
@@ -14,6 +14,7 @@ import {
     AuthNote,
     authLink,
 } from '@/components/auth/auth-layout';
+import { familyCost } from '@/components/site/pricing/fit-answer';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError, emailValue } from '@/lib/platform/form';
@@ -165,7 +166,9 @@ export function EmailStep({
                 )
             }
         >
-            {register && intent?.plan && <ChosenPlan id={intent.plan} currency={intent.currency} />}
+            {register && intent?.plan && (
+                <ChosenPlan id={intent.plan} currency={intent.currency} people={intent.people} />
+            )}
             <form
                 onSubmit={(event) => {
                     event.preventDefault();
@@ -348,13 +351,29 @@ const policyLink = 'font-semibold text-foreground underline underline-offset-2 h
  * is, what it costs, and that paying comes after the account exists. A family
  * tier says it's a family plan and that the family is made first.
  */
-function ChosenPlan({ id, currency: shown }: { id: string; currency?: string }) {
+function ChosenPlan({
+    id,
+    currency: shown,
+    people,
+}: {
+    id: string;
+    currency?: string;
+    people?: number;
+}) {
     const { data: catalogue } = useQuery(catalogueQueryOptions);
     const { data: hint } = useQuery(localeHintQueryOptions);
     if (!catalogue) return null;
     const family = catalogue.families.find((candidate) => candidate.id === id);
     if (family)
-        return <ChosenFamily catalogue={catalogue} plan={family} hint={hint} shown={shown} />;
+        return (
+            <ChosenFamily
+                catalogue={catalogue}
+                plan={family}
+                hint={hint}
+                shown={shown}
+                people={people}
+            />
+        );
     const plan = catalogue.plans.find((candidate) => candidate.id === id);
     if (!plan) return null;
     const currencies = currenciesOf(catalogue.plans);
@@ -382,22 +401,27 @@ function ChosenFamily({
     plan,
     hint,
     shown,
+    people,
 }: {
     catalogue: Catalogue;
     plan: FamilyPlan;
     hint: LocaleHint | undefined;
     shown?: string;
+    people?: number;
 }) {
     const currency = familySignupCurrency(catalogue, plan, hint, shown);
     const price = currency ? familyPrice(plan, currency) : null;
     if (!price) return null;
+    const places = familyPlaces(plan, people) ?? plan.includedMembers;
+    const amount = familyCost({ ...price, includedMembers: plan.includedMembers }, places);
     return (
         <ChosenCard title={`${familyTierName(plan)} · ${formatQuota(plan.quotaBytes)}`} family>
-            A family plan with {plan.includedMembers} members included.{' '}
+            {places > plan.includedMembers
+                ? `A family plan for ${places} people.`
+                : `A family plan with ${plan.includedMembers} members included.`}{' '}
             {plan.interval === 'year'
-                ? yearlyPrice(price.base, price.currency, yearsByMonth(catalogue, price.currency))
-                      .line
-                : `${formatMoney(price.base, price.currency)} a month.`}{' '}
+                ? yearlyPrice(amount, price.currency, yearsByMonth(catalogue, price.currency)).line
+                : `${formatMoney(amount, price.currency)} a month.`}{' '}
             You name your family and pay after your account is set up.
         </ChosenCard>
     );
