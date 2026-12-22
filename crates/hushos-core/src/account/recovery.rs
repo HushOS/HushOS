@@ -185,9 +185,9 @@ pub(crate) fn entropy_from_phrase(phrase: &str) -> CoreResult<Zeroizing<Vec<u8>>
 ///
 /// ```
 /// use hushos_core::recovery_phrase_read;
-/// let read = recovery_phrase_read("Crop, od pro".into());
+/// let read = recovery_phrase_read("Crop, insd pro".into());
 /// let seen: Vec<_> = read.words.iter().map(|w| (w.start, w.end, w.known, w.begins)).collect();
-/// assert_eq!(seen, [(0, 4, true, false), (6, 8, false, false), (9, 12, false, true)]);
+/// assert_eq!(seen, [(0, 4, true, false), (6, 10, false, false), (11, 14, false, true)]);
 /// assert!(!read.valid);
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -594,7 +594,10 @@ mod tests {
     #[test]
     fn a_word_short_or_over_is_not_valid() {
         assert!(!recovery_phrase_read(REAL.rsplit_once(' ').unwrap().0.into()).valid);
-        assert!(!recovery_phrase_read(format!("{REAL} zoo")).valid);
+        // Whichever word is over: a few of them end in the bits the checksum would be read from.
+        for over in words() {
+            assert!(!recovery_phrase_read(format!("{REAL} {over}")).valid, "{over}");
+        }
         assert_eq!(recovery_phrase_read(String::new()), PhraseReading { words: vec![], valid: false });
     }
 
