@@ -530,6 +530,27 @@ function verdictSigner(current: Signer | null, note: RekeyNote | null | undefine
 }
 
 /*
+ * Who wrote an item's name, where its signature checked (or is of keys this person's devices
+ * first saw): null while that isn't known, or when it did not check. At the first metadata
+ * version that is who made the item.
+ */
+export function nameWriter(node: {
+    integrity: NodeIntegrity | Pending | null;
+    metadataSigner?: Signer | null;
+}): Signer | null {
+    const integrity = shownIntegrity(node.integrity);
+    if (!integrity || !['verified', 'seen'].includes(integrity.metadata)) return null;
+    return verdictSigner(node.metadataSigner ?? null, integrity.rekeyed?.metadata);
+}
+
+/* The first name this person knows a writer by (their own pin, else the family's list), or null. */
+export function writerFirstName(signer: Signer, names: SignerNames): string | null {
+    const named = nameSigner(signer, names);
+    if (named.kind === 'contact') return firstName(named.vouched?.name ?? named.name);
+    return named.kind === 'member' ? firstName(named.name) : null;
+}
+
+/*
  * Outside family folders, the same line for an item whose verified records
  * were written by someone this person trusts on a family's word ("Trust as
  * Lindqvist family does"): the verdict rests on that family's member list,

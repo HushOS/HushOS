@@ -38,6 +38,7 @@ import {
     buildingAcross,
     failedAcross,
     pathOf,
+    addedAcross,
     recentAcrossSpaces,
     recheckAcross,
     searchAcross,
@@ -568,6 +569,30 @@ export function formatWhen(iso: string | null | undefined, { lower = false } = {
     return lower ? relative[0]!.toLowerCase() + relative.slice(1) : relative;
 }
 
+const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
+/*
+ * How long ago, as Home says it after a verb: "just now", "10 min ago", "today", "yesterday",
+ * "Monday" within the week, then the day ("29 Sept"). `now` is the caller's, so a list that keeps
+ * the minutes current passes the same one to every row.
+ */
+export function formatAgo(iso: string | null | undefined, now: number) {
+    const date = parse(iso);
+    if (!date) return '';
+    const minutes = Math.floor((now - date.getTime()) / 60_000);
+    // A clock a little behind the server's: just now, never "in 2 min".
+    if (minutes < 1 && minutes > -60) return 'just now';
+    if (minutes >= 1 && minutes < 60) return `${minutes} min ago`;
+    const today = new Date(now);
+    const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    // Rounded: a day with a clock change in it is 23 or 25 hours long.
+    const days = Math.round((midnight.getTime() - day.getTime()) / 86_400_000);
+    if (days === 0) return 'today';
+    if (days === 1) return 'yesterday';
+    if (days > 1 && days < 7) return weekdayFormat.format(date);
+    return formatDay(iso);
+}
+
 /* What a folder list is ordered by, as on the phone apps. */
 export type SortKey = 'name' | 'modified' | 'size' | 'kind';
 export type SortOrder = { key: SortKey; ascending: boolean };
@@ -662,6 +687,10 @@ export function recentEverywhere(
     fresher?: DriveNode[],
 ) {
     return recentAcrossSpaces(driveClient, spaces.entries(), limit, keep, fresher);
+}
+/* What others added to the family folders open on this device (`addedAcross`). */
+export function addedByOthers(byOther: (node: DriveNode) => boolean, limit: number) {
+    return addedAcross(spaces.entries(), byOther, limit);
 }
 /* Every catalogue's records judged again, one's own and each family folder's (`recheckAcross`). */
 export function recheckAllIntegrity() {

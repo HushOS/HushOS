@@ -125,6 +125,32 @@ export function recentAcrossSpaces(
 }
 
 /*
+ * What other people added to the family folders open here, newest first, as Home's From others
+ * says it: items as they were made (at their first metadata version, so its writer is who made
+ * them) by someone `byOther` accepts. What came inside a folder counted here is that folder.
+ */
+export function addedAcross(
+    spaces: readonly FamilySpace[],
+    byOther: (node: DriveNode) => boolean,
+    limit: number,
+) {
+    const made = reachable(spaces)
+        .flatMap(({ client }) =>
+            client
+                .recentNodes((node) => node.metadataVersion === 1 && byOther(node))
+                .map((node) => ({ node, client })),
+        )
+        .sort((a, b) => Date.parse(b.node.createdAt) - Date.parse(a.node.createdAt));
+    const counted = new Set(made.map(({ node }) => node.id));
+    const shown: DriveNode[] = [];
+    for (const { node, client } of made) {
+        if (shown.length === limit) break;
+        if (!client.ancestorsOf(node.id).some((folder) => counted.has(folder.id))) shown.push(node);
+    }
+    return shown;
+}
+
+/*
  * After the people this person trusts changed (or a check is tried again): every record each
  * catalogue holds is judged again, one's own and every family folder's, so a family hit's
  * "Couldn’t check" goes once a check runs, as one's own does. Family folders are judged by

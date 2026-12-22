@@ -3,10 +3,10 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { CheckIcon, FileUpIcon, FolderPlusIcon } from 'lucide-react';
+import { ArrowLeftIcon, CheckIcon, ClockIcon, FileUpIcon, HouseIcon, TagIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
-import { AddMenu } from '@/components/drive/add-menu';
+import { AddFirst, AddMenu, DROP_HINT } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { DetailsPanel } from '@/components/drive/details-panel';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -21,8 +21,10 @@ import {
     SelectableMark,
     SkeletonRows,
     useListSelection,
+    useWidthInRem,
 } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
+import { FromOthers } from '@/components/drive/from-others';
 import { useListActions } from '@/components/drive/list-actions';
 import {
     NodeContextMenu,
@@ -31,6 +33,13 @@ import {
     SizeText,
     useWideScreen,
 } from '@/components/drive/node-actions';
+import {
+    MOST_TILES,
+    RecentTiles,
+    SkeletonTiles,
+    tileLayout,
+} from '@/components/drive/recent-tiles';
+import { SectionTitle } from '@/components/drive/section-title';
 import { Preview } from '@/components/drive/viewers/preview';
 import { isTyping } from '@/components/drive/shortcuts';
 import { Swatch } from '@/components/drive/tags/tag-colour';
@@ -43,7 +52,7 @@ import {
 } from '@/components/drive/upload-controls';
 import { PageHeader } from '@/components/shared/page-header';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { Button } from '@/components/ui/button';
+import { buttonVariants } from '@/components/ui/button';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { useMarkFirstRows } from '@/components/drive/first-paint';
 import {
@@ -67,13 +76,15 @@ import { restoredSeen } from '@/lib/drive/restored';
 import { useFamilyIndex } from '@/lib/families/family-index';
 
 /*
- * Home: where the app opens. What changed lately across every folder, My files'
- * and each family folder's, from the catalogues on this device, narrowed by a tag
- * (search finds things by kind: "photos"). Rows select, open and offer the same
+ * Home, where the app opens, and All recent files, one press from it: what changed lately across
+ * every folder, My files' and each family folder's, from the catalogues on this device. Home shows
+ * the latest few as pictures (recent-tiles.tsx), then what came from other people
+ * (from-others.tsx); All recent files is the whole list, narrowed by a tag (search finds things
+ * by kind: "photos"). One component, as what a row does is the same on both: they select, open and offer the same
  * menu as in their folder, by each one's own place (components/drive/list-actions.tsx):
  * a family folder's item is renamed, tagged, moved or trashed from here as in its
  * family folder, through that folder's client. A folder opens where it lives; a file
- * of My files opens in the viewer over Home, a family folder's in its folder.
+ * of My files opens in the viewer over the page, a family folder's in its folder.
  */
 
 const LIMIT = 50;
@@ -96,7 +107,27 @@ function ancestorsOf(node: DriveNode) {
 /* Whether a row is a family folder's: it opens in that folder, and reads that folder's tag list. */
 const inFamily = (node: DriveNode) => groupOfSpace(node.workspaceId) !== null;
 
+type RecentPage = '/app' | '/app/recent';
+
 export function HomeView() {
+    return <RecentView page="/app" />;
+}
+export function RecentFilesView() {
+    return <RecentView page="/app/recent" />;
+}
+
+/* The time now, again each minute: what "10 min ago" is counted from. */
+function useNow() {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+        return () => window.clearInterval(timer);
+    }, []);
+    return now;
+}
+
+function RecentView({ page }: { page: RecentPage }) {
+    const home = page === '/app';
     const { rootId, userId } = useDrive();
     const navigate = useNavigate();
     const router = useRouter();
@@ -104,8 +135,12 @@ export function HomeView() {
     // Family folders' catalogues too: their rows merge in as each is built.
     const catalogues = useCataloguesVersion();
     const familyIndex = useFamilyIndex(userId);
+    const search = useSearch({ strict: false }) as { preview?: string };
+    // Home draws only its tiles, unless a file is open over it: the viewer's arrows go through
+    // everything recent, and a link to one may be to an older one.
+    const limit = home && !search.preview ? MOST_TILES : LIMIT;
     // Recent's rows open first in every catalogue, family folders' as they come.
-    useEffect(() => wantRecent(LIMIT), [catalogues]);
+    useEffect(() => wantRecent(limit), [catalogues, limit]);
     const top = useQuery(folderQueryOptions(rootId));
     // Folders being made in the top folder and files on their way into it, drawn at once and
     // never acted on (lib/drive/pending-rows.ts).
@@ -124,21 +159,30 @@ export function HomeView() {
     // The catalogue knows every folder; the top folder's own listing is fresher right after
     // something is added here, and a row put back is ahead of it until the refresh, so both win
     // for the items they hold. A folder stands in for what it holds, after the tag.
-    const rows = useMemo(() => {
+    const recent = useMemo(() => {
         const keep = (node: DriveNode) =>
             !gone.has(node.id) &&
             // What was inside a folder trashed from here goes with it, not into the folder's place:
             // its folders as its own place's catalogue knows them (a family folder's too).
             (gone.size === 0 || !ancestorsOf(node).some((folder) => gone.has(folder.id))) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
-        return recentEverywhere(LIMIT, keep, [
+        return recentEverywhere(limit, keep, [
             ...pendingRows,
             ...back.values(),
             ...(top.data?.children ?? []),
         ]);
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows]);
+    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows, limit]);
+    const [pane, setPane] = useState<HTMLElement | null>(null);
+    const layout = tileLayout(useWidthInRem(pane));
+    const [detailsOpen, setDetailsOpen] = useState(false);
+    // Info beside the tiles leaves room for fewer: the ones there as it opened stay, or the one it
+    // is about could go.
+    const [kept, setKept] = useState(0);
+    const shown = Math.max(layout.shown, detailsOpen ? kept : 0);
+    // What is on the page, which is all that can be selected.
+    const rows = useMemo(() => (home ? recent.slice(0, shown) : recent), [home, recent, shown]);
     useMarkFirstRows(rows.length);
     // Every row enters as it is first drawn, but the server's row for one drawn pending takes its
     // place as it is (lib/drive/entrance.ts): entering starts it transparent.
@@ -159,10 +203,10 @@ export function HomeView() {
                 return false;
             }
         };
-        return new Set(rows.filter((row) => !settled(row)).map((row) => row.id));
+        return new Set(recent.filter((row) => !settled(row)).map((row) => row.id));
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [rows, top.data, back, catalogue, catalogues]);
+    }, [recent, top.data, back, catalogue, catalogues]);
     // Only settled rows can be selected, so no key, menu or bar acts on the others.
     const ids = useMemo(
         () => rows.filter((row) => !unsettled.has(row.id)).map((row) => row.id),
@@ -184,10 +228,8 @@ export function HomeView() {
     } = useListSelection(ids, dropRef);
     const picker = useRef<UploadPicker>(null);
     const [creating, setCreating] = useState(false);
-    const [detailsOpen, setDetailsOpen] = useState(false);
     const wide = useWideScreen();
     const paletteOpen = usePaletteOpen();
-    const search = useSearch({ strict: false }) as { preview?: string };
     const pushedPreview = useRef(false);
 
     const selection = rows.filter((row) => selected.has(row.id) && !unsettled.has(row.id));
@@ -196,11 +238,11 @@ export function HomeView() {
     const previewing = useMemo(
         () =>
             search.preview && !unsettled.has(search.preview)
-                ? (rows.find(
+                ? (recent.find(
                       (row) => row.id === search.preview && row.kind === 'file' && !inFamily(row),
                   ) ?? null)
                 : null,
-        [rows, search.preview, unsettled],
+        [recent, search.preview, unsettled],
     );
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
@@ -220,11 +262,11 @@ export function HomeView() {
     function showPreview(node: DriveNode | null, replace = false) {
         if (node) {
             if (!replace) pushedPreview.current = true;
-            void navigate({ to: '/app', search: { preview: node.id }, replace });
+            void navigate({ to: page, search: { preview: node.id }, replace });
         } else if (pushedPreview.current) {
             pushedPreview.current = false;
             router.history.back();
-        } else void navigate({ to: '/app', search: {}, replace: true });
+        } else void navigate({ to: page, search: {}, replace: true });
     }
     function open(node: DriveNode) {
         restoredSeen(node.id);
@@ -237,6 +279,7 @@ export function HomeView() {
     function showInfo(node: DriveNode) {
         if (wide) {
             setSelected(new Set([node.id]));
+            if (!detailsOpen) setKept(rows.length);
             setDetailsOpen(true);
         } else list.showInfo(node);
     }
@@ -296,6 +339,11 @@ export function HomeView() {
     );
     useHotkey('ArrowDown', () => moveFocus(1), { enabled });
     useHotkey('ArrowUp', () => moveFocus(-1), { enabled });
+    // Home's tiles stand side by side, so the sideways arrows are the ones a person tries first.
+    useHotkey('ArrowRight', () => moveFocus(1), { enabled: enabled && home });
+    useHotkey('ArrowLeft', () => moveFocus(-1), { enabled: enabled && home });
+    useHotkey('Shift+ArrowRight', () => moveFocus(1, true), { enabled: enabled && home });
+    useHotkey('Shift+ArrowLeft', () => moveFocus(-1, true), { enabled: enabled && home });
     useHotkey('Shift+ArrowDown', () => moveFocus(1, true), { enabled });
     useHotkey('Shift+ArrowUp', () => moveFocus(-1, true), { enabled });
     useHotkey('Mod+A', selectAll, { enabled, ignoreInputs: true });
@@ -334,7 +382,18 @@ export function HomeView() {
         catalogue.phase === 'opening' ||
         // The tags are My files', so a tag's rows never wait for the family's.
         (tag === null && familyIndex === 'pending');
-    const heading = tag ? tag.name : 'Recent';
+    const now = useNow();
+    const loading = rows.length === 0 && (building || top.isPending);
+    const nameOf = (node: DriveNode) => (
+        <HomeName
+            node={node}
+            rootId={rootId}
+            page={page}
+            onOpen={() => {
+                if (node.kind === 'file' && !inFamily(node)) pushedPreview.current = true;
+            }}
+        />
+    );
 
     return (
         <div
@@ -356,34 +415,41 @@ export function HomeView() {
                     </p>
                 </div>
             )}
-            <PageHeader title="Home">
-                {/* Adds into My files, as dropping onto Home does. */}
-                {folder && <AddMenu picker={picker} onNewFolder={() => setCreating(true)} />}
+            <PageHeader
+                title={home ? 'Home' : 'Recent files'}
+                back={
+                    !home && (
+                        <Link
+                            to="/app"
+                            aria-label="Home"
+                            className={cn(
+                                buttonVariants({ variant: 'ghost', size: 'icon' }),
+                                '-ml-2.5',
+                            )}
+                        >
+                            <ArrowLeftIcon />
+                        </Link>
+                    )
+                }
+            >
+                {/* Adds into My files, as dropping onto the page does. */}
+                {folder && !firstRun && (
+                    <AddMenu picker={picker} onNewFolder={() => setCreating(true)} />
+                )}
             </PageHeader>
             {firstRun ? (
                 <EmptyState
+                    icon={home ? HouseIcon : ClockIcon}
                     title="Nothing here yet"
-                    body="Files you add or change show up here. Drop some anywhere on this page to start."
-                    className="sm:pt-16"
+                    // A finger can't drop files.
+                    body={!coarse && DROP_HINT}
                 >
-                    {/* Outline: the header's Add is the page's one blue button. */}
-                    <Button variant="outline" onClick={() => picker.current?.pickFiles()}>
-                        <FileUpIcon />
-                        Upload files
-                    </Button>
-                    <Button variant="outline" onClick={() => setCreating(true)}>
-                        <FolderPlusIcon />
-                        New folder
-                    </Button>
+                    <AddFirst picker={picker} onNewFolder={() => setCreating(true)} />
                 </EmptyState>
             ) : (
                 <>
-                    {/* Recent is the page: its title first, then its tags. */}
-                    <h2 className="shrink-0 px-5 pb-3 text-lg leading-tight font-bold tracking-[-0.015em] sm:px-8 sm:text-[22px]">
-                        {heading}
-                    </h2>
                     {/* Hidden until there is a tag to choose. */}
-                    {tags.length > 0 && (
+                    {!home && tags.length > 0 && (
                         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pb-4 sm:px-8">
                             {tags.map((entry) => (
                                 <TagPill
@@ -402,16 +468,47 @@ export function HomeView() {
                         </div>
                     )}
                     <div className="flex min-h-0 flex-1">
-                        <div className="@container/list flex min-h-0 min-w-0 flex-1 flex-col">
-                            {rows.length === 0 &&
-                                (building || top.isPending ? (
-                                    <SkeletonRows rows={5} />
-                                ) : (
-                                    <FilterEmpty tagged={tag !== null} />
-                                ))}
-                            {rows.length > 0 && (
+                        <div
+                            ref={setPane}
+                            className="@container/list flex min-h-0 min-w-0 flex-1 flex-col"
+                        >
+                            {home && (
+                                <SectionTitle
+                                    action={
+                                        <Link
+                                            to="/app/recent"
+                                            className="text-link text-[13px] whitespace-nowrap"
+                                        >
+                                            All recent files
+                                        </Link>
+                                    }
+                                >
+                                    Recent
+                                </SectionTitle>
+                            )}
+                            {loading &&
+                                (home ? <SkeletonTiles {...layout} /> : <SkeletonRows rows={5} />)}
+                            {rows.length === 0 && !loading && <RecentEmpty tag={tag} home={home} />}
+                            {home && rows.length > 0 && (
+                                <RecentTiles
+                                    rows={rows}
+                                    columns={layout.columns}
+                                    now={now}
+                                    selected={selected}
+                                    focusShown={focusShown}
+                                    revealed={coarse && selection.length > 0}
+                                    unsettled={unsettled}
+                                    calm={calm}
+                                    entriesFor={entriesFor}
+                                    name={nameOf}
+                                    onSelect={select}
+                                    onToggle={toggle}
+                                    onOpen={open}
+                                />
+                            )}
+                            {!home && rows.length > 0 && (
                                 <table
-                                    aria-label={heading}
+                                    aria-label={tag ? tag.name : 'Recent files'}
                                     aria-multiselectable="true"
                                     className="w-full table-fixed border-collapse"
                                 >
@@ -427,7 +524,7 @@ export function HomeView() {
                                                 scope="col"
                                                 className={cn(LIST_COLUMN.access, 'w-44 text-left')}
                                             >
-                                                Who can open
+                                                Shared with
                                             </th>
                                             <th
                                                 scope="col"
@@ -532,20 +629,7 @@ export function HomeView() {
                                                                         />
                                                                     </SelectableMark>
                                                                 }
-                                                                name={
-                                                                    <HomeName
-                                                                        node={node}
-                                                                        rootId={rootId}
-                                                                        onOpen={() => {
-                                                                            if (
-                                                                                node.kind ===
-                                                                                    'file' &&
-                                                                                !inFamily(node)
-                                                                            )
-                                                                                pushedPreview.current = true;
-                                                                        }}
-                                                                    />
-                                                                }
+                                                                name={nameOf(node)}
                                                                 tags={
                                                                     <RowTags
                                                                         node={node}
@@ -611,12 +695,13 @@ export function HomeView() {
                                 </table>
                             )}
                             {catalogue.phase === 'failed' && (
-                                <p className="px-5 py-3 text-[13px] text-muted-foreground sm:px-8">
-                                    Only your top folder is shown. HushOS couldn’t look through your
-                                    other folders in this browser, and tries again next time you
-                                    open it.
+                                <p className="px-5 pb-6 text-[13px] text-muted-foreground sm:px-8">
+                                    Only your top folder is shown. HushOS couldn’t look through the
+                                    others in this browser.
                                 </p>
                             )}
+                            {/* After the page's own rows, so it never holds them up. */}
+                            {home && !loading && <FromOthers now={now} />}
                         </div>
                         {wide && detailsOpen && (
                             <DetailsPanel
@@ -637,6 +722,9 @@ export function HomeView() {
                     </div>
                 </>
             )}
+
+            {/* A new account can have something from others already. */}
+            {firstRun && home && <FromOthers now={now} />}
 
             {selection.length > 0 && (
                 <NodeSelectionBar
@@ -668,7 +756,7 @@ export function HomeView() {
             <Preview
                 // One's own files: a family folder's open in their folder, never over Home. The
                 // arrows step only to settled ones, as only those open here.
-                files={rows.filter(
+                files={recent.filter(
                     (row) => row.kind === 'file' && !inFamily(row) && !unsettled.has(row.id),
                 )}
                 current={previewing}
@@ -677,7 +765,11 @@ export function HomeView() {
                 onShare={list.share}
                 onInfo={list.openInfo}
                 access={(node) => (
-                    <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
+                    <AccessCell
+                        access={access.get(node.id)}
+                        inherited={inherited(node)}
+                        alone="Only you"
+                    />
                 )}
                 editable={(node) => list.capsOf([node]).edit}
             />
@@ -713,15 +805,17 @@ function RowTags({
 
 /*
  * The name is the link: a folder opens where it lives, a file opens in the viewer
- * over Home. A modifier-click opens it in a new tab; selection stays on the row.
+ * over the page. A modifier-click opens it in a new tab; selection stays on the row.
  */
 function HomeName({
     node,
     rootId,
+    page,
     onOpen,
 }: {
     node: DriveNode;
     rootId: string;
+    page: RecentPage;
     onOpen: () => void;
 }) {
     const props = {
@@ -743,7 +837,7 @@ function HomeName({
     return node.kind === 'folder' ? (
         <Link {...folderLink(rootId, node.id)} {...props} />
     ) : (
-        <Link to="/app" search={{ preview: node.id }} {...props} />
+        <Link to={page} search={{ preview: node.id }} {...props} />
     );
 }
 
@@ -771,21 +865,15 @@ function TagPill({ tag, selected, onClick }: { tag: Tag; selected: boolean; onCl
     );
 }
 
-/* Recent with nothing in it, or a tag that matches nothing, says so. */
-function FilterEmpty({ tagged }: { tagged: boolean }) {
-    if (tagged)
-        return (
-            <EmptyState
-                title="Nothing has this tag yet"
-                body="Select items and press T to tag them."
-                className="sm:py-12"
-            />
-        );
-    return (
+/* Recent with nothing in it, or a tag that matches nothing in it, says so. */
+function RecentEmpty({ tag, home }: { tag: Tag | null; home: boolean }) {
+    return tag ? (
+        <EmptyState icon={TagIcon} title={`Nothing tagged ${tag.name}`} />
+    ) : (
         <EmptyState
+            icon={ClockIcon}
             title="No recent files yet"
-            body="Files you add or change show up here."
-            className="sm:py-12"
+            className={home ? 'flex-none' : undefined}
         />
     );
 }

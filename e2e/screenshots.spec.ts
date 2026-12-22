@@ -565,10 +565,10 @@ async function wideShots(p: Page, suffix: string, scale: Scale) {
     await settle(p);
     await shoot(p, `family-folders${suffix}`, scale);
 
-    // Home: Add on the title row, then Recent with its filters.
+    // Home: Add on the title row, then the latest files as pictures.
     await p.getByRole('link', { name: 'Home', exact: true }).click();
     await expect(p.getByRole('heading', { name: 'Recent' })).toBeVisible({ timeout: 30_000 });
-    await expect(row(p, 'Holidays')).toBeVisible({ timeout: 60_000 });
+    await expect(row(p, 'Q3 report.md')).toBeVisible({ timeout: 60_000 });
     await settle(p);
     await shoot(p, `home-wide${suffix}`, scale);
     await p.getByRole('link', { name: 'My files', exact: true }).click();

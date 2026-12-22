@@ -11,7 +11,6 @@ import { AccountDialogs } from '@/components/app/user-menu';
 import { NavigationBar } from '@/components/app/navigation-bar';
 import { BarTitle } from '@/components/app/page-title';
 import { ApprovalBanner } from '@/components/account/device-approvals';
-import { NotificationsAsk } from '@/components/account/notifications-ask';
 import { ReleaseNotice } from '@/components/app/release-notice';
 import { CollisionDialog } from '@/components/drive/dialogs/collision-dialog';
 import { DriveRuntime } from '@/components/drive/drive-shell';
@@ -228,8 +227,6 @@ function AppLayout() {
                     className="flex min-h-0 min-w-0 flex-1 flex-col scroll-pb-[var(--selection-room,0px)] md:overflow-x-hidden md:overflow-y-auto"
                 >
                     <ReleaseNotice />
-                    {/* Keyed by account: another account signed in here starts from its own answer. */}
-                    <NotificationsAsk key={user.id} userId={user.id} />
                     {/* Another device asking this one to confirm a sign-in or a change (two-step design 12). */}
                     <ApprovalBanner key={`approvals-${user.id}`} />
                     {(rememberError || setupError) && (
