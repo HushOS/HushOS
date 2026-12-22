@@ -1384,7 +1384,7 @@ struct FamilyPage: View {
             let names = who.count > 1 ? who.dropLast().joined(separator: ", ") + " and " + who.last! : who[0]
             notice(title: "\(names) left the family. A manager needs to finish that before anyone can join or roles change.",
                    message: store.dueRunning.contains(groupId) ? "HushOS is finishing it on this device now."
-                       : "HushOS finishes it on this device the next time it checks the family.",
+                       : "HushOS tries again by itself.",
                    danger: false) { EmptyView() }
         }
     }
