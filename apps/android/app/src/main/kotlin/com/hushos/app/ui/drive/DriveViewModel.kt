@@ -537,7 +537,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private fun checkSession() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
+            withContext(Dispatchers.IO) { runCatching { Auth.finishSignOut(context) }; Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
             val seen = com.hushos.app.data.account.SessionGuard.seen()
             // A session stored on the phone opens the drive at once, from what the phone holds (docs/fast-open-design.md,
             // rule 1); the server's answer follows, and ends it as before if it ended. Only with no session stored does
@@ -1344,14 +1344,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         notices.clear()
         endArchive()
         endTextEdit()
-        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin)
+        // Nothing of the account is drawn from here; sign-in shows once nothing of it is on the phone either, which waits for no
+        // network (Auth.signOut). Screens going away don't stop it.
+        _state.value = DriveState(gate = Gate.CHECKING, origin = state.value.origin)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val cleared = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 ending?.close()
                 ending?.areaLedger?.clear()
-                Auth.signOut(context)
+                Auth.signOut(context, ending?.api?.session)
             }
             filesAppChanged()
+            // Someone signed in from a file picker meanwhile: the phone is theirs, and their drive opens.
+            if (cleared) _state.update { it.copy(gate = Gate.SIGNED_OUT) } else checkSession()
         }
     }
 
@@ -3119,7 +3123,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // As a rotation: the change ends this session, and its end is this phone's own doing until the sign-in after it has answered.
         ownChange = ownChange.begin()
         val asked = Shared.session(context)
+        val from = vault
         val changed = change { Auth.changePassword(context, current, new, twoStep) }
+        // Signed out while the server was answering: the person left, and isn't signed in again.
+        if (vault !== from) { ownChange = ownChange.ended(); return@launch }
         changed.exceptionOrNull()?.let { failure ->
             ownChange = ownChange.ended()
             if (failure is NotAuthenticated) sessionEnded(asked) else done(failure)

@@ -86,6 +86,24 @@ class AccountStoreTest {
         assertEquals(0, storesForgotten)
     }
 
+    /*
+     * The app was stopped partway through a sign-out, the session gone and the files still here. Fails if nothing says so at
+     * the next start, or if the same account signing in again finds what it had signed out of.
+     */
+    @Test
+    fun aSignOutCutShortIsKnownAndFinished() {
+        store.claim("alice")
+        leaveAlicesData()
+        assertTrue(runCatching { store.leave { throw InterruptedException("stopped") } }.isFailure)
+        assertTrue("nothing says the account is leaving", AccountStore(files, cache, noBackup).leaving())
+        store.claim("alice")
+        for (file in aliceFiles) assertFalse("$file came back with the same account", file.exists())
+        assertFalse("still leaving", store.leaving())
+        leaveAlicesData()
+        store.claim("alice")
+        for (file in aliceFiles) assertTrue("$file was lost after it", file.exists())
+    }
+
     @Test
     fun dataNobodyIsRecordedAsOwningIsRemovedBeforeASignIn() {
         // Kept before the owner was recorded (an older version signed out without wiping).

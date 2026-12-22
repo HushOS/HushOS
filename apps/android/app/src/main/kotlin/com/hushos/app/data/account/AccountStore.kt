@@ -41,6 +41,8 @@ import java.io.File
  */
 class AccountStore(private val files: File, private val cache: File, private val noBackup: File, private val forgetStores: () -> Unit = {}) {
     private val ownerFile = File(files, "account-owner")
+    /* A sign-out begun and not finished: there from before anything of the account goes until all of it went. */
+    private val leavingFile = File(files, "account-leaving")
 
     /* The account whose data is on the phone, or null when none is recorded. */
     fun owner(): String? = ownerFile.takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
@@ -48,11 +50,11 @@ class AccountStore(private val files: File, private val cache: File, private val
     /*
      * Before `userId` signs in: another account's data, or data nobody is recorded as
      * owning (kept before this store existed), is removed first. The same account
-     * signing in again (after its session ended) keeps what it kept.
+     * signing in again (after its session ended) keeps what it kept, unless it had signed out and that was cut short.
      */
     fun claim(userId: String) {
         val owner = owner()
-        if (owner == null || !owner.equals(userId, ignoreCase = true)) wipe(keepRecoveryFor = userId)
+        if (owner == null || !owner.equals(userId, ignoreCase = true) || leaving()) wipe(keepRecoveryFor = userId)
         // A recovery marker is this account's or nobody's.
         RecoveryWords.keepOnlyFor(userId)
         files.mkdirs()
@@ -62,6 +64,16 @@ class AccountStore(private val files: File, private val cache: File, private val
     /* A session already signed in when this store first runs: its data is its own. */
     fun adopt(userId: String) {
         if (owner() == null) { files.mkdirs(); ownerFile.writeText(userId) }
+    }
+
+    /* Whether the app was stopped in the middle of `leave`, with some of the account still here. */
+    fun leaving(): Boolean = leavingFile.exists()
+
+    /* The account leaves the phone: its session and keys (`keys`), then its files. Cut short, the next start finishes it. */
+    fun leave(keys: () -> Unit) {
+        runCatching { files.mkdirs(); leavingFile.writeText("") }
+        keys()
+        wipe()
     }
 
     /* Sign-out and account deletion: every account file, decrypted or not, and the owner. */
@@ -101,6 +113,7 @@ class AccountStore(private val files: File, private val cache: File, private val
         FamilyRecords.deleteAll(noBackup)
         forgetStores()
         ownerFile.delete()
+        leavingFile.delete()
     }
 
     companion object {

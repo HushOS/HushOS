@@ -17,6 +17,8 @@ class HushOSApplication : Application() {
         // Every start of the process (the app, a queued job, the Files app's provider): plaintext copies older than a day go.
         val cache = cacheDir
         Thread({
+            // First: a sign-out the app was stopped in the middle of. Nothing below looks at an account that is leaving.
+            runCatching { com.hushos.app.data.account.Auth.finishSignOut(this) }
             runCatching { DecryptedCopies.sweep(cache) }
             // Downloads a process died in the middle of (nothing of them was kept): gone, whoever they were for; one written
             // to in the last minutes may be this process's own, under way, and stays.

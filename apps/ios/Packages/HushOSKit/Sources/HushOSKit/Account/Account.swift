@@ -361,6 +361,7 @@ extension Auth {
     public static func changePassword(current: String, new: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
+        let asked = try testSession ?? session()
         let login = try opaqueStartLogin(password: current)
         let registration = try opaqueStartRegistration(password: new)
         let challenge = try await call("/api/auth/security/start", method: "POST", body: [
@@ -390,7 +391,8 @@ extension Auth {
         try done(try await call("/api/auth/security/finish", method: "POST", body: body, whole: true, lost: StepWords.lostSaved), lost: StepWords.lostSaved)
         // The device memory names the credential version; remember the account key under the new one.
         let memory = try deviceRemember(userId: userId, accountKey: accountKey, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
-        try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+        // Not if the person signed out while the server was answering: no key of the account comes back then.
+        try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
     }
 
     /* Proves the password once more, then the server removes the account; what is on this phone is the caller's to wipe (`AppModel.deleted`). */
@@ -619,13 +621,14 @@ extension Auth {
         if case .refused = sent { proved = .unknown } else {
             proved = await Reset.prove {
                 await proveReset(origin: asked.origin, email: email, password: password, phrase: phrase,
-                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, keepsSession: true)
+                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, replaces: asked)
             }
         }
-        return try rotated(phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
-                           settled: Reset.settle(sent: sent, proved: proved)) { memory in
-            try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
-        }
+        var kept: DeviceMemory?
+        let made = try rotated(phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
+                               settled: Reset.settle(sent: sent, proved: proved)) { kept = $0 }
+        if let kept { try? await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: kept)) } }
+        return made
     }
 
     /*

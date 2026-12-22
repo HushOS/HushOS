@@ -73,8 +73,7 @@ final class MacModel {
         started = true
         Task { await FolderPush.retryDeletions() }
         if leaving {
-            SharedKeychain.delete(SharedKeychain.sessionAccount)
-            SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
+            deleteKeys()
             await finishLeaving()
             return
         }
@@ -388,13 +387,27 @@ final class MacModel {
 
     /* MARK: Leaving */
 
-    /* Everything of the account on this Mac goes: Finder's location with what it downloaded, the keys, the lists. */
+    /*
+     * Everything of the account on this Mac goes: the session and the keys, then Finder's location with what it downloaded,
+     * and the lists. None of it waits for the server, which is told behind it, once, by the session from memory alone, as on
+     * iPhone (AccountWipe.signOut).
+     */
     func signOut() async {
+        let session = SharedKeychain.session
         closed()
         state = .checking
         leaving = true
-        await Auth.signOut()
+        deleteKeys()
+        if let session { Task { await Auth.endSession(origin: session.origin, token: session.token) } }
         await finishLeaving()
+    }
+
+    /* The session before the location: the extension drops what it half downloaded only once nobody is signed in. */
+    private func deleteKeys() {
+        SharedKeychain.delete(SharedKeychain.sessionAccount)
+        SharedKeychain.delete(SharedKeychain.deviceAccount)
+        // Signing out removes this device on the server; its key goes too, so the next sign-in is a new device.
+        SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
     }
 
     /*
@@ -422,9 +435,7 @@ final class MacModel {
     private func forgetRemoved() async {
         closed()
         leaving = true
-        // The session before the location: the extension drops what it half downloaded only once nobody is signed in.
-        SharedKeychain.delete(SharedKeychain.sessionAccount)
-        SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
+        deleteKeys()
         notice = ""
         await finishLeaving()
         if notice.isEmpty { notice = "This Mac was removed from your account. Sign in again to use it." }

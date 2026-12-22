@@ -130,6 +130,47 @@ import Testing
         answer.continuation.yield()
     }
 
+    /*
+     * A password change or a key rotation is with the server when the person signs out. Its answer brings the account's key,
+     * and a rotation's a session: neither is stored after the wipe, nor beside the next account's, and both are while the
+     * account is still here. Fails if either comes back to a phone the person signed out of.
+     */
+    @Test @MainActor func whatArrivesAfterTheSignOutIsNotStored() async throws {
+        let phone = phone
+        phone.store.settle()
+        func key() async throws -> Bool {
+            var written = false
+            try await locked { try await AccountWipe.ifHere(ended, store: phone.store, stored: { phone.stored }) { written = true } }
+            return written
+        }
+        func session() async throws -> Bool {
+            var written = false
+            do {
+                try await locked {
+                    try await Auth.land(AccountOwner(ended), in: phone.store, if: { AccountWipe.stillHere(ended, store: phone.store, stored: phone.stored) },
+                                        waits: true, deleteSession: {}) { written = true }
+                }
+            } catch is SignedOutMeanwhile {}
+            return written
+        }
+        #expect(try await key())
+        // The change ends the session itself, and its end may be heard of first.
+        phone.stored = .read(nil)
+        #expect(try await key())
+        #expect(try await session())
+
+        phone.stored = .read(ended)
+        phone.store.owe(OwedWipe(ended))
+        #expect(try await key() == false, "stored beside a wipe still owed")
+        #expect(await wipe() == .wiped)
+        #expect(try await key() == false)
+        #expect(try await session() == false)
+        #expect(phone.store.owner() == nil, "the account claimed the phone again")
+        try await locked { try await phone.signIn(someoneElse) }
+        #expect(try await key() == false)
+        #expect(try await session() == false)
+    }
+
     /* Fails without the lock: the wipe looked before the sign-in stored its session, and erased what it had claimed. */
     @Test(arguments: [false, true]) @MainActor func aSignInUnderWayStopsTheWipe(another: Bool) async throws {
         try await locked {

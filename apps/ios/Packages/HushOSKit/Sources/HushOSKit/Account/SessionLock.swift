@@ -135,6 +135,11 @@ final class Hold: @unchecked Sendable {
 }
 
 /* A wipe (or another sign-in) held the session for all of the wait: nothing was claimed or stored. */
+/* The person signed out while a change of theirs waited for the server: what it brought is not stored. */
+struct SignedOutMeanwhile: WordedError, Equatable {
+    var errorDescription: String? { "HushOS was signed out meanwhile." }
+}
+
 struct SessionBusy: WordedError, Equatable {
     var errorDescription: String? { "HushOS is still finishing with the last session on this device. Try again in a moment." }
 }

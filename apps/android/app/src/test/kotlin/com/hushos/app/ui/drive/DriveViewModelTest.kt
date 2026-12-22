@@ -108,6 +108,42 @@ class DriveViewModelTest {
     }
 
     /*
+     * The server hangs on the sign-out. Sign-in shows all the same, with nothing of the account on the phone by then; someone
+     * signs in, and the server answers. Fails if sign-in shows while the session, a key or the account's files are still here,
+     * or if the late answer ends the session stored since.
+     */
+    @Test
+    fun signInShowsOnceThePhoneIsClearedAndALateLogoutTouchesNothing() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val held = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path == "auth/logout") { asked.countDown(); held.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        try {
+            model.signOut()
+            var early: String? = null
+            eventually("sign-in shows") {
+                (model.state.value.gate == Gate.SIGNED_OUT).also { shown ->
+                    if (shown) early = listOfNotNull(Shared.session(app)?.let { "session" }, Shared.device(app)?.let { "account key" },
+                        com.hushos.app.data.account.AccountStore.of(app).owner()?.let { "files" }).joinToString()
+                }
+            }
+            assertEquals("still here when sign-in showed", "", early)
+            assertTrue("the server was told", asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            val next = first.copy(token = "next", userId = java.util.UUID.randomUUID().toString())
+            com.hushos.app.data.account.AccountStore.of(app).claim(next.userId)
+            Shared.writeSession(app, next)
+            held.countDown()
+            repeat(50) { main(); Thread.sleep(20) }
+            assertEquals("the late answer ended the next session", "next", Shared.session(app)?.token)
+            assertEquals(next.userId, com.hushos.app.data.account.AccountStore.of(app).owner())
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+        }
+    }
+
+    /*
      * Requests of the first account are out when it signs out and another sign-in takes its place; each is answered 401 then.
      * The new session stays, signed in: the refresh after a trash, a quiet read, a contact act and an account request alike.
      * And while the first account is still the one open, a sign-in stored by a file picker isn't cleared by that account's end.

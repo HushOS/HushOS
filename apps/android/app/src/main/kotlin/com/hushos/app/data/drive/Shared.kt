@@ -117,10 +117,6 @@ object Shared {
         JSONObject().put("bundle", rememberedDeviceToJson(memory.bundle)).put("deviceKey", base64urlEncode(memory.deviceKey)),
     )
 
-    fun clearDevice(context: Context) {
-        prefs(context).edit().remove(DEVICE).apply()
-    }
-
     fun deviceIdentity(context: Context): DeviceIdentity? = read(context, DEVICE_IDENTITY)?.let {
         runCatching { DeviceIdentity(it.getString("userId"), it.getString("emailHash"), it.getString("deviceId"), base64urlDecode(it.getString("seed"))) }.getOrNull()
     }
@@ -133,6 +129,16 @@ object Shared {
 
     fun clearDeviceIdentity(context: Context) {
         runCatching { prefs(context).edit().remove(DEVICE_IDENTITY).apply() }
+    }
+
+    /*
+     * The session and the keys that open its account, in one write that is on disk when this returns: a sign-out's first
+     * step. A store that can't be opened holds nothing anyone can read, and the account's files still go.
+     */
+    fun clearAccount(context: Context) {
+        com.hushos.app.data.vault.SavedHere.forget()
+        runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).commit() }
+        FilesRoots.changed(context)
     }
 
     /*

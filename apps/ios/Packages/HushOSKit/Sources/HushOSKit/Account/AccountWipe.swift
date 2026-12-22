@@ -37,6 +37,27 @@ public enum AccountWipe {
     }
 
     /*
+     * Whether what this phone holds is still `session`'s account's: that session is the stored one, or it ended and nobody
+     * signed in since. Not once it was wiped, nor while a wipe is owed.
+     */
+    static func stillHere(_ session: SharedKeychain.Session, store: AccountStore = .shared,
+                          stored: SharedKeychain.Lookup<SharedKeychain.Session> = SharedKeychain.sessionLookup) -> Bool {
+        guard case .read(let now) = stored, store.owed() == nil else { return false }
+        if let now { return now.tag == session.tag }
+        return store.owner() == AccountOwner(session)
+    }
+
+    /*
+     * A key that a server's answer brought for `session`'s account, stored by `write` in one step with the look, so never after
+     * the account's wipe. Without the lock nothing is stored: the next unlock makes the key again.
+     */
+    static func ifHere(_ session: SharedKeychain.Session, store: AccountStore = .shared,
+                       stored: @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
+                       write: () throws -> Void) async throws {
+        _ = try await SessionLock.hold(patience: .seconds(5)) { _ in if stillHere(session, store: store, stored: stored()) { try write() } }
+    }
+
+    /*
      * Under the lock: a look, the Files locations (`locations` says whether they all went, and asks the look it is handed
      * before each step of its own), then the look again and, in the same synchronous step, `wipe`: the session and the data,
      * and whether all of it went.
