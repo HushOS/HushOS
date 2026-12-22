@@ -1,0 +1,33 @@
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_0c6e1ab3b3ba53 195-199,369-432,528-532,567-568,1150-1158
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_908aae2af07fcd 345-372
+packages/drive/src/client.family-rotation.test.ts
+  s_4677cab5ae2f49::t_c84539900f5fa7 266
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_ce7fb041f31628 77,79-80,83,85,115,200-204,238-278,509-512,1733-1737,3736-3760,5325-5330,5394,5401-5411,5542-5631,5633,6082-6084,6926-6927
+packages/drive/src/kept.ts
+  s_4677cab5ae2f49::t_9f2a755a790cb0 77,87
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_7c1336ccbecdf9 28,1137-1138,3386-3387,3404,3462,3482,3597,3611-3615,3662-3671,3677,3737-3824
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_171a126037ca03 169,244-247
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_6c5f93ea28e288 1,9-24,26-31,35,242-358,395-406,472-473,527-528,535-537,543-546,571,573,583-600,655-701,733-734,742-744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aa89c82778499e8a38d3b5ce1efbf4e54eaa2398",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
