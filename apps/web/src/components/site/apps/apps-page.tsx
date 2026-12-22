@@ -56,14 +56,14 @@ const does = [
     },
     {
         title: 'Editing',
-        text: 'Text, tables, photos and PDF pages, changed on the phone and saved as a new locked version.',
+        text: 'Text, tables, photos and PDF pages, changed on the phone, then locked and saved.',
     },
     { title: 'Your own server', text: 'The gear on the sign-in screen takes its address.' },
 ];
 
 const kept = [
     'No analytics, no advertising and no tracking in either app.',
-    'Files are locked on the phone before they upload, and unlocked on the phone when you open them.',
+    'Files are locked on the phone before they upload. Ones you keep on it are stored there unlocked.',
     'Signing out removes everything of yours from the phone.',
     'Your files and lists stay out of the phone’s backups.',
     'The apps have no lock of their own. Your phone’s passcode is the lock.',
@@ -72,7 +72,7 @@ const kept = [
 const questions = [
     {
         q: 'Is it the same account as on the web?',
-        a: 'Yes. The same account, the same keys and the same files. A folder you make on the phone is there in the browser.',
+        a: 'Yes, with the same keys and the same files. A folder you make on the phone is there in the browser.',
     },
     {
         q: 'Do I need to be online?',

@@ -1,16 +1,14 @@
-import { Radio } from '@base-ui/react/radio';
-import { RadioGroup } from '@base-ui/react/radio-group';
 import { cn } from 'cn';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { shotSrcSet, url } from '@/components/site/screenshot';
+import { hasShot, shotSrcSet, url } from '@/components/site/screenshot';
 import { useTheme } from '@/components/theme/theme-provider';
 
 /*
  * The Phone apps page's opening: press an example, and both phones show where it starts and then
  * where one press takes you. Every screen is a real capture. The second one arrives the way each
- * phone does it: the iPhone's slides in from the side, Android's fades over. The rows are a radio
- * group, so arrow keys walk them, and pressing the chosen one plays it again. Without motion the
- * phones go straight to the result.
+ * phone does it: the iPhone's slides in from the side, Android's fades over. The rows are buttons,
+ * and pressing the chosen one plays it again. Without motion the phones go straight to the result.
+ * An example is offered only where every phone shown has its pictures.
  */
 
 type Platform = 'ios' | 'android';
@@ -30,7 +28,8 @@ const alts: Record<Screen, string> = {
     notice: 'The lock screen: Jonas Berg shared something with you',
     shared: 'Shared, with the folder from Jonas',
 };
-const SIZES = '(min-width: 62rem) 17rem, 45vw';
+/* How wide a phone gets: two share the stage, one alone has it to itself. */
+const sizesFor = (phones: number) => (phones > 1 ? '(min-width: 62rem) 17rem, 45vw' : '17rem');
 
 const examples = {
     trip: {
@@ -72,10 +71,12 @@ const HEADER = 72;
 function Capture({
     platform,
     screen,
+    sizes,
     alt = '',
 }: {
     platform: Platform;
     screen: Screen;
+    sizes: string;
     /* What it shows, on the screen that is on top. */
     alt?: string;
 }) {
@@ -89,13 +90,13 @@ function Capture({
                 <source
                     media="(prefers-color-scheme: dark)"
                     srcSet={shotSrcSet(`${name}-dark`, width)}
-                    sizes={SIZES}
+                    sizes={sizes}
                 />
             )}
             <img
                 src={url(chosen)}
                 srcSet={shotSrcSet(chosen, width)}
-                sizes={SIZES}
+                sizes={sizes}
                 width={width}
                 height={height}
                 alt={alt}
@@ -109,7 +110,7 @@ function Capture({
 /* What the phones show: the screen on top, how it got there, and the one it came over. */
 type Shown = { screen: Screen; how?: 'start' | 'press'; under?: Screen; turn: number };
 
-function Phone({ platform, shown }: { platform: Platform; shown: Shown }) {
+function Phone({ platform, shown, sizes }: { platform: Platform; shown: Shown; sizes: string }) {
     return (
         <div
             data-platform={platform}
@@ -124,7 +125,7 @@ function Phone({ platform, shown }: { platform: Platform; shown: Shown }) {
                     data-how={shown.how}
                     className="phone-under absolute inset-0"
                 >
-                    <Capture platform={platform} screen={shown.under} />
+                    <Capture platform={platform} screen={shown.under} sizes={sizes} />
                 </div>
             )}
             <div
@@ -135,6 +136,7 @@ function Phone({ platform, shown }: { platform: Platform; shown: Shown }) {
                 <Capture
                     platform={platform}
                     screen={shown.screen}
+                    sizes={sizes}
                     alt={`${alts[shown.screen]}, on ${phones[platform].name}.`}
                 />
             </div>
@@ -145,7 +147,13 @@ function Phone({ platform, shown }: { platform: Platform; shown: Shown }) {
 export function Play({ platforms, children }: { platforms: Platform[]; children: ReactNode }) {
     const { theme } = useTheme();
     const stage = useRef<HTMLDivElement>(null);
-    const rows = useRef<HTMLDivElement>(null);
+    const rows = useRef<HTMLUListElement>(null);
+    const sizes = sizesFor(platforms.length);
+    const offered = (Object.keys(examples) as Example[]).filter((key) =>
+        examples[key].screens.every((screen) =>
+            platforms.every((platform) => hasShot(`${platform}-${screen}`)),
+        ),
+    );
     const [example, setExample] = useState<Example>('trip');
     const [shown, setShown] = useState<Shown>({ screen: 'home', turn: 0 });
     const [says, setSays] = useState('');
@@ -153,24 +161,22 @@ export function Play({ platforms, children }: { platforms: Platform[]; children:
     const turn = useRef(0);
     useEffect(() => () => void (turn.current = -1), []);
 
-    /* Fetches an example's screens before they are due, at the scale the phones will ask for. */
-    const fetchScreens = (next: Example) => {
+    /* Fetches a screen before it is due, at the scale the phones will ask for. */
+    const fetchScreen = (screen: Screen) => {
         const dark =
             theme === 'dark' ||
             (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         return Promise.all(
-            examples[next].screens.flatMap((screen) =>
-                platforms.map((platform) => {
-                    const image = new Image();
-                    image.sizes = SIZES;
-                    image.srcset = shotSrcSet(
-                        `${platform}-${screen}${dark ? '-dark' : ''}`,
-                        phones[platform].width,
-                    );
-                    // A picture that fails leaves the phone's black, as an <img> would.
-                    return image.decode().catch(() => undefined);
-                }),
-            ),
+            platforms.map((platform) => {
+                const image = new Image();
+                image.sizes = sizes;
+                image.srcset = shotSrcSet(
+                    `${platform}-${screen}${dark ? '-dark' : ''}`,
+                    phones[platform].width,
+                );
+                // A picture that fails leaves the phone's black, as an <img> would.
+                return image.decode().catch(() => undefined);
+            }),
         );
     };
 
@@ -182,23 +188,26 @@ export function Play({ platforms, children }: { platforms: Platform[]; children:
         setSays('');
         // On a phone the rows can fill the screen: bring the result into view, as far as the pressed row allows.
         const box = stage.current!.getBoundingClientRect();
-        const row = rows.current!.children[Object.keys(examples).indexOf(next)]!;
+        const row = rows.current!.children[offered.indexOf(next)]!;
         const under = box.bottom - window.innerHeight;
         const room = row.getBoundingClientRect().top - HEADER;
         if (under > 0 && room > 0)
             window.scrollBy({ top: Math.min(under, room), behavior: calm ? 'auto' : 'smooth' });
-        const ready = fetchScreens(next);
+        const result = fetchScreen(last);
         if (calm) {
-            await ready;
+            await result;
             if (mine !== turn.current) return;
             setShown({ screen: last, turn: mine * 2 });
         } else {
+            // The pause is for looking at the first screen, so it starts once that is there.
+            await fetchScreen(first);
+            if (mine !== turn.current) return;
             setShown((before) =>
                 before.screen === first
                     ? before
                     : { screen: first, how: 'start', under: before.screen, turn: mine * 2 },
             );
-            await Promise.all([ready, new Promise((resolve) => setTimeout(resolve, PAUSE))]);
+            await Promise.all([result, new Promise((resolve) => setTimeout(resolve, PAUSE))]);
             if (mine !== turn.current) return;
             setShown({ screen: last, how: 'press', under: first, turn: mine * 2 + 1 });
         }
@@ -209,40 +218,46 @@ export function Play({ platforms, children }: { platforms: Platform[]; children:
         <div className="grid grid-cols-1 items-end gap-x-14 gap-y-8 lg:grid-cols-2">
             <div className="lg:self-center lg:pb-16">
                 {children}
-                <RadioGroup
+                <ul
                     ref={rows}
                     aria-label="Play it on the phones"
-                    value={example}
-                    onValueChange={(value) => void play(value as Example)}
                     className="mt-5 grid gap-0.5 sm:mt-7 sm:max-w-[460px] sm:gap-1.5"
                 >
-                    {(Object.keys(examples) as Example[]).map((key) => (
-                        <Radio.Root
-                            key={key}
-                            value={key}
-                            aria-label={`${examples[key].title}. ${examples[key].text}`}
-                            onClick={() => {
-                                if (key === example) void play(key);
-                            }}
-                            onPointerEnter={() => void fetchScreens(key)}
-                            className="play-row group cursor-pointer rounded-[14px] px-3.5 pt-2.5 pb-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring sm:px-4.5 sm:pt-3 sm:pb-3.5"
-                        >
-                            <b className="block text-lg leading-[1.35] tracking-[-0.02em] decoration-1 underline-offset-4 group-not-data-checked:group-hover:underline sm:text-xl">
-                                {examples[key].title}
-                            </b>
-                            <span className="block text-[15px] leading-[1.4] sm:text-base">
-                                {examples[key].text}
-                            </span>
-                        </Radio.Root>
+                    {offered.map((key) => (
+                        <li key={key}>
+                            <button
+                                type="button"
+                                aria-pressed={key === example}
+                                onClick={() => void play(key)}
+                                onPointerEnter={() =>
+                                    examples[key].screens.forEach(
+                                        (screen) => void fetchScreen(screen),
+                                    )
+                                }
+                                className="play-row group w-full cursor-pointer rounded-[14px] px-3.5 pt-2.5 pb-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring sm:px-4.5 sm:pt-3 sm:pb-3.5"
+                            >
+                                <span className="block text-lg leading-[1.35] font-semibold tracking-[-0.02em] decoration-1 underline-offset-4 group-aria-pressed:font-extrabold group-not-aria-pressed:group-hover:underline sm:text-xl">
+                                    {examples[key].title}
+                                </span>
+                                <span className="block text-[15px] leading-[1.4] sm:text-base">
+                                    {examples[key].text}
+                                </span>
+                            </button>
+                        </li>
                     ))}
-                </RadioGroup>
+                </ul>
             </div>
             <div
                 ref={stage}
-                className="mx-auto flex aspect-[1/.92] w-full max-w-[560px] items-start justify-center gap-3.5 overflow-hidden px-[5px] pt-[5px] sm:gap-6"
+                className={cn(
+                    'mx-auto flex w-full items-start justify-center gap-3.5 overflow-hidden px-[5px] pt-[5px] sm:gap-6',
+                    platforms.length > 1
+                        ? 'aspect-[1/.92] max-w-[560px]'
+                        : 'aspect-[1/1.95] max-w-[220px] sm:max-w-[280px]',
+                )}
             >
                 {platforms.map((platform) => (
-                    <Phone key={platform} platform={platform} shown={shown} />
+                    <Phone key={platform} platform={platform} shown={shown} sizes={sizes} />
                 ))}
                 <output className="sr-only">{says}</output>
             </div>

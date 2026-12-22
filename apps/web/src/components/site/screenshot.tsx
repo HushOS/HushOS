@@ -25,6 +25,12 @@ export function url(name: string) {
     return found;
 }
 
+/* Whether a screenshot is there in both themes and at every scale. */
+export const hasShot = (name: string) =>
+    ['', '-dark'].every((theme) =>
+        ['', '@1.5x', '@1x'].every((scale) => `${name}${theme}${scale}.png` in files),
+    );
+
 /* A picture's three scales as a srcset; `width` is the 2x file's. */
 export const shotSrcSet = (variant: string, width: number) =>
     `${url(`${variant}@1x`)} ${Math.round(width / 2)}w, ${url(`${variant}@1.5x`)} ${Math.round((width * 3) / 4)}w, ${url(variant)} ${width}w`;
