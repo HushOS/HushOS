@@ -1,0 +1,55 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_8ccb78ece43240 56,201,263,300,344-350,361-362,633,662,694,751
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_16b4519b88a1a2 46-51,338-343,396,457-459
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4677cab5ae2f49::t_9b217f8c3bc4a1 137-140
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_e5cb2a69011d11 60,667-687,691,694,697,719,733-734,738,740,755,762,768,2771
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_47098a8201d486 80,1555,1583,1589-1617,1654,1736,1789,2126,2144,5215-5221
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_4677cab5ae2f49::t_ee2cdda5b5f9cd 460,475
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_79a26f8a1f9cd6 8,32-33,106-188
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_4653862b682c2a 16,304-340
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_5707765050d539 966,975,2146-2147
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_bc7d0019899759 207-217,221,239-240,320,357,362
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_0c988717bc2db9 84-88
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_49f441ac7cd98f 499-500
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_3eb03f614aca54 237-238,260-262,289-290,296
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_edccd6fdf51506 103-104,547,558,560,564,567,582,594,599-629,643,651,653
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_0423fd609b6355 657-664,1761,1781-1870,1961-1962,1970-1973,2067-2068,2098-2100
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_b05ebbc69fca67 746-747,749-756
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_2c525286518e06 1339,1420,1441-1462,1472,1498,1526
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_2e1588beb34b85 322-332
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_a444395f3242a1 852-856,858-863
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f91449f22d6cff00509ca1a939f6d67fb6960f48",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
