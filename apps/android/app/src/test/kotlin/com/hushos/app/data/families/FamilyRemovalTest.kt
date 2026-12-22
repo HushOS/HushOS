@@ -271,6 +271,9 @@ class FamilyRemovalTest {
         family.dueMarkLeft = listOf(graceId)
         assertTrue(phone.sync.runDue(summary).markedLeft)
         val root = server.node(family.rootId)
+        // The key change this phone just started, still to be walked: only while one runs is a previous key put again.
+        server.startRun(root.id, root.keyEpoch)
+        family.run = Triple(java.util.UUID.randomUUID().toString(), root.id, root.keyEpoch)
         val good = root.previous!!
         val junk = base64urlEncode(ByteArray(base64urlDecode(good.first).size) { 7 })
         root.previous = good.copy(first = junk)

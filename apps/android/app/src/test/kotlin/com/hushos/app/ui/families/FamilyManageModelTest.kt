@@ -78,6 +78,8 @@ class FamilyManageModelTest {
 
     private lateinit var host: Host
     private lateinit var model: FamiliesModel
+    /* How far the model's clock is ahead: a test moves it past a wait. */
+    @Volatile private var ahead = 0L
 
     @Before
     fun signIn() {
@@ -88,7 +90,7 @@ class FamilyManageModelTest {
         family.waiting(server.grace, "grace@example.org", "Grace Hopper")
         val app = RuntimeEnvironment.getApplication()
         host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
-        model = FamiliesModel(host)
+        model = FamiliesModel(host) { System.currentTimeMillis() + ahead }
         runBlocking { model.refreshFamilies() }
         assertTrue(model.states[family.groupId] is FamilyState.Accepted)
         assertTrue(model.manages(family.groupId))
@@ -140,15 +142,16 @@ class FamilyManageModelTest {
     }
 
     /*
-     * The server refuses the marking: said once, and the checks right after sign nothing. Fails if every check signs new keys
-     * for the whole family again, for as long as the server refuses.
+     * The server refuses the marking: said once, and the checks right after sign nothing. A check after the rest tries again
+     * and, refused in the same words, says nothing more. Fails if every check signs new keys for the whole family again, none
+     * ever does, or the same notice comes back for as long as the server refuses.
      */
     @Test
     fun aRefusedLeavingIsNotSignedAgainAtEveryCheck() {
         val grace = family.pendingRows.map(PendingPerson::from).single()
         assertEquals(LetIn.Landed, host.vault.families.letIn(family.summary, grace))
         family.dueMarkLeft = listOf(grace.userId.lowercase())
-        repeat(4) {
+        repeat(8) {
             family.rotatingAnswers.add { _, _ -> 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.") }
         }
         settled { model.refreshFamilies(force = true) }
@@ -156,6 +159,9 @@ class FamilyManageModelTest {
         assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first }.distinct())
         repeat(2) { settled { model.refreshFamilies(force = true) } }
         assertEquals("signed again right after", signed, family.rotatingCalls.size)
+        ahead = 31_000L
+        settled { model.refreshFamilies(force = true) }
+        assertTrue("never tried again", family.rotatingCalls.size > signed)
         assertEquals(1, host.read().size)
     }
 
