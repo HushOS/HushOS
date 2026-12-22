@@ -162,6 +162,8 @@ Run against 1.16.0 with one manager upgraded: the web's family code, the iPhone'
 
 **So an app this old and an upgraded manager can't be in one family, and there is no way round it family by family:** the same old app raises the false alarm about her outside the family too. Whether older apps are turned away, and when, is decision 3 of section 12. What the code holds whatever the answer: **the lowest versions and the `identity` switch are one switch and not two settings.** A server that takes a version 3 identity refuses older apps in the same answer, and none can be set to do the one without the other.
 
+**The new app's own words have to lead somewhere.** One day it will meet a list it can't check either, signed by a kind of key that came after it. It must not say "Open the family again, then try again." then, as 1.16.0 does, since that never helps. It says that HushOS has to be updated, on the family's page and on its closed folders, and the button does that. It can tell the two apart: a signature or a key of a length it doesn't know is an app too old, and one of a known length that doesn't hold is a list it refuses. The server has a say in what it shows, so the words never tell the person the family is fine. This belongs to the PR that upgrades the apps.
+
 #### A family half upgraded
 
 Every app in it is new by then, so each can check both kinds of signature. What differs is the keys people have, and what the list says of them.
