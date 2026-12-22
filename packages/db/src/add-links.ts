@@ -203,7 +203,13 @@ export async function updateAddLink(input: {
                 ...(input.title ? { title: input.title } : {}),
                 ...(input.seal ? { ...input.seal, generation: link.generation + 1 } : {}),
                 ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
-                ...(input.spaceLimit !== undefined ? { spaceLimit: input.spaceLimit } : {}),
+                // With other room than it had, that it has none is news again.
+                ...(input.spaceLimit !== undefined
+                    ? {
+                          spaceLimit: input.spaceLimit,
+                          noticesTold: sql`array_remove(${driveAddLinks.noticesTold}, 'link-full')`,
+                      }
+                    : {}),
             })
             .where(eq(driveAddLinks.id, input.linkId))
             .returning({ ...listed, ...makers });

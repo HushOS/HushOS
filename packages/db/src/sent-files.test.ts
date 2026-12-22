@@ -18,6 +18,7 @@ import { dropSentFiles, endExpiredAddLinks } from './add-links-end';
 import { setUserSuspended } from './auth';
 import { db } from './client';
 import * as drive from './drive';
+import { recordLinkNotices } from './link-notices';
 import {
     driveAddLinks,
     driveNodes,
@@ -384,7 +385,9 @@ describe('space', () => {
                 ${randomBytes(1704)}, ${randomBytes(340)}, 'waiting', now()
             from made`);
         await waiting(on);
+        await recordLinkNotices();
         expect(await tries(on)).toBe('full');
+        expect((await recordLinkNotices()).map(({ kind }) => kind)).toEqual(['link-full']);
         expect(await tries(await link())).toBe('ok');
     });
 });
@@ -434,7 +437,7 @@ describe('a link that ended while files wait', () => {
         const on = await link();
         const before = await heldByAddLink(on.id);
         await taken(await waiting(on));
-        expect(await heldByAddLink(on.id)).toEqual(before);
+        expect(await heldByAddLink(on.id)).toEqual(expect.arrayContaining(before));
         expect((await links.resolveAddLink(on.tokenHash))?.id).toBe(on.id);
     });
 

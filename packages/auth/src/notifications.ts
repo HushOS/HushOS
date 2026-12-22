@@ -1,4 +1,4 @@
-import { authRepository, notificationsRepository } from '@hushos/db';
+import { authRepository, notificationsRepository, recordLinkNotices } from '@hushos/db';
 import type { NotificationData, NotificationKind } from '@hushos/db/schema';
 import { notificationsEnv } from '@hushos/env/notifications';
 import { log as serverLog } from '@hushos/logging';
@@ -50,7 +50,11 @@ export async function notify<K extends NotificationKind>(
         data,
         onlyDeviceId,
     });
-    if (!recorded) return null;
+    return recorded && ping(recorded, kind);
+}
+
+/* Pings the devices an event is for. One that isn't reached finds it with the rest as it wakes. */
+async function ping(recorded: notificationsRepository.RecordedEvent, kind: NotificationKind) {
     const [pinged, pushed] = await allEnded([
         pingRelay(recorded.handles, recorded.id, recorded.class),
         pushToBrowsers(recorded.webPush, recorded.id, recorded.class),
@@ -134,6 +138,16 @@ export async function notifyFamilyWaiting(groupId: string, waitingUserId: string
             .filter((userId) => userId !== waitingUserId)
             .map((userId) => notify(userId, 'family-waiting', { groupId, waitingUserId })),
     );
+}
+
+/*
+ * What there is to say about links that let people add files, of any of them: so what a process that
+ * stopped left unsaid goes with the next (packages/db/src/link-notices.ts).
+ */
+export async function notifyAboutLinks() {
+    if (!notificationsEnabled()) return;
+    const recorded = await recordLinkNotices();
+    await allEnded(recorded.map((event) => ping(event, event.kind)));
 }
 
 /* ------------------------------------------------------------------------- */

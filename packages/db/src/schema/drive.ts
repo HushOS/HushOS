@@ -20,6 +20,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { bytes, oneOf, personSignature } from './bytes';
 import { bytea, users } from './auth';
+import type { LinkNotice } from './notifications';
 import { workspaces } from './workspaces';
 
 /*
@@ -716,6 +717,9 @@ export const driveLinks = pgTable(
  * neither a live row that lacks something nor an ended one that kept it. `created_at` then says when
  * it ended too.
  *
+ * `notices_due` names what is still to be said about it (NOTIFICATION_KINDS), `notices_told` what is
+ * said once, and `files_told_at` when new files last were (link-notices.ts).
+ *
  * But for what was sent and is still to be taken in: only `maker_record` opens it, bound to its
  * `generation`. While `waiting` counts any, an ended row keeps those two. The trigger of
  * `drive_sent_files` keeps the count, and as the last one goes the row is cleared of them too.
@@ -748,6 +752,9 @@ export const driveAddLinks = pgTable(
         lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
         // Files received and not yet taken in. Written by the trigger of drive_sent_files alone.
         waiting: integer().notNull().default(0),
+        noticesDue: text('notices_due').$type<LinkNotice>().array().notNull().default([]),
+        noticesTold: text('notices_told').$type<LinkNotice>().array().notNull().default([]),
+        filesToldAt: timestamp('files_told_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
     },
@@ -759,6 +766,9 @@ export const driveAddLinks = pgTable(
         index('drive_add_links_maker_waiting_idx')
             .on(table.makerUserId)
             .where(sql`waiting > 0`),
+        index('drive_add_links_notices_idx')
+            .on(table.id)
+            .where(sql`notices_due <> '{}'`),
         index('drive_add_links_expiry_idx')
             .on(table.expiresAt)
             .where(sql`revoked_at is null`),
@@ -768,7 +778,7 @@ export const driveAddLinks = pgTable(
         ),
         check(
             'drive_add_links_ended_empty',
-            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}) = 0 and cardinality(${table.noticesDue}) + cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
         ),
         check('drive_add_links_waiting', sql`${table.waiting} >= 0`),
     ],
