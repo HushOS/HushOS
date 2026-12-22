@@ -1,0 +1,48 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/RecoveryKitText.kt
+  s_4677cab5ae2f49::t_e81bf21c23e35c 3-4,38-93
+  s_4677cab5ae2f49::t_6b7c74a835c3e5 94
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/SignupRules.kt
+  s_4677cab5ae2f49::t_2163b3d6459a87 49
+  s_4677cab5ae2f49::t_6a2b3a6855dbff 40-48,50-58
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_53a3f33e2f60ea::t_487535707fae2e 81,516,518,523,527-531
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_b1d1533208a954 149
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/RecoveryKitTextTest.kt
+  s_4677cab5ae2f49::t_df98c6e3ca8593 59-128
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_2c73d48c05aa03 316
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_944aae9e892173 462
+  s_4677cab5ae2f49::t_eb2fb204e9ce2c 453-461,463
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/RecoverScreen.kt
+  s_4677cab5ae2f49::t_65de1eda343ceb 58-62,317-318,329,389-399,438-439,466
+  s_4677cab5ae2f49::t_fad391c19474fe 84-95,97-114,140,170,183,190,202-203,225-226,228-230,232-235,237-245,256,258,264,267,269-276,279-289,293-294,296,300,305-306,313,316,319-328,330,333-336,358-371,375-388,400-406,408,415
+  s_4677cab5ae2f49::t_65b082987c995c 96,231,265-266,277-278
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_418cc4ad96e9c8 2189-2190
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3bfd56d920e25ba621de72dc702f3af9f2af7663",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_53a3f33e2f60ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02abd143-4565-4920-b34f-0acf9ebeead5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
