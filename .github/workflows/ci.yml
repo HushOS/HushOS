@@ -1216,6 +1216,7 @@ jobs:
             # A later commit's `latest` can land between the gate and the pull, and production
             # then comes up on it: that release counts too.
             - name: Wait for the published release
+              id: published
               if: steps.gate.outputs.skip == 'false'
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -1229,18 +1230,53 @@ jobs:
                     fi
                     if [[ "$live" == "$GITHUB_SHA" ]]; then
                       echo "Published release is ready."
+                      echo "release=$live" >> "$GITHUB_OUTPUT"
                       exit 0
                     fi
                     if [[ -n "$live" && "$live" != "$compared" ]]; then
                       compared=$live
                       if [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$live" --jq .status || true)" == ahead ]]; then
                         echo "Production came up on $live, a later commit."
+                        echo "release=$live" >> "$GITHUB_OUTPUT"
                         exit 0
                       fi
                     fi
                     sleep 5
                   done
                   echo "Timed out waiting for the published release." >&2
+                  exit 1
+            # The copy before goes on answering beside it until Coolify has stopped it, usually some
+            # seconds; three minutes are far more than that takes. Asked once a second, each time on a
+            # connection of its own, until thirty answers in a row came from this release: with any
+            # other copy left, one of them would be its.
+            - name: Every copy that answers is the new one
+              if: steps.gate.outputs.skip == 'false'
+              env:
+                  DEPLOY_ORIGIN: ${{ vars.DEPLOY_ORIGIN }}
+                  RELEASE: ${{ steps.published.outputs.release }}
+              run: |
+                  same=0 other='' end=$((SECONDS + 180))
+                  while [[ $SECONDS -lt $end ]]; do
+                    # No answer says nothing of which copies there are.
+                    if curl --fail --silent --max-time 10 --dump-header "$RUNNER_TEMP/health" --output /dev/null "$DEPLOY_ORIGIN/api/health"; then
+                      live=$(tr -d '\r' < "$RUNNER_TEMP/health" | awk 'tolower($1) == "x-hushos-release:" { print $2 }')
+                      if [[ "$live" == "$RELEASE" ]]; then
+                        same=$((same + 1))
+                        if [[ $same -ge 30 ]]; then
+                          echo "Every copy that answers is $RELEASE${other:+; the last answer from another came ${since}s into this step}."
+                          exit 0
+                        fi
+                      else
+                        same=0 other=${live:-one without a release} since=$SECONDS
+                      fi
+                    fi
+                    sleep 1
+                  done
+                  if [[ -n "$other" ]]; then
+                    echo "::error title=An older copy still answers::$DEPLOY_ORIGIN still answers from $other beside $RELEASE. Stop the older copies on the server."
+                  else
+                    echo "::error title=No steady answer::$DEPLOY_ORIGIN/api/health answered $same times in three minutes."
+                  fi
                   exit 1
 
     # The one check branch protection needs: it fails when any job above failed or was
