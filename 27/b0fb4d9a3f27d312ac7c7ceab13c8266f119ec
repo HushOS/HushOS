@@ -1,0 +1,19 @@
+apps/web/src/routes/index.tsx
+  s_8edc29829df00e::t_87dbed89b8c58e 302-304,465,567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "27b0fb4d9a3f27d312ac7c7ceab13c8266f119ec",
+  "prompts": {},
+  "sessions": {
+    "s_8edc29829df00e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad09dfaa726b1579b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
