@@ -100,7 +100,7 @@ const seen: { what: string; text: string; paid?: string | true; counted?: string
     },
     {
         what: 'Sharing',
-        text: 'Which accounts you share with, and what each may do. That a link exists, whether it has a password, when it ends and how often it was opened.',
+        text: 'Which items you share, with which accounts, and what each may do. That a link exists, whether it has a password, when it ends and how often it was opened.',
     },
     {
         what: 'Your family',
