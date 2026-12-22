@@ -470,7 +470,7 @@ fn a_seal_from_before_an_upgrade_opens_only_along_the_link_to_the_new_keys() {
             Kind::Key => group_key_seal_statement(seal.key_ctx(), resigned.clone()),
             Kind::Grant => area_grant_statement(seal.grant_ctx(), resigned.clone()),
         };
-        resigned.extend(sign_identity(&message.unwrap(), &f.maya3.keys).unwrap());
+        resigned.extend(sign_identity(&f.maya3.keys, &message.unwrap()).unwrap());
         assert!(seal.open(&resigned, &newest, &f.maya3, None, &f.sam.keys).is_err());
     }
 }
