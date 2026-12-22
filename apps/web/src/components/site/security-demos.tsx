@@ -117,7 +117,7 @@ export function PaddingDemo() {
                 className="mt-2 grid gap-2.5 tabular-nums sm:grid-cols-2 sm:gap-5"
             >
                 <div>
-                    <dt className="text-muted-foreground">Reaches us as</dt>
+                    <dt className="text-muted-foreground">Padded to</dt>
                     <dd className="text-[17px] font-bold">{formatBytes(padded)}</dd>
                 </div>
                 <div>
@@ -127,6 +127,9 @@ export function PaddingDemo() {
                     </dd>
                 </div>
             </dl>
+            <p className="mt-3 text-muted-foreground">
+                For a file without a thumbnail. A thumbnail is padded with it.
+            </p>
         </div>
     );
 }

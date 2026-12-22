@@ -1,11 +1,15 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { SecurityPage } from '@/components/site/security-page';
+import { getAnalyticsServerFn } from '@/lib/site/analytics';
 import { SECURITY_UPDATED } from '@/lib/site/security';
 import { cardUrl, pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { day, jsonLd, organization } from '@/lib/site/structured-data';
 
 export const Route = createFileRoute('/security/')({
-    loader: () => ({ origin: publicOrigin() }),
+    loader: async () => ({
+        origin: publicOrigin(),
+        countsVisits: (await getAnalyticsServerFn()) !== null,
+    }),
     head: ({ loaderData }) => ({
         meta: loaderData
             ? pageSocialMeta({
@@ -34,5 +38,9 @@ export const Route = createFileRoute('/security/')({
               ]
             : [],
     }),
-    component: SecurityPage,
+    component: Security,
 });
+
+function Security() {
+    return <SecurityPage countsVisits={Route.useLoaderData().countsVisits} />;
+}

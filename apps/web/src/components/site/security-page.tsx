@@ -77,8 +77,11 @@ const answers: { id: string; title: string; text: string; demo?: ReactNode }[] =
     },
 ];
 
-/* What the server holds or learns, checked against the database's tables; `paid` only where plans are sold. */
-const seen: { what: string; text: string; paid?: string | true }[] = [
+/*
+ * What the server holds or learns, checked against the database's tables. `paid` is said only where
+ * plans are sold, `counted` only where this server counts visits: two settings, either without the other.
+ */
+const seen: { what: string; text: string; paid?: string | true; counted?: string }[] = [
     {
         what: 'You',
         text: 'Your name, your email address, and which account or creator’s code you signed up through.',
@@ -105,7 +108,7 @@ const seen: { what: string; text: string; paid?: string | true }[] = [
     },
     {
         what: 'Notifications',
-        text: 'If you turn them on: which devices get them, and what each was about, for 30 days.',
+        text: 'Which of your devices get them. What each one was about, for 30 days, even if no device gets it.',
     },
     {
         what: 'Paying',
@@ -115,18 +118,19 @@ const seen: { what: string; text: string; paid?: string | true }[] = [
     {
         what: 'Your connection',
         text: 'Your IP address reaches us, as it does any site you open. We use it to slow down guessing and abuse, keep only a scrambled form of it for that, and don’t write it in our logs.',
-        paid: ' When you pay, Polar gets it to work out tax. On public pages like this one we count visits, without names or cookies.',
+        paid: ' When you pay, Polar gets it to work out tax.',
+        counted: ' On public pages like this one we count visits, without names or cookies.',
     },
     {
         what: 'What someone reports',
-        text: 'That one file or folder, opened to us by the person who reported it.',
+        text: 'That one file, or that folder and everything in it, names included. The person who reports it opens it to us.',
     },
 ];
 
 const unseen = [
     'Your password or your 24 words',
     'The name of any file or folder',
-    'What’s in them, thumbnails included, unless someone you shared with reports it',
+    'What’s in them, thumbnails included',
     'What you search for',
     'Your tags, or what carries them',
     'What a link opens, or its password',
@@ -165,7 +169,7 @@ function ExactLink({ id, about }: { id: string; about: string }) {
     );
 }
 
-export function SecurityPage() {
+export function SecurityPage({ countsVisits }: { countsVisits: boolean }) {
     const { hasSession, billingEnabled, freeQuotaBytes } = useRouteContext({ from: '__root__' });
     const inApp = useInApp();
     return (
@@ -215,7 +219,7 @@ export function SecurityPage() {
                                 <h3 className="mb-4.5 text-[21px] font-bold">We can see</h3>
                                 <dl className="grid gap-4.5">
                                     {seen.map(
-                                        ({ what, text, paid }) =>
+                                        ({ what, text, paid, counted }) =>
                                             (paid !== true || billingEnabled) && (
                                                 <div
                                                     key={what}
@@ -227,6 +231,7 @@ export function SecurityPage() {
                                                         {typeof paid === 'string' &&
                                                             billingEnabled &&
                                                             paid}
+                                                        {countsVisits && counted}
                                                     </dd>
                                                 </div>
                                             ),
@@ -243,6 +248,10 @@ export function SecurityPage() {
                                         </li>
                                     ))}
                                 </ul>
+                                <p className="mt-5 text-pretty text-muted-foreground">
+                                    One exception: when someone who can open an item reports it, we
+                                    get its key. Then we see its name and what’s in it.
+                                </p>
                             </div>
                         </div>
                         <div className="mt-3">

@@ -356,7 +356,7 @@ Every folder and file in Drive has its own key, wrapped under its parent’s key
         ['Node key', '32 random bytes per folder or file, wrapped under the parent node key'],
         [
             'Metadata',
-            'Name, type, size and modified time, encrypted under the node key and padded to 256-byte steps, so its length does not follow the name',
+            'Name, type, size and modified time, encrypted under the node key and padded to 256-byte steps, so its length shows only which step it falls in',
         ],
         ['Content key', '32 random bytes per file version, wrapped under the node key'],
         ['Wrap', 'XChaCha20-Poly1305 with a fresh 24-byte nonce'],
@@ -547,7 +547,7 @@ How a rotation visits every item, survives moves made while it runs, and keeps o
 
 <Section id="reports" title={contents.reports}>
 
-Anyone who can see something through a share or a link can report it. Reporting is the only way the people who run the service can see a file: the reporter’s device locks that one item’s key to them. They can then dismiss the report, remove the content, hold it, suspend the uploader, or pass it to the relevant authority. Nothing you haven’t shared can be reported, because nobody else can see it.
+Anyone who can see something through a share or a link can report it. Reporting is the only way the people who run the service can see a file: the reporter’s device locks that one item’s key to them, and a folder’s key opens what is in it. They can then dismiss the report, remove the content, hold it, suspend the uploader, or pass it to the relevant authority. Nothing you haven’t shared can be reported, because nobody else can see it.
 
 <Exact>
 
@@ -582,7 +582,10 @@ An operator opens a report under their own identity. Which operators a report is
 
 <Terms
     rows={[
-        ['Never', 'File names, contents, thumbnails, folder names, or any key'],
+        [
+            'Never',
+            'File names, contents, thumbnails, folder names, or any key, unless it is reported (below)',
+        ],
         [
             'Always',
             'Your email, the shape of your tree (ids and parents), the size of each encrypted object (padded, so a file’s size only to within a few percent), times, how much you store, and which account wrote each change',
@@ -611,7 +614,14 @@ An operator opens a report under their own identity. Which operators a report is
             'Photos shared without location',
             'Not where or with what a photo was taken. Remove location and camera details, when you share a photo or make a link to it, makes the cleaned picture on your device: decoded and written again upright at its own size, with its colour profile (which can name the device it was made for) and nothing else, so no EXIF, XMP or IPTC details such as GPS, camera or dates. It is encrypted before it leaves like any upload, so the server sees a new file of a padded size beside the photo, shared or linked at once, or, if you chose to replace the photo, a new version of it and its earlier versions deleted. The share or link is asked for on a request that names the cleaned version, and the server makes it only while that is the photo’s current and only readable version. Ordinary shares and links name no version, so the server can tell that this share or link was made for a photo shared without its details, and which version it was. On the web it can also tell that you used an image tool then, since that code is fetched the first time. The original keeps its details for whoever already has access to it, unless you replaced it. A moving image or a motion photo (a photo with a short video in the same file) isn’t cleaned at all, since its other frames or its video would be lost.',
         ],
-        ['Reports', 'The content of an item, once someone with access reports it'],
+        [
+            'Reports',
+            'The name and content of an item, and of everything in it if it is a folder, once someone with access reports it: the report carries its key',
+        ],
+        [
+            'Notifications',
+            'What each one is about and when, for 30 days, whether or not a device gets it, and which devices do. With notices about shares or about your family turned off in Settings, new ones of that kind are not stored; security notices, such as a new sign-in, always are',
+        ],
         [
             'Devices',
             'The name each of your devices gave itself or you gave it (names are not encrypted), its kind, how it signed in, and when it was added and last active, to the hour',
