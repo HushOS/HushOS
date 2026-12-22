@@ -294,13 +294,16 @@ export function driveOf(workspaceId: string, owner: string) {
      */
     async function keptKeys(id: string, by = owner) {
         const { items, steps } = await kept(by);
-        type Wrap = {
-            node_id: string;
-            key_epoch: number;
-            key_envelope: Buffer;
-            parent_id: string | null;
-            parent_key_epoch: number;
-        };
+        return keysFrom(items.find((entry) => entry.node.id === id)?.keys ?? [], steps);
+    }
+    type Wrap = {
+        node_id: string;
+        key_epoch: number;
+        key_envelope: Buffer;
+        parent_id: string | null;
+        parent_key_epoch: number;
+    };
+    async function keysFrom(wraps: readonly Wrap[], steps: readonly Wrap[]) {
         const opened = new Map<string, Uint8Array[]>();
         const under = (wrap: Wrap) =>
             wrap.parent_id === null
@@ -332,11 +335,45 @@ export function driveOf(workspaceId: string, owner: string) {
             left = still;
         }
         const keys: Uint8Array[] = [];
-        for (const wrap of items.find((entry) => entry.node.id === id)?.keys ?? []) {
+        for (const wrap of wraps) {
             const key = await open(wrap);
             if (key) keys.push(key);
         }
         return keys;
+    }
+    /* What a member's batch replaced of these items, or of all of a first page. */
+    async function replaced(items?: string[], by = owner) {
+        const page = await keptRepair.listReplaced({ workspaceId, userId: by, items });
+        if (page.status !== 'ok') throw new Error(page.status);
+        return page;
+    }
+    /* A replaced record opened with the keys that came with it: a name, or a version's sizes and key. */
+    async function openPart(
+        id: string,
+        part: { metadata_version: number | null; envelope: Buffer },
+    ) {
+        const page = await replaced([id]);
+        const item = page.items[0]!;
+        const keys = await keysFrom(item.replaced.keys, page.replacedSteps);
+        for (const key of keys) {
+            if (part.metadata_version !== null) {
+                const found = await name(part.envelope, id, part.metadata_version, key);
+                if (found) return { name: found, record: null };
+                continue;
+            }
+            const { version_id } = part as keptRepair.ReplacedPartRow;
+            const now = item.versions.find((version) => version.id === version_id)!;
+            const context = {
+                workspaceId,
+                nodeId: id,
+                versionId: now.id,
+                objectId: now.object_id,
+                suite: now.content_suite,
+            };
+            const record = await openVersion(part.envelope, key, context).catch(() => null);
+            if (record) return { name: null, record: { ...record, context } };
+        }
+        return null;
     }
     /* Whether one of `keys` is `key`. */
     const among = (keys: Uint8Array[], key: Uint8Array) =>
@@ -437,6 +474,8 @@ export function driveOf(workspaceId: string, owner: string) {
         named,
         kept,
         keptKeys,
+        replaced,
+        openPart,
         among,
         opens,
         keyUnder,

@@ -1,7 +1,7 @@
-import { inArray, sql } from 'drizzle-orm';
+import { inArray, type SQL, sql } from 'drizzle-orm';
 import type { db } from './client';
 import type { Tx } from './drive';
-import { driveKeptSteps, driveNodes } from './schema';
+import { driveKeptSteps, driveNodes, driveReplacedSteps } from './schema';
 
 /*
  * Keeping what a move, a restore to the top folder or a rename replaces (docs/drive-design.md,
@@ -136,6 +136,8 @@ async function full(tx: Tx, nodeId: string) {
     const found = await tx.execute<{ full: boolean }>(sql`
         select (select count(*) from drive_kept_keys where node_id = ${nodeId} and by_other)
              + (select count(*) from drive_kept_names where node_id = ${nodeId} and by_other)
+             + (select count(*) from drive_replaced_keys where node_id = ${nodeId})
+             + (select count(*) from drive_replaced_parts where node_id = ${nodeId} and kind = 'name')
              >= ${MAX_KEPT_BY_OTHERS} as full
     `);
     return found.rows[0]!.full;
@@ -149,6 +151,8 @@ export async function keepKey(
         above: readonly string[];
         sameKey?: boolean;
         changeSeq: number;
+        /* A key change's own write, which the limit never refuses: it would leave the change waiting. */
+        always?: boolean;
     },
 ): Promise<boolean> {
     const { workspaceId, nodeId, changeSeq } = input;
@@ -161,7 +165,7 @@ export async function keepKey(
     `);
     const { holder: theirs, any } = state.rows[0]!;
     if (theirs && input.seen && !any) return true;
-    if (!theirs && (await full(tx, nodeId))) return false;
+    if (!theirs && !input.always && (await full(tx, nodeId))) return false;
     await keepSteps(tx, workspaceId, nodeId, input.above);
     // A released app's write names no number: it only moved the item, and put nothing back.
     const repaired = theirs && input.seen && !input.sameKey;
@@ -195,6 +199,7 @@ export async function keepSteps(
     nodeId: string,
     /* The folders above it, root first. */
     above: readonly string[],
+    into: typeof driveKeptSteps | typeof driveReplacedSteps = driveKeptSteps,
 ) {
     const ids = [...above, nodeId];
     const rows = await tx
@@ -235,10 +240,10 @@ export async function keepSteps(
         for (const epoch of epochs) groups.push({ id, epoch });
         epochs = named;
     }
-    if (steps.length) await tx.insert(driveKeptSteps).values(steps).onConflictDoNothing();
+    if (steps.length) await tx.insert(into).values(steps).onConflictDoNothing();
     // Copied where they are: a folder may have more than one request's worth of parameters.
     await tx.execute(sql`
-        insert into drive_kept_steps
+        insert into ${into}
             (workspace_id, node_id, key_epoch, key_envelope, parent_id, parent_key_epoch, previous)
         select k.workspace_id, k.node_id, k.key_epoch, k.key_envelope, k.parent_id,
                k.parent_key_epoch, false
@@ -312,6 +317,120 @@ export async function dropKept(
 }
 
 /*
+ * Before a key change's batch from someone who doesn't manage the family gives an item a new key: the
+ * item's key, its name and each version's record as they are, until a manager's device has compared them
+ * with what took their place (kept-repair.ts, listReplaced).
+ *
+ * Of a part that is here already only who replaced it since is noted: a version's content key never
+ * changes and a name only with its version number, so the first record is what any later one has to say.
+ * The key, and the folders' above it, are copied only for a part that wasn't here. What a move or a
+ * rename left waiting goes along, since a new key ends that (dropKeptNames, dropReplacedKeys).
+ */
+export async function keepReplaced(
+    tx: Tx,
+    input: {
+        workspaceId: string;
+        nodeId: string;
+        writer: string;
+        /* The change number of the batch's write. */
+        changeSeq: number;
+        /* The folders above the item, root first: asked for only when something is copied. */
+        above: () => Promise<readonly string[]>;
+        /*
+         * Only its name, which a manager's own batch puts an earlier one in place of, since it opens
+         * with none of the item's keys: until the item is confirmed, as a rename would keep it.
+         */
+        nameOnly?: boolean;
+    },
+) {
+    const { workspaceId, nodeId, nameOnly = false } = input;
+    const by = nameOnly ? sql`'{}'::uuid[]` : sql`array[${input.writer}::uuid]`;
+    const { rows } = await tx.execute<{ added: boolean }>(sql`
+        insert into drive_replaced_parts
+            (workspace_id, node_id, kind, metadata_version, version_id, key_epoch, envelope, signer,
+             signature, origin_envelope, origin_key_envelope, origin_signer, origin_signature,
+             rekey_signature, unopened, replaced_by)
+        select n.workspace_id, n.id, 'name', n.metadata_version, null::uuid, n.key_epoch,
+               n.metadata_envelope, n.metadata_signer, n.metadata_signature, n.metadata_origin_envelope,
+               n.metadata_origin_key_envelope, n.metadata_origin_signer, n.metadata_origin_signature,
+               n.metadata_rekey_signature, n.metadata_unopened, ${by}
+        from drive_nodes n where n.id = ${nodeId}
+        union all
+        select k.workspace_id, k.node_id, 'name', k.metadata_version, null, k.key_epoch,
+               k.metadata_envelope, k.metadata_signer, k.metadata_signature, k.metadata_origin_envelope,
+               k.metadata_origin_key_envelope, k.metadata_origin_signer, k.metadata_origin_signature,
+               k.metadata_rekey_signature, k.unopened, '{}'::uuid[]
+        from drive_kept_names k join drive_nodes n on n.id = k.node_id
+        where k.node_id = ${nodeId} and k.key_epoch = n.key_epoch
+          and k.metadata_version < n.metadata_version and not ${nameOnly}
+        union all
+        select v.workspace_id, v.node_id, 'version', null, v.id, n.key_epoch, v.content_key_envelope,
+               v.signer, v.signature, v.origin_envelope, v.origin_key_envelope, v.origin_signer,
+               v.origin_signature, v.rekey_signature, v.unopened, ${by}
+        from file_versions v join drive_nodes n on n.id = v.node_id
+        where v.node_id = ${nodeId} and v.status = 'ready' and not ${nameOnly}
+        on conflict on constraint drive_replaced_parts_once do update
+            set replaced_by = drive_replaced_parts.replaced_by || excluded.replaced_by
+            where not drive_replaced_parts.replaced_by @> excluded.replaced_by
+        returning xmax = 0 as added
+    `);
+    if (!rows.some((row) => row.added)) return;
+    await keepSteps(tx, workspaceId, nodeId, await input.above(), driveReplacedSteps);
+    await tx.execute(sql`
+        insert into drive_replaced_keys
+            (node_id, replaced_seq, workspace_id, key_envelope, key_epoch, parent_id, parent_key_epoch)
+        select id, ${input.changeSeq}, workspace_id, key_envelope, key_epoch, parent_id, parent_key_epoch
+        from drive_nodes where id = ${nodeId}
+        union all
+        select k.node_id, k.replaced_seq, k.workspace_id, k.key_envelope, k.key_epoch, k.parent_id,
+               k.parent_key_epoch
+        from drive_kept_keys k join drive_nodes n on n.id = k.node_id
+        where k.node_id = ${nodeId} and k.key_epoch = n.key_epoch and not k.frozen
+        on conflict do nothing
+    `);
+}
+
+/*
+ * What keepReplaced kept for items: a manager's device has confirmed them, or they are deleted for good.
+ * Or of one version alone, deleted for good, with the keys only it was under.
+ */
+export async function dropReplaced(
+    tx: Tx,
+    workspaceId: string,
+    nodeIds: readonly string[],
+    versionId: string | null = null,
+) {
+    if (!nodeIds.length) return;
+    const only = versionId === null ? sql`` : sql`and version_id = ${versionId}::uuid`;
+    const parts = await tx.execute<{ one: number }>(sql`
+        with gone as (
+            delete from drive_replaced_parts where node_id = any(${uuids(nodeIds)}) ${only} returning 1
+        )
+        select 1 as one from gone limit 1`);
+    if (!parts.rows.length) return;
+    const gone = await tx.execute<StepRef>(sql`
+        delete from drive_replaced_keys k
+        where k.node_id = any(${uuids(nodeIds)})
+          and not exists (select 1 from drive_replaced_parts p
+                          where p.node_id = k.node_id and p.key_epoch = k.key_epoch)
+        returning k.parent_id, k.parent_key_epoch
+    `);
+    await dropSteps(tx, workspaceId, gone.rows, 'replaced');
+}
+
+/*
+ * The items of `workspaces` with something keepReplaced kept, and every folder above one: what the
+ * clean-ups that run by themselves pass over, however old it is. Somebody who may delete still can.
+ */
+export const withReplaced = (inWorkspaces: SQL) => sql`
+    with recursive up as (
+        select distinct p.node_id as id from drive_replaced_parts p where p.workspace_id in (${inWorkspaces})
+        union
+        select n.parent_id from drive_nodes n join up on up.id = n.id where n.parent_id is not null
+    )
+    select id from up`;
+
+/*
  * An item just given a new key by a key change (never one only wrapped again): its kept names are
  * under a key it no longer has, and go. Its kept keys stay until the change finishes: what is still
  * to be re-keyed inside may open only through one.
@@ -374,11 +493,22 @@ type StepRef = { parent_id: string; parent_key_epoch: number };
  * as a whole rather than step by step: folders moved into each other at different times can
  * lead round in a circle, which counting references would never free.
  */
-async function dropSteps(tx: Tx, workspaceId: string, refs: readonly StepRef[]) {
+async function dropSteps(
+    tx: Tx,
+    workspaceId: string,
+    refs: readonly StepRef[],
+    of: 'kept' | 'replaced' = 'kept',
+) {
     if (!refs.length) return;
     const distinct = [
         ...new Map(refs.map((ref) => [`${ref.parent_id}:${ref.parent_key_epoch}`, ref])).values(),
     ];
+    const steps = sql.raw(`drive_${of}_steps`);
+    const keys = sql.raw(`drive_${of}_keys`);
+    const frozen =
+        of === 'kept'
+            ? sql`or exists (select 1 from drive_kept_keys k where k.node_id = f.node_id and k.frozen)`
+            : sql``;
     await tx.execute(NO_JIT);
     await tx.execute(sql`
         with recursive freed as (
@@ -388,29 +518,28 @@ async function dropSteps(tx: Tx, workspaceId: string, refs: readonly StepRef[]) 
             ) as r(node_id, key_epoch)
             union
             select s.parent_id, s.parent_key_epoch
-            from freed f join drive_kept_steps s
+            from freed f join ${steps} s
                 on s.workspace_id = ${workspaceId} and s.node_id = f.node_id
                and s.key_epoch = f.key_epoch
             where s.parent_id is not null
         ),
         needed as (
             select f.node_id, f.key_epoch from freed f
-            where exists (select 1 from drive_kept_keys k
+            where exists (select 1 from ${keys} k
                           where k.parent_id = f.node_id and k.parent_key_epoch = f.key_epoch)
-               or exists (select 1 from drive_kept_keys k
-                          where k.node_id = f.node_id and k.frozen)
-               or exists (select 1 from drive_kept_steps s
+               ${frozen}
+               or exists (select 1 from ${steps} s
                           where s.parent_id = f.node_id and s.parent_key_epoch = f.key_epoch
                             and not exists (select 1 from freed o where o.node_id = s.node_id
                                                                     and o.key_epoch = s.key_epoch))
             union
             select s.parent_id, s.parent_key_epoch
-            from needed n join drive_kept_steps s
+            from needed n join ${steps} s
                 on s.workspace_id = ${workspaceId} and s.node_id = n.node_id
                and s.key_epoch = n.key_epoch
             where s.parent_id is not null
         )
-        delete from drive_kept_steps s using freed f
+        delete from ${steps} s using freed f
         where s.workspace_id = ${workspaceId} and s.node_id = f.node_id
           and s.key_epoch = f.key_epoch
           and not exists (select 1 from needed n

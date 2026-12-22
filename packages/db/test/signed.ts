@@ -1,9 +1,16 @@
 import { randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
 import * as rotations from '../src/rotations';
-import { driveNodes, driveObjects, driveUploads, fileVersions, workspaces } from '../src/schema';
+import {
+    driveNodes,
+    driveObjects,
+    driveReplacedParts,
+    driveUploads,
+    fileVersions,
+    workspaces,
+} from '../src/schema';
 import {
     metadataRekeyedStatement,
     metadataStatement,
@@ -261,7 +268,9 @@ type UnsignedRotated = Omit<rotations.RotatedNodeInput, 'rotated'> & {
         | (Omit<
               NonNullable<rotations.RotatedNodeInput['rotated']>,
               'metadataSignature' | 'versions'
-          > & { versions: { id: string; contentKeyEnvelope: Buffer | null }[] })
+          > & {
+              versions: { id: string; contentKeyEnvelope: Buffer | null; fromReplaced?: boolean }[];
+          })
         | null;
 };
 
@@ -291,6 +300,25 @@ export function originOf(row: {
         : null;
 }
 
+/* The record a member's batch replaced (kept.ts, keepReplaced): a name's by its version, a version's by its id. */
+export async function replacedPart(
+    nodeId: string,
+    of: { metadataVersion: number } | { versionId: string },
+) {
+    const [part] = await db
+        .select()
+        .from(driveReplacedParts)
+        .where(
+            and(
+                eq(driveReplacedParts.nodeId, nodeId),
+                'versionId' in of
+                    ? eq(driveReplacedParts.versionId, of.versionId)
+                    : eq(driveReplacedParts.metadataVersion, of.metadataVersion),
+            ),
+        );
+    return part ?? null;
+}
+
 /* A node's metadata re-keyed by `userId` at `keyEpoch`, over the origin the server will copy. */
 export async function metadataRekey(
     userId: string,
@@ -299,18 +327,23 @@ export async function metadataRekey(
     keyEpoch: number,
     metadataEnvelope: Buffer,
     originKeyEnvelope: Buffer = randomBytes(72),
+    /* From the name kept at this version, not the one the item has. */
+    fromReplaced: number | null = null,
 ) {
     const [node] = await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
-    const origin = node
-        ? originOf({
-              envelope: node.metadataEnvelope,
-              signerId: node.metadataSignerId,
-              signature: node.metadataSignature,
-              originEnvelope: node.metadataOriginEnvelope,
-              originSignerId: node.metadataOriginSignerId,
-              originSignature: node.metadataOriginSignature,
-          })
-        : null;
+    const part = fromReplaced && (await replacedPart(nodeId, { metadataVersion: fromReplaced }));
+    const origin = part
+        ? originOf(part)
+        : node
+          ? originOf({
+                envelope: node.metadataEnvelope,
+                signerId: node.metadataSignerId,
+                signature: node.metadataSignature,
+                originEnvelope: node.metadataOriginEnvelope,
+                originSignerId: node.metadataOriginSignerId,
+                originSignature: node.metadataOriginSignature,
+            })
+          : null;
     if (!node || !origin) return null;
     return {
         originKeyEnvelope,
@@ -339,19 +372,23 @@ export async function versionRekey(
     keyEpoch: number,
     contentKeyEnvelope: Buffer,
     originKeyEnvelope: Buffer = randomBytes(72),
+    fromReplaced = false,
 ) {
     const [row] = await db.select().from(fileVersions).where(eq(fileVersions.id, versionId));
     const object = await objectOfVersion(versionId);
-    const origin = row
-        ? originOf({
-              envelope: row.contentKeyEnvelope,
-              signerId: row.signerId,
-              signature: row.signature,
-              originEnvelope: row.originEnvelope,
-              originSignerId: row.originSignerId,
-              originSignature: row.originSignature,
-          })
-        : null;
+    const part = fromReplaced && (await replacedPart(nodeId, { versionId }));
+    const origin = part
+        ? originOf(part)
+        : row
+          ? originOf({
+                envelope: row.contentKeyEnvelope,
+                signerId: row.signerId,
+                signature: row.signature,
+                originEnvelope: row.originEnvelope,
+                originSignerId: row.originSignerId,
+                originSignature: row.originSignature,
+            })
+          : null;
     if (!row || !object || !origin) return null;
     return {
         originKeyEnvelope,
@@ -416,6 +453,8 @@ export async function rotateNodes(
                       version.id,
                       epoch,
                       contentKeyEnvelope,
+                      undefined,
+                      version.fromReplaced,
                   )
                 : null;
             const object = await objectOfVersion(version.id);
@@ -439,15 +478,20 @@ export async function rotateNodes(
                       ),
             });
         }
-        const { metadataEnvelope, metadataFromKept } = item.rotated;
+        const { metadataEnvelope, metadataFromKept, metadataFromReplaced } = item.rotated;
+        const renames =
+            !!metadataFromKept ||
+            (!!metadataFromReplaced && metadataFromReplaced !== node?.metadataVersion);
         const rekeyed =
-            group && metadataEnvelope && !metadataFromKept
+            group && metadataEnvelope && !renames
                 ? await metadataRekey(
                       input.userId,
                       input.workspaceId,
                       item.id,
                       epoch,
                       metadataEnvelope,
+                      undefined,
+                      metadataFromReplaced,
                   )
                 : null;
         nodes.push({
@@ -466,7 +510,7 @@ export async function rotateNodes(
                                       nodeId: item.id,
                                       kind: node?.kind ?? 'folder',
                                       metadataVersion:
-                                          (node?.metadataVersion ?? 1) + (metadataFromKept ? 1 : 0),
+                                          (node?.metadataVersion ?? 1) + (renames ? 1 : 0),
                                       metadataEnvelope,
                                   },
                                   group ? 'resealed' : 'ordinary',

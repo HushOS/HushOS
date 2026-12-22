@@ -13,6 +13,7 @@ import {
     ne,
     notExists,
     or,
+    type SQL,
     sql,
 } from 'drizzle-orm';
 import { db } from './client';
@@ -30,7 +31,17 @@ import {
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
-import { dropKept, inFrozen, isFrozen, isHolder, keepKey, keepName, maySaveFrom } from './kept';
+import {
+    dropKept,
+    dropReplaced,
+    inFrozen,
+    isFrozen,
+    isHolder,
+    keepKey,
+    keepName,
+    maySaveFrom,
+    withReplaced,
+} from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
@@ -4359,7 +4370,13 @@ type PurgedVersion = {
  * one is the upload's to release, and both send their objects to the outbox
  * once nothing else references them.
  */
-async function purgeVersion(tx: Tx, workspaceId: string, version: PurgedVersion) {
+async function purgeVersion(
+    tx: Tx,
+    workspaceId: string,
+    version: PurgedVersion,
+    /* With its item, whose kept records go together (purgeOne). */
+    withItem = false,
+) {
     if (version.status === 'purged') return;
     if (version.status === 'pending') {
         const [upload] = await tx
@@ -4377,7 +4394,7 @@ async function purgeVersion(tx: Tx, workspaceId: string, version: PurgedVersion)
             return;
         }
     }
-    await tx
+    const [row] = await tx
         .update(fileVersions)
         .set({
             status: 'purged',
@@ -4387,7 +4404,9 @@ async function purgeVersion(tx: Tx, workspaceId: string, version: PurgedVersion)
             ...PURGED_VERSION_ORIGIN,
             purgedAt: new Date(),
         })
-        .where(eq(fileVersions.id, version.id));
+        .where(eq(fileVersions.id, version.id))
+        .returning({ nodeId: fileVersions.nodeId });
+    if (row && !withItem) await dropReplaced(tx, workspaceId, [row.nodeId], version.id);
     if (version.status === 'ready' && version.size !== null)
         await adjustStorage(tx, workspaceId, -version.size, 0n);
     if (version.objectId) await retireObjectIfUnreferenced(tx, version.objectId);
@@ -4424,7 +4443,7 @@ async function purgeOne(
         .from(fileVersions)
         .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
         .where(eq(fileVersions.nodeId, nodeId))) as PurgedVersion[];
-    for (const version of versions) await purgeVersion(tx, workspaceId, version);
+    for (const version of versions) await purgeVersion(tx, workspaceId, version, true);
     // Where it was when it went, for the share feeds: tombstones keep their parent, so
     // the walk reaches the root through any ancestor purged before it.
     const purgedAncestorIds =
@@ -4458,6 +4477,7 @@ async function purgeOne(
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, nodeId), isNull(driveLinks.revokedAt)));
     await dropKept(tx, workspaceId, [nodeId]);
+    await dropReplaced(tx, workspaceId, [nodeId]);
     return true;
 }
 
@@ -4473,6 +4493,8 @@ export async function purgeNode(input: {
     nodeId: string;
     writer?: string;
     emptying?: boolean;
+    /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
+    expired?: boolean;
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -4491,6 +4513,12 @@ export async function purgeNode(input: {
                 : (await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size > 0)
         )
             return { status: 'forbidden' as const };
+        if (input.expired) {
+            const { rows } = await tx.execute<{ waits: boolean }>(
+                sql`select ${input.nodeId}::uuid in (${withReplaced(sql`${input.workspaceId}::uuid`)}) as waits`,
+            );
+            if (rows[0]!.waits) return { status: 'waits' as const };
+        }
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
         return { status: 'ok' as const };
     });
@@ -4690,7 +4718,14 @@ export async function purgeNodes(input: {
                 .from(driveNodes)
                 .where(and(eq(driveNodes.id, one!.id), isFrozen('drive_nodes')));
             inTime();
-            if (!still.length || Number(one!.chain!.node.change_seq) !== frozen)
+            // Nor while something of it, or of a folder above it, waits to be compared (keepReplaced).
+            const above = one!.chain!.ancestors.map((ancestor) => ancestor.id);
+            const { rows: waits } = await tx.execute<{ one: number }>(sql`
+                select 1 as one from drive_replaced_parts
+                where node_id = any(string_to_array(${[one!.id, ...above].join(',')}, ',')::uuid[])
+                limit 1`);
+            inTime();
+            if (!still.length || waits.length > 0 || Number(one!.chain!.node.change_seq) !== frozen)
                 one!.refusal = 'changed';
         }
         // What a person asks for goes even when the folder it is in, asked for too, isn't theirs to
@@ -4900,7 +4935,11 @@ export async function purgeDescendants(limit = 1000) {
     return purged;
 }
 
-/* Trash roots past retention, purged like a person's delete-forever would. */
+/*
+ * Trash roots past retention, purged like a person's delete-forever would. Not one that has, itself or
+ * in it, something a manager's device still has to compare (kept.ts, keepReplaced): it waits for that,
+ * or for somebody who may delete it.
+ */
 export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
     const rows = await db
         .select({ id: driveNodes.id, workspaceId: driveNodes.workspaceId })
@@ -4909,13 +4948,19 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
             and(
                 sql`${driveNodes.trashedAt} < now() - make_interval(days => ${retentionDays})`,
                 isNull(driveNodes.purgedAt),
+                // Here and not after the limit, or as many of them as that would hold up all the rest.
+                sql`${driveNodes.id} not in (${withReplaced(sql`select p.workspace_id from drive_replaced_parts p`)})`,
             ),
         )
         .orderBy(asc(driveNodes.trashedAt))
         .limit(limit);
     let purged = 0;
     for (const row of rows) {
-        const result = await purgeNode({ workspaceId: row.workspaceId, nodeId: row.id });
+        const result = await purgeNode({
+            workspaceId: row.workspaceId,
+            nodeId: row.id,
+            expired: true,
+        });
         if (result.status === 'ok') purged++;
     }
     return purged;
@@ -4938,6 +4983,11 @@ export async function discardSupersededVersions(workspaceId: string, deleter: st
     return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
 }
 
+/* Whether a version's record is among what keepReplaced kept: the clean-up passes it over as purgeExpiredTrash does. */
+const toCompare = (version: SQL) => sql`exists (
+    select 1 from drive_replaced_parts p
+    where p.node_id = ${version}.node_id and p.version_id = ${version}.id)`;
+
 async function purgeSupersededVersions({
     retentionDays,
     limit,
@@ -4955,7 +5005,7 @@ async function purgeSupersededVersions({
           and v.superseded_at is not null
           and v.superseded_at < now() - make_interval(days => ${retentionDays})
           and n.current_version_id is distinct from v.id
-          ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql``}
+          ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql`and not ${toCompare(sql`v`)}`}
         order by v.superseded_at
         limit ${limit}
     `);
@@ -4981,6 +5031,12 @@ async function purgeSupersededVersions({
                 .innerJoin(fileVersions, eq(fileVersions.nodeId, driveNodes.id))
                 .where(eq(fileVersions.id, row.id));
             if (!version || version.status !== 'ready' || node?.current === version.id) return true;
+            if (!person) {
+                const { rows } = await tx.execute<{ waits: boolean }>(
+                    sql`select ${toCompare(sql`v`)} as waits from file_versions v where v.id = ${version.id}`,
+                );
+                if (rows[0]!.waits) return true;
+            }
             await purgeVersion(tx, row.workspace_id, version);
             purged++;
             return true;

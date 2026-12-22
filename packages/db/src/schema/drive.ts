@@ -829,6 +829,130 @@ export const driveKeptNames = pgTable(
 );
 
 /*
+ * What a key change's batch replaced when a member who doesn't manage the family sent it (kept.ts,
+ * keepReplaced): the server opens nothing, so it keeps the item's wrapped key, its name and each
+ * version's record until a manager's device has compared them with what took their place. No limit in
+ * time. The rows go when that device confirms the item (kept-repair.ts, confirmReplaced), when the item
+ * or the version is deleted for good, and with the family folder.
+ *
+ * Tables of their own, not drive_kept_keys and its two: a released app reads those and would settle
+ * what it can't judge.
+ *
+ * Here the wrapped keys, one for each batch whose parts below were newly kept, and with it whatever was
+ * kept of the item at that key epoch by a move.
+ */
+export const driveReplacedKeys = pgTable(
+    'drive_replaced_keys',
+    {
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        // The change number of the write that replaced it.
+        replacedSeq: bigint('replaced_seq', { mode: 'number' }).notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        keyEnvelope: bytea('key_envelope').notNull(),
+        keyEpoch: integer('key_epoch').notNull(),
+        // As on drive_kept_keys: drive_replaced_steps leads up from there.
+        parentId: uuid('parent_id').notNull(),
+        parentKeyEpoch: integer('parent_key_epoch').notNull(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.nodeId, table.replacedSeq] }),
+        index('drive_replaced_keys_workspace_idx').on(table.workspaceId, table.nodeId),
+        index('drive_replaced_keys_parent_idx').on(table.parentId, table.parentKeyEpoch),
+        check(
+            'drive_replaced_keys_valid',
+            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
+        ),
+    ],
+);
+
+/*
+ * The names and the versions' records: under the item's key at `key_epoch`, with all that says who
+ * wrote them. The first since the item was last confirmed is enough: a version's content key never
+ * changes, and a name only with its version number, so a later one is compared with the same record.
+ */
+export const driveReplacedParts = pgTable(
+    'drive_replaced_parts',
+    {
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        kind: text({ enum: ['name', 'version'] }).notNull(),
+        metadataVersion: integer('metadata_version'),
+        // No reference: a version's row goes only with its item's.
+        versionId: uuid('version_id'),
+        keyEpoch: integer('key_epoch').notNull(),
+        envelope: bytea().notNull(),
+        signerId: uuid('signer'),
+        signature: bytea(),
+        originEnvelope: bytea('origin_envelope'),
+        originKeyEnvelope: bytea('origin_key_envelope'),
+        originSignerId: uuid('origin_signer'),
+        originSignature: bytea('origin_signature'),
+        rekeySignature: bytea('rekey_signature'),
+        // A key change had carried it unopened (metadata_unopened, file_versions.unopened).
+        unopened: boolean().notNull().default(false),
+        // Everyone whose batch has replaced this part since, this record or a later one. Plain ids.
+        replacedBy: uuid('replaced_by').array().notNull(),
+    },
+    (table) => [
+        unique('drive_replaced_parts_once')
+            .on(table.nodeId, table.metadataVersion, table.versionId)
+            .nullsNotDistinct(),
+        index('drive_replaced_parts_workspace_idx').on(table.workspaceId, table.nodeId),
+        check(
+            'drive_replaced_parts_valid',
+            sql`${table.keyEpoch} >= 1 and case ${table.kind}
+                when 'name' then ${table.metadataVersion} is not null and ${table.versionId} is null
+                when 'version' then ${table.metadataVersion} is null and ${table.versionId} is not null
+                else false end`,
+        ),
+    ],
+);
+
+/*
+ * The wrapped keys above those, as drive_kept_steps has them above a kept key. Not in that table: the
+ * release before this one drops from it whatever its own kept keys no longer lead through.
+ */
+export const driveReplacedSteps = pgTable(
+    'drive_replaced_steps',
+    {
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id').notNull(),
+        keyEpoch: integer('key_epoch').notNull(),
+        keyEnvelope: bytea('key_envelope').notNull(),
+        parentId: uuid('parent_id'),
+        parentKeyEpoch: integer('parent_key_epoch').notNull(),
+        previous: boolean().notNull(),
+    },
+    (table) => [
+        unique('drive_replaced_steps_wrap')
+            .on(
+                table.workspaceId,
+                table.nodeId,
+                table.keyEpoch,
+                table.keyEnvelope,
+                table.parentId,
+                table.parentKeyEpoch,
+            )
+            .nullsNotDistinct(), // the top folder has no parent
+        index('drive_replaced_steps_parent_idx').on(table.parentId, table.parentKeyEpoch),
+        check(
+            'drive_replaced_steps_valid',
+            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
+        ),
+    ],
+);
+
+/*
  * Reports. Anyone who can see content through a share or a link can report it;
  * their device seals the node key to every operator's identity key, so the
  * server, holding only sealed bodies, still reads nothing. The row keeps what

@@ -70,6 +70,8 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_origin_drops.previous_envelope': versions,
     'drive_origin_drops.previous_rekey_signature': writer,
     'drive_report_items.key_envelope': key,
+    'drive_replaced_keys.key_envelope': [72],
+    'drive_replaced_steps.key_envelope': [72],
     'drive_report_items.content_key_envelope': versions,
     'drive_report_items.metadata_signature': writer,
     'drive_report_items.version_signature': writer,
