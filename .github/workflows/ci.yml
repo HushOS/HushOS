@@ -1135,7 +1135,7 @@ jobs:
             !cancelled() && needs.latest.result == 'success' &&
             needs.latest.outputs.current == 'true' && vars.DEPLOY_ENABLED == 'true'
         runs-on: ubuntu-latest
-        timeout-minutes: 15
+        timeout-minutes: 20
         concurrency:
             group: ${{ github.workflow }}-deploy
             queue: max
