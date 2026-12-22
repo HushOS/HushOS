@@ -1,0 +1,23 @@
+.github/try/run.sh
+  s_19ff629f69ca88::t_c7d97732b0537a 1-16
+.github/try/undo.py
+  s_19ff629f69ca88::t_6334ae16ff3032 1-8
+.github/workflows/try.yml
+  s_19ff629f69ca88::t_102a5fddf2da1f 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a440b0b1a19ce97a456b86e663aa8bff8ccb7c9f",
+  "prompts": {},
+  "sessions": {
+    "s_19ff629f69ca88": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af1fd32fa66920c76",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
