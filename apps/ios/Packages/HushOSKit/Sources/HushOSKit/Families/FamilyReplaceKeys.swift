@@ -41,8 +41,9 @@ extension FamilySync {
                 case .call(let call):
                     switch try await sendKept(summary.id, outboxId: call.outboxId, entry: call.entry, only: nil) {
                     case .landed:
-                        // The folder's list as the call wrote it again: this device's mark of it moves on once the call landed.
-                        for carried in call.carries { if let mark = carried.mark { try await vault.keepMark(carried.workspaceId, mark) } }
+                        // The folder's list as the call wrote it again: this device's mark of it moves on once the call landed. One
+                        // that can't be kept takes nothing back: the keys are replaced.
+                        for carried in call.carries { if let mark = carried.mark { try? await vault.keepMark(carried.workspaceId, mark) } }
                         return .landed
                     case .pending(let words): return .pending(words)
                     case .refused(let words): return .refused(words)
@@ -57,6 +58,16 @@ extension FamilySync {
         } catch let error as GroupsAPIError where error.isNotMember {
             _ = await removedInTurn(summary.id)
             return .wiped
+        }
+    }
+
+    /*
+     * This device's mark as the call takes it: one kept that doesn't read is handed on as one the core can't judge by (a
+     * digest no list has), so the shares end and the call goes on; never as none, nor in the way of new keys.
+     */
+    static func markForCall(_ marks: FamilySharesMarks, _ workspaceId: String) -> FamilySharesMark? {
+        do { return try marks.read(workspaceId) } catch {
+            return FamilySharesMark(seen: [SeenList(rosterVersion: 1, listVersion: 1, digest: "", records: nil)], documentVersion: nil)
         }
     }
 
@@ -83,8 +94,7 @@ extension FamilySync {
         root.parentKeyEpoch = next
         let shared = !served.shares.isEmpty || !served.links.isEmpty
         let familyShares = shared
-            ? FamilySharesRotation(rosters: try await vault.servedRosters(of: workspaceId),
-                                   mark: try vault.sharesMarks.read(workspaceId))
+            ? FamilySharesRotation(rosters: try await vault.servedRosters(of: workspaceId), mark: Self.markForCall(vault.sharesMarks, workspaceId))
             : nil
         return AreaRotation(workspaceId: workspaceId, targetEpoch: target, root: root, changeSeq: changeSeq,
                             documents: documents, familyShares: familyShares)

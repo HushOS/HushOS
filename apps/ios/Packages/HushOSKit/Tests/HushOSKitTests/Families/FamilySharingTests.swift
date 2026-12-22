@@ -46,10 +46,22 @@ private actor ListServer: FamilySharesLedger {
     var repairAnswers: [Bool] = []
     var repairsAsked = 0
     func refuse(_ messages: [String], repairs: [Bool]) { (refusals, repairAnswers) = (messages, repairs) }
-    func repairList(_ workspaceId: String, read: FamilySharesRead) async throws -> Bool {
+    /* What each stored repair leaves off, and what the next repair meets instead of storing anything. */
+    var leftOff: [FamilyLeftOff] = []
+    var repairMeets: CoreError?
+    func leaves(_ shares: [FamilyLeftOff]) { leftOff = shares }
+    func meets(_ error: CoreError) { repairMeets = error }
+    func repairList(_ workspaceId: String, read: FamilySharesRead) async throws -> [FamilyLeftOff]? {
         repairsAsked += 1
-        return repairAnswers.isEmpty ? false : repairAnswers.removeFirst()
+        if let met = repairMeets {
+            repairMeets = nil
+            throw met
+        }
+        guard !repairAnswers.isEmpty, repairAnswers.removeFirst() else { return nil }
+        return leftOff
     }
+    var told: [String] = []
+    func tellEnding(_ workspaceId: String, _ leftOff: [FamilyLeftOff]) async { told += leftOff.map(\.nodeId) }
 
     func signList(_ workspaceId: String, current: FamilySharesRead, entries next: [FamilyListEntry]) async throws -> FamilySharesSigned {
         signed += 1
@@ -75,7 +87,8 @@ private actor ListServer: FamilySharesLedger {
     func owe(_ grant: FamilyGrant) { owed.append(grant) }
     func pendingRemovals(_ workspaceId: String) async -> [FamilyGrant] { owed }
     func settleRemovals(_ workspaceId: String, _ grants: [FamilyGrant]) async { owed.removeAll { grants.contains($0) } }
-    func keyChanged(_ workspaceId: String) async {}
+    var keyChanges = 0
+    func keyChanged(_ workspaceId: String) async { keyChanges += 1 }
 }
 
 private func entry(_ node: String, _ grantee: String, _ digest: String) -> FamilyListEntry { FamilyListEntry(digest: digest, nodeId: node, grantee: grantee) }
@@ -517,6 +530,29 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         await losing.refuse(Array(repeating: unlinked, count: 5), repairs: Array(repeating: true, count: 5))
         await #expect(throws: CoreError.self) { try await FamilySharesList.update(Self.folder, on: losing, change: FamilySharesList.granting(entry("a", "u1", "d1"))) }
         #expect(await losing.repairsAsked == FamilySharesList.repairs)
+    }
+
+    /*
+     * What a repair leaves off is told once the edit it was part of is through, less what that edit lists: a share just made
+     * is live and not on the list yet, and doesn't end. All of it when the edit fails. Fails if the manager is told that the
+     * share they just made will end, or nothing of the others.
+     */
+    @Test func aShareListedByTheVeryEditIsNotSaidToEnd() async throws {
+        let unlinked = "The server sent a list of this folder’s shares that does not follow the one this device saw."
+        let left = [FamilyLeftOff(nodeId: "n", digest: "mine"), FamilyLeftOff(nodeId: "m", digest: "theirs"), FamilyLeftOff(nodeId: "o", digest: nil)]
+        let server = ListServer()
+        await server.refuse([unlinked], repairs: [true])
+        await server.leaves(left)
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "mine")))
+        #expect(await server.told == ["m", "o"])
+        let losing = ListServer()
+        await losing.stale()
+        await losing.refuse([unlinked], repairs: [true])
+        await losing.leaves(left)
+        await #expect(throws: (any Error).self) {
+            try await FamilySharesList.update(Self.folder, on: losing, change: FamilySharesList.granting(entry("n", "sam", "mine")))
+        }
+        #expect(await losing.told == ["n", "m", "o"])
     }
 
     /* What a manager is told of shares a repair left off (the web's endingWords). Fails on any word that differs. */
@@ -1467,25 +1503,8 @@ extension OnFakeDrive {
             }
         }
 
-        /* What this phone's repairs posted for its manager (FamilySharesEnding), this account's only. */
-        final class Told: @unchecked Sendable {
-            private let lock = NSLock()
-            private var held: [[String]] = []
-            var token: NSObjectProtocol?
-            var posts: [[String]] { lock.withLock { held } }
-            func add(_ nodeIds: [String]) { lock.withLock { held.append(nodeIds) } }
-            deinit { if let token { NotificationCenter.default.removeObserver(token) } }
-        }
-
-        static func endingNotices(_ m: Managed) -> Told {
-            let told = Told()
-            let me = m.me.lowercased()
-            told.token = NotificationCenter.default.addObserver(forName: FamilySharesEnding.notice, object: nil, queue: nil) { [told] note in
-                guard (note.userInfo?["userId"] as? String)?.lowercased() == me else { return }
-                told.add(note.userInfo?["nodeIds"] as? [String] ?? [])
-            }
-            return told
-        }
+        /* What this phone's repairs keep for its manager to be told, as a new process reads it: nobody listens here. */
+        static func ending(_ m: Managed) -> [[String]] { FamilySharesPending.shared(for: m.me).ending.map(\.nodeIds) }
 
         /*
          * The next list after `json` holding `entries`, as another device of a member signs it (judged by no mark of this
@@ -1527,11 +1546,16 @@ extension OnFakeDrive {
                                    envelope: try m.phone.vault.areaLedger.sealDocument(workspaceId: m.family.workspaceId, kind: "family-shares",
                                                                                        version: number + 1, json: json).envelope)
             Self.serveLive(m)
-            let told = Self.endingNotices(m)
             let totals = try await m.phone.vault.walkFamilyFolder(d.target, progress: { _ in }, checkStop: {})
             #expect(totals == FamilyCarryTotals(carried: 1, ended: 1), "her unseen link was carried, or the walk ended mine: \(totals)")
             #expect(try await Self.listed(m) == [d.first.digest])
-            #expect(told.posts == [[d.second.nodeId.lowercased()]])
+            // Kept for whenever the app is there to say it, and said once.
+            #expect(Self.ending(m) == [[d.second.nodeId.lowercased()]])
+            let shares = try #require(m.phone.vault.sharesEnding.first)
+            #expect(shares.workspaceId == m.family.workspaceId.lowercased())
+            #expect(m.phone.vault.toldSharesEnding(shares))
+            #expect(!m.phone.vault.toldSharesEnding(shares), "said twice")
+            #expect(Self.ending(m).isEmpty)
         }
 
         /*
@@ -1555,12 +1579,170 @@ extension OnFakeDrive {
             m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: rival.envelope)
             let target = try Self.fileRunWithLink(m, link)
             Self.serveLive(m)
-            let told = Self.endingNotices(m)
             #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
             #expect(try await Self.listed(m) == [digest])
             #expect(m.server.document(m.family.workspaceId, "family-shares")?.version == read.version + 2)
             // Nothing live was left off: the manager is told nothing.
-            #expect(told.posts.isEmpty)
+            #expect(Self.ending(m).isEmpty)
+        }
+
+        /* This phone at a list another device wrote out of turn, over the shared file's: what it saw, and the walk that needs it. */
+        static func atARival(_ m: Managed, _ link: LinkView) async throws -> (read: FamilySharesRead, target: WalkTarget) {
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let seen = try await m.phone.vault.checkList(m.family.workspaceId, read: read)
+            let rival = try await Self.elsewhere(m, after: nil, seen + [try Self.phantom(m)], version: read.version + 1)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: rival.envelope)
+            let target = try Self.fileRunWithLink(m, link)
+            Self.serveLive(m)
+            return (read, target)
+        }
+
+        /*
+         * The managers' list with something missing is no answer: nothing is repaired by it, the shared item waits, and the list
+         * stays as it was. Fails if a list left out, or a row without its record, reads as "none shared": the repaired list
+         * would drop the live link and the key change would end it.
+         */
+        @Test(arguments: ["nothing", "no links", "no record", "no item"])
+        func aManagersListWithSomethingMissingRepairsNothing(missing: String) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await Self.sharedFile(m)
+            let (read, target) = try await Self.atARival(m, link)
+            try m.server.lock.withLock {
+                var listing = try #require(m.server.manage.familyListing?.1 as? [String: Any])
+                var links = try #require(listing["links"] as? [[String: Any]])
+                switch missing {
+                case "nothing": listing = [:]
+                case "no links": listing["links"] = nil
+                case "no record": links[0]["record"] = nil; listing["links"] = links
+                default: links[0]["nodeId"] = nil; listing["links"] = links
+                }
+                m.server.manage.familyListing = (200, listing)
+            }
+            await #expect(throws: WalkStopped.listWaits) { _ = try await m.phone.vault.resumeItemRotation(target) }
+            #expect(m.server.document(m.family.workspaceId, "family-shares")?.version == read.version + 1, "a list was signed by it")
+            #expect(m.server.running(m.family.fileId))
+            #expect(Self.ending(m).isEmpty)
+        }
+
+        /*
+         * An answer for the folder's list without the list in it is no answer, on a phone that never saw one too: the walk stops
+         * with nothing sent, a new share isn't signed over it, and Replace keys isn't built without the list. Fails if it reads
+         * as "none yet": the link would end as listed nowhere.
+         */
+        @Test func anAnswerWithoutTheListEndsNothing() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, digest, _) = try await Self.sharedFile(m)
+            let target = try Self.fileRunWithLink(m, link)
+            try Self.forgetMarks(m)
+            m.server.lock.withLock { m.server.manage.documentAnswer = [String: Any]() }
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.resumeItemRotation(target) }
+            #expect(m.server.rotationBatches.isEmpty)
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.readList(m.family.workspaceId) }
+            await #expect(throws: (any Error).self) { _ = try await m.phone.sync.areaRotation(m.family.groupId, workspaceId: m.family.workspaceId) }
+            m.server.lock.withLock { m.server.manage.documentAnswer = nil }
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+            #expect(try await Self.listed(m) == [digest])
+        }
+
+        /*
+         * A phone that took a list at a version no list could have (from before those were refused) repairs the folder's list and
+         * finishes the key change with it. Fails if the walk goes on judging by the row the repair let go of, which refuses
+         * every list written since.
+         */
+        @Test func aPhoneThatTookAListOutOfReachFinishesTheWalkItRepairsIn() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, link, digest, _) = try await Self.sharedFile(m)
+            let held = try #require(try Self.newestSeen(m))
+            try Self.forgetMarks(m)
+            try FamilySharesMarks.shared(for: m.me).write(m.family.workspaceId, FamilySharesMark(
+                seen: [SeenList(rosterVersion: held.rosterVersion, listVersion: 1 << 52 - 1, digest: held.digest, records: [digest])], documentVersion: nil), seen: true)
+            let target = try Self.fileRunWithLink(m, link)
+            Self.serveLive(m)
+            #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(carried: 1))
+            #expect(try await Self.listed(m) == [digest])
+            #expect(Self.ending(m).isEmpty)
+        }
+
+        /*
+         * A key change met while the list is repaired is this phone's to catch up with: a share made then is listed after one
+         * family check, and a walk waits, saying it finishes here. Fails if the repair swallows it: the share is left off the
+         * list with nothing tried again, and the walk says it is another device's.
+         */
+        @Test func aKeyChangeMetWhileRepairingIsCaughtUpWith() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, digest, _) = try await Self.sharedFile(m)
+            let (_, target) = try await Self.atARival(m, link)
+            // At every page of the walk: one met once is made up for on the next.
+            m.server.lock.withLock { m.server.manage.keyChangedPuts = 99 }
+            await #expect(throws: WalkStopped.listWaitsHere) { _ = try await m.phone.vault.resumeItemRotation(target) }
+            m.server.lock.withLock { m.server.manage.keyChangedPuts = 1 }
+            // Throws when the new link couldn't be put on the list.
+            _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            #expect(try await Self.listed(m).count == 2)
+            #expect(try await Self.listed(m).contains(digest))
+        }
+
+        /*
+         * The check with the app closed over a list that waits for a manager: a wait, no failure. The pass is done, for the
+         * hourly check to ask again. Fails if it asks to come back at once, and again, for as long as no manager's device is on.
+         */
+        @Test func aBackgroundPassTakesAWaitingListForAWaitNotAFailure() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let root = try #require(await m.phone.vault.familyFolder(m.family.rootId, in: m.family.workspaceId))
+            let rootLink = try await m.phone.vault.createLink(for: root, password: nil, expiresAt: nil).link
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let seen = try await m.phone.vault.checkList(m.family.workspaceId, read: read)
+            try m.server.replaceKeys()
+            _ = try await Self.view(m)
+            let rival = try await Self.elsewhere(m, after: nil, seen + [try Self.phantom(m)], version: read.version + 1)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: rival.envelope)
+            let served = try Self.workLink(m, rootLink)
+            m.server.lock.withLock { m.server.rotations.workLinks = [m.family.fileId: [served]] }
+            Self.serveLive(m, refused: true)
+            #expect(await m.phone.sync.backgroundPass(current: { true }, checkStop: {}) == .done)
+            #expect(m.server.running(m.family.rootId), "nothing waited: the pass proved nothing")
+        }
+
+        /*
+         * This phone's mark kept on disk but unreadable never keeps a folder on its old keys. With only the document's number
+         * unreadable the rows still judge, and the top folder's link is kept; with the rows unreadable the change lands and the
+         * link ends. Fails if Replace keys stops, or takes the mark for none.
+         */
+        @Test(arguments: [false, true])
+        func replaceKeysLandsOverAMarkThatDoesNotRead(rows: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let root = try #require(await m.phone.vault.familyFolder(m.family.rootId, in: m.family.workspaceId))
+            let rootLink = try await m.phone.vault.createLink(for: root, password: nil, expiresAt: nil).link
+            try await m.phone.vault.keepSeen(m.family.workspaceId, try #require(try await m.phone.vault.checkedMark(m.family.workspaceId)))
+            let marks = FamilySharesMarks.shared(for: m.me)
+            try Data("{".utf8).write(to: marks.folder.appendingPathComponent("\(m.me.lowercased()).family-shares\(rows ? "" : "-number").json"))
+            let rootServed = try Self.workLink(m, rootLink)
+            m.server.lock.withLock { m.server.manage.rootLinks = [rootServed] }
+            Self.serveLive(m)
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.replaceKeys(m.summary, workspaceId: m.family.workspaceId) } == .landed)
+            let call = try #require(m.server.lock.withLock { m.server.manage.areaRotationCalls }.last)
+            #expect(String(decoding: call, as: UTF8.self).contains("\"linkEnvelope\"") == !rows)
+        }
+
+        /*
+         * A folder that never shared has no list to check, so a family check asks for none of the family's member lists over it.
+         * Fails if every check of every family downloads them all again.
+         */
+        @Test func aCheckOfAFolderThatNeverSharedAsksForNoMemberLists() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let before = m.server.traffic.count
+            #expect(try await m.phone.vault.checkedMark(m.family.workspaceId) == nil)
+            #expect(m.server.traffic.dropFirst(before).allSatisfy { !$0.url.contains("/rosters") })
         }
 
         /*
@@ -1736,10 +1918,9 @@ extension OnFakeDrive {
             m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: rival.envelope)
             let target = try Self.fileRunWithLink(m, link)
             Self.serveLive(m)
-            let told = Self.endingNotices(m)
             #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(ended: 1))
             #expect(try await Self.listed(m).isEmpty)
-            #expect(told.posts.isEmpty)
+            #expect(Self.ending(m).isEmpty)
         }
 
         /*

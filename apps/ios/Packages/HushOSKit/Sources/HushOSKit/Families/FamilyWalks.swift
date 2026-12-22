@@ -331,21 +331,36 @@ extension Vault {
      * the next one. One older than the mark is thrown, nothing ended, unless the mark is from before it kept the document's
      * number, and so can't tell an older copy from a list written out of turn: then they wait for a manager's device. A list
      * that doesn't read is the carry's to answer: it ends what it can't judge.
+     *
+     * A list the newest mark takes is judged by the starting one without the rows no list there could have: a repair let go
+     * of them, and they would refuse every list it writes.
      */
     func standingCarry(_ workspaceId: String, judgedBy start: FamilySharesMark?) async throws -> (carry: WalkCarry?, waits: Bool?) {
         var here = false
         var repaired = 0
         while true {
-            let carry = try await familyCarry(workspaceId, judgedBy: start)
+            var carry = try await familyCarry(workspaceId, judgedBy: start)
             if carry.carry.unreadable() { return (carry, nil) }
             let newest = try sharesMarks.read(workspaceId)
+            if let start, case let reached = FamilySharesMarks.inReach(start, at: carry.served?.version), reached != start {
+                carry = WalkCarry(carry: try areaLedger.familyCarry(workspaceId: workspaceId, document: carry.json, documentVersion: carry.served?.version,
+                                                                    rosters: carry.rosters, mark: reached),
+                                  served: carry.served, json: carry.json, rosters: carry.rosters)
+            }
             do {
                 _ = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: carry.json, documentVersion: carry.served?.version,
                                                      rosters: carry.rosters, mark: newest)
                 return (carry, nil)
             } catch where FamilyListRefusal.isRepairable(error) {
                 let read = FamilySharesRead(version: Int(carry.served?.version ?? 0), json: carry.json, number: carry.served?.version)
-                guard repaired < FamilySharesList.repairs, try await repairList(workspaceId, read: read) else { return (nil, here) }
+                guard repaired < FamilySharesList.repairs else { return (nil, here) }
+                do {
+                    guard let leftOff = try await repairList(workspaceId, read: read) else { return (nil, here) }
+                    await tellEnding(workspaceId, leftOff)
+                } catch where Self.keyChangeMet(error) {
+                    // This device's to finish, once the family is checked again.
+                    return (nil, true)
+                }
                 repaired += 1
                 here = true
             } catch where FamilyListRefusal.isOlder(error) && newest != nil && newest?.documentVersion == nil {

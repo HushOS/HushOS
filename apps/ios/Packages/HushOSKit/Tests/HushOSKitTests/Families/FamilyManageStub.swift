@@ -85,6 +85,8 @@ final class ManageStub: @unchecked Sendable {
     var areaRotationCalls: [Data] = []
     /* GET /groups/:id/shares (the managers' list of every share and link): its answer; none set, an empty list. */
     var familyListing: (Int, Any)?
+    /* What a read of any of a folder's documents answers in place of what is stored: a body with something missing. */
+    var documentAnswer: Any?
     /* Links route 29 serves on the top folder, as the rotation work route serves them. */
     var rootLinks: [[String: Any]] = []
 }

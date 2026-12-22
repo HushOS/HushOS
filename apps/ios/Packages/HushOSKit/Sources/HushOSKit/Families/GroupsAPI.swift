@@ -361,6 +361,11 @@ public final class GroupsAPI: Sendable {
         try await get("/groups/\(try id(groupId))/shares", as: FamilySharesListing.self)
     }
 
+    /* The same as a repair of a folder's list goes by it (`repairList`): what is live, and each one's record. */
+    func familyLiveShares(_ groupId: String) async throws -> [FamilyLiveShare] {
+        try await get("/groups/\(try id(groupId))/shares", as: FamilyLiveShares.self).rows
+    }
+
     /* 29: a family folder's top folder as a holder's roster rotation re-keys it (as Drive's rotation work serves a node). */
     func areaRoot(_ groupId: String, workspaceId: String) async throws -> RotationWorkNode {
         guard FamilyRecords.valid(workspaceId.lowercased()) else { throw GroupsAPIError(status: 400, code: "invalid", message: "Invalid folder.") }

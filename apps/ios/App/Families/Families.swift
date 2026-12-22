@@ -479,7 +479,11 @@ extension DriveStore {
             startWalks(view, summary: summary, session: session)
             for area in view.areas where area.openable { Task { await loadFamilyGrants(area.workspaceId) } }
             // Its folders in search and Recent, in the background.
-            Task { await self.indexFamilies(session) }
+            Task {
+                await self.indexFamilies(session)
+                // Kept from a check that ran before the family was shown, told now that its items have names.
+                await self.sayEnding()
+            }
             startRekeys(view, summary: summary, session: session)
         } else if case .failed(let message) = state, message == FamilyWords.noAnswer {
             // No answer: what this phone opened before stays on screen, read only.
@@ -763,24 +767,28 @@ extension DriveStore {
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
         if sharesEndingListener == nil {
-            sharesEndingListener = NotificationCenter.default.addObserver(forName: FamilySharesEnding.notice, object: nil, queue: .main) { [weak self] note in
-                guard let info = note.userInfo, let userId = info["userId"] as? String, let workspaceId = info["workspaceId"] as? String,
-                      let nodeIds = info["nodeIds"] as? [String] else { return }
-                Task { @MainActor [weak self] in await self?.sayEnding(userId: userId, workspaceId: workspaceId, nodeIds: nodeIds) }
+            sharesEndingListener = NotificationCenter.default.addObserver(forName: FamilySharesEnding.notice, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.sayEnding() }
             }
         }
     }
 
     /*
      * Shares this device left off a folder's list as it wrote it again, still live (FamilySharesEnding): said once, to the
-     * manager whose device did it, and kept until read. By item name where this device has them.
+     * manager whose device did it, and kept until read. By item name where this device has them. Those of a folder not
+     * shown yet (a background check ran before its family was) wait on disk until it is (`show`).
      */
-    func sayEnding(userId: String, workspaceId: String, nodeIds: [String]) async {
-        guard userId.lowercased() == vault.api.session.userId.lowercased() else { return }
-        var names: [String?] = []
-        for id in nodeIds { names.append(await vault.item(NodeRef(workspaceId: workspaceId, nodeId: id))?.name) }
-        let folder = familyShown.values.flatMap(\.areas).first { $0.workspaceId.lowercased() == workspaceId.lowercased() }?.name
-        if let words = FamilySharingWords.ending(folder: folder, names: names) { notify(words, important: true, untilRead: true) }
+    func sayEnding() async {
+        guard let session = beginSession() else { return }
+        let vault = session.owner
+        for shares in vault.sharesEnding {
+            guard let folder = familyShown.values.flatMap(\.areas).first(where: { $0.workspaceId.lowercased() == shares.workspaceId }) else { continue }
+            var names: [String?] = []
+            for id in shares.nodeIds { names.append(await vault.item(NodeRef(workspaceId: shares.workspaceId, nodeId: id))?.name) }
+            // Another session's by now, the same account's included: what it says of itself is its own.
+            guard current(session) else { return }
+            if vault.toldSharesEnding(shares), let words = FamilySharingWords.ending(folder: folder.name, names: names) { notify(words, important: true, untilRead: true) }
+        }
     }
 
     /* What the session's sync let go of, shown as each would be: a family route 2 lists, in its order; one it doesn't, as a removal. */

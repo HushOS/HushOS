@@ -1435,6 +1435,7 @@ final class FamilyServer: @unchecked Sendable {
                 manage.failDocumentGets -= 1
                 return (503, ["message": "HushOS is temporarily unavailable."])
             }
+            if method == "GET", let answer = manage.documentAnswer { return (200, answer) }
             let held = documents[key]
             func view(_ held: (version: Int, envelope: String)) -> [String: Any] {
                 ["kind": parts[5], "version": held.version, "envelope": held.envelope, "updatedAt": "2026-12-01T10:00:00.000Z", "envelopeSuite": 1]
