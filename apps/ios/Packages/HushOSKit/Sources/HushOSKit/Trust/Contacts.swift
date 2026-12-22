@@ -560,7 +560,7 @@ extension Vault {
                     if held { _ = try? await updateSettings { $0.ledger.addShare(node: item.id, grantee: share.grantee.id) } }
                 }
                 guard Self.endMayHaveLanded(error) else { throw error }
-                throw StopUnanswered(stopped: .person(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name), item: item.id, name: item.name, kept: rotationsOwed.keeps([owed]))
+                throw StopUnanswered(stopped: .person(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name), item: item.id, name: item.name)
             }
         }
     }

@@ -531,12 +531,12 @@ extension OnFakeDrive {
         #expect(words(.link, CatchingUp()).hasPrefix("The link to “Trip” is turned off") && words(.link, CatchingUp()).contains("tries again shortly"))
         // Short enough to read at a glance: the names, and at most ninety characters around them.
         for text in [words(.person("Maya"), CatchingUp()), words(.person("Maya"), RotationError.stuck), words(.person("Maya"), RotationError.blocked),
-                     StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip", kept: true).localizedDescription] {
+                     StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription] {
             #expect(text.count - "MayaTrip".count <= 90, "\(text.count): \(text)")
         }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
-        #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip", kept: true).localizedDescription.contains("Maya may still be able to open “Trip”"))
+        #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription.contains("Maya may still be able to open “Trip”"))
     }
 
     /*
@@ -800,7 +800,7 @@ extension OnFakeDrive {
         var settled: [String] = []
         changes.settled = { settled.append($0) }
         let item = try #require(await vault.item(server.a))
-        let said = StopUnanswered(stopped: .person("Maya"), item: item.id, name: item.name, kept: true)
+        let said = StopUnanswered(stopped: .person("Maya"), item: item.id, name: item.name)
         #expect(said.trueUntil == TrueUntil(.person("Maya"), item: server.a, name: "A") && said.trueUntil?.over == "Maya can’t open “A” any more.")
 
         _ = await vault.rotationsOwed.add(server.a, in: server.workspace)

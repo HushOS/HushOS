@@ -214,7 +214,6 @@ public struct StopUnanswered: WholeSentence {
     let stopped: Stopped
     let item: String
     let name: String
-    let kept: Bool
 
     public var trueUntil: TrueUntil? { TrueUntil(stopped, item: item, name: name) }
 
