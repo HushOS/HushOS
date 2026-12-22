@@ -1,0 +1,21 @@
+.github/undo.py
+  s_4677cab5ae2f49::t_cb259da643b7c3 1-11
+.github/workflows/probe-undo.yml
+  s_4677cab5ae2f49::t_79876bd6232e1d 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c69503f405bcb6bc8fcad26a4774ffd9e0a351d0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
