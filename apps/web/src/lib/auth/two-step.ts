@@ -117,6 +117,8 @@ export function methodsAfter(
  */
 const APPROVAL_KEPT = new Set(['pending', 'offline', 'busy']);
 export function afterRefusal(draft: StepDraft, reason: string): StepDraft {
+    // A wrong code leaves its cells empty for the next one.
+    if (draft.method === 'totp' && reason === 'wrong') return { ...draft, totp: '' };
     return draft.method === 'device' && !APPROVAL_KEPT.has(reason)
         ? { ...draft, device: '' }
         : draft;
@@ -223,6 +225,8 @@ export function useStepUp(purpose: StepPurpose) {
                 setMethods(left);
                 setDraft((typed) => draftFor(afterRefusal(typed, failure.reason), left));
             }
+            // The refusal is what the field says now, not that a wrong code left it empty.
+            setTried(false);
             setRefocus((count) => count + 1);
             return true;
         },

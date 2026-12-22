@@ -37,7 +37,7 @@ function scriptsFetched(page: Page) {
 }
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const section = (p: Page) => p.getByRole('region', { name: 'Two-step sign-in' });
-const stepHeading = (p: Page) => p.getByRole('heading', { name: 'One more step' });
+const stepHeading = (p: Page) => p.getByRole('heading', { name: 'Enter your app’s code' });
 const inApp = (p: Page) => expect(p).toHaveURL(/\/app/, { timeout: 60_000 });
 const keyRows = (p: Page) => section(p).locator('[data-two-step-key-row]');
 /* What a change said, in its toast: the same words may also be a line of Recent activity. */
@@ -91,9 +91,24 @@ async function enterPassword(page: Page, email: string) {
     await field.press('Enter');
 }
 
+/* An action of a row, in the menu at its end. */
+async function rowMenu(page: Page, row: string, action: string) {
+    await section(page)
+        .getByRole('button', { name: `More for ${row}`, exact: true })
+        .click();
+    await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
+/* Everything on the account's log: See all, from the line under the section. */
+async function seeAll(page: Page) {
+    await page.getByRole('link', { name: 'See all recent activity' }).click();
+    const log = page.getByRole('list', { name: 'Recent security activity' });
+    await expect(log).toBeVisible({ timeout: 60_000 });
+    return log;
+}
+
 async function another(scope: Page | Locator, way: string) {
     await scope.getByRole('button', { name: 'Use another way' }).click();
-    await scope.getByRole('button', { name: way }).click();
+    await scope.getByRole('button', { name: way, exact: true }).click();
 }
 
 /* The ten codes on screen, then Done. */
@@ -135,19 +150,19 @@ test('a security key turns the step on, signs in by itself, and is the step for 
     const fetched = scriptsFetched(page);
 
     // Adding: the password, then the key, asked only on the press of Add.
-    await section(page).getByRole('button', { name: 'Add passkey or security key' }).click();
+    await section(page).getByRole('button', { name: 'Turn on two-step sign-in' }).click();
+    await dialog(page).getByRole('button', { name: 'Passkey', exact: true }).click();
+    // The only browser on the account: there is no other device to offer to sign out.
+    await expect(dialog(page).getByRole('heading', { name: 'Add a passkey' })).toBeVisible();
+    await expect(dialog(page).getByRole('checkbox')).toHaveCount(0);
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog(page).getByRole('button', { name: 'Continue' }).click();
-    await expect(
-        dialog(page).getByRole('heading', { name: 'Add your passkey or security key' }),
-    ).toBeVisible({ timeout: 60_000 });
+    await expect(dialog(page).getByRole('heading', { name: 'Add your passkey' })).toBeVisible({
+        timeout: 60_000,
+    });
     // The options are here and the key is plugged in, but nothing has asked it yet.
     expect(await key.credentials()).toHaveLength(0);
     await dialog(page).getByLabel('Name').fill('Desk key');
-    // The account's other devices are offered for removal, as whenever the step is turned on.
-    await expect(
-        dialog(page).getByRole('checkbox', { name: /Remove my other devices/ }),
-    ).toBeChecked();
     await dialog(page).getByRole('button', { name: 'Add and turn on' }).click();
     const codes = await saveCodes(page);
     expect(codes).toHaveLength(10);
@@ -159,7 +174,7 @@ test('a security key turns the step on, signs in by itself, and is the step for 
     await expect(keyRows(page)).toHaveCount(1);
     await expect(keyRows(page).first()).toContainText('Desk key');
     await expect(keyRows(page).first()).not.toContainText('Saved in a password manager');
-    await expect(section(page).getByText('10 of 10 left')).toBeVisible();
+    await expect(section(page).getByText('10 left')).toBeVisible();
     await expect
         .poll(async () => (await mailSubjects(email)).join('\n'), { timeout: 30_000 })
         .toContain('Two-step sign-in is on');
@@ -174,20 +189,21 @@ test('a security key turns the step on, signs in by itself, and is the step for 
 
     // The log says how, by the kind of method and never the key's name.
     await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
-    const activity = section(page).getByRole('list', { name: 'Recent security activity' });
+    const activity = await seeAll(page);
     await expect(activity).toContainText(
         'Signed in with your password and a passkey or security key',
     );
     await expect(activity).not.toContainText('Desk key');
 
     // Renaming needs no password: it is a label.
-    await keyRows(page).first().getByRole('button', { name: 'Rename Desk key' }).click();
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await rowMenu(page, 'Desk key', 'Rename');
     await dialog(page).getByLabel('Name').fill('Blue key');
     await dialog(page).getByRole('button', { name: 'Save name' }).click();
     await expect(keyRows(page).first()).toContainText('Blue key', { timeout: 60_000 });
 
-    // The only method: its button turns the step off, and the key itself answers the step for it.
-    await keyRows(page).first().getByRole('button', { name: 'Turn off Blue key' }).click();
+    // The only method: its menu turns the step off, and the key itself answers the step for it.
+    await rowMenu(page, 'Blue key', 'Turn off');
     const off = dialog(page);
     await expect(off.getByRole('heading', { name: 'Turn off two-step sign-in?' })).toBeVisible();
     await off.getByLabel('Password', { exact: true }).fill(PASSWORD);
@@ -203,7 +219,7 @@ test('a security key turns the step on, signs in by itself, and is the step for 
     await page.context().close();
 });
 
-test('the step opens on the default, the rest wait behind Use another way, and Make default moves it', async ({
+test('the step opens on the default, the rest wait behind Use another way, and Ask first moves it', async ({
     browser,
 }) => {
     test.setTimeout(480_000);
@@ -211,7 +227,8 @@ test('the step opens on the default, the rest wait behind Use another way, and M
     const key = await plugIn(page);
 
     // The app first: it is the default.
-    await section(page).getByRole('button', { name: 'Add authenticator app' }).click();
+    await section(page).getByRole('button', { name: 'Turn on two-step sign-in' }).click();
+    await dialog(page).getByRole('button', { name: 'Authenticator app' }).click();
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog(page).getByRole('button', { name: 'Continue' }).click();
     await expect(
@@ -230,14 +247,14 @@ test('the step opens on the default, the rest wait behind Use another way, and M
     await expect(add.getByLabel('Code from your authenticator app')).toBeVisible({
         timeout: 60_000,
     });
-    await another(add, 'Use a backup code');
-    await add.getByLabel('Backup code').fill(codes[0]!);
+    await another(add, 'Backup code');
+    await add.getByRole('textbox', { name: 'Backup code' }).fill(codes[0]!);
     await add.getByRole('button', { name: 'Continue' }).click();
-    await expect(
-        add.getByRole('heading', { name: 'Add your passkey or security key' }),
-    ).toBeVisible({ timeout: 60_000 });
+    await expect(add.getByRole('heading', { name: 'Add your passkey' })).toBeVisible({
+        timeout: 60_000,
+    });
     // A second method turns nothing on: no devices are offered for removal.
-    await expect(add.getByRole('checkbox', { name: /Remove my other devices/ })).toHaveCount(0);
+    await expect(add.getByRole('checkbox')).toHaveCount(0);
     await add.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(keyRows(page)).toHaveCount(1, { timeout: 60_000 });
     await expect(keyRows(page).first()).toContainText('Security key');
@@ -245,53 +262,56 @@ test('the step opens on the default, the rest wait behind Use another way, and M
         .poll(async () => (await mailSubjects(email)).join('\n'), { timeout: 30_000 })
         .toContain('A passkey or security key was added');
 
-    // The app is still the default: Default is beside it, Make default beside the key.
+    // The app is still asked first, and says so; the key's menu offers to be.
     const appRow = section(page).locator('[data-two-step-app]');
     const keysRow = section(page).locator('[data-two-step-keys]');
-    await expect(appRow.getByText('Default', { exact: true })).toBeVisible();
-    await expect(keysRow.getByText('Default', { exact: true })).toHaveCount(0);
-    // The key is a row of its own; Add stays on the kind's row, for another.
+    await expect(appRow.getByText('Asked first', { exact: true })).toBeVisible();
+    await expect(keysRow.getByText('Asked first', { exact: true })).toHaveCount(0);
+    // One key is its kind's row, and another is added from its menu.
     await expect(keyRows(page)).toHaveCount(1);
-    await expect(
-        keysRow.getByRole('button', { name: 'Add passkey or security key' }),
-    ).toBeVisible();
+    await section(page).getByRole('button', { name: 'More for Security key' }).click();
+    await expect(page.getByRole('menuitem')).toHaveText([
+        'Rename',
+        'Ask first',
+        'Add another',
+        'Remove',
+    ]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[role=menu]')).toHaveCount(0);
 
     // So a sign-in opens on the code, and the key is one of the other ways.
     await signOut(page);
     await enterPassword(page, email);
     await expect(stepHeading(page)).toBeVisible({ timeout: 60_000 });
     await expect(page.getByLabel('Code from your authenticator app')).toBeFocused();
-    await expect(page.getByRole('button', { name: 'Use your passkey' })).toHaveCount(0);
-    await expect(
-        page.getByRole('button', { name: 'Use your passkey or security key' }),
-    ).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Use your passkey' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Passkey', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Use another way' }).click();
-    await expect(page.getByRole('button', { name: /^Use (your|a) / })).toHaveText([
-        'Use your passkey or security key',
-        'Use a backup code',
-        'Use your recovery phrase',
-    ]);
-    await page.getByRole('button', { name: 'Use your passkey or security key' }).click();
-    await page.getByRole('button', { name: 'Use your passkey' }).click();
+    const ways = page.getByRole('list', { name: 'Other ways' }).getByRole('button');
+    await expect(ways).toHaveCount(3);
+    await expect(ways.nth(0)).toHaveAccessibleName('Passkey');
+    await expect(ways.nth(1)).toHaveAccessibleName('Backup code');
+    await expect(ways.nth(2)).toHaveAccessibleName('Recovery phrase');
+    // Chosen from the list the key waits for a press.
+    await ways.nth(0).click();
+    await expect(page.getByRole('heading', { name: 'Use your passkey' })).toBeVisible();
+    await page.getByRole('button', { name: 'Continue' }).click();
     await inApp(page);
 
-    // Make default: no password, and the next sign-in opens on the key.
+    // Ask first: no password, and the next sign-in opens on the key.
     await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
-    await section(page)
-        .getByRole('button', { name: 'Make passkey or security key the default' })
-        .click();
-    await expect(toast(page, 'Passkey or security key is now the default')).toBeVisible({
+    await rowMenu(page, 'Security key', 'Ask first');
+    await expect(toast(page, 'Passkey is now asked first')).toBeVisible({
         timeout: 60_000,
     });
     await expect(
-        section(page).locator('[data-two-step-keys]').getByText('Default', { exact: true }),
+        section(page).locator('[data-two-step-keys]').getByText('Asked first', { exact: true }),
     ).toBeVisible();
-    await expect(
-        section(page).getByRole('button', { name: 'Make authenticator app the default' }),
-    ).toBeVisible();
-    await expect(
-        section(page).getByRole('list', { name: 'Recent security activity' }),
-    ).toContainText('Default changed to passkey or security key');
+    await section(page).getByRole('button', { name: 'More for authenticator app' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Ask first' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[role=menu]')).toHaveCount(0);
+    await expect(await seeAll(page)).toContainText('Default changed to passkey or security key');
 
     // Opened on the key again, which answers by itself.
     await signOut(page);
@@ -302,7 +322,7 @@ test('the step opens on the default, the rest wait behind Use another way, and M
 
     // Removing the key (not the last method) is Remove, and the app is the default again.
     await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
-    await keyRows(page).first().getByRole('button', { name: 'Remove Security key' }).click();
+    await rowMenu(page, 'Security key', 'Remove');
     const remove = dialog(page);
     await expect(
         remove.getByRole('heading', { name: 'Remove this passkey or security key?' }),
@@ -318,9 +338,7 @@ test('the step opens on the default, the rest wait behind Use another way, and M
     });
     await expect(keyRows(page)).toHaveCount(0);
     await expect(section(page).locator('[data-two-step=on]')).toBeVisible();
-    await expect(
-        section(page).getByRole('list', { name: 'Recent security activity' }),
-    ).toContainText('Default changed to authenticator app');
+    await expect(await seeAll(page)).toContainText('Default changed to authenticator app');
     await page.context().close();
 });
 

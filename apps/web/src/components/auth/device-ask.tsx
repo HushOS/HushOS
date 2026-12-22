@@ -1,6 +1,7 @@
 import type { DeviceAsk as Asked, DeviceAskState } from '@hushos/auth/client';
 import { useEffect, useRef, useState } from 'react';
 import { QrCode } from '@/components/marks/qr-code';
+import { useStepHere } from '@/components/auth/steps';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError } from '@/lib/platform/form';
@@ -63,9 +64,11 @@ export function DeviceAsk({
     const [problem, setProblem] = useState('');
     // The request this component last made: a reply for an earlier one is dropped.
     const run = useRef(0);
+    // On its way out, another way was chosen: an approval heard now is no longer the answer.
+    const here = useStepHere();
     const told = useRef(onApproved);
     useEffect(() => {
-        told.current = onApproved;
+        told.current = here ? onApproved : () => {};
     });
 
     /*

@@ -86,6 +86,7 @@ import { Route as AuthenticatedAppAdminAccountsIndexRouteImport } from './routes
 import { Route as AuthenticatedAppAdminAccountsAccountIdRouteImport } from './routes/_authenticated/app/admin/accounts/$accountId'
 import { Route as AuthenticatedAppAdminReportsIndexRouteImport } from './routes/_authenticated/app/admin/reports/index'
 import { Route as AuthenticatedAppSettingsSecurityIndexRouteImport } from './routes/_authenticated/app/settings/security/index'
+import { Route as AuthenticatedAppSettingsSecurityActivityRouteImport } from './routes/_authenticated/app/settings/security/activity'
 import { Route as AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport } from './routes/_authenticated/app/settings/security/recovery-phrase'
 import { Route as AuthenticatedAppDriveAdminReportsReportIdRouteImport } from './routes/_authenticated/app/_drive/admin.reports.$reportId'
 import { Route as AuthenticatedAppDriveDriveFFolderIdRouteImport } from './routes/_authenticated/app/_drive/drive/f.$folderId'
@@ -513,6 +514,12 @@ const AuthenticatedAppSettingsSecurityIndexRoute =
     path: '/security/',
     getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
   } as any)
+const AuthenticatedAppSettingsSecurityActivityRoute =
+  AuthenticatedAppSettingsSecurityActivityRouteImport.update({
+    id: '/security/activity',
+    path: '/security/activity',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
 const AuthenticatedAppSettingsSecurityRecoveryPhraseRoute =
   AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport.update({
     id: '/security/recovery-phrase',
@@ -643,6 +650,7 @@ export interface FileRoutesByFullPath {
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -724,6 +732,7 @@ export interface FileRoutesByTo {
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families': typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -813,6 +822,7 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/_authenticated/app/_drive/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/_authenticated/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/_authenticated/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/_authenticated/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/_authenticated/app/_drive/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/_authenticated/app/_drive/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -901,6 +911,7 @@ export interface FileRouteTypes {
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
+    | '/app/settings/security/activity'
     | '/app/settings/security/recovery-phrase'
     | '/app/drive/'
     | '/app/families/'
@@ -982,6 +993,7 @@ export interface FileRouteTypes {
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
+    | '/app/settings/security/activity'
     | '/app/settings/security/recovery-phrase'
     | '/app/drive'
     | '/app/families'
@@ -1070,6 +1082,7 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/admin/affiliates'
     | '/_authenticated/app/_drive/tags/$tagId'
     | '/_authenticated/app/admin/accounts/$accountId'
+    | '/_authenticated/app/settings/security/activity'
     | '/_authenticated/app/settings/security/recovery-phrase'
     | '/_authenticated/app/_drive/drive/'
     | '/_authenticated/app/_drive/families/'
@@ -1668,6 +1681,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppSettingsSecurityIndexRouteImport
       parentRoute: typeof AuthenticatedAppSettingsRouteRoute
     }
+    '/_authenticated/app/settings/security/activity': {
+      id: '/_authenticated/app/settings/security/activity'
+      path: '/security/activity'
+      fullPath: '/app/settings/security/activity'
+      preLoaderRoute: typeof AuthenticatedAppSettingsSecurityActivityRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
     '/_authenticated/app/settings/security/recovery-phrase': {
       id: '/_authenticated/app/settings/security/recovery-phrase'
       path: '/security/recovery-phrase'
@@ -1781,6 +1801,7 @@ interface AuthenticatedAppSettingsRouteRouteChildren {
   AuthenticatedAppSettingsProfileRoute: typeof AuthenticatedAppSettingsProfileRoute
   AuthenticatedAppSettingsStorageRoute: typeof AuthenticatedAppSettingsStorageRoute
   AuthenticatedAppSettingsIndexRoute: typeof AuthenticatedAppSettingsIndexRoute
+  AuthenticatedAppSettingsSecurityActivityRoute: typeof AuthenticatedAppSettingsSecurityActivityRoute
   AuthenticatedAppSettingsSecurityRecoveryPhraseRoute: typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   AuthenticatedAppSettingsSecurityIndexRoute: typeof AuthenticatedAppSettingsSecurityIndexRoute
 }
@@ -1796,6 +1817,8 @@ const AuthenticatedAppSettingsRouteRouteChildren: AuthenticatedAppSettingsRouteR
     AuthenticatedAppSettingsProfileRoute: AuthenticatedAppSettingsProfileRoute,
     AuthenticatedAppSettingsStorageRoute: AuthenticatedAppSettingsStorageRoute,
     AuthenticatedAppSettingsIndexRoute: AuthenticatedAppSettingsIndexRoute,
+    AuthenticatedAppSettingsSecurityActivityRoute:
+      AuthenticatedAppSettingsSecurityActivityRoute,
     AuthenticatedAppSettingsSecurityRecoveryPhraseRoute:
       AuthenticatedAppSettingsSecurityRecoveryPhraseRoute,
     AuthenticatedAppSettingsSecurityIndexRoute:

@@ -1,5 +1,6 @@
 import type { StepChallenge } from '@hushos/auth/api';
 import { cn } from 'cn';
+import { FingerprintIcon } from 'lucide-react';
 import { StepFailure } from '@hushos/auth/client';
 import { useEffect, useRef, useState } from 'react';
 import { AuthNote } from '@/components/auth/auth-layout';
@@ -18,6 +19,7 @@ import {
     draftFor,
     emptyDraft,
     methodsAfter,
+    type StepDraft,
     stepNote,
 } from '@/lib/auth/two-step';
 
@@ -37,6 +39,7 @@ export function SignInStep({
     onOver,
     owner,
     size = 'lg',
+    page = false,
 }: {
     challenge: StepChallenge;
     onSignedIn: () => void | Promise<void>;
@@ -46,6 +49,8 @@ export function SignInStep({
     owner?: object;
     /* `lg` on the sign-in page, where the action spans the card; `default` in a dialog. */
     size?: 'lg' | 'default';
+    /* The step is the whole page, and each way's title is the page's. */
+    page?: boolean;
 }) {
     const [methods, setMethods] = useState(challenge.methods);
     const [draft, setDraft] = useState(() => emptyDraft(challenge.methods));
@@ -53,6 +58,9 @@ export function SignInStep({
     const [error, setError] = useState('');
     const [refused, setRefused] = useState('');
     const [refocus, setRefocus] = useState(0);
+    // The key has been asked once, by the step or by a press: the button then asks again.
+    const [keyAsked, setKeyAsked] = useState(challenge.methods[0] === 'webauthn');
+    const [passed, setPassed] = useState(false);
     // A lock or a sign-out, here or in another tab, ends the step (the worker has let go of it)
     // and takes what was typed off the screen: a recovery phrase never stays on a locked page.
     useEffect(
@@ -87,7 +95,7 @@ export function SignInStep({
     /*
      * The usual way starts by itself as the step opens: a passkey's sheet, or the request to
      * another device (StepFields' `start`). A sheet that was closed, or that the browser would
-     * not open without a press (Safari), says nothing: Use your passkey asks again.
+     * not open without a press (Safari), says nothing: Try again asks for it.
      */
     // The answer the step started by itself, while its sheet is open: the page stays usable
     // meanwhile. Choosing another way or leaving closes it, and an answer the person sends waits
@@ -127,14 +135,16 @@ export function SignInStep({
     useEffect(() => {
         if (draft.method !== 'webauthn') void settle();
     }, [draft.method]);
-    async function submit(quiet = false) {
-        const invalid = draftError(draft);
+    /* `answer`: the draft with its sixth digit, sent as it is typed. */
+    async function submit(quiet = false, answer: StepDraft = draft) {
+        const invalid = draftError(answer);
         setError(invalid);
         setRefused('');
         if (invalid) {
             setRefocus((count) => count + 1);
             return;
         }
+        if (answer.method === 'webauthn') setKeyAsked(true);
         // Opened by itself, the sheet holds nothing else on the page back.
         if (!quiet) {
             setPending(true);
@@ -149,7 +159,7 @@ export function SignInStep({
         // could no longer stop a sign-in that has passed).
         let busy = !quiet;
         try {
-            await authClient.answerStep(draftAnswer(draft), () => {
+            await authClient.answerStep(draftAnswer(answer), () => {
                 busy = true;
                 setPending(true);
             });
@@ -157,6 +167,7 @@ export function SignInStep({
             // and still needs to hear that it did. Start again cannot reach this far: the step is
             // busy from the moment the answer goes.
             signedIn.current = true;
+            setPassed(true);
             cue('success');
             // Kept busy while what signing in opens takes over.
             await onSignedIn();
@@ -170,7 +181,7 @@ export function SignInStep({
             if (cause instanceof StepFailure && cause.again) {
                 // What is offered and what the draft is for change together: an answer is
                 // never sent for a method that is no longer shown.
-                const remaining = methodsAfter(methods, cause.reason, draft.method);
+                const remaining = methodsAfter(methods, cause.reason, answer.method);
                 setMethods(remaining);
                 setDraft((typed) => draftFor(afterRefusal(typed, cause.reason), remaining));
                 setRefocus((count) => count + 1);
@@ -193,42 +204,37 @@ export function SignInStep({
         authClient.cancelStep(owner);
         onOver('');
     };
-    const startAgain = wide ? (
-        <button
-            type="button"
-            disabled={pending}
-            onClick={startOver}
-            className={cn(stepAction, 'font-normal text-muted-foreground hover:text-foreground')}
-        >
+    const startAgain = (
+        <button type="button" disabled={pending} onClick={startOver} className={stepAction}>
             Start again
         </button>
-    ) : (
-        <Button type="button" variant="outline" disabled={pending} onClick={startOver}>
-            Start again
-        </Button>
     );
     /*
-     * Another device has no button of this form's: its approval signs in. Only when that
-     * sign-in got no answer (the approval is still held) is there one, to send the same
-     * approval again.
+     * The app's code goes by itself after its sixth digit, and another device's approval signs in:
+     * neither has a button, except to send the same answer again when it got no reply. A code that
+     * was wrong is gone from the field, so six digits still there after a refusal were not judged.
      */
-    const submitButton = methods.length > 0 &&
-        (draft.method !== 'device' || pending || draft.device !== '') && (
-            <Button
-                type="submit"
-                size={size}
-                disabled={pending}
-                className={wide ? 'h-11 w-full text-[15px]' : undefined}
-            >
-                {pending
-                    ? 'Checking'
-                    : draft.method === 'webauthn'
-                      ? 'Use your passkey'
-                      : draft.method === 'device'
-                        ? 'Try again'
-                        : 'Continue'}
-            </Button>
-        );
+    const waiting =
+        draft.method === 'totp'
+            ? refused !== '' && draft.totp.length === 6
+            : draft.method !== 'device' || pending || draft.device !== '';
+    const submitButton = methods.length > 0 && waiting && (
+        <Button
+            type="submit"
+            size={size}
+            disabled={pending}
+            className={cn('w-full', wide && 'h-11 text-[15px]')}
+        >
+            {draft.method === 'webauthn' && <FingerprintIcon aria-hidden="true" />}
+            {pending
+                ? 'Checking'
+                : draft.method === 'totp' ||
+                    draft.method === 'device' ||
+                    (draft.method === 'webauthn' && keyAsked)
+                  ? 'Try again'
+                  : 'Continue'}
+        </Button>
+    );
     return (
         <form
             noValidate
@@ -239,40 +245,32 @@ export function SignInStep({
                 void submit();
             }}
         >
-            <div className="flex flex-col gap-4">
-                {refused && <AuthNote tone="warning">{refused}</AuthNote>}
-                <StepFields
-                    methods={methods}
-                    draft={draft}
-                    onChange={(next) => {
-                        setDraft(next);
-                        setError('');
-                    }}
-                    error={error}
-                    disabled={pending}
-                    focus
-                    refocus={refocus}
-                    reload={challenge.methods.length === 0}
-                    note={stepNote(challenge, 'sign-in')}
-                    ask={{ token: challenge.token, purpose: 'login' }}
-                    start
-                    page={wide}
-                    // On the sign-in page the button spans the card under the field, with Use
-                    // another way and Start again in one row beneath it.
-                    actions={
-                        wide && submitButton ? (
-                            <div className="mt-1">{submitButton}</div>
-                        ) : undefined
-                    }
-                    aside={wide ? startAgain : undefined}
-                />
-                {!wide && (
-                    <div className="flex justify-end gap-2">
-                        {startAgain}
-                        {submitButton}
-                    </div>
-                )}
-            </div>
+            <StepFields
+                methods={methods}
+                draft={draft}
+                onChange={(next) => {
+                    setDraft(next);
+                    setError('');
+                }}
+                error={error}
+                disabled={pending}
+                refocus={refocus}
+                reload={challenge.methods.length === 0}
+                note={stepNote(challenge, 'sign-in')}
+                ask={{ token: challenge.token, purpose: 'login' }}
+                screen={{
+                    page,
+                    notice: refused && <AuthNote tone="warning">{refused}</AuthNote>,
+                    done: passed,
+                    onCode: (typed) => void submit(false, typed),
+                    actions: submitButton,
+                    aside: startAgain,
+                }}
+            />
+            {/* The code's check has no button to say it. */}
+            <p aria-live="polite" className="sr-only">
+                {pending && draft.method === 'totp' ? 'Checking the code' : ''}
+            </p>
         </form>
     );
 }

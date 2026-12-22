@@ -76,10 +76,25 @@ async function account(browser: Browser) {
     return { page, ...person };
 }
 
+/* An action of a row, in the menu at its end. */
+async function rowMenu(page: Page, row: string, action: string) {
+    await section(page)
+        .getByRole('button', { name: `More for ${row}`, exact: true })
+        .click();
+    await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
+/* Everything on the account's log: See all, from the line under the section. */
+async function seeAll(page: Page) {
+    await page.getByRole('link', { name: 'See all recent activity' }).click();
+    const log = page.getByRole('list', { name: 'Recent security activity' });
+    await expect(log).toBeVisible({ timeout: 60_000 });
+    return log;
+}
+
 /* The step opens on the account's usual way; the others are behind one button. */
 async function another(scope: Page | Locator, way: string) {
     await scope.getByRole('button', { name: 'Use another way' }).click();
-    await scope.getByRole('button', { name: way }).click();
+    await scope.getByRole('button', { name: way, exact: true }).click();
 }
 
 const toasts = (p: Page) => p.locator('[data-slot=toast]');
@@ -88,11 +103,19 @@ const clipboard = (p: Page) => p.evaluate(() => navigator.clipboard.readText());
 /*
  * Turns the step on as a person does: the password, the key from the page, a code, the codes.
  * `copyKey` copies the key on the way and checks how it was copied; `keepOthers` unticks the
- * offer to remove the account's other devices.
+ * offer to sign out the account's other devices.
  */
 async function turnOn(page: Page, options: { copyKey?: boolean; keepOthers?: boolean } = {}) {
-    await section(page).getByRole('button', { name: 'Add authenticator app' }).click();
+    await section(page).getByRole('button', { name: 'Turn on two-step sign-in' }).click();
+    await dialog(page).getByRole('button', { name: 'Authenticator app' }).click();
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
+    if (options.keepOthers) {
+        const others = dialog(page).getByRole('checkbox', { name: /^Sign out my .*other device/ });
+        // Ticked unless the person says otherwise.
+        await expect(others).toBeChecked();
+        await others.click();
+        await expect(others).not.toBeChecked();
+    }
     await dialog(page).getByRole('button', { name: 'Continue' }).click();
     await expect(
         dialog(page).getByRole('img', { name: 'A code for your authenticator app' }),
@@ -106,13 +129,6 @@ async function turnOn(page: Page, options: { copyKey?: boolean; keepOthers?: boo
             'Cleared from the clipboard in two minutes.',
         );
         expect(await clipboard(page)).toBe(key.replace(/\s/g, ''));
-    }
-    if (options.keepOthers) {
-        const others = dialog(page).getByRole('checkbox', { name: /Remove my other devices/ });
-        // Ticked unless the person says otherwise.
-        await expect(others).toBeChecked();
-        await others.click();
-        await expect(others).not.toBeChecked();
     }
     const app = new Authenticator(key);
     await dialog(page)
@@ -138,14 +154,14 @@ async function signOut(page: Page) {
     await page.waitForLoadState('networkidle');
 }
 
-/* The password's half of a sign-in: for an account with the step it ends on "One more step". */
+/* The password's half of a sign-in: for an account with the step it ends on the app's code. */
 async function enterPassword(page: Page, email: string, password = PASSWORD) {
     await page.getByRole('textbox', { name: /email/i }).fill(email);
     const field = page.locator('input[autocomplete=current-password]');
     await field.fill(password);
     await field.press('Enter');
 }
-const stepHeading = (p: Page) => p.getByRole('heading', { name: 'One more step' });
+const stepHeading = (p: Page) => p.getByRole('heading', { name: 'Enter your app’s code' });
 const inApp = (p: Page) => expect(p).toHaveURL(/\/app/, { timeout: 60_000 });
 
 test('turning it on shows the codes once, and a code, a backup code or the phrase then signs in', async ({
@@ -187,15 +203,17 @@ test('turning it on shows the codes once, and a code, a backup code or the phras
 
     // The settings say so, the log has it, and so does the inbox.
     await expect(section(page).locator('[data-two-step=on]')).toBeVisible();
-    await expect(section(page).getByText('10 of 10 left')).toBeVisible();
-    await expect(
-        section(page).getByRole('list', { name: 'Recent security activity' }),
-    ).toContainText('Two-step sign-in turned on');
+    await expect(section(page).getByText('10 left')).toBeVisible();
+    await expect(page.locator('[data-recent-activity]')).toContainText(
+        'Two-step sign-in turned on, today',
+    );
+    await expect(await seeAll(page)).toContainText('Two-step sign-in turned on');
     await expect
         .poll(async () => (await mailSubjects(email)).join('\n'), { timeout: 30_000 })
         .toContain('Two-step sign-in is on');
     // The codes are not shown again: New codes makes a new set, it does not show the old one.
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await expect(section(page).getByText('10 left')).toBeVisible();
     for (const code of codes) await expect(page.getByText(code)).toHaveCount(0);
 
     // The password alone no longer signs in. A wrong code is refused and can be tried again.
@@ -204,30 +222,30 @@ test('turning it on shows the codes once, and a code, a backup code or the phras
     await expect(stepHeading(page)).toBeVisible({ timeout: 60_000 });
     await expect(page).toHaveURL(/\/login/);
     const code = page.getByLabel('Code from your authenticator app');
+    // The sixth digit sends it.
     await code.fill(app.wrong());
-    await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.getByRole('alert')).toContainText('That code didn’t work', {
         timeout: 60_000,
     });
     await expect(stepHeading(page)).toBeVisible();
-    // The cursor is back in the field, though the button was pressed.
+    // The cursor is in the field, and the wrong code gone from it.
     await expect(code).toBeFocused();
+    await expect(code).toHaveValue('');
     await code.fill(await app.next());
-    await code.press('Enter');
     await inApp(page);
 
     // A backup code, in place of the app: it is used up.
     await signOut(page);
     await enterPassword(page, email);
     await expect(stepHeading(page)).toBeVisible({ timeout: 60_000 });
-    await another(page, 'Use a backup code');
+    await another(page, 'Backup code');
     // The button pressed is gone; the cursor is in the field that took its place.
-    await expect(page.getByLabel('Backup code')).toBeFocused();
-    await page.getByLabel('Backup code').fill(codes[0]!.toLowerCase());
-    await page.getByLabel('Backup code').press('Enter');
+    await expect(page.getByRole('textbox', { name: 'Backup code' })).toBeFocused();
+    await page.getByRole('textbox', { name: 'Backup code' }).fill(codes[0]!.toLowerCase());
+    await page.getByRole('textbox', { name: 'Backup code' }).press('Enter');
     await inApp(page);
     await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
-    await expect(section(page).getByText('9 of 10 left')).toBeVisible();
+    await expect(section(page).getByText('9 left')).toBeVisible();
     await expect
         .poll(async () => (await mailSubjects(email)).join('\n'), { timeout: 30_000 })
         .toContain('A backup code was used');
@@ -236,14 +254,14 @@ test('turning it on shows the codes once, and a code, a backup code or the phras
     await signOut(page);
     await enterPassword(page, email);
     await expect(stepHeading(page)).toBeVisible({ timeout: 60_000 });
-    await another(page, 'Use a backup code');
-    await page.getByLabel('Backup code').fill(codes[0]!);
-    await page.getByLabel('Backup code').press('Enter');
+    await another(page, 'Backup code');
+    await page.getByRole('textbox', { name: 'Backup code' }).fill(codes[0]!);
+    await page.getByRole('textbox', { name: 'Backup code' }).press('Enter');
     await expect(page.getByRole('alert')).toContainText('That backup code didn’t work', {
         timeout: 60_000,
     });
-    await another(page, 'Use your recovery phrase');
-    await page.getByLabel('Recovery phrase').fill(phrase);
+    await another(page, 'Recovery phrase');
+    await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await expect(page.getByText('24 of 24 words')).toBeVisible();
     await page.getByRole('button', { name: 'Continue' }).click();
     await inApp(page);
@@ -314,7 +332,6 @@ test('changing the password asks for the step in the same dialog, keeps this bro
     );
     const otherCode = other.getByLabel('Code from your authenticator app');
     await otherCode.fill(await app.next());
-    await otherCode.press('Enter');
     await expect(other.getByRole('heading', { name: 'Welcome back' })).toBeVisible({
         timeout: 60_000,
     });
@@ -324,13 +341,12 @@ test('changing the password asks for the step in the same dialog, keeps this bro
     await enterPassword(other, email, next);
     await expect(stepHeading(other)).toBeVisible({ timeout: 60_000 });
     await otherCode.fill(await app.next());
-    await otherCode.press('Enter');
     await inApp(other);
     // Both browsers are listed, and the log says how the second one got in.
     await other.goto('/app/settings/security', { waitUntil: 'networkidle' });
-    await expect(
-        section(other).getByRole('list', { name: 'Recent security activity' }),
-    ).toContainText('Signed in with your password and an authenticator code');
+    await expect(await seeAll(other)).toContainText(
+        'Signed in with your password and an authenticator code',
+    );
     await other.context().close();
     await page.context().close();
 });
@@ -344,7 +360,7 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     await dialog(page).getByRole('button', { name: 'Done' }).click();
 
     // A new set: the password and the step, then ten codes that are none of the old ones.
-    await section(page).getByRole('button', { name: 'New codes' }).click();
+    await rowMenu(page, 'backup codes', 'New codes');
     const fresh = dialog(page);
     await fresh.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await fresh.getByLabel('Code from your authenticator app').fill(await app.next());
@@ -381,11 +397,11 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     await expect(dialog(page)).toHaveCount(0);
 
     // Turning it off: without the step nothing happens; an old backup code is no step any more.
-    await section(page).getByRole('button', { name: 'Turn off' }).click();
+    await rowMenu(page, 'authenticator app', 'Turn off');
     const off = dialog(page);
     await off.getByLabel('Password', { exact: true }).fill(PASSWORD);
-    await another(off, 'Use a backup code');
-    await off.getByLabel('Backup code').fill(codes[0]!);
+    await another(off, 'Backup code');
+    await off.getByRole('textbox', { name: 'Backup code' }).fill(codes[0]!);
     await off.getByRole('button', { name: 'Turn off' }).click();
     await expect(off.getByRole('alert')).toContainText('That backup code didn’t work', {
         timeout: 60_000,
@@ -394,7 +410,7 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     await expect(page.locator('#two-step [data-two-step=on]')).toBeVisible();
     // One of the new ones is.
     await off.getByLabel('Password', { exact: true }).fill(PASSWORD);
-    await off.getByLabel('Backup code').fill(made[0]!);
+    await off.getByRole('textbox', { name: 'Backup code' }).fill(made[0]!);
     await off.getByRole('button', { name: 'Turn off' }).click();
     await expect(section(page).locator('[data-two-step=off]')).toBeVisible({ timeout: 60_000 });
     await expect(
@@ -444,13 +460,11 @@ test('a browser signed in before the step was on is asked for it when it unlocks
     await expect(code).toBeVisible({ timeout: 60_000 });
     await expect(unlock.getByText('This account has two-step sign-in on.')).toBeVisible();
     await code.fill(app.wrong());
-    await unlock.getByRole('button', { name: 'Continue' }).click();
     await expect(unlock.getByRole('alert')).toContainText('That code didn’t work', {
         timeout: 60_000,
     });
     await expect(code).toBeFocused();
     await code.fill(await app.next());
-    await unlock.getByRole('button', { name: 'Continue' }).click();
     await expect(dialog(earlier)).toHaveCount(0, { timeout: 60_000 });
     await expect(earlier.getByRole('button', { name: 'Lock on this browser' })).toBeVisible({
         timeout: 60_000,
@@ -458,7 +472,7 @@ test('a browser signed in before the step was on is asked for it when it unlocks
 
     // Off and on again, this time leaving the offer ticked: the codes are on screen first,
     // and the other browser is then removed and has to sign in again.
-    await section(page).getByRole('button', { name: 'Turn off' }).click();
+    await rowMenu(page, 'authenticator app', 'Turn off');
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog(page)
         .getByLabel('Code from your authenticator app')
@@ -493,7 +507,7 @@ async function resetWithPhrase(page: Page, email: string, phrase: string, passwo
     const link = new URL(await verificationLink(email, '/recover/complete'));
     await page.goto(link.pathname + link.search + link.hash, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Type the 24 words instead' }).click();
-    await page.getByLabel('Recovery phrase').fill(phrase);
+    await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     const passwords = page.locator('input[autocomplete=new-password]');
     await passwords.nth(0).fill(password);
     await passwords.nth(1).fill(password);
@@ -536,13 +550,13 @@ test('someone with only their recovery phrase resets the password and is not str
     await other.goto('/login', { waitUntil: 'networkidle' });
     await enterPassword(other, email, next);
     await expect(stepHeading(other)).toBeVisible({ timeout: 60_000 });
-    await another(other, 'Use your recovery phrase');
-    await other.getByLabel('Recovery phrase').fill(phrase);
+    await another(other, 'Recovery phrase');
+    await other.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await other.getByRole('button', { name: 'Continue' }).click();
     await expect(other.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
         timeout: 60_000,
     });
-    await other.getByLabel('Recovery phrase').fill(fresh);
+    await other.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
     await other.getByRole('button', { name: 'Continue' }).click();
     await inApp(other);
     await other.context().close();
@@ -582,13 +596,13 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
     await expect(page.getByText('Sign in with your new password.')).toBeVisible();
     await enterPassword(page, email, next);
     await expect(stepHeading(page)).toBeVisible({ timeout: 60_000 });
-    await another(page, 'Use your recovery phrase');
-    await page.getByLabel('Recovery phrase').fill(phrase);
+    await another(page, 'Recovery phrase');
+    await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
         timeout: 60_000,
     });
-    await page.getByLabel('Recovery phrase').fill(fresh);
+    await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
     await page.getByRole('button', { name: 'Continue' }).click();
     await inApp(page);
     await page.context().close();
@@ -610,8 +624,8 @@ test('a new recovery phrase whose reply is lost does not lock out someone with o
     await expect(make.getByLabel('Code from your authenticator app')).toBeVisible({
         timeout: 60_000,
     });
-    await another(make, 'Use your recovery phrase');
-    await make.getByLabel('Recovery phrase').fill(phrase);
+    await another(make, 'Recovery phrase');
+    await make.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
 
     // The change reaches the server and is made; its reply, and the session it carried, are
     // lost on the way back, and so is the sign-in the page then tries.
@@ -649,13 +663,13 @@ test('a new recovery phrase whose reply is lost does not lock out someone with o
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
     await enterPassword(page, email);
     await expect(stepHeading(page)).toBeVisible({ timeout: 60_000 });
-    await another(page, 'Use your recovery phrase');
-    await page.getByLabel('Recovery phrase').fill(phrase);
+    await another(page, 'Recovery phrase');
+    await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
         timeout: 60_000,
     });
-    await page.getByLabel('Recovery phrase').fill(fresh);
+    await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
     await page.getByRole('button', { name: 'Continue' }).click();
     await inApp(page);
     await page.context().close();

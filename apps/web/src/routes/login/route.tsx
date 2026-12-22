@@ -14,11 +14,13 @@ import { AuthInput } from '@/components/auth/auth-input';
 import {
     AuthActions,
     AuthFields,
+    AuthHead,
     AuthLayout,
     AuthNote,
     authLink,
 } from '@/components/auth/auth-layout';
 import { SignInStep } from '@/components/auth/sign-in-step';
+import { Steps } from '@/components/auth/steps';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { rememberReturn, returnTarget, safeReturnPath } from '@/lib/auth/return-to';
@@ -186,125 +188,140 @@ function LoginPage() {
               }
             : notices[securityChanged]
         : null;
-    if (step)
-        return (
-            <AuthLayout title="One more step" art="CODE">
-                <SignInStep
-                    key={step.token}
-                    challenge={step}
-                    owner={owner}
-                    onSignedIn={enter}
-                    onOver={(reason) => {
-                        setStep(null);
-                        setError(reason);
-                        // The password is asked for again: nothing of the old one is kept, and
-                        // the empty field is not an error until the person tries again.
-                        form.setFieldValue('password', '', { dontValidate: true });
-                    }}
-                />
-            </AuthLayout>
-        );
     return (
         <AuthLayout
-            title="Welcome back"
-            art="HELLO"
+            art={step ? 'CODE' : 'HELLO'}
             footer={
-                <>
-                    New to HushOS?{' '}
-                    <Link
-                        to="/register"
-                        className={authLink}
-                        // Signing up instead still ends on the page that sent them here.
-                        onClick={() => returnTo && rememberReturn(returnTo)}
-                    >
-                        Create an account
-                    </Link>
-                </>
+                !step && (
+                    <>
+                        New to HushOS?{' '}
+                        <Link
+                            to="/register"
+                            className={authLink}
+                            // Signing up instead still ends on the page that sent them here.
+                            onClick={() => returnTo && rememberReturn(returnTo)}
+                        >
+                            Create an account
+                        </Link>
+                    </>
+                )
             }
         >
-            <form
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    // Sign in, Unlock and Try again: always as this device.
-                    void form.handleSubmit({ asNewDevice: false });
-                }}
-                aria-busy={pending}
-                noValidate
-            >
-                <AuthFields>
-                    {notice && (
-                        <AuthNote tone={notice.tone} title={notice.title}>
-                            {notice.text}
-                        </AuthNote>
-                    )}
-                    {removed && !notice && (
-                        <AuthNote>This browser was removed from your account.</AuthNote>
-                    )}
-                    {error && <AuthNote tone="danger">{error}</AuthNote>}
-                    <form.Field name="email">
-                        {(field) => (
-                            <AuthInput
-                                label="Email"
-                                id="email"
-                                name={field.name}
-                                type="email"
-                                autoComplete="username"
-                                placeholder="name@example.com"
-                                value={field.state.value}
-                                onChange={(event) => field.handleChange(event.target.value)}
-                                onBlur={field.handleBlur}
-                                errors={field.state.meta.errors}
-                                disabled={pending}
-                                required
-                                maxLength={254}
-                            />
-                        )}
-                    </form.Field>
-                    <form.Field name="password">
-                        {(field) => (
-                            <AuthInput
-                                label="Password"
-                                action={
-                                    <Link to="/recover" className={authLink}>
-                                        Forgot your password?
-                                    </Link>
-                                }
-                                id="password"
-                                name={field.name}
-                                type="password"
-                                autoComplete="current-password"
-                                value={field.state.value}
-                                onChange={(event) => field.handleChange(event.target.value)}
-                                onBlur={field.handleBlur}
-                                errors={field.state.meta.errors}
-                                disabled={pending}
-                                required
-                                maxLength={128}
-                            />
-                        )}
-                    </form.Field>
-                    <AuthActions
-                        action={
-                            <Button type="submit" size="lg" disabled={pending}>
-                                {pending ? 'Signing in…' : offerNewDevice ? 'Try again' : 'Sign in'}
-                            </Button>
-                        }
-                    >
-                        {offerNewDevice && (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="lg"
-                                className="h-11 w-full text-[15px]"
-                                disabled={pending}
-                                onClick={() => void form.handleSubmit({ asNewDevice: true })}
-                            >
-                                Sign in as a new device
-                            </Button>
-                        )}
-                    </AuthActions>
-                </AuthFields>
-            </form>
+            <Steps step={step ? 'step' : 'password'} at={step ? 1 : 0}>
+                {step ? (
+                    <SignInStep
+                        key={step.token}
+                        page
+                        challenge={step}
+                        owner={owner}
+                        onSignedIn={enter}
+                        onOver={(reason) => {
+                            setStep(null);
+                            setError(reason);
+                            // The password is asked for again: nothing of the old one is kept, and
+                            // the empty field is not an error until the person tries again.
+                            form.setFieldValue('password', '', { dontValidate: true });
+                        }}
+                    />
+                ) : (
+                    <div className="flex flex-col gap-5">
+                        <AuthHead title="Welcome back" />
+                        <form
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                // Sign in, Unlock and Try again: always as this device.
+                                void form.handleSubmit({ asNewDevice: false });
+                            }}
+                            aria-busy={pending}
+                            noValidate
+                        >
+                            <AuthFields>
+                                {notice && (
+                                    <AuthNote tone={notice.tone} title={notice.title}>
+                                        {notice.text}
+                                    </AuthNote>
+                                )}
+                                {removed && !notice && (
+                                    <AuthNote>This browser was removed from your account.</AuthNote>
+                                )}
+                                {error && <AuthNote tone="danger">{error}</AuthNote>}
+                                <form.Field name="email">
+                                    {(field) => (
+                                        <AuthInput
+                                            label="Email"
+                                            id="email"
+                                            name={field.name}
+                                            type="email"
+                                            autoComplete="username"
+                                            placeholder="name@example.com"
+                                            value={field.state.value}
+                                            onChange={(event) =>
+                                                field.handleChange(event.target.value)
+                                            }
+                                            onBlur={field.handleBlur}
+                                            errors={field.state.meta.errors}
+                                            disabled={pending}
+                                            required
+                                            maxLength={254}
+                                        />
+                                    )}
+                                </form.Field>
+                                <form.Field name="password">
+                                    {(field) => (
+                                        <AuthInput
+                                            label="Password"
+                                            action={
+                                                <Link to="/recover" className={authLink}>
+                                                    Forgot your password?
+                                                </Link>
+                                            }
+                                            id="password"
+                                            name={field.name}
+                                            type="password"
+                                            autoComplete="current-password"
+                                            value={field.state.value}
+                                            onChange={(event) =>
+                                                field.handleChange(event.target.value)
+                                            }
+                                            onBlur={field.handleBlur}
+                                            errors={field.state.meta.errors}
+                                            disabled={pending}
+                                            required
+                                            maxLength={128}
+                                        />
+                                    )}
+                                </form.Field>
+                                <AuthActions
+                                    action={
+                                        <Button type="submit" size="lg" disabled={pending}>
+                                            {pending
+                                                ? 'Signing in…'
+                                                : offerNewDevice
+                                                  ? 'Try again'
+                                                  : 'Sign in'}
+                                        </Button>
+                                    }
+                                >
+                                    {offerNewDevice && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="lg"
+                                            className="h-11 w-full text-[15px]"
+                                            disabled={pending}
+                                            onClick={() =>
+                                                void form.handleSubmit({ asNewDevice: true })
+                                            }
+                                        >
+                                            Sign in as a new device
+                                        </Button>
+                                    )}
+                                </AuthActions>
+                            </AuthFields>
+                        </form>
+                    </div>
+                )}
+            </Steps>
         </AuthLayout>
     );
 }
