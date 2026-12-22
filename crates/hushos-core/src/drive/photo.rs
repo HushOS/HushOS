@@ -152,8 +152,10 @@ pub struct PhotoOwner {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum OpenedPhoto {
     /// `own`: this account sealed exactly this, every byte of it, for this very
-    /// object. Only then may its fingerprint count as "this file is already
-    /// there": anyone who can write to the file can seal anything they like.
+    /// object. Anyone else who can write to the file can seal anything they
+    /// like. A value without a fingerprint is tagged as well, so whoever asks
+    /// "is this file already there?" needs both: `own`, and a fingerprint that
+    /// is present.
     Open { details: PhotoDetails, own: bool },
     /// A later app's: nothing in it is known here, and it is never written over.
     Later,

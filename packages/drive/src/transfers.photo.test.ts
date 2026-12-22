@@ -1,7 +1,9 @@
 import { expect, test, vi, beforeEach, afterEach, describe } from 'vitest';
 import type { PhotoDetails } from '@hushos/crypto';
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
-import { DriveApiError } from './api';
+import { openPhoto, sealPhoto } from '@hushos/crypto/photo';
+import { DriveApiError, type DriveApi, type VersionView } from './api';
+import { createDriveClient, type Rpc } from './client';
 import { CHUNK, fakeFile, fakeStash, harness, node, settle } from './transfers.harness';
 import type { MemoryFile, ReadPhoto } from './transfers';
 
@@ -17,6 +19,13 @@ const { fingerprint: _, ...unknown } = UNKNOWN_PHOTO;
 type Said = { objectId: string; key: string; details: PhotoDetails; hash: string | null };
 const said = (h: ReturnType<typeof harness>): Said[] =>
     h.createdMetadata.map((metadata) => JSON.parse(metadata.attributes!.photo!));
+
+const OBJECT = '99999999-9999-4999-8999-999999999999';
+const SHARED_SPACE = '55555555-5555-4555-8555-555555555555';
+const FAMILY_SPACE = '66666666-6666-4666-8666-666666666666';
+const ME = '77777777-7777-4777-8777-777777777771';
+const SHARER = '77777777-7777-4777-8777-777777777772';
+const RELATIVE = '77777777-7777-4777-8777-777777777773';
 
 const place = { state: 'at', latitudeE6: 38_711_900, longitudeE6: -9_130_400 } as const;
 const taken = { state: 'local', at: 1_718_390_520_000, offsetMinutes: 60 } as const;
@@ -216,7 +225,7 @@ describe('a file made from another', () => {
         ]);
     });
 
-    test('moved from another drive fills in what its bytes weren’t read for, never the place or the hash', async () => {
+    test('moved from another drive fills in what its bytes weren’t read for, never the place, the pair or the hash', async () => {
         const moved = async (file: MemoryFile) => {
             const h = harness({ readPhoto });
             const parent = node('root', null);
@@ -231,11 +240,57 @@ describe('a file made from another', () => {
             taken,
             place: { state: 'unknown' },
             lengthMs: 4_000,
-            pair,
+            pair: { state: 'unknown' },
         });
         expect(plain.hash).toMatch(/^d-mem-0/);
         // What the bytes themselves say wins over a value someone else could have sealed.
         const none = await moved(memory(2));
         expect(none.details.place).toEqual({ state: 'none' });
+    });
+
+    test.each([
+        ['nothing from a video someone shared', SHARED_SPACE, SHARER, { state: 'unknown' }],
+        ['nothing from what a family member added', FAMILY_SPACE, RELATIVE, { state: 'unknown' }],
+        ['this account’s own word', FAMILY_SPACE, ME, { state: 'utc', at: 929_385_720_000 }],
+    ])('says 1999 only on its own word: %s', async (_, workspaceId, by, expected) => {
+        const key = crypto.getRandomValues(new Uint8Array(32));
+        const accountOf = (userId: string) => ({
+            userId,
+            accountKey: crypto.getRandomValues(new Uint8Array(32)),
+        });
+        const me = accountOf(ME);
+        const ctx = { workspaceId, objectId: OBJECT };
+        const claimed = {
+            ...source,
+            fingerprint: null,
+            taken: { state: 'utc' as const, at: 929_385_720_000 },
+        };
+        const photo = await sealPhoto(claimed, key, ctx, by === ME ? me : accountOf(by));
+        // The worker's part, with the real opening: the keys are this account's, the value whoever's.
+        const rpc = (async (operation: string, input: { files: { photo: string }[] }) => {
+            expect(operation).toBe('driveOpenPhotos');
+            return { photos: [await openPhoto(input.files[0]!.photo, key, ctx, me)] };
+        }) as unknown as Rpc;
+        const client = createDriveClient(rpc, {} as DriveApi, { signers: async () => ({}) });
+        const old = {
+            ...node('old'),
+            workspaceId,
+            kind: 'file' as const,
+            metadata: {
+                name: 'a.jpg',
+                mime: null,
+                size: 1,
+                modified: null,
+                attributes: { photo },
+            },
+            currentVersion: { id: 'v', objectId: OBJECT } as VersionView,
+        };
+        const h = harness({ readPhoto });
+        const carried = (await client.photoOf(old)) ?? undefined;
+        h.manager.enqueue([
+            { file: memory(0), parent: node('root', null), origin: 'copy', photo: carried },
+        ]);
+        await settle(2_000);
+        expect(said(h)[0]!.details.taken).toEqual(expected);
     });
 });

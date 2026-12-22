@@ -188,9 +188,9 @@ export type EnqueueInput = {
      */
     attributes?: NodeAttributes;
     /*
-     * A move or a save of the same bytes from another drive: what its source's own `photo` value says of
-     * them, opened there. Fills in only what can't be read from the bytes, and never the place or the
-     * hash, which are always the bytes' own (photoOf).
+     * A move or a save of the same bytes from another drive: what this account itself sealed of them
+     * there (the client's photoOf), never what anyone else did. Fills in only what can't be read from
+     * the bytes, and never the place, the pair or the hash.
      */
     photo?: PhotoDetails;
     /*
@@ -569,7 +569,8 @@ function photoOf(
         // Never the source's: whoever could write there may have said there is none where there is one.
         place: read.place,
         lengthMs: read.lengthMs ?? source.lengthMs,
-        pair: read.pair.state === 'unknown' ? source.pair : read.pair,
+        // Nor its pair, which names a file of the folder it left.
+        pair: read.pair,
     };
 }
 

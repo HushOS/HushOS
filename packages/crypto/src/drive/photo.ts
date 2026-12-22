@@ -93,7 +93,11 @@ export type PhotoContext = { workspaceId: string; objectId: string };
 /* The account whose tag is written, or asked about. */
 export type PhotoOwner = { userId: string; accountKey: Uint8Array<ArrayBuffer> };
 export type OpenedPhoto =
-    /* `own`: this account sealed exactly this, every byte of it, for this very object. */
+    /*
+     * `own`: this account sealed exactly this, every byte of it, for this very object. A value without a
+     * fingerprint is tagged as well, so whoever asks "is this file already there?" needs both: `own`, and
+     * a fingerprint that isn't null.
+     */
     | { state: 'open'; details: PhotoDetails; own: boolean }
     /* A later app's: nothing in it is known here, and it is never written over. */
     | { state: 'later' }

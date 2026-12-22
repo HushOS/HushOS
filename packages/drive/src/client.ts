@@ -3790,9 +3790,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
-     * What a file's own sealed `photo` value says of its bytes; null for a file without one, or whose value
-     * is another version's or can't be read. For filling in what its bytes weren't read for, never a check:
-     * whoever may write to the file may have sealed it (@hushos/crypto/photo).
+     * What a file's sealed `photo` value says of its bytes, when this account sealed it itself; null for
+     * any other, one that can't be read included. It goes into a new value under this account's tag, and
+     * whoever may write to the file could have written anything into theirs (@hushos/crypto/photo).
      */
     async function photoOf(node: DriveNode) {
         const photo = node.metadata?.attributes?.[PHOTO_ATTRIBUTE];
@@ -3802,7 +3802,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             workspaceId: node.workspaceId,
             files: [{ nodeId: node.id, version: versionEnvelopeOf(version), photo }],
         });
-        return photos[0]?.state === 'open' ? photos[0].details : null;
+        return photos[0]?.state === 'open' && photos[0].own ? photos[0].details : null;
     }
 
     /*
