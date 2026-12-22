@@ -1,0 +1,189 @@
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_bae6496f0ec8df 186,188-189
+DESIGN.md
+  s_4677cab5ae2f49::t_fe622145feed16 342-343,369,377,825-830,837
+apps/web/src/components/account/notifications-ask.tsx
+  s_4677cab5ae2f49::t_ca2f648f4a3e54 14-15,69,71-72,74-75
+apps/web/src/components/account/recovery-phrase.tsx
+  s_4677cab5ae2f49::t_1d7b778be4566b 5-12,23-28,38-39,134-140,143,157,167-174,205,211,228-244,246-287,319,330,336-366,478,482-483,497,514,527-528,531,534
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_53ee081eaececf 93-99
+apps/web/src/components/auth/auth-layout.tsx
+  s_4677cab5ae2f49::t_e5712979aa62b3 25,30-31,55,94-113
+apps/web/src/components/auth/code-field.tsx
+  s_4677cab5ae2f49::t_59e39c7021523c 1-3,5-20,22-24,26-34,36-40,43-81,83-100,102,104,106,108
+apps/web/src/components/auth/code-step.tsx
+  s_4677cab5ae2f49::t_2e54746c87dfc5 1-145
+apps/web/src/components/auth/email-step.tsx
+  s_4677cab5ae2f49::t_fb8c21df581ac3 7,19,37-44,48-52,55-61,73-75,77-81,88,91,124-126,142,147,199-226,231,235-261,268-276,278,286,288,291-292,302,313-316,320,338,343-345
+apps/web/src/components/auth/verified-email-step.tsx
+  s_4677cab5ae2f49::t_a4515f0c5808f0 45-51,86-88,91,94-96,106
+apps/web/src/components/drive/add-menu.tsx
+  s_4677cab5ae2f49::t_b3f8c01ad52094 50-77
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_5a5702284173f8 222,317,319,322-323,365,605
+apps/web/src/components/drive/file-list.tsx
+  s_4677cab5ae2f49::t_f141252faf09db 396-401,413,421,438-444,787-789,807,811-816,868,870-872,880,889,894-910,934
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_5c925aae4e8072 47,72-73,146,149,352,365,369-370,433,605,874-879,888,891,1528-1545,1547-1556,1611,1615,1621,1623,1625-1626,1629-1632,1711,1767,2089,2456-2457
+apps/web/src/components/drive/from-others.test.tsx
+  s_4677cab5ae2f49::t_61821c1810c5fb 1-172
+apps/web/src/components/drive/from-others.tsx
+  s_4677cab5ae2f49::t_3e2da82168404e 1-313
+apps/web/src/components/drive/home-view.test.tsx
+  s_4677cab5ae2f49::t_54587d77314e01 1,4,8-9,25-29,49,56,59-64,104-114,116,122,124,142,144-148,152,173,178,206-207,304-309,311,329-342,344-350,352-364,366-384,387-395,397-418,420-425,428-480,484-485,487,489-492,494-504,507,509,511-513,515-517
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_d3e44826bd57e0 1-7,12,15,30,33,42-48,50,61,85-89,93,113-121,125-126,128-145,153-161,163,182,189-190,194-219,240,243,275,279,299,303,316,335-337,352-356,381-385,424-435,457-477,481,483-484,486,491,510-550,552,568,673,728,740-742,745-746,768-770,801,810-814,850,855,860,882,910-914,916,918
+apps/web/src/components/drive/node-actions.tsx
+  s_4677cab5ae2f49::t_96cfd45eba252c 55,398-414,416
+apps/web/src/components/drive/node-face.tsx
+  s_4677cab5ae2f49::t_6f24791bcd7280 1-24
+apps/web/src/components/drive/recent-tiles.tsx
+  s_4677cab5ae2f49::t_80b9f466de8e14 1-214
+apps/web/src/components/drive/search-view.test.tsx
+  s_4677cab5ae2f49::t_739230faf1555e 3,29-39,47-53,62-63,65-66,70-71,76-78
+apps/web/src/components/drive/search-view.tsx
+  s_4677cab5ae2f49::t_741db9a2727cc7 4,6,9,20,27,41,44,51-52,57-84,104-106,110,114,119-123,129,138-163,170-180,184,187-196,228,337-338,343
+apps/web/src/components/drive/section-title.tsx
+  s_4677cab5ae2f49::t_51f6efb9247a84 1-24
+apps/web/src/components/drive/shortcuts.ts
+  s_4677cab5ae2f49::t_21aa34e7872e3a 54-64
+apps/web/src/components/drive/tags/tag-stamp.tsx
+  s_4677cab5ae2f49::t_f488618908b8bc 8-10,34-37,56-60,62-66,72-73,105
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_3cafbe8383613e 475,489-493,533,537,543-545
+apps/web/src/components/shared/access-cell.tsx
+  s_4677cab5ae2f49::t_b2dced78e77a31 1,6,13-18,20-21,24-25,27-31,37,42-45,48-62,64-65,74-78,92-96,105-113
+apps/web/src/components/site/access-demo.tsx
+  s_4677cab5ae2f49::t_4c840df5596581 128
+apps/web/src/dev/demos/app.tsx
+  s_4677cab5ae2f49::t_773ad3e0d3828a 4,131,141,219,221,227,265-266
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_12da2c822e7e5e 216-217,219-222,225
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_2b52939480c52e 465-468,1209
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_559881d5d6d16e 117-118,128,131-154,174-178,182,189
+apps/web/src/lib/api/signup-code.db.test.ts
+  s_4677cab5ae2f49::t_81894017afbc9f 1-219
+apps/web/src/lib/api/two-step-off.db.test.ts
+  s_4677cab5ae2f49::t_5194cb49a368ef 170-175,192
+apps/web/src/lib/auth/auth-api.ts
+  s_4677cab5ae2f49::t_c01ced2f9de880 9-15
+apps/web/src/lib/auth/code-flow.test.ts
+  s_4677cab5ae2f49::t_3f3c21c5895e36 1-263
+apps/web/src/lib/auth/code-flow.ts
+  s_4677cab5ae2f49::t_433462a33b49e9 1-129
+apps/web/src/lib/auth/link-sent.test.ts
+  s_4677cab5ae2f49::t_709eb27bcdcd3d 1-55
+apps/web/src/lib/auth/link-sent.ts
+  s_4677cab5ae2f49::t_4422480b048006 1-2,4-9,15-24,38-39,48,57-92,101-123,126,137-141
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_c20337c27e55dd 41,572-595,691-694
+apps/web/src/lib/drive/everywhere.test.ts
+  s_4677cab5ae2f49::t_3c582149d6f9fa 46
+apps/web/src/lib/drive/everywhere.ts
+  s_4677cab5ae2f49::t_cdb07f460ffff4 22-28,133-187
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_2d4a32e9e57ad6 532-552
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_d4d288ce0b3f37 65,373-378,628,710,797,886,968,1054,1503-1509,1877,1897
+apps/web/src/routes/_authenticated/app/_drive/recent.tsx
+  s_4677cab5ae2f49::t_81d889f03cd2a1 1-13
+apps/web/src/routes/_authenticated/app/_drive/search.tsx
+  s_4677cab5ae2f49::t_334662ed358809 1,3,12,14-25
+apps/web/src/routes/_authenticated/setup/recovery-key.tsx
+  s_4677cab5ae2f49::t_e38580f3265df5 5,8
+apps/web/src/routes/register/check-email.tsx
+  s_4677cab5ae2f49::t_fb287539eb0ee8 2,4
+apps/web/src/routes/register/complete.tsx
+  s_4677cab5ae2f49::t_a87e69e37f920f 2-3,19-23,40,45-72,96,119-125,130,137,141-145,148-149,158-159
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_459157508319a0 42-43,573,584
+apps/web/src/test/auth-edge.server.ts
+  s_4677cab5ae2f49::t_7c10d346a61ec0 36-42,90-91,105,109-112,211-217,221-222,517
+docs/devices-design.md
+  s_4677cab5ae2f49::t_9c2f1ee51ba7f9 289
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_cd6c53c098fbba 84
+docs/folder-capabilities.md
+  s_4677cab5ae2f49::t_80eafd32341229 29
+docs/opaque-auth-design.md
+  s_4677cab5ae2f49::t_ffe19a4be65759 149,153,159-226
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_e1ad4a76578900 415-419,494
+e2e/areas.ts
+  s_4677cab5ae2f49::t_b6e6bf4545a938 208,212-213,224-227,234
+e2e/create-flicker.spec.ts
+  s_4677cab5ae2f49::t_352ce7442be43e 227-230
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_17e3f715b7806d 1005-1008
+e2e/family-sharing.spec.ts
+  s_4677cab5ae2f49::t_ab9cccf95f78ff 297,299
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_c0d0a521ff5a14 237,239-246,378-389,464-469,473-474,477,494-495,505-511
+e2e/referrals.spec.ts
+  s_4677cab5ae2f49::t_b8db7e9faa4caf 77-78,103-106,108,112
+e2e/screenshots.spec.ts
+  s_4677cab5ae2f49::t_2ebb844e53ec0a 94-99,574,577-578
+e2e/sealed-copy.spec.ts
+  s_4677cab5ae2f49::t_db9b94539770cf 24
+e2e/sharing.spec.ts
+  s_4677cab5ae2f49::t_f409235782db73 237
+e2e/signup.spec.ts
+  s_4677cab5ae2f49::t_e931a65184f171 1-281
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_efc8141948c1c0 315-322,325-332,334
+packages/auth/src/client.test.ts
+  s_4677cab5ae2f49::t_4e0892296925cc 451
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_c937def61e6aea 15,1296-1297,1842,1845,1847
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_9cf92aea2c3919 486
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_d82c0e8d6e968e 53-63,120,124,243-247,249-250,254-262,292-293,302,323-391,404-410,415,419-422,429,435,469,476
+packages/auth/src/signup-code.test.ts
+  s_4677cab5ae2f49::t_b8c065c4016506 1-675
+packages/auth/src/signup-code.ts
+  s_4677cab5ae2f49::t_bd42a2c4f3db4c 1-196
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_709baa13e9e533 42-48,74-78
+packages/db/drizzle/20261222021027_signup_code/migration.sql
+  s_4677cab5ae2f49::t_f17d52687fa0f8 1-4
+packages/db/drizzle/20261222021027_signup_code/snapshot.json
+  s_4677cab5ae2f49::t_a9c281cb34e6b8 1-118
+packages/db/src/auth.devices.test.ts
+  s_4677cab5ae2f49::t_3c30d70efca8bb 3,820-851
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_37615abf0243d2 127-173,858-883,902-910,913-915,917-918,920-931
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_ae33ffe7ea6569 14
+packages/db/src/schema/auth.ts
+  s_4677cab5ae2f49::t_5cc7ed2844306d 288-292,307-310
+packages/emails/scripts/render.tsx
+  s_4677cab5ae2f49::t_692e95ff763579 50,55-56,61-62,69-70
+packages/emails/src/rendered/verify-email.ts
+  s_4677cab5ae2f49::t_64cc204744846f 7-10
+packages/emails/src/service.ts
+  s_4677cab5ae2f49::t_7a908dc554337c 160-161,163-169,176,178
+packages/emails/src/templates/verify-email.tsx
+  s_4677cab5ae2f49::t_80754911fd69be 37,44-45,95-97,186-188,191-222,304-306
+packages/logging/src/privacy.ts
+  s_4677cab5ae2f49::t_226d12b43971aa 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e6ea63b45509729520eefcaf2c3a0075d0f779ae",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
