@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_3392989f493fa3 201-202,637,643,646,654,656,850,860
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_e32ffea946e2bf 434,809,1937,2213,2217,2464,2473,3605,3747,4531,4540,4686,4760,4789-4790,5275,5316
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_4677cab5ae2f49::t_3040989b7928d2 338,361
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Recovery.swift
+  s_4677cab5ae2f49::t_5a4820b10c1c33 451
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SignupFlow.swift
+  s_4677cab5ae2f49::t_e60f2d83e1be37 227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "76d9e7e8835be7ce6dff3bc0a8c0031cbe513944",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
