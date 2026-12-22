@@ -102,7 +102,7 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 
 **Any folder the person picks, then a folder per year inside it.** If they pick nothing: My files → Photos → 2026.
 
-- **Which folders:** any of theirs, however deep, or a family folder they can add to. Not a folder someone else shared with them: it is on that person's storage, and they can end the share at any time.
+- **Which folders:** any of theirs, however deep, or a family folder they can add to. A family folder they may only look at is greyed, with "View only". Not a folder someone else shared with them: it is on that person's storage, and they can end the share at any time.
 - They are ordinary files and folders. They show in Files, on the web, in Finder on the Mac, and in an export. Nobody is locked into the Photos page.
 - **Why years:** one folder of 50,000 is slow everywhere. The Mac took about 1.8 seconds to list 500 items. The cost is that the server, which can't read the folder's name, sees how many files each holds (decision 4). The year is the year taken, by the photo's own clock; with no date in the file, the date the phone's library gives.
 - **Phones that use one folder share its year folders.** There is no folder per phone. A phone keeps to the year folder it knows by id, or else finds one named "2026" after bringing its tree up to date. Two phones may both make one in the same minute. Both then stay, both are backup, and new photos go to the one with the lower id.
@@ -111,9 +111,9 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 
 Moving it **between My files and a family folder** is different: these have separate keys, so each file is encrypted and sent again, and the folder gets a new id. The app that makes the move writes the new place down for the person's other devices, and backup follows. The Move dialog says how much has to be sent again, and to a family: "Everyone in Lindqvist family will see the photos in it, and new ones."
 
-**Each phone picks its own folder.** What each picked is kept in one sealed record for the person's own devices: a new kind, `backup`, of the sealed workspace documents Drive already has (`docs/drive-design.md`), in My files. It holds, per device, its name, its folder or folders, and who the person has agreed may see them. Nobody else can open it, the family included. The change feed doesn't carry it, so a phone reads it at the start of each run and before it asks anything. A device's entry goes when backup is turned off there, on sign-out, and when the device is removed. A new phone starts with the folder the others use: "Where: Photos, also used by Maya's Pixel". If they use several, it starts with the one used last.
+**Each phone picks its own folder.** What each picked is kept in one sealed record for the person's own devices: a new kind, `backup`, of the sealed workspace documents Drive already has (`docs/drive-design.md`), in My files. It holds, per device, its name, its folder or folders, and who the person has agreed may see them. Nobody else can open it, the family included. The change feed doesn't carry it, so a phone reads it at the start of each run and before it asks anything. A device's entry goes when backup is turned off there, on sign-out, and when the device is removed. A new phone starts with the folder the others use: "Photos", with "Also used by Maya's Pixel" under it. If they use several, it starts with the one used last.
 
-**Phone albums to folders of their own.** In What to back up, each album has a **Where**: "Same as the rest", or another folder. One folder for everything stays the simple case, and nobody has to open this. The rules:
+**Phone albums to folders of their own.** In What to back up, pressing an album opens the folder picker, with "Same as the rest" first. One folder for everything stays the simple case, and nobody has to open this. The rules:
 
 | A photo                                                                 | Goes to                                                                                        |
 | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -124,7 +124,7 @@ Moving it **between My files and a family folder** is different: these have sepa
 | in two albums whose folders others can open                             | both. Each is there for its people                                                             |
 
 - A photo put into such an album later is sent to that album's folder then, if others can open that folder. If it is private and the photo already is in a private folder, nothing is sent.
-- **When one photo counts twice,** the album's Where says it: "Also kept in Photos. Counts twice." The Photos page shows the photo once, and Info names both folders.
+- **When one photo counts twice,** the picker says it: "Also kept in Photos. Counts twice.", and the album's row in the list says "To Birthdays and Photos". The Photos page shows the photo once, and Info names both folders.
 - **Backup only ever adds.** Taking a photo out of an album, or choosing another folder, moves and removes nothing in HushOS. So a screenshot that already went to a family's folder stays there when Screenshots get a folder of their own later.
 - On Android, until it has the photo permission, the "albums" are the phone folders the person picks, and no photo is in two of them.
 
@@ -138,9 +138,9 @@ Moving it **between My files and a family folder** is different: these have sepa
 
 Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by.
 
-**Choosing a family folder is a yes to the family, not to a list of its members.** Families gain people on purpose, by a manager's signed act, so someone new doesn't stop backup. The person gets one notice, on the phone and in Settings, Photos until they close it:
+**Choosing a family folder is a yes to the family, not to a list of its members.** Families gain people on purpose, by a manager's signed act, so someone new doesn't stop backup. The person gets one notice, on the phone and in Settings, Photos until they close it, titled with the folder's name:
 
-> **Nora can see photos backed up to Summer**
+> **Nora can now see Summer**
 > New in Lindqvist family.
 > **Choose another folder**
 
@@ -157,6 +157,7 @@ Each yes is written into the sealed `backup` record: the people, the links, and 
 - It also covers **the person's own older app**, which shares without saying that backup goes there. This is why the rule doesn't ask "was it somebody else?". It asks whether there was a yes. A share made in an up-to-date app has one, so it never asks. The phone needn't believe the server about who did it.
 - "Erik" can be named for a share or a link in a family folder, since its maker signs a record. Otherwise the card names only who was added.
 - Only that folder waits. Albums that go elsewhere go on. The phone shows a notification once.
+- **On a computer,** that phone's row under the cloud in Photos says "New photos are waiting". The browser needs no word from the phone: it reads the sealed record and compares it with who can open the folder now, and whether the folder is still there. It can't know about Wi-Fi, battery or a full phone, and says nothing of them.
 - Fewer people, another role, a new end date for a link or someone new in the family never asks.
 - **What it doesn't do:** the new people can already open the photos that are there. The rule protects the ones to come.
 
@@ -501,7 +502,7 @@ Today cleaning encodes the picture again, except for some JPEGs on the web. Bett
 **One switch on every share screen: "Include location, time and camera".** For one photo, several, or an album; with people, by link, and to another app. It replaces today's "Remove location and camera details" in More, and the setting this note first proposed. A setting nobody sees when they press Share is what surprises people.
 
 - **How it starts:** off for links and for copies to other apps, on for people in HushOS and for the family. A link can go anywhere; people who share an album usually want the dates. It starts that way every time and remembers nothing.
-- **On,** it says what they'll see: "Sam will see where 9 were taken." If some weren't read far enough: "and maybe 4 more".
+- **On,** it says what they'll see: "Sam will see where 9 were taken.", or for a link "Anyone with the link will see where 9 were taken." If some weren't read far enough: "and maybe 4 more".
 - **Off,** the photos are cleaned on the device before anything is sent, and what is shared is the clean file.
 
 **A shared file is the same bytes for everyone who can open it. So "without" is always another file.**
@@ -515,7 +516,7 @@ Today cleaning encodes the picture again, except for some JPEGs on the web. Bett
 | Sent to another app                  | A clean file for that app. Nothing is stored                                                              |
 
 - **Where the copies live:** in one folder, **Shared copies**, in My files, with a folder for each share. For photos in a family folder it is inside that family folder, because the family's managers decide what is shared from it. Not beside the original, where today's "(cleaned)" copies go. A year folder would show every photo twice, and if others can open that folder they would get the copy too.
-- **Whose storage:** the owner's, or the family's for a family folder. A copy takes about as much as the photo. The sheet says so before: "Uses 36 MB." When the last share or link to a copy ends, the copy goes to the Trash by itself. An ended link is noticed the next time one of the owner's devices is open.
+- **Whose storage:** the owner's, or the family's for a family folder. A copy takes about as much as the photo. The sheet says so before, in a row "Space used" with "36 MB". When the last share or link to a copy ends, the copy goes to the Trash by itself. An ended link is noticed the next time one of the owner's devices is open.
 - **People can only view a clean copy.** Someone who added photos to it would add them to a copy nobody else looks at.
 - Shares and links name the clean version, as they do now, so a photo saved again meanwhile can't be what goes out.
 
@@ -700,7 +701,7 @@ Third is Free up space, the one place a mistake loses a photo for good. That is 
 15. **What Free gets.** 2 GB fills after roughly 700 photos. Recommended: leave it, show the size before turning on, and offer Today. A larger Free plan is a business decision, not one for this document.
 
 16. **When someone can open the backup folder whom you never said yes to, do new photos wait?** Settled: yes for a share outside the family, a link, or a move to where more people can open it, also when your own older app did it. **Not for someone new in the family:** picking the family's folder was a yes to the family. You get a notice with their name and a way to choose another folder.
-17. **When a phone album goes to the family and the rest is private, keep such a photo in both?** Settled: yes. Otherwise the only copy sits where any family member can delete it. It counts twice, and the album's Where says so.
+17. **When a phone album goes to the family and the rest is private, keep such a photo in both?** Settled: yes. Otherwise the only copy sits where any family member can delete it. It counts twice, and the picker says so.
 18. **Phone albums to folders of their own: right after the first release?** Settled: yes. Any folder, shared ones and one folder for all phones are in the first. Most people will want one folder, and nothing has to be redone for it later.
 19. **An album shared without details doesn't take in later photos until you press Add them?** Settled: yes. Doing it by itself would work only while one of your devices is awake, and would stop at the first video.
 20. **Clean MP4 and MOV in the same round as the rest of cleaning?** Settled: yes. Without it, "without details" asks about videos in nearly every album. It makes PR 9 bigger.
@@ -717,7 +718,7 @@ Third is Free up space, the one place a mistake loses a photo for good. That is 
 7. The share sheet with details and without, for one photo, several and an album; what can't be cleaned; new photos not included yet; Shared copies.
 8. Free up space on Android, last.
 
-Changed since the first drawings: the setting for cleaning is gone, a folder for each phone is gone, and Android's "Delete this photo?" becomes a sheet from the bottom with one row each for **Delete everywhere**, **Keep in albums** and Cancel. Three buttons don't fit in a dialog's one line.
+Changed since the first drawings: the setting for cleaning is gone, a folder for each phone is gone, and Android's "Delete this photo?" becomes a sheet from the bottom: **Keep in albums** first, then **Delete everywhere** in red, set apart. Closing the sheet is Cancel, so it has no row for it. The iPhone keeps Cancel, since its question can't be swiped away.
 
 The words in this document say what a person must understand, not how much to print. The owner wants fewer words in the apps (2026-12-22), so the drawings cut them, and never the meaning of a warning.
 
