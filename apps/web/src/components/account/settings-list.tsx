@@ -129,7 +129,7 @@ export function SettingsList({
     return (
         <nav
             aria-label="Settings"
-            className="flex min-w-0 flex-col max-md:gap-5 md:flex-row md:flex-wrap md:gap-0.5 @[40rem]/settings:md:flex-col @[40rem]/settings:md:flex-nowrap"
+            className="flex min-w-0 flex-col max-md:gap-5 md:flex-row md:flex-wrap md:gap-0.5 @[39rem]/settings:md:flex-col @[39rem]/settings:md:flex-nowrap"
         >
             <ul className={cn('m-0 flex list-none flex-col p-0 md:contents', PHONE_CARD)}>
                 <li>

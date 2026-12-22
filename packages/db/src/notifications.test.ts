@@ -181,6 +181,23 @@ describe('pings', () => {
 });
 
 describe('settings', () => {
+    test('saving one toggle leaves the other as another device set it', async () => {
+        const { userId } = await createTestAccount();
+        // The first save makes the row: the toggle it doesn't name stays at its default.
+        expect(await notifications.putSettings(userId, { family: false })).toEqual({
+            shared: true,
+            family: false,
+        });
+        expect(await notifications.putSettings(userId, { shared: false })).toEqual({
+            shared: false,
+            family: false,
+        });
+        expect(await notifications.getSettings(userId)).toEqual({ shared: false, family: false });
+        // The phones name both.
+        await notifications.putSettings(userId, { shared: true, family: true });
+        expect(await notifications.getSettings(userId)).toEqual({ shared: true, family: true });
+    });
+
     test('each toggle turns off its own kinds only; security notices cannot be turned off', async () => {
         const owner = await registered('A');
         const sharer = await createTestAccount();

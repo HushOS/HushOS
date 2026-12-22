@@ -59,11 +59,11 @@ function Settings() {
              * the window the sidebar takes; with less, it is a few lines of links above it.
              */}
             <div className="@container/settings px-5 sm:px-8">
-                <div className="grid gap-x-8 gap-y-6 @[40rem]/settings:grid-cols-[12.5rem_minmax(0,1fr)] lg:gap-x-10">
+                <div className="grid gap-x-8 gap-y-6 md:@[39rem]/settings:grid-cols-[12.5rem_minmax(0,1fr)] lg:gap-x-10">
                     <div
                         className={cn(
                             // Its tinted rows hang outside the column, as the sidebar's do.
-                            'min-w-0 md:-ml-3 @[40rem]/settings:md:sticky @[40rem]/settings:md:top-7 @[40rem]/settings:md:self-start',
+                            'min-w-0 md:-ml-3 @[39rem]/settings:md:sticky @[39rem]/settings:md:top-7 @[39rem]/settings:md:self-start',
                             section && 'max-md:hidden',
                         )}
                     >

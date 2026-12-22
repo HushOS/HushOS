@@ -1241,16 +1241,29 @@ export function FolderView({ folderId }: { folderId: string }) {
                 );
         }
         // Every folder in the path but the top one can be picked up, the open folder included.
-        const sources = [...root.querySelectorAll<HTMLElement>('[data-crumb-drag]')].map(
-            (element) => ({ element, id: element.dataset.crumbDrag! }),
-        );
-        // In a narrow window the open folder's name is the top bar's.
+        const sources: { element: HTMLElement; id: string; canDrag?: () => boolean }[] = [
+            ...root.querySelectorAll<HTMLElement>('[data-crumb-drag]'),
+        ].map((element) => ({ element, id: element.dataset.crumbDrag! }));
+        // In a narrow window the open folder's name is the top bar's. It can be picked up only while
+        // a folder it could move to is drawn: narrower still, they are all in the "…" menu.
         const open = root.querySelector<HTMLElement>('h1[data-crumb-drag]');
-        if (open && barWords) sources.push({ element: barWords, id: open.dataset.crumbDrag! });
-        for (const { element, id } of sources) {
+        if (open && barWords) {
+            const parent = crumbs.at(-2)?.id;
+            sources.push({
+                element: barWords,
+                id: open.dataset.crumbDrag!,
+                canDrag: () =>
+                    [...root.querySelectorAll<HTMLElement>('[data-crumb-id]')].some(
+                        (crumb) =>
+                            crumb.dataset.crumbId !== parent && crumb.getClientRects().length > 0,
+                    ),
+            });
+        }
+        for (const { element, id, canDrag } of sources) {
             cleanups.push(
                 draggable({
                     element,
+                    canDrag,
                     getInitialData: () => ({ type: 'drive-crumb', id }),
                     onGenerateDragPreview: ({ nativeSetDragImage }) =>
                         disableNativeDragPreview({ nativeSetDragImage }),

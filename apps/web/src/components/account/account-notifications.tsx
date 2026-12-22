@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Setting, SettingsGroup } from '@/components/account/settings';
 import { Switch } from '@/components/ui/switch';
 import { notificationSettingsQueryOptions } from '@/lib/account/notification-settings';
@@ -26,6 +26,7 @@ export function AccountNotifications({ userId }: { userId: string }) {
     const [browser, setBrowser] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const saving = useRef(0);
 
     useEffect(() => {
         let current = true;
@@ -61,24 +62,26 @@ export function AccountNotifications({ userId }: { userId: string }) {
     }
 
     async function setToggle(key: keyof Toggles, on: boolean) {
-        const read = settings.data;
+        // Nothing to change where they were never read: a guess about the other must not pass for its answer.
         const show = (value: boolean) =>
-            queryClient.setQueryData(options.queryKey, (now) => ({
-                ...(now ?? toggles!),
-                [key]: value,
-            }));
+            queryClient.setQueryData(options.queryKey, (now) => now && { ...now, [key]: value });
         setError(null);
+        saving.current++;
         // A reading on its way would put back what is being changed.
         await queryClient.cancelQueries({ queryKey: options.queryKey });
         show(on);
         try {
-            // Only this switch is sent and shown: the other may have changed since it was read.
+            // Only this switch is sent: the other may have changed since it was read.
             const saved = await saveNotificationSettings({ [key]: on });
-            if (read) show(saved[key]);
-            else queryClient.setQueryData(options.queryKey, saved);
+            // The answer has both, but one that crossed another save may be old on that one.
+            if (saving.current === 1) queryClient.setQueryData(options.queryKey, saved);
         } catch {
             show(!on);
             setError('Couldn’t save that. Try again.');
+        } finally {
+            // Both as they are now, once nothing is on its way to change them.
+            if (--saving.current === 0)
+                void queryClient.invalidateQueries({ queryKey: options.queryKey });
         }
     }
 

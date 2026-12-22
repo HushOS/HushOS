@@ -184,7 +184,7 @@ export function Setting({
         <div {...data} data-setting className="@container/row flex flex-col gap-2 py-2.5">
             <div
                 className={cn(
-                    'flex flex-wrap gap-x-4 gap-y-1.5 @sm/row:gap-x-6',
+                    'flex flex-wrap gap-x-4 gap-y-1.5 @[22rem]/row:gap-x-6',
                     top ? 'items-start' : 'min-h-10 items-center pointer-coarse:min-h-12',
                 )}
             >
@@ -192,7 +192,9 @@ export function Setting({
                     <span
                         className={cn(
                             'text-sm font-semibold wrap-break-word',
-                            bare ? 'min-w-0 flex-1' : 'w-full @sm/row:w-34 @sm/row:shrink-0',
+                            bare
+                                ? 'min-w-0 flex-1'
+                                : 'w-full @[22rem]/row:w-34 @[22rem]/row:shrink-0',
                         )}
                     >
                         {label}
@@ -201,14 +203,14 @@ export function Setting({
                 {!bare && (
                     <div
                         className={cn(
-                            'min-w-0 max-w-full flex-1 basis-36 text-[15px] @sm/row:min-w-min @sm/row:basis-20',
+                            'min-w-0 max-w-full flex-1 basis-36 text-[15px] @[22rem]/row:min-w-min @[22rem]/row:basis-20',
                             // Without a label its words still start where the other values do.
-                            label === undefined && '@sm/row:ml-40',
+                            label === undefined && '@[22rem]/row:ml-40',
                             // A box of its own: in the line of text it would sit on its baseline, lower.
                             '[&>.font-mono]:block',
                             // Under its label it is a line of its own, as tall as one with a button.
                             !top &&
-                                '@max-sm/row:min-h-9 @max-sm/row:content-center @max-sm/row:pointer-coarse:min-h-11',
+                                '@max-[22rem]/row:min-h-9 @max-[22rem]/row:content-center @max-[22rem]/row:pointer-coarse:min-h-11',
                         )}
                     >
                         {children}
@@ -221,7 +223,7 @@ export function Setting({
                     {action}
                 </div>
             </div>
-            {below && <div className="@sm/row:pl-40">{below}</div>}
+            {below && <div className="@[22rem]/row:pl-40">{below}</div>}
         </div>
     );
 }
