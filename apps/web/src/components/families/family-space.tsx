@@ -16,6 +16,7 @@ import {
     useFamilySync,
     type FamilyDetail,
 } from '@/lib/families/families';
+import { useDeviceFamily, type DeviceFamily } from '@/lib/families/device-family-state';
 import type { GroupSummary } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import {
@@ -25,6 +26,7 @@ import {
     pruneAreas,
     type FamilySpace,
 } from '@/lib/families/spaces';
+import { cn } from '@/lib/utils';
 
 /*
  * A family's space (groups 1c step 6): its folders, each a Drive of its own.
@@ -69,8 +71,36 @@ export function FamilySpaceScope({
         pollWhileWalking: KEY_CHANGE_POLL_MS,
     });
 
-    if (capabilities.isPending || families.isPending) return <SkeletonRows rows={3} />;
-    if (capabilities.data?.groups !== true)
+    const kept = useDeviceFamily(userId);
+    const device = kept?.groupId === groupId ? kept : null;
+
+    // Before the server says how the account stands, the folders as this device last kept them.
+    if (device && !families.data && capabilities.data?.groups !== false)
+        return (
+            <FamilySpaceView
+                userId={userId}
+                groupId={groupId}
+                summary={undefined}
+                detail={undefined}
+                sync={sync}
+                unanswered={{
+                    isError: families.isError,
+                    error: families.error,
+                    refetch: () =>
+                        Promise.all([
+                            families.refetch(),
+                            capabilities.isError && capabilities.refetch(),
+                        ]),
+                }}
+                device={device}
+                joinScreen={joinScreen}
+            >
+                {children}
+            </FamilySpaceView>
+        );
+    if (families.isPending || (capabilities.isPending && !families.data))
+        return <SkeletonRows rows={3} />;
+    if (capabilities.data && capabilities.data.groups !== true)
         return (
             <EmptyState
                 icon={UsersIcon}
@@ -110,6 +140,7 @@ export function FamilySpaceScope({
             summary={summary}
             detail={detail.data}
             sync={sync}
+            device={device}
             joinScreen={joinScreen}
         >
             {children}
@@ -120,7 +151,8 @@ export function FamilySpaceScope({
 /*
  * The space itself, over what a page already read of the family. `alerts: false` leaves the
  * family's checking line and its warnings to the page (the family's own says them above its
- * tabs' content): while one stands, nothing is listed here.
+ * tabs' content): while one stands, nothing is listed here, but for folders drawn from the device
+ * (`device`), which stay under a check that got no answer.
  */
 export function FamilySpaceView({
     userId,
@@ -128,28 +160,37 @@ export function FamilySpaceView({
     summary,
     detail,
     sync,
+    unanswered = sync,
+    device = null,
     children,
     joinScreen = true,
     alerts = true,
 }: {
     userId: string;
     groupId: string;
-    summary: GroupSummary;
+    /* Undefined while only `device` says anything of the family. */
+    summary: GroupSummary | undefined;
     detail: FamilyDetail | undefined;
     sync: ReturnType<typeof useFamilySync>;
+    /* The request a "Couldn't check" goes by: the sync, or the one before it that it waits for. */
+    unanswered?: { isError: boolean; error: Error | null; refetch: () => Promise<unknown> };
+    /* The family as this device drew it, until its check answers (lib/families/device-family.ts). */
+    device?: DeviceFamily | null;
     children: ReactNode;
     joinScreen?: boolean;
     alerts?: boolean;
 }) {
     const queryClient = useQueryClient();
-    const active = summary.state === 'active';
+    const active = summary?.state === 'active';
     const result = sync.data?.result;
+    const unchecked = sync.data?.fromPass === true;
     const areas = useMemo(() => (result?.status === 'accepted' ? result.areas : []), [result]);
 
     // Each folder's client follows the latest sync: what may be written, and the running key
-    // change. A folder the server stopped listing (or a family gone from this device) goes.
+    // change. A folder the server stopped listing (or a family gone from this device) goes. The
+    // app-wide pass told them of its own.
     useEffect(() => {
-        if (!result) return;
+        if (!result || unchecked) return;
         if (result.status === 'wiped') pruneAreas(groupId, []);
         if (result.status !== 'accepted') return;
         for (const state of result.areas) areaClient(userId, groupId, state);
@@ -157,7 +198,7 @@ export function FamilySpaceView({
             groupId,
             result.areas.map((state) => state.workspaceId),
         );
-    }, [result, userId, groupId]);
+    }, [result, unchecked, userId, groupId]);
 
     const recheck = useCallback(
         () => void queryClient.invalidateQueries({ queryKey: familyKeys.family(userId, groupId) }),
@@ -166,12 +207,12 @@ export function FamilySpaceView({
 
     // Accepted but not let in yet, or let in but not checked on this account yet: the join
     // screen is where that goes on.
-    if (summary.state === 'accepted' || result?.status === 'unchecked')
+    if (summary?.state === 'accepted' || result?.status === 'unchecked')
         return joinScreen ? (
             <Navigate to="/app/families/$groupId/join" params={{ groupId }} replace />
         ) : (
             <p className="border-t border-rule px-5 py-4 text-sm text-muted-foreground sm:px-8">
-                Finish joining {summary.name} to see what’s here.{' '}
+                Finish joining {summary?.name ?? 'the family'} to see what’s here.{' '}
                 <Link
                     to="/app/families/$groupId/join"
                     params={{ groupId }}
@@ -182,8 +223,12 @@ export function FamilySpaceView({
             </p>
         );
 
-    const family = summary.name;
-    if (!alerts && (result?.status === 'wiped' || result?.status === 'fork' || sync.isError))
+    const drawn = result ? null : device;
+    const family = summary?.name ?? device?.family ?? 'your family';
+    if (
+        !alerts &&
+        (result?.status === 'wiped' || result?.status === 'fork' || (sync.isError && !drawn))
+    )
         return null;
     if (result?.status === 'wiped')
         return (
@@ -200,21 +245,21 @@ export function FamilySpaceView({
                 <ForkAlert family={family} fork={result.fork} />
             </div>
         );
-    if (sync.isError)
-        return (
-            <div className="px-5 sm:px-8">
-                <Alert variant="warning">
-                    <AlertTitle>Couldn’t check {family}</AlertTitle>
-                    <AlertDescription>{errorCopy(sync.error, { family })}</AlertDescription>
-                    <AlertAction>
-                        <Button variant="outline" onClick={() => void sync.refetch()}>
-                            Try again
-                        </Button>
-                    </AlertAction>
-                </Alert>
-            </div>
-        );
-    if (!result) return <SkeletonRows rows={3} />;
+    const couldntCheck = unanswered.isError && (
+        <div className={cn('px-5 sm:px-8', drawn && 'pb-2')}>
+            <Alert variant="warning">
+                <AlertTitle>Couldn’t check {family}</AlertTitle>
+                <AlertDescription>{errorCopy(unanswered.error, { family })}</AlertDescription>
+                <AlertAction>
+                    <Button variant="outline" onClick={() => void unanswered.refetch()}>
+                        Try again
+                    </Button>
+                </AlertAction>
+            </Alert>
+        </div>
+    );
+    if (couldntCheck && !drawn) return couldntCheck;
+    if ((!result && !drawn) || (unchecked && !areas.length)) return <SkeletonRows rows={3} />;
 
     const space: FamilySpace = {
         userId,
@@ -222,15 +267,22 @@ export function FamilySpaceView({
         family,
         areas,
         members: detail?.members ?? [],
-        manager: active && canManage(summary.roles),
-        sharing: result.status === 'accepted' ? result.view.policies.sharing : 'off',
-        mayShare: active && result.status === 'accepted' && maySharePer(result.view, userId),
-        unknownPolicies: result.status === 'accepted' && result.view.unknownPolicies,
+        manager: !drawn && !unchecked && active && canManage(summary.roles),
+        sharing: result?.status === 'accepted' ? result.view.policies.sharing : 'off',
+        mayShare:
+            !unchecked &&
+            active &&
+            result?.status === 'accepted' &&
+            maySharePer(result.view, userId),
+        unknownPolicies: result?.status === 'accepted' && result.view.unknownPolicies,
         recheck,
+        device: drawn,
+        unchecked,
     };
     return (
         <FamilySpaceProvider value={space}>
-            {alerts && sync.isPlaceholderData && result.status === 'accepted' && (
+            {alerts && couldntCheck}
+            {alerts && !unchecked && sync.isPlaceholderData && result?.status === 'accepted' && (
                 <div className="px-5 pb-2 sm:px-8">
                     <CheckingLine family={family} />
                 </div>

@@ -1,4 +1,5 @@
-import { OLDER_CHAIN, type AreaLedger } from './area-ledger';
+import { OLDER_CHAIN, createAreaLedger, type AreaLedger } from './area-ledger';
+import { DEVICE_CLOSED, createDeviceLedgers } from './device-ledgers';
 import {
     FAMILY_FORGOTTEN,
     GUARD_NOT_KEPT,
@@ -53,8 +54,10 @@ import {
 } from './join-session';
 import { digestHex, sameKeyDigest } from '../primitives/fingerprint';
 import { requireAccepted } from '../trust/accepted';
+import type { DriveNodeEnvelopes, DriveOpenedNode } from '../session';
 import type { GuardEntry } from '../trust/first-seen';
 import {
+    acceptKept,
     acceptRosters,
     pairCodeAt,
     servedIsEntry,
@@ -855,6 +858,30 @@ export type GroupRequests = {
      * waiting.
      */
     groupGuardKept: { groupId: string; guard: GroupPin };
+    /*
+     * A family folder's key as this session opened it from the server, sealed for this device to
+     * keep, so the folder can be read at the next launch before the server is asked
+     * (docs/family-fast-open-design.md 3.1). Only at the version the member list has now. `family`
+     * is the family's name, to show meanwhile.
+     */
+    groupKeepArea: { userId: string; groupId: string; workspaceId: string; family: string };
+    /*
+     * The family as this device kept it, opened to be read before the server is asked (3.2): its
+     * record, held to the family guard, and the folders whose kept keys the record's member list
+     * commits to. In a ledger of its own (device-ledgers.ts), which only `groupReadDevice` reads:
+     * nothing in it reaches the session's own keys, and nothing is written under it.
+     */
+    groupOpenDevice: {
+        userId: string;
+        groupId: string;
+        record: string;
+        guard: GroupPin;
+        areas: { workspaceId: string; keyVersion: number; envelope: string }[];
+    };
+    /* Items of a folder opened so, as `driveOpenNodes` opens them, under its kept key alone. */
+    groupReadDevice: { groupId: string; workspaceId: string; nodes: DriveNodeEnvelopes[] };
+    /* What groupOpenDevice opened is let go of: one folder, or the family. */
+    groupCloseDevice: { groupId: string; workspaceId?: string };
 };
 
 export type GroupStaged = {
@@ -1079,6 +1106,11 @@ export type GroupResults = {
     groupForeignListings: { listings: { workspaceId: string; openedBy: string | null }[] };
     /* Whether writes into the family go on again. */
     groupGuardKept: { kept: boolean };
+    groupKeepArea: { envelope: string; keyVersion: number };
+    /* The folders that opened; one whose kept key isn't the member list's is left out. */
+    groupOpenDevice: { areas: { workspaceId: string; family: string }[] };
+    groupReadDevice: { nodes: DriveOpenedNode[] };
+    groupCloseDevice: { closed: true };
 };
 
 /* Every group operation is listed in GROUP_OPERATIONS (protocol.ts), and nothing else is. */
@@ -1184,6 +1216,12 @@ export type GroupHost = {
     personalSigners(signers: DriveSigners): Map<string, TrustedSigner>;
     /* The session's Drive keys and the family write rules (area-ledger.ts). */
     ledger: AreaLedger;
+    /* Items opened as a listing's are, under `ledger`'s keys: the session's, or a device's (device-ledgers.ts). */
+    openNodes(
+        ledger: AreaLedger,
+        workspaceId: string,
+        nodes: DriveNodeEnvelopes[],
+    ): Promise<DriveOpenedNode[]>;
     workspaceKey(workspaceId: string, version: number): Uint8Array | undefined;
     dropWorkspace(workspaceId: string): void;
     currentKeyOf(workspaceId: string, node: RotateNodeInput): Promise<Uint8Array<ArrayBuffer>>;
@@ -1270,6 +1308,78 @@ async function openDeviceBytes(
         return await openStoreBytes(key, context, envelope, refused);
     } finally {
         key.fill(0);
+    }
+}
+/*
+ * A family folder's key kept on the device: sealed as every record here is, with the folder and the
+ * key's version bound in too, so one folder's key, or an older one, never opens as another's.
+ *   [u32 header length][header JSON: the folder's id seed, the family's name][32 key bytes]
+ */
+function keptAreaContext(userId: string, groupId: string, workspaceId: string, version: number) {
+    return encodeStatement([
+        STORE_DOMAIN,
+        STORE_VERSION,
+        uuid(userId, 'user id'),
+        uuid(groupId, 'group id'),
+        'area-key',
+        uuid(workspaceId, 'workspace id'),
+        integer(version, 'key version'),
+    ]);
+}
+async function sealKeptArea(
+    root: Uint8Array<ArrayBuffer>,
+    context: Uint8Array,
+    area: { idSeed: string; family: string; key: Uint8Array },
+) {
+    const header = new TextEncoder().encode(
+        JSON.stringify({ idSeed: area.idSeed, family: area.family }),
+    );
+    const plaintext = new Uint8Array(4 + header.length + area.key.length);
+    new DataView(plaintext.buffer).setUint32(0, header.length);
+    plaintext.set(header, 4);
+    plaintext.set(area.key, 4 + header.length);
+    const key = await storeKey(root);
+    try {
+        return await sealStoreBytes(key, context, plaintext);
+    } finally {
+        key.fill(0);
+        plaintext.fill(0);
+    }
+}
+/* `key` is the caller's, to zero. */
+async function openKeptArea(
+    root: Uint8Array<ArrayBuffer>,
+    context: Uint8Array,
+    envelope: string,
+): Promise<{ idSeed: string; family: string; key: Uint8Array<ArrayBuffer> }> {
+    const refused = () =>
+        new CryptoError('This saved family record could not be opened on this account.');
+    const storing = await storeKey(root);
+    let plaintext: Uint8Array;
+    try {
+        plaintext = await openStoreBytes(storing, context, envelope, refused);
+    } finally {
+        storing.fill(0);
+    }
+    try {
+        if (plaintext.length < 4) throw refused();
+        const length = new DataView(plaintext.buffer, plaintext.byteOffset).getUint32(0);
+        if (plaintext.length !== 4 + length + 32) throw refused();
+        let header: { idSeed?: unknown; family?: unknown };
+        try {
+            header = JSON.parse(new TextDecoder().decode(plaintext.subarray(4, 4 + length)));
+        } catch {
+            throw refused();
+        }
+        if (typeof header?.idSeed !== 'string' || typeof header.family !== 'string')
+            throw refused();
+        return {
+            idSeed: header.idSeed,
+            family: header.family,
+            key: plaintext.slice(4 + length) as Uint8Array<ArrayBuffer>,
+        };
+    } finally {
+        plaintext.fill(0);
     }
 }
 /* A record that holds no secret (the chain cache and pin, the data layer's own), as JSON. */
@@ -1914,6 +2024,8 @@ export function createGroupSession(host: GroupHost) {
     }
     /* The settings this worker last opened (settings-marks.ts): the only settings marks taken, and the only contact pins read. */
     let settingsPins: SettingsMarks | null = null;
+    /* What this device kept of each family, open to be read before the server is asked (groupOpenDevice). */
+    const devices = createDeviceLedgers();
     /* The session's succession verification cache (groupWriterTrust's `verified`). */
     const verified = new Map<string, boolean>();
 
@@ -1996,6 +2108,7 @@ export function createGroupSession(host: GroupHost) {
     /* A refusal or a fork: nothing in the group is vouched for by its roster, and its areas are not written. */
     function uncommit(groupId: string, fork: boolean) {
         ledger.uncommit(groupId);
+        devices.close(groupId);
         chains.delete(groupId);
         if (fork) forked.add(groupId);
         else forked.delete(groupId);
@@ -2014,6 +2127,7 @@ export function createGroupSession(host: GroupHost) {
     }
     function forgetGroup(groupId: string) {
         guardsOwed.delete(groupId);
+        devices.close(groupId);
         // An acceptance begun before this commits nothing (stillTheFamily).
         forgets.set(groupId, (forgets.get(groupId) ?? 0) + 1);
         for (const [slot, seed] of seeds)
@@ -2032,6 +2146,7 @@ export function createGroupSession(host: GroupHost) {
     }
     function forget() {
         guardsOwed.clear();
+        devices.closeAll();
         for (const groupId of new Set([...chains.keys(), ...opened.keys()])) forgetGroup(groupId);
         for (const seed of seeds.values()) seed.fill(0);
         seeds.clear();
@@ -4452,6 +4567,115 @@ export function createGroupSession(host: GroupHost) {
         }
     }
 
+    async function keepArea(
+        input: GroupRequests['groupKeepArea'],
+    ): Promise<GroupResults['groupKeepArea']> {
+        // Never ahead of the guard: what is kept is read against it.
+        requireGuardKept(input.groupId);
+        const chain = committed(input.groupId);
+        const workspaceId = uuid(input.workspaceId, 'workspace id');
+        const area = currentArea(chain, workspaceId);
+        // The session's own may be zeroed while this is sealed.
+        const key = area.key.slice();
+        const { userId, root } = host.unlocked();
+        try {
+            if (input.userId !== userId) throw new CryptoError('Unlock your account first.');
+            const context = keptAreaContext(userId, chain.groupId, workspaceId, area.version);
+            return {
+                envelope: await sealKeptArea(root, context, {
+                    idSeed: area.idSeed,
+                    family: input.family,
+                    key,
+                }),
+                keyVersion: area.version,
+            };
+        } finally {
+            root.fill(0);
+            key.fill(0);
+        }
+    }
+    /*
+     * Whatever fails, the family waits for the server, as it did before anything was kept: the record
+     * or the guard here, and a folder's own key for that folder alone.
+     */
+    async function openDevice(
+        input: GroupRequests['groupOpenDevice'],
+    ): Promise<GroupResults['groupOpenDevice']> {
+        const groupId = uuid(input.groupId, 'group id');
+        const began = { generation, epoch: forgets.get(groupId) ?? 0 };
+        // Whatever this one comes to, what was open of the family from before goes.
+        devices.close(groupId);
+        const guard = checkGroupPin(groupId, input.guard);
+        if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+        const { userId, root } = host.unlocked();
+        const device = createAreaLedger();
+        let opened = false;
+        try {
+            if (input.userId !== userId) throw new CryptoError('Unlock your account first.');
+            const record = (await openDeviceRecord(
+                root,
+                userId,
+                groupId,
+                'chains',
+                input.record,
+            )) as { v?: number; cache?: GroupChainCache; pin?: GroupPin } | null;
+            if (record?.v !== 1 || !record.cache) throw new CryptoError(NO_CHAIN);
+            const chain = await acceptKept({
+                groupId,
+                cache: record.cache,
+                pins: record.pin ? [guard, record.pin] : [guard],
+            });
+            if (!activeWith(rosterEntry(chain.roster, userId))) throw new CryptoError(NO_CHAIN);
+            device.commit(chain);
+            const areas: GroupResults['groupOpenDevice']['areas'] = [];
+            for (const kept of input.areas)
+                try {
+                    const workspaceId = uuid(kept.workspaceId, 'workspace id');
+                    const version = areaWriteVersion(chain, workspaceId);
+                    // The key everyone has now, never below the one this device last vouched for, and only
+                    // where the member list says which top folder goes with it.
+                    if (
+                        version === null ||
+                        kept.keyVersion !== version ||
+                        version < (guard.areas[workspaceId] ?? 0) ||
+                        !chain.areaRoots[workspaceId]?.[version - 1]
+                    )
+                        continue;
+                    const area = await openKeptArea(
+                        root,
+                        keptAreaContext(userId, groupId, workspaceId, version),
+                        kept.envelope,
+                    );
+                    try {
+                        await device.openArea(
+                            groupId,
+                            workspaceId,
+                            area.idSeed,
+                            version,
+                            area.key,
+                            version,
+                        );
+                    } catch (error) {
+                        area.key.fill(0);
+                        throw error;
+                    }
+                    areas.push({ workspaceId, family: area.family });
+                } catch (error) {
+                    if (!(error instanceof CryptoError)) throw error;
+                }
+            // Locked, let go of or refused meanwhile: nothing of it opens here now.
+            stillTheSession(began.generation, userId);
+            stillTheFamily(groupId, began.epoch);
+            if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+            devices.hold(groupId, device);
+            opened = true;
+            return { areas };
+        } finally {
+            root.fill(0);
+            if (!opened) device.clear();
+        }
+    }
+
     async function storeSeal(input: GroupRequests['groupStoreSeal']) {
         if (!DEVICE_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
@@ -4637,6 +4861,22 @@ export function createGroupSession(host: GroupHost) {
                 forgetGroup(groupId);
                 return { forgotten: known, guard: null, history: null, unreadable: false };
             }
+            case 'groupKeepArea':
+                return keepArea(message.input);
+            case 'groupOpenDevice':
+                return openDevice(message.input);
+            case 'groupReadDevice': {
+                const { workspaceId, nodes } = message.input;
+                const groupId = uuid(message.input.groupId, 'group id');
+                const device = devices.of(groupId);
+                const opened = await host.openNodes(device, workspaceId, nodes);
+                // Closed while these opened (a lock, a refusal, a wipe): no name leaves the worker after it.
+                if (devices.of(groupId) !== device) throw new CryptoError(DEVICE_CLOSED);
+                return { nodes: opened };
+            }
+            case 'groupCloseDevice':
+                devices.close(uuid(message.input.groupId, 'group id'), message.input.workspaceId);
+                return { closed: true };
             case 'groupStoreSeal':
                 return storeSeal(message.input);
             case 'groupStoreOpen':

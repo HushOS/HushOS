@@ -22,6 +22,7 @@ import { asFirstUse } from '@/lib/groups/family-checks';
 import {
     driveClient,
     driveKeys,
+    dropDeviceSpace,
     familyChecked,
     familyFoldersChanged,
     familyFoldersOpening,
@@ -37,6 +38,7 @@ import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
+import type { DeviceFamily } from '@/lib/families/device-family-state';
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { unopenedWords, type UnopenedWords } from '@/lib/drive/unopened-items';
@@ -153,6 +155,10 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     const gone = { mirror: false };
     const client = createDriveClient(authClient.rpc, driveApi, {
         writeGate,
+        // What a pull leaves under a check accepted here may be drawn at the next launch before its
+        // own (device-family.ts); read as it begins and as it ends.
+        confirms: () =>
+            areas.get(workspaceId)?.state.write === 'writable' && searchable(groupId, workspaceId),
         onWait: sayWaiting,
         onKept: saidKept,
         mirror:
@@ -240,7 +246,12 @@ function register(area: Area) {
 export async function openArea(userId: string, groupId: string, state: AreaState) {
     const client = areaClient(userId, groupId, state);
     const opened = await client.open(userId);
-    void client.buildCatalogue(state.workspaceId).catch(() => {});
+    void client
+        .buildCatalogue(state.workspaceId)
+        .then(() => {
+            if (client.catalogueState.phase === 'ready') dropDeviceSpace(state.workspaceId);
+        })
+        .catch(() => {});
     void restoreTransfers(state.workspaceId);
     return { client, ...opened };
 }
@@ -834,6 +845,16 @@ export type FamilySpace = {
     mayShare: boolean;
     unknownPolicies: boolean;
     recheck: () => void;
+    /*
+     * The family as this device last kept it, while its check has not answered: its folders are
+     * drawn from that, and `areas` is empty. Null once the check is accepted.
+     */
+    device: DeviceFamily | null;
+    /*
+     * `areas` are what the app-wide pass found before this page was opened, and the page's own check
+     * hasn't answered: the folders are drawn from them, and nothing is offered in them.
+     */
+    unchecked: boolean;
 };
 const FamilySpaceContext = createContext<FamilySpace | null>(null);
 export const FamilySpaceProvider = FamilySpaceContext.Provider;

@@ -26,6 +26,9 @@ export const FOLDER_GONE = 'This family folder isn’t open here any more. Open 
 export const FAMILY_NOT_ACCEPTED =
     'HushOS couldn’t check this family, so nothing here can be changed. Open the family again.';
 
+/* A family folder only drawn from the device so far: nothing in it is changed until its family's check answers. */
+export const FAMILY_BEING_CHECKED = 'HushOS is still checking this family. Try again in a moment.';
+
 type Forgetter = (workspaceId: string, knows: (nodeId: string) => boolean) => void;
 type Entry<C> = {
     groupId: string;
@@ -71,6 +74,13 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
 ) {
     const entries = new Map<string, Entry<C>>();
     const gone = new Set<string>();
+    /*
+     * Family folders drawn from this device's copy before their family's check answers
+     * (lib/families/device-families.ts): each is a client that lists what the device kept and does
+     * nothing else. The folder's own client takes over as it registers; this one goes on answering
+     * for what that has yet to open, until it is dropped.
+     */
+    const devices = new Map<string, { groupId: string; client: C }>();
     const closers = new Set<() => void>();
     /* Families whose latest check got no answer: what is shown of them stays, and their Trash takes no write. */
     const unanswered = new Set<string>();
@@ -90,7 +100,15 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
     const changed = () => {
         for (const watcher of watchers) watcher();
     };
+    function dropDevice(workspaceId: string) {
+        const device = devices.get(workspaceId);
+        if (!device) return;
+        devices.delete(workspaceId);
+        device.client.close();
+        changed();
+    }
     function forget(workspaceId: string) {
+        dropDevice(workspaceId);
         const entry = entries.get(workspaceId);
         if (!entry) return;
         entries.delete(workspaceId);
@@ -112,7 +130,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
     const refuseChange = (workspaceId: string): string | null | undefined => {
         if (gone.has(workspaceId)) return FOLDER_GONE;
         const entry = entries.get(workspaceId);
-        if (!entry) return undefined;
+        if (!entry) return devices.has(workspaceId) ? FAMILY_BEING_CHECKED : undefined;
         if (unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
         return entry.refuseChange ? entry.refuseChange() : null;
     };
@@ -124,12 +142,23 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             entries.set(workspaceId, entry);
             if (held?.client !== entry.client) changed();
         },
+        /* A folder drawn from the device: never one let go of here since. */
+        keepDevice: (workspaceId: string, device: { groupId: string; client: C }) => {
+            if (gone.has(workspaceId)) return device.client.close();
+            devices.get(workspaceId)?.client.close();
+            devices.set(workspaceId, device);
+            changed();
+        },
+        dropDevice,
+        /* The client that lists the device's copy of the folder, while there is one. */
+        deviceFor: (workspaceId: string | null | undefined): C | null =>
+            (workspaceId && devices.get(workspaceId)?.client) || null,
         has: (workspaceId: string) => {
-            return entries.has(workspaceId) || gone.has(workspaceId);
+            return entries.has(workspaceId) || gone.has(workspaceId) || devices.has(workspaceId);
         },
         /* The family a folder's workspace is in, or null for this account's own Drive and shares. */
         groupOf: (workspaceId: string): string | null => {
-            return entries.get(workspaceId)?.groupId ?? null;
+            return (entries.get(workspaceId) ?? devices.get(workspaceId))?.groupId ?? null;
         },
         /*
          * For what reads a file and shows what it found: whether what was read since may be shown now. Not
@@ -152,7 +181,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             const entry = entries.get(workspaceId);
             if (entry) return entry.client;
             if (gone.has(workspaceId)) throw new Error(FOLDER_GONE);
-            return personal();
+            return devices.get(workspaceId)?.client ?? personal();
         },
         /* The client that has listed a node, when only its id is at hand. */
         clientOfNode: (nodeId: string): C => {
@@ -162,8 +191,8 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         refuseWrite: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return FOLDER_GONE;
             const entry = entries.get(folder.workspaceId);
-            if (entry && unaccepted(entry)) return FAMILY_NOT_ACCEPTED;
-            return entry?.refuseWrite(folder) ?? null;
+            if (!entry) return devices.has(folder.workspaceId) ? FAMILY_BEING_CHECKED : null;
+            return unaccepted(entry) ? FAMILY_NOT_ACCEPTED : entry.refuseWrite(folder);
         },
         /*
          * Why nothing in a family folder may be changed now, `undefined` for a workspace never
@@ -195,7 +224,9 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         /* Whether this person may share what is in a workspace, asked afresh: always outside a family. */
         mayShareNow: async (workspaceId: string) => {
             if (gone.has(workspaceId)) return false;
-            return (await entries.get(workspaceId)?.mayShareNow?.()) ?? true;
+            const entry = entries.get(workspaceId);
+            if (!entry && devices.has(workspaceId)) return false;
+            return (await entry?.mayShareNow?.()) ?? true;
         },
         waitsForKeyChange: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return false;
@@ -213,7 +244,8 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         ): { writable: boolean; waiting: boolean } | null => {
             if (gone.has(node.workspaceId)) return { writable: false, waiting: false };
             const entry = entries.get(node.workspaceId);
-            if (!entry) return null;
+            if (!entry)
+                return devices.has(node.workspaceId) ? { writable: false, waiting: false } : null;
             if (unaccepted(entry) || entry.refuseChange?.())
                 return { writable: false, waiting: false };
             return {
@@ -228,6 +260,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         /* After a lock or a sign-out: every family client forgets what it opened. */
         closeAll: () => {
             for (const { client } of entries.values()) client.close();
+            for (const workspaceId of devices.keys()) dropDevice(workspaceId);
             for (const closer of closers) closer();
         },
         /*
@@ -255,6 +288,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         prune: (groupId: string, keep: readonly string[]) => {
             for (const [workspaceId, entry] of entries)
                 if (entry.groupId === groupId && !keep.includes(workspaceId)) forget(workspaceId);
+            for (const [workspaceId, device] of devices)
+                if (device.groupId === groupId && !keep.includes(workspaceId)) {
+                    gone.add(workspaceId);
+                    dropDevice(workspaceId);
+                }
         },
         clients: () => {
             return [...entries.values()].map((entry) => entry.client);

@@ -168,6 +168,9 @@ export const onSpacesClosed = spaces.onClose;
 export const stopSpaces = spaces.stopAll;
 /* A family wiped from this device, or a folder it no longer has: its client goes, and stays gone. */
 export const forgetSpace = spaces.forget;
+/* A family folder drawn from the device while its family is checked (lib/families/device-families.ts). */
+export const keepDeviceSpace = spaces.keepDevice;
+export const dropDeviceSpace = spaces.dropDevice;
 export const pruneSpaces = spaces.prune;
 /* Told which: what was read through it (listings, tags, thumbnails) goes too (components/drive/drive-shell.tsx). */
 export const onSpaceForgotten = spaces.onForget;
@@ -236,7 +239,11 @@ export const folderQueryOptions = (folderId: string, workspaceId?: string | null
 export const deviceFolderQueryOptions = (folderId: string, workspaceId?: string | null) =>
     queryOptions({
         ...folderQueryOptions(folderId, workspaceId),
-        placeholderData: () => clientFor(workspaceId).localListing(folderId) ?? undefined,
+        placeholderData: () =>
+            clientFor(workspaceId).localListing(folderId) ??
+            // A family folder whose own client has only just opened: what the device drew stays.
+            spaces.deviceFor(workspaceId)?.localListing(folderId) ??
+            undefined,
     });
 
 /* A number for each object seen, so a listing's revision says which rows it holds as they are. */
@@ -273,9 +280,16 @@ export function useFolderFirst(folderId: string, workspaceId?: string | null) {
         // A family folder forgotten here: its page says so, and nothing is opened for it.
         client = driveClient;
     }
+    const device = spaces.deviceFor(workspaceId);
     useEffect(() => {
         client.want({ folder: folderId });
-    }, [client, folderId]);
+        device?.want({ folder: folderId });
+    }, [client, device, folderId]);
+    useSyncExternalStore(
+        device?.subscribeCatalogue ?? client.subscribeCatalogue,
+        () => (device ? listingRevision(device, folderId) : null),
+        () => null,
+    );
     useSyncExternalStore(
         client.subscribeCatalogue,
         () => listingRevision(client, folderId),

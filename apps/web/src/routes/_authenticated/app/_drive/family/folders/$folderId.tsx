@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router';
 import { FolderXIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
 import { FamilyAreaProvider, type FamilyArea } from '@/components/drive/family-area';
@@ -10,6 +10,11 @@ import { FamilySpaceScope } from '@/components/families/family-space';
 import { Button } from '@/components/ui/button';
 import { driveError, driveKeys } from '@/lib/drive/drive';
 import { markOpen } from '@/lib/drive/open-marks';
+import {
+    deviceFolderWith,
+    useDeviceFamily,
+    type DeviceFolder,
+} from '@/lib/families/device-family-state';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families';
 import { areaOf, membersById, openArea, useAreaFeed, useFamilySpace } from '@/lib/families/spaces';
 import { errorCopy } from '@/lib/groups/copy';
@@ -31,8 +36,12 @@ export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/
 function FamilyFolderRoute() {
     const { userId } = useDrive();
     const families = useQuery(familiesQueryOptions(userId));
-    if (families.isPending) return <SkeletonRows rows={3} />;
-    if (families.isError)
+    const device = useDeviceFamily(userId);
+    // The folders this device kept show before the server says which family that is, or while it
+    // can't be asked.
+    const drawn = families.data ? null : device;
+    if (families.isPending && !drawn) return <SkeletonRows rows={3} />;
+    if (families.isError && !drawn)
         return (
             <EmptyState
                 icon={UsersIcon}
@@ -45,10 +54,10 @@ function FamilyFolderRoute() {
                 </Button>
             </EmptyState>
         );
-    const family = activeFamily(families.data);
-    if (!family) return <Navigate to="/app/family" replace />;
+    const groupId = drawn?.groupId ?? activeFamily(families.data)?.id;
+    if (!groupId) return <Navigate to="/app/family" replace />;
     return (
-        <FamilySpaceScope key={family.id} groupId={family.id}>
+        <FamilySpaceScope key={groupId} groupId={groupId}>
             <FamilyFolderPage />
         </FamilySpaceScope>
     );
@@ -58,7 +67,9 @@ function FamilyFolderRoute() {
  * A folder inside one of the family's folders: the same page as a folder in
  * My files, listed, checked and written by that family folder's own Drive
  * client. Which family folder holds it is found first (its top folder, one
- * listed already, or each asked in turn after a reload).
+ * listed already, or each asked in turn after a reload). Before the family's check answers, the
+ * folder is drawn from this device's copy, in the very list the checked one goes on in, so nothing
+ * on the page starts over when it does; nothing in it acts meanwhile (FolderView's `fromDevice`).
  */
 function FamilyFolderPage() {
     const { folderId } = Route.useParams();
@@ -86,6 +97,7 @@ function FamilyFolderPage() {
             space.areas.some((area) => area.workspaceId === previous && area.opened)
                 ? previous
                 : undefined,
+        enabled: space.device === null,
         staleTime: Infinity,
         retry: false,
     });
@@ -99,11 +111,19 @@ function FamilyFolderPage() {
     });
     useAreaFeed(opened.data ?? null, state?.workspaceId ?? '', space.recheck);
     const members = useMemo(() => membersById(space.members), [space.members]);
-    // Nothing here opens before the family's sync was accepted, so an open folder is a ready one.
-    const ready = opened.data !== undefined;
+    // Open, by a check this page made itself: from here on the folder's rows act.
+    const ready = opened.data !== undefined && !space.unchecked;
     useEffect(() => {
         if (ready) markOpen('open:family-ready');
     }, [ready]);
+
+    // What the device drew stays until the folder's own client has it open.
+    const drawn = deviceFolderWith(useDeviceFamily(space.userId), folderId);
+    const [first, setFirst] = useState<{ folderId: string; at: DeviceFolder } | null>(null);
+    if (drawn && (first?.folderId !== folderId || first.at.workspaceId !== drawn.workspaceId))
+        setFirst({ folderId, at: drawn });
+    const kept = space.device ? drawn : first?.folderId === folderId ? first.at : null;
+    const waiting = located.isPending || (state !== undefined && opened.isPending);
 
     // Found, but its key did not open on this device: nothing to list it with.
     if (state && state.opened === null)
@@ -119,9 +139,9 @@ function FamilyFolderPage() {
                 </Button>
             </EmptyState>
         );
-    if (located.isPending || (state && opened.isPending)) return <SkeletonRows />;
+    if (waiting && !kept) return <SkeletonRows />;
     const error = located.error ?? opened.error;
-    if (error || !state)
+    if (!waiting && (error || !state))
         return (
             <EmptyState
                 icon={FolderXIcon}
@@ -146,20 +166,27 @@ function FamilyFolderPage() {
                 )}
             </EmptyState>
         );
-    if (!opened.data) return <SkeletonRows />;
-    const area: FamilyArea = {
+    const shared = {
         groupId,
         family: space.family,
-        workspaceId: state.workspaceId,
-        rootId: opened.data.root.id,
-        name: state.name ?? 'Family folder',
-        write: state.write,
-        rotation: state.view.rotation,
         members,
         manager: space.manager,
         mayShare: space.mayShare,
         recheck: space.recheck,
     };
+    let area: FamilyArea;
+    if (state && opened.data)
+        area = {
+            ...shared,
+            workspaceId: state.workspaceId,
+            rootId: opened.data.root.id,
+            name: state.name ?? 'Family folder',
+            write: state.write,
+            rotation: state.view.rotation,
+            unchecked: space.unchecked || undefined,
+        };
+    else if (kept) area = { ...shared, ...kept, write: 'writable', rotation: null, device: true };
+    else return <SkeletonRows />;
     return (
         <FamilyAreaProvider value={area}>
             <FolderView key={folderId} folderId={folderId} />

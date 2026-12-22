@@ -451,6 +451,13 @@ export type DriveClientOptions = {
      */
     manages?: () => boolean;
     /*
+     * For a family folder's client (`view`): whether the family's latest check on this device was
+     * accepted and settled, and opened this folder's current key and top folder. Only the rows of a
+     * pull that began while it was are marked so in the mirror (`TreeMirror.confirmed`), which is
+     * all a later launch draws before its own check.
+     */
+    confirms?: () => boolean;
+    /*
      * Where this device keeps the workspace's tree as the server serves it, so
      * the catalogue (names, tags, search) rebuilds without the network and an
      * interrupted build resumes. Without it there is no catalogue.
@@ -1756,6 +1763,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const arrived: NodeChange[] = [];
             let refile = false;
             if (generation !== startedIn) return { arrived, cursor: 0, refile };
+            // Asked now and again as the head is written: a check that failed in between is heard.
+            const confirming = options.confirms?.() === true;
             // The one mirror this whole pull is for: deleted meanwhile, the pull ends there.
             const database = await mirror.database();
             let mirrored = await mirror.cursor(workspaceId);
@@ -1806,6 +1815,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         page.changes,
                         page.nextCursor,
                         database,
+                        !page.hasMore && confirming && options.confirms?.() === true,
                     ))
                 ) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));

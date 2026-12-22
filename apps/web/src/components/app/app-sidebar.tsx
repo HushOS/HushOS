@@ -46,11 +46,13 @@ import { useEffect } from 'react';
 import {
     activeFamily,
     canManage,
+    capabilitiesQueryOptions,
     useWaitingOn,
     familiesQueryOptions,
     familyItemActive,
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
+import { useDeviceFamily } from '@/lib/families/device-family-state';
 import { SearchButton } from '@/components/app/search-button';
 import { UserMenu } from '@/components/app/user-menu';
 import { Badge } from '@/components/ui/badge';
@@ -376,8 +378,13 @@ function NavItems({ items, pathname }: { items: NavItem[]; pathname: string }) {
  */
 function useYourFamily(userId: string) {
     const enabled = useGroupsEnabled();
+    const served = useQuery(capabilitiesQueryOptions).data?.groups;
     const { data } = useQuery({ ...familiesQueryOptions(userId), enabled });
-    return enabled ? activeFamily(data) : undefined;
+    const device = useDeviceFamily(userId);
+    if (served === false) return undefined;
+    if (data) return activeFamily(data);
+    // Until the server lists it: as this device kept it, and nothing that takes a role.
+    return device ? { id: device.groupId, name: device.family, roles: [] } : undefined;
 }
 
 /* Collapsed, the avatar stays and the name goes; a count stays too, at the square's corner. */

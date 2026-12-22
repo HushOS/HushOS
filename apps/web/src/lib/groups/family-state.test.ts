@@ -1,6 +1,8 @@
 import type { GroupPin } from '@hushos/crypto';
 import { describe, expect, test } from 'vitest';
-import { familyState, leaveFamily, syncAll, syncGroup, wipeGroup } from './sync';
+import { drawable, familyState, keepAreas } from './kept-state';
+import type { AreaState } from './sync';
+import { leaveFamily, syncAll, syncGroup, wipeGroup } from './sync';
 import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
 
 /*
@@ -150,6 +152,7 @@ describe('the state as it is kept', () => {
             groupId: GROUP,
             folders: [AREA],
             envelope: expect.stringMatching(/^sealed:/),
+            keys: [],
         });
         const open = h.results.groupStoreOpen!;
         h.results.groupStoreOpen = (input) =>
@@ -187,6 +190,102 @@ describe('the state as it is kept', () => {
             expect(await h.state()).toBeNull();
             expect((await h.store.state(USER, GROUP))?.folders).toEqual([AREA]);
         }
+    });
+});
+
+/*
+ * The folders' keys kept for the next launch (docs/family-fast-open-design.md 3.1): what a launch
+ * draws before the server is asked, so every change that ends a family here has to take them.
+ */
+describe('what a launch may draw', () => {
+    async function kept(list?: Record<string, number>) {
+        const h = await synced(list);
+        h.results.groupKeepArea = ({ workspaceId }) => ({
+            envelope: `key of ${workspaceId}`,
+            keyVersion: 1,
+        });
+        const keep = async () => {
+            const result = await syncGroup(h.ctx, GROUP);
+            if (result.status !== 'accepted') throw new Error(result.status);
+            await keepAreas(h.ctx, GROUP, 'Lindqvist', result.areas);
+        };
+        await keep();
+        const folders = async () =>
+            (await drawable(h.ctx)).flatMap(({ areas }) => areas.map((area) => area.workspaceId));
+        return { ...h, keep, folders };
+    }
+
+    test('is the folders a check opened, with the record beside them', async () => {
+        const h = await kept({ [AREA]: 1, [AREA_2]: 1 });
+        expect(await drawable(h.ctx)).toEqual([
+            {
+                groupId: GROUP,
+                record: (await h.store.chain(USER, GROUP))!.envelope,
+                areas: [
+                    { workspaceId: AREA, keyVersion: 1, envelope: `key of ${AREA}` },
+                    { workspaceId: AREA_2, keyVersion: 1, envelope: `key of ${AREA_2}` },
+                ],
+            },
+        ]);
+    });
+
+    test('is nothing once the family is refused, left or let go of, and the keys are gone, not only unread', async () => {
+        for (const end of [
+            (h: Awaited<ReturnType<typeof kept>>) => {
+                h.results.groupAccept = () => {
+                    throw refused('This member list is not signed.');
+                };
+                return syncGroup(h.ctx, GROUP);
+            },
+            (h: Awaited<ReturnType<typeof kept>>) => {
+                Object.assign(h.ctx.api, { leave: offline });
+                return leaveFamily(h.ctx, GROUP, {});
+            },
+            (h: Awaited<ReturnType<typeof kept>>) => {
+                h.ctx.forgetFolders = offline;
+                return wipeGroup(h.ctx, GROUP);
+            },
+        ]) {
+            const h = await kept();
+            await expect(end(h)).rejects.toThrow();
+            expect(await h.folders()).toEqual([]);
+            expect((await h.store.state(USER, GROUP))?.keys).toEqual([]);
+        }
+    });
+
+    test('is nothing where the state can’t be read: a locked account draws no family', async () => {
+        const h = await kept();
+        const { groupStoreOpen } = h.results;
+        h.results.groupStoreOpen = () => {
+            throw new Error('Unlock your account first.');
+        };
+        expect(await drawable(h.ctx)).toEqual([]);
+        h.results.groupStoreOpen = groupStoreOpen;
+        expect(await h.folders()).toEqual([AREA]);
+    });
+
+    test('loses a folder deleted from the family, and one whose key the check opened at another version', async () => {
+        const h = await kept({ [AREA]: 1, [AREA_2]: 1 });
+        h.family.areas = { [AREA_2]: 1 };
+        await syncGroup(h.ctx, GROUP);
+        expect(await h.folders()).toEqual([AREA_2]);
+        const open = h.results.groupOpenArea!;
+        h.results.groupOpenArea = (input) => ({ ...(open(input) as object), version: 2 }) as never;
+        await syncGroup(h.ctx, GROUP);
+        expect(await h.folders()).toEqual([]);
+    });
+
+    test('takes no key from a check that ended after the family was refused', async () => {
+        const h = await synced();
+        h.results.groupKeepArea = () => ({ envelope: 'late', keyVersion: 1 });
+        const result = await syncGroup(h.ctx, GROUP);
+        const { areas } = result as { areas: AreaState[] };
+        h.results.groupAccept = () => {
+            throw refused('This member list is not signed.');
+        };
+        await expect(syncGroup(h.ctx, GROUP)).rejects.toThrow();
+        await keepAreas(h.ctx, GROUP, 'Lindqvist', areas);
+        expect((await h.store.state(USER, GROUP))?.keys).toEqual([]);
     });
 });
 

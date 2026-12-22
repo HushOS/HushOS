@@ -15,6 +15,7 @@ import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
 import type { FailedSync } from '@/lib/groups/refused';
+import { keepAreas } from '@/lib/groups/kept-state';
 import { syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
@@ -103,6 +104,10 @@ function indexFolders(
     );
 }
 
+/* The folders' keys kept for drawing them at the next launch before it asks; without them it waits, as before. */
+const keepForLaunch = (...kept: Parameters<typeof keepAreas>) =>
+    void keepAreas(...kept).catch(() => {});
+
 /*
  * The app-wide pass: what the outbox holds is sent again, then every family is
  * synced. The Drive runtime runs it once the account is unlocked and Drive is
@@ -146,6 +151,7 @@ export async function syncFamilies(
             // Its folders in search and Home's Recent, opened in the background once one's own
             // files are in (lib/families/spaces.ts openForSearch).
             indexFolders(userId, groupId, summary.name, result.areas);
+            keepForLaunch(ctx, groupId, summary.name, result.areas);
         }
     }
     // Never for one still listed: reading the list again would change nothing, and start this over.
@@ -216,10 +222,13 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         queryKey: familiesSyncKey(userId),
     });
     if (pass?.state.fetchStatus !== 'fetching') return null;
-    const answer = await pass.promise?.catch(() => null);
-    const result = answer?.results.get(summary.id);
+    return answerFor((await pass.promise?.catch(() => null)) ?? undefined, summary);
+}
+/* What a pass found of the family, if it stands: accepted at that member list, and no check of it since. */
+function answerFor(pass: FamiliesSync | undefined, summary: GroupSummary) {
+    const result = pass?.results.get(summary.id);
     const since =
-        (checksAnnounced().get(summary.id) ?? 0) - (answer?.checksBefore.get(summary.id) ?? 0);
+        (checksAnnounced().get(summary.id) ?? 0) - (pass?.checksBefore.get(summary.id) ?? 0);
     return result?.status === 'accepted' &&
         since === 1 &&
         summary.state === 'active' &&
@@ -227,6 +236,14 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         ? result
         : null;
 }
+/*
+ * A family as a page's check found it. `fromPass`: the page's own hasn't answered yet, and this is
+ * what the app-wide pass found before the page was opened. To draw from alone: until the page's own
+ * check lands nothing is offered on it, neither managing, sharing nor writing.
+ */
+type FamilyChecked = { result: SyncResult; notices: GroupNotice[]; fromPass?: true };
+/* How long a finished pass's answer is drawn from: as long as a page's own is kept. */
+const PASS_KEPT_MS = 5 * 60_000;
 
 /*
  * One family synced (after the outbox), keyed by its state and member list
@@ -260,7 +277,7 @@ export function useFamilySync(
     const signature = summary ? `${summary.state}:${summary.rosterVersion}` : null;
     return useQuery({
         queryKey: familyKeys.familySync(userId, groupId, signature ?? ''),
-        queryFn: async () => {
+        queryFn: async (): Promise<FamilyChecked> => {
             const ctx = familyContext(userId);
             const passed = summary ? await fromPass(queryClient, userId, summary) : null;
             const { dropped, resumed, result } = await checkingFamily(groupId, async () => ({
@@ -290,6 +307,7 @@ export function useFamilySync(
                 // A folder made or let go of since the app-wide pass reaches search and Recent now.
                 if (options.index !== false)
                     indexFolders(userId, groupId, summary.name, result.areas);
+                keepForLaunch(ctx, groupId, summary.name, result.areas);
             }
             const notices = [
                 ...dropped,
@@ -306,12 +324,20 @@ export function useFamilySync(
         // it (a removal's sync can wait on a key change). Never another family's or account's.
         // `isPlaceholderData` says so meanwhile: the pages say the family is being checked, and
         // nothing built from the last member list (a role change) is offered.
-        placeholderData: (previous, previousQuery) =>
-            familyKeys
+        // A page opened after the app-wide pass has answered draws from that meanwhile, so a folder
+        // opened from Home is there at once; `fromPass` says it is only drawn.
+        placeholderData: (previous, previousQuery): FamilyChecked | undefined => {
+            const same = familyKeys
                 .family(userId, groupId)
-                .every((part, index) => previousQuery?.queryKey[index] === part)
-                ? previous
-                : undefined,
+                .every((part, index) => previousQuery?.queryKey[index] === part);
+            if (same && previous) return previous;
+            const pass = queryClient.getQueryState<FamiliesSync>(familiesSyncKey(userId));
+            if (!unlocked || !summary || !pass || Date.now() - pass.dataUpdatedAt > PASS_KEPT_MS)
+                return undefined;
+            const result = answerFor(pass.data, summary);
+            // The pass shows its own notices.
+            return result ? { result, notices: [], fromPass: true } : undefined;
+        },
         staleTime: 0,
         refetchOnWindowFocus: true,
         // From `pollWhileWalking`, twice as long for each doubling of the time the walk has run,

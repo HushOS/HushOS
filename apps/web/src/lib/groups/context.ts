@@ -55,6 +55,11 @@ export type GroupOperation =
     | 'groupInvitedRoles'
     /* The family guard an acceptance handed back is stored: writes into the family go on again. */
     | 'groupGuardKept'
+    /* A folder's key sealed for this device to keep, and the family read back from it at a launch. */
+    | 'groupKeepArea'
+    | 'groupOpenDevice'
+    | 'groupReadDevice'
+    | 'groupCloseDevice'
     | 'groupStoreSeal'
     | 'groupStoreOpen'
     | 'identityConsent'

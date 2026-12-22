@@ -114,6 +114,26 @@ describe.each([
         expect(await mirror.rows('other')).toEqual([]);
     });
 
+    test('its rows count as confirmed only as a confirmed pull left them at the head', async () => {
+        const mirror = make();
+        const ids = async () => (await mirror.confirmed(WS))?.map((row) => row.id).sort() ?? null;
+        await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1);
+        expect(await ids()).toBeNull();
+        await mirror.apply(WS, 1, [put('a', 'root', 2)], 2, undefined, true);
+        expect(await ids()).toEqual(['a', 'root']);
+        // The next pull breaks off after its first page: what it brought is confirmed by nothing.
+        await mirror.apply(WS, 2, [put('b', 'root', 3)], 3);
+        expect(await ids()).toBeNull();
+        await mirror.apply(WS, 3, [], 3, undefined, true);
+        expect(await ids()).toEqual(['a', 'b', 'root']);
+        // Another tab is partway past where this tab's confirmed pull ended.
+        await mirror.apply(WS, 3, [put('c', 'root', 4)], 4);
+        await mirror.apply(WS, 3, [], 3, undefined, true);
+        expect(await ids()).toBeNull();
+        await mirror.clear(WS);
+        expect(await ids()).toBeNull();
+    });
+
     test('a deleted folder leaves what was inside it, and is remembered until the last of it goes', async () => {
         const mirror = make();
         const purged = async () => [...(await mirror.snapshot(WS)).purged].sort();

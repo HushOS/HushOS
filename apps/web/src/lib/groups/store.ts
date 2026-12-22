@@ -1,4 +1,5 @@
 import { databaseExists } from '@hushos/drive/connection';
+import { createIndexedDbMirror } from '@hushos/drive/mirror';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
 import { deleteDatabase } from '@/lib/account/device-data';
@@ -30,7 +31,10 @@ import { deleteDatabase } from '@/lib/account/device-data';
  * - `states`: where the account stands with the family as this device last heard
  *   (`FamilyState`), kept so a restart doesn't forget it. Sealed by the worker like the
  *   rest, so nothing but the unlocked account says a family may show; beside it only the
- *   ids of its folders, whose copies a wipe deletes while the account is locked too.
+ *   ids of its folders, whose copies a wipe deletes while the account is locked too, and
+ *   each folder's key, sealed too, for reading it at the next launch before the server is
+ *   asked (device-family.ts). They are in the state's own row, so the write that says
+ *   nothing of the family may show is the write that deletes them.
  *
  * Group ids sit in the keys, so the database says which families this device
  * holds; the account's own server knows that anyway, and sign-out deletes it.
@@ -81,7 +85,11 @@ export type StateRow = {
     groupId: string;
     folders: string[];
     envelope: string | null;
+    /* The folders' keys, only while the state lets the family show (kept-state.ts). */
+    keys?: KeptKey[];
 };
+/* One family folder's key, sealed (groupKeepArea). */
+export type KeptKey = { workspaceId: string; keyVersion: number; envelope: string };
 
 export interface GroupStore {
     /*
@@ -125,6 +133,8 @@ export interface GroupStore {
         groupId: string,
         change: (row: StateRow | null) => Promise<Omit<StateRow, 'userId' | 'groupId'> | null>,
     ): Promise<void>;
+    /* This account's families with a record and a state, each pair as it stood at one moment. Makes no database by asking. */
+    kept(userId: string): Promise<{ state: StateRow; record: string }[]>;
     /* All kept of one group: its record, outbox, removals, pending join, join escalation and state. */
     forgetGroup(userId: string, groupId: string): Promise<void>;
 }
@@ -167,6 +177,12 @@ function stateIn(stored: (StateRow & { key: string }) | undefined): StateRow | n
     const { key: _key, ...row } = stored;
     return row;
 }
+
+const keptIn = (userId: string, states: StateRow[], chains: ChainRow[]) =>
+    states.flatMap((state) => {
+        const chain = chains.find((row) => row.userId === userId && row.groupId === state.groupId);
+        return chain && state.userId === userId ? [{ state, record: chain.envelope }] : [];
+    });
 
 export function createIndexedDbGroupStore(
     name = GROUPS_DATABASE,
@@ -277,6 +293,21 @@ export function createIndexedDbGroupStore(
                 if (written) return;
             }
         },
+        async kept(userId) {
+            // Most accounts are in no family.
+            if (typeof indexedDB === 'undefined' || !(await databaseExists(name))) return [];
+            const tx = (await open()).transaction(['chains', 'states']);
+            const [states, chains] = await Promise.all([
+                tx.objectStore('states').getAll(),
+                tx.objectStore('chains').getAll(),
+            ]);
+            await tx.done;
+            return keptIn(
+                userId,
+                states.map((row) => stateIn(row)!),
+                chains,
+            );
+        },
         async forgetGroup(userId, groupId) {
             const db = await open();
             const stores = ['chains', 'outbox', 'removals', 'joins', 'holds', 'states'] as const;
@@ -347,6 +378,7 @@ export function createMemoryGroupStore(): GroupStore {
                 return void states.set(key, copy({ ...next, userId, groupId }));
             }
         },
+        kept: async (userId) => copy(keptIn(userId, [...states.values()], [...chains.values()])),
         forgetGroup: async (userId, groupId) => {
             states.delete(keyOf(userId, groupId));
             chains.delete(keyOf(userId, groupId));
@@ -390,6 +422,8 @@ export function createUnavailableGroupStore(): GroupStore {
         state: async () => null,
         // Nothing is kept of a family here for it to speak of, and leaving one never waits on it.
         putState: async () => {},
+        // The next launch waits for the server, as it always did here.
+        kept: async () => [],
         forgetGroup: async () => {},
     };
 }
@@ -424,6 +458,10 @@ async function knownAreas() {
         db.close();
     }
 }
+
+/* A family folder's rows as a whole pull left them under an accepted check, by its mirror here; null for none. */
+export const confirmedRows = (workspaceId: string) =>
+    createIndexedDbMirror(AREA_MIRROR_PREFIX + workspaceId).confirmed(workspaceId);
 
 /* The family folders with a mirror on this device; of `named` only, where the browser doesn't list its databases. */
 export async function areaMirrors(named: readonly string[]) {
