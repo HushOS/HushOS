@@ -1855,7 +1855,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal fun keptGone(workspaceId: String, id: String, folder: Boolean, ask: Boolean = true): Boolean {
         heldNode(workspaceId, id)?.let { return it.trashedAt != null }
         if (removed(workspaceId, id) || (id in cataloguePurged && workspaceId.equals(ownWorkspaceId, ignoreCase = true))) return true
-        if (!ask || !answersGone(workspaceId, id, folder)) return false
+        return ask && saidGone(workspaceId, id, folder)
+    }
+
+    /* The server's part of `keptGone`: its 404 for the item, what it is in served, and the item once more. */
+    private fun saidGone(workspaceId: String, id: String, folder: Boolean): Boolean {
+        if (!answersGone(workspaceId, id, folder)) return false
         // The grant is read here, where one that doesn't read is no answer: GrantView reads it only when it is asked for.
         val own = answer { api.workspace().also { it.grant?.grant } }
         if (own.grant == null || !own.workspaceId.equals(ownWorkspaceId, ignoreCase = true)) return false
@@ -1882,6 +1887,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         true
     } catch (error: ApiError) {
         if (error.status == 409 && error.code == "trashed") true else throw error
+    }
+
+    /*
+     * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
+     * is only as the share was last listed, so it doesn't decide. No answer says nothing.
+     */
+    fun sharedFileGone(entry: Offline.Entry): Boolean = try {
+        entry.workspaceId?.let { saidGone(it, entry.id, folder = false) } == true
+    } catch (_: NotFound) {
+        false
+    } catch (_: ApiError) {
+        false
+    } catch (_: Unreachable) {
+        false
     }
 
     /*

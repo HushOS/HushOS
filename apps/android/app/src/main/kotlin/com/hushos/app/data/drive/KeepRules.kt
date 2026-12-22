@@ -6,7 +6,7 @@ import com.hushos.app.data.vault.SessionEnded
 /*
  * The decisions behind kept folders, apart from storage and the network so a test can
  * hold them: when a file that failed is tried again, what a failure means for the
- * folder's job, what the folder row says, and which kept folders lose their share.
+ * folder's job, what the folder row says, and which kept folders and files lose their share.
  */
 
 /* A file in a kept folder that couldn't be kept: why, how often, and when it is tried next. */
@@ -57,4 +57,17 @@ object KeepRules {
      */
     fun unshared(kept: List<Offline.Folder>, receivedRoots: Set<String>): List<Offline.Folder> =
         kept.filter { it.family == null && it.shareRoot != null && it.shareRoot !in receivedRoots }
+
+    /*
+     * Files kept on their own whose share stopped. `received` is the shares the server just listed, each root by the
+     * workspace it is in. A file shared by itself stands while it is among them; one whose owner shares nothing any more
+     * goes; one from inside a shared folder is asked about (`gone`), and only an answer that it is gone takes it. A kept
+     * folder's files go with the folder, this drive's own and a family's never here.
+     */
+    fun unsharedFiles(kept: List<Offline.Entry>, own: String, received: Map<String, String>, gone: (Offline.Entry) -> Boolean): List<Offline.Entry> =
+        kept.filter { entry ->
+            val drive = entry.workspaceId
+            entry.family == null && entry.via == null && drive != null && !drive.equals(own, ignoreCase = true) && entry.id !in received &&
+                (received.values.none { it.equals(drive, ignoreCase = true) } || gone(entry))
+        }
 }

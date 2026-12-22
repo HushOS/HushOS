@@ -85,4 +85,27 @@ class KeepRulesTest {
         // Nor does a family's, whatever root a record names.
         assertTrue(KeepRules.unshared(listOf(shared.copy(family = Offline.Family("g", "Home"))), receivedRoots = emptySet()).isEmpty())
     }
+
+    private fun file(id: String, drive: String?, via: String? = null, family: Offline.Family? = null) =
+        Offline.Entry(id, "$id.txt", "v", 1, null, "2026-12-22T00:00:00Z", drive, via, family)
+
+    /* What a phone keeps on its own from Sam (ws-sam), Priya (ws-priya), a kept folder, a family and its own drive. */
+    private val files = listOf(
+        file("sam-listed", "ws-sam"), file("sam-ended", "ws-sam"), file("sam-inside", "ws-sam"), file("priya-only", "ws-priya"),
+        file("with-folder", "ws-sam", via = "k"), file("family", "ws-home", family = Offline.Family("g", "Home")), file("mine", "ws-mine"), file("old", null),
+    )
+
+    @Test
+    fun aKeptFileGoesWithItsOwnShareWhileItsOwnerSharesSomethingElse() {
+        val asked = ArrayList<String>()
+        val gone = KeepRules.unsharedFiles(files, "ws-mine", received = mapOf("sam-listed" to "ws-sam")) { asked.add(it.id); it.id == "sam-ended" }
+        // Priya shares nothing any more, so hers goes without asking; what is listed, the folder's, the family's and one's own are never asked about.
+        assertEquals(listOf("sam-ended", "priya-only"), gone.map { it.id })
+        assertEquals(listOf("sam-ended", "sam-inside"), asked)
+    }
+
+    @Test
+    fun noAnswerAboutAKeptFileTakesNothing() {
+        assertTrue(KeepRules.unsharedFiles(files, "ws-mine", received = mapOf("sam-listed" to "ws-sam", "other" to "ws-priya")) { false }.isEmpty())
+    }
 }

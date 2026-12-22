@@ -262,9 +262,22 @@ extension OfflineStore {
 
         // Sam stopped sharing; Priya's share is still open.
         let removed = Offline.forgetUnshared(own: "own", shared: ["priya"])
-        #expect(removed.map(\.id) == ["from-sam"])
+        // The folder is said once, its file not apart; the file kept on its own is said too.
+        #expect(removed.map(\.id).sorted() == ["from-sam", "sam-single"])
         #expect(Offline.keptFolders().map(\.id).sorted() == ["from-priya", "mine"])
         #expect(Offline.entries().map(\.id).sorted() == ["own-file", "priya-file"])
+        Offline.forgetAll()
+    }
+
+    /* Sam still shares something: only the file whose own share ended goes, never this drive's or a kept folder's of the same call. */
+    @Test func aStoppedFileGoesWhileItsOwnerStillSharesSomethingElse() {
+        Offline.forgetAll()
+        Offline.remember(opened("stopped", workspace: "sam"))
+        Offline.remember(opened("still", workspace: "sam"))
+        Offline.remember(opened("mine", workspace: "own"))
+        let removed = Offline.forgetUnshared(own: "own", shared: ["sam"], ended: [Offline.KeptID(id: "stopped", workspaceId: "sam"), Offline.KeptID(id: "mine", workspaceId: "own")])
+        #expect(removed.map(\.id) == ["stopped"])
+        #expect(Offline.entries().map(\.id).sorted() == ["mine", "still"])
         Offline.forgetAll()
     }
 }

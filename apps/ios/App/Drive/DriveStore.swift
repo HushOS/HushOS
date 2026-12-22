@@ -2319,12 +2319,13 @@ final class DriveStore {
     private func dropUnshared() async {
         guard mountsLoaded, mountsError == nil, let own = myWorkspace else { return }
         let shared = Set(mounts.map(\.share.workspaceId))
-        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared) }
+        let ended = await vault.endedShareFiles(roots: Set(mounts.map(\.share.node.id)), shared: shared)
+        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared, ended: ended) }
         guard !removed.isEmpty else { return }
         offlineVersion += 1
         notify(removed.count == 1
             ? "“\(removed[0].name)” is no longer shared with you, so this phone removed it."
-            : "\(removed.count) folders are no longer shared with you, so this phone removed them.",
+            : "\(removed.count) items are no longer shared with you, so this phone removed them.",
             important: true)
     }
 

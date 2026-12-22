@@ -1916,10 +1916,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private fun refreshKeptFolders(withShares: Boolean = false) {
         val folders = Offline.folders(context)
-        if (folders.isEmpty()) return
+        val own = vault?.ownWorkspaceId
+        val files = own != null && Offline.entries(context).any { it.family == null && it.via == null && it.workspaceId != null && !it.workspaceId.equals(own, ignoreCase = true) }
+        if (folders.isEmpty() && !(withShares && files)) return
         viewModelScope.launch {
             val shared = folders.filter { it.shareRoot != null }
-            if (withShares && shared.isNotEmpty()) quietly { it.mountShares() }?.let { mounts -> dropUnshared(mounts) }
+            if (withShares && (shared.isNotEmpty() || files)) quietly { it.mountShares() }?.let { mounts -> dropUnshared(mounts) }
             val stale = quietly { vault ->
                 Offline.folders(context).filter { it.family == null && (it.shareRoot == null || withShares) && vault.keptFolderStale(it.id, it.shareRoot) }
             } ?: return@launch
@@ -1927,13 +1929,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* Folders kept out of shares that stopped: their copies leave the phone, and the app says so. */
+    /* Folders and files kept out of shares that stopped: their copies leave the phone, and the app says so. */
     private suspend fun dropUnshared(mounts: List<Vault.ShareMount>) {
-        val gone = com.hushos.app.data.drive.KeepRules.unshared(Offline.folders(context), mounts.map { it.share.node.id }.toSet())
+        val received = mounts.associate { it.share.node.id to it.share.workspaceId }
+        val folders = com.hushos.app.data.drive.KeepRules.unshared(Offline.folders(context), received.keys)
+        val files = quietly { vault -> vault.ownWorkspaceId?.let { own -> com.hushos.app.data.drive.KeepRules.unsharedFiles(Offline.entries(context), own, received, vault::sharedFileGone) } }.orEmpty()
+        val gone = folders.map { it.name } + files.map { it.name }
         if (gone.isEmpty()) return
-        withContext(Dispatchers.IO) { gone.forEach { Offline.forgetFolder(context, it.key) } }
+        withContext(Dispatchers.IO) {
+            folders.forEach { Offline.forgetFolder(context, it.key) }
+            files.forEach { Offline.forget(context, it.key) }
+        }
         refreshOffline()
-        notifyUntilRead(if (gone.size == 1) "“${gone[0].name}” is no longer shared with you, so this phone removed it." else "${gone.size} folders are no longer shared with you, so this phone removed them.")
+        notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
     }
 
     /* The app came to the front: changes are picked up now rather than at the next tick. */
