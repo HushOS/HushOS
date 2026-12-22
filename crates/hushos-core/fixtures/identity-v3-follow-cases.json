@@ -1,0 +1,317 @@
+[
+    {
+        "name": "an upgrade alone is followed without a word",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "expect": "silent"
+    },
+    {
+        "name": "another device's upgrade to the same keys is the same upgrade",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgradeAgain"],
+        "expect": "silent"
+    },
+    {
+        "name": "a replacement before the upgrade is followed with it",
+        "pin": "first",
+        "served": "third",
+        "links": ["succession", "upgrade"],
+        "expect": "replaced"
+    },
+    {
+        "name": "a replacement after the upgrade",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "expect": "replaced"
+    },
+    {
+        "name": "all three in one go",
+        "pin": "first",
+        "served": "fourth",
+        "links": ["succession", "upgrade", "replacement"],
+        "expect": "replaced"
+    },
+    {
+        "name": "a link from before the pin is passed over",
+        "pin": "second",
+        "served": "third",
+        "links": ["succession", "upgrade"],
+        "expect": "silent"
+    },
+    {
+        "name": "a pin without a key version",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "set": [["pin.keyVersion", null]],
+        "expect": "silent"
+    },
+    {
+        "name": "a malformed link before the chain is passed over",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade", "upgrade"],
+        "set": [["links.0.oldMlDsaPublicKey", "!"]],
+        "expect": "silent"
+    },
+    {
+        "name": "a version 2 identity's version may have risen without a new identity",
+        "pin": "first",
+        "served": "second",
+        "links": ["succession"],
+        "set": [["served.keyVersion", 7]],
+        "expect": "replaced"
+    },
+    {
+        "name": "no link",
+        "pin": "second",
+        "served": "third",
+        "links": [],
+        "expect": null
+    },
+    {
+        "name": "a link missing in between",
+        "pin": "first",
+        "served": "third",
+        "links": ["upgrade"],
+        "expect": null
+    },
+    {
+        "name": "the same upgrade twice",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade", "upgradeAgain"],
+        "expect": null
+    },
+    {
+        "name": "a link after the served keys",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade", "replacement"],
+        "expect": null
+    },
+    {
+        "name": "links out of order",
+        "pin": "second",
+        "served": "fourth",
+        "links": ["replacement", "upgrade"],
+        "expect": null
+    },
+    {
+        "name": "the old keys served after the upgrade",
+        "pin": "second",
+        "served": "second",
+        "links": ["upgrade"],
+        "expect": null
+    },
+    {
+        "name": "a stranger's upgrade",
+        "pin": "second",
+        "served": "third",
+        "links": ["strangerUpgrade"],
+        "expect": null
+    },
+    {
+        "name": "a stranger's keys behind the real link",
+        "pin": "second",
+        "served": "stranger",
+        "links": ["upgrade"],
+        "expect": null
+    },
+    {
+        "name": "another account's id",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "userId": "00000000-0000-4000-8000-000000000009",
+        "expect": null
+    },
+    {
+        "name": "a pin of a later version than the link starts at",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "set": [["pin.keyVersion", 3]],
+        "expect": null
+    },
+    {
+        "name": "a pin of another X25519 key",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [["pin.encryptionPublicKey", "identities.stranger.encryptionPublicKey"]],
+        "expect": null
+    },
+    {
+        "name": "a pin of another ML-DSA key",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "set": [
+            [
+                "pin.mlDsaPublicKeyHash",
+                "0000000000000000000000000000000000000000000000000000000000000000"
+            ]
+        ],
+        "expect": null
+    },
+    {
+        "name": "a served key version raised past the upgrade",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "set": [["served.keyVersion", 4]],
+        "expect": null
+    },
+    {
+        "name": "a served key version raised past a replacement",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "set": [["served.keyVersion", 5]],
+        "expect": null
+    },
+    {
+        "name": "one served key swapped: encryptionPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [["served.encryptionPublicKey", "identities.stranger.encryptionPublicKey"]],
+        "expect": null
+    },
+    {
+        "name": "one served key swapped: signingPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [["served.signingPublicKey", "identities.stranger.signingPublicKey"]],
+        "expect": null
+    },
+    {
+        "name": "one served key swapped: mlDsaPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [["served.mlDsaPublicKey", "identities.stranger.mlDsaPublicKey"]],
+        "expect": null
+    },
+    {
+        "name": "one served key swapped: kemPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [["served.kemPublicKey", "identities.stranger.kemPublicKey"]],
+        "expect": null
+    },
+    {
+        "name": "one key swapped in the link and served: encryptionPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [
+            ["served.encryptionPublicKey", "identities.stranger.encryptionPublicKey"],
+            ["links.0.newEncryptionPublicKey", "identities.stranger.encryptionPublicKey"]
+        ],
+        "expect": null
+    },
+    {
+        "name": "one key swapped in the link and served: mlDsaPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [
+            ["served.mlDsaPublicKey", "identities.stranger.mlDsaPublicKey"],
+            ["links.0.newMlDsaPublicKey", "identities.stranger.mlDsaPublicKey"]
+        ],
+        "expect": null
+    },
+    {
+        "name": "one key swapped in the link and served: kemPublicKey",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "copy": [
+            ["served.kemPublicKey", "identities.stranger.kemPublicKey"],
+            ["links.0.newKemPublicKey", "identities.stranger.kemPublicKey"]
+        ],
+        "expect": null
+    },
+    {
+        "name": "the new key version raised in the link and served",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "set": [
+            ["links.0.newKeyVersion", 4],
+            ["served.keyVersion", 4]
+        ],
+        "expect": null
+    },
+    {
+        "name": "the upgrade's signature changed: Ed25519",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "flip": ["links.0.signature", 0],
+        "expect": null
+    },
+    {
+        "name": "the upgrade's signature changed: the old ML-DSA key",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "flip": ["links.0.signature", 64],
+        "expect": null
+    },
+    {
+        "name": "the upgrade's signature changed: the new ML-DSA key",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "flip": ["links.0.signature", 3373],
+        "expect": null
+    },
+    {
+        "name": "the upgrade's signature changed: the last byte",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "flip": ["links.0.signature", 7999],
+        "expect": null
+    },
+    {
+        "name": "the replacement's signature changed: the old Ed25519",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "flip": ["links.0.signature", 0],
+        "expect": null
+    },
+    {
+        "name": "the replacement's signature changed: the old ML-DSA key",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "flip": ["links.0.signature", 64],
+        "expect": null
+    },
+    {
+        "name": "the replacement's signature changed: the new Ed25519",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "flip": ["links.0.signature", 4691],
+        "expect": null
+    },
+    {
+        "name": "the replacement's signature changed: the new ML-DSA key",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "flip": ["links.0.signature", 4755],
+        "expect": null
+    }
+]

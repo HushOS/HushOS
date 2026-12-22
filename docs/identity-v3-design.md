@@ -1,6 +1,6 @@
 # One identity upgrade: larger keys, signed bytes, large files
 
-Status: proposed 2026-12-22, for the owner. Nothing here is built, apart from a prototype of section 2 on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
+Status: accepted 2026-12-22. Built so far: the keys, the upgrade and the key replacement of sections 1 and 2, in both crypto libraries. Nothing calls them yet. A prototype of section 2 is on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
 
 Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures that are hybrid and cover the stored bytes, one upgrade for all apps, and people who compared their twelve words don't do it again. Sign-in (OPAQUE) is not part of it.
 
@@ -22,13 +22,16 @@ Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures 
 | Exchange  | X25519, ML-KEM-768 | X25519, ML-KEM-1024 | 1,184 → 1,568 | 64-byte seed    | ciphertext 1,088 → 1,568   |
 | Signature | Ed25519, ML-DSA-65 | Ed25519, ML-DSA-87  | 1,952 → 2,592 | 32-byte seed    | with Ed25519 3,373 → 4,691 |
 
-The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and the web's library gave the same numbers when run. The Rust one is still to be checked against them. NIST has listed small corrections to FIPS 204 for a later revision; read the list before building.
+The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and both libraries give the same numbers. NIST's lists of corrections to the two (read on 2026-12-22) change no computed byte.
 
 - **The Ed25519 key stays.** It signed every file there is. Replacing it would put "an earlier key" behind all of them.
 - **X25519, ML-KEM and ML-DSA are new**, made from the old ones (section 2), and the key version goes up by one. X25519 must be among them. A client tells a followed change from a swapped key by "new X25519, higher key version"; an upgrade that kept it would read as tampering, and a later key replacement would find the wrong link first and fail.
 - **The old identity goes to the history**, as in any key replacement, so what was sealed to it still opens. The history holds 1,000 (`IDENTITY_HISTORY_LIMIT`), and an account that is full could then never upgrade. So the upgrade may add one more, and the master key change takes 1,001.
-- **The keys statement goes to version 2** and names the parameter sets, so a version can't be passed off as the other.
+- **The keys statement goes to version 2** and names the parameter sets, so a version can't be passed off as the other:
+  `["hushos/identity/keys", 2, "ml-dsa-87", "ml-kem-1024", userId, keyVersion, x25519, ed25519, mlDsa87, sha256(mlKem1024)]`.
 - **A new context string**, `hushos/identity/v3`, for signatures by the new key.
+- **Replacing version 3 keys has one statement, and both identities sign it,** the old one first:
+  `["hushos/identity/replacement", 1, userId, oldKeyVersion, newKeyVersion, …the old X25519, Ed25519 and ML-DSA-87 keys, …the new ones, sha256(newMlKem1024)]`. Version 2 has two, the succession and its consent, because the consent came later. Version 3 of the succession is spoken for (a link for a restart, `groups-design.md`), so this has a name of its own.
 - **The twelve words' formula doesn't change,** and it and the pins hold digests, so larger keys add nothing to the 64 KiB settings document. A pin gains one thing, for key replacements after this one: today it keeps only the Ed25519 key of each identity somebody has replaced. Beside it go the key version and the digest of the ML-DSA key (section 4 needs both).
 
 Sizes come from the tables in `primitives/sizes.ts` and `sizes.rs`: a new suite is a new row in each.
@@ -76,7 +79,7 @@ seed(name, length) = HKDF-SHA-256(
 - **Two links that name the same keys are one link,** whatever their signatures: ML-DSA may sign the same thing differently each time. The server answers a second device "done". Everything that compares links compares the keys, as a family's walk already does (`keysOf` in `succession-path.ts`).
 - **What the new keys rest on:** all four old seeds. They stay secret as long as one of the four was never learned. X25519 alone wouldn't do, since a quantum computer gets its private key from the public one. From a broken Ed25519, ML-KEM-768 or ML-DSA-65 it gets a key that works, but not the seed, which key generation hashes first.
 - **It is not a cure for a stolen identity.** Whoever copied the four old seeds can make the new ones too. Somebody who fears that uses "Replace your keys", which goes on using fresh random ones. The old seeds stay in the account's history as after any replacement, so there is no new place to steal them from.
-- **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way under a salt of its own, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
+- **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way with `hushos/identity/missing-seeds` in place of `hushos/identity/upgrade-seeds` and the names `"ml-kem-768"` and `"ml-dsa-65"`, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
 - **Nothing stored on a device changes.** Every app opens the seeds from the account's own record, and recovery and a master key change wrap the same bytes again.
 
 The key version isn't in there. It is the one input the seeds don't fix, and two accounts never share seeds.
@@ -502,6 +505,9 @@ If we find a mistake in the writing after the release, the version number and th
 ### Going back, and letting go
 
 - **After the first upgrade the server can't go back past the release of step 1**, which reads everything. Going back to that one is safe.
+- **`files` may go off again until version 1 signatures are over, for writing only.** An app that can read suite 4 goes on reading it, whatever the switch says, and once version 1 is over the app no longer asks: it writes the new form.
+    - **What a server that lies gains by it:** it can keep a person writing suite 3 with version 1 signatures, as if the switch had never come on. For what is written in that time, somebody who has the file's key can still change the contents with the server's help, and only Ed25519 stands behind the name. It gains nothing on what is already in the new form, and nothing it couldn't have by never turning the switch on.
+- **`identity` doesn't go back** for an account that has upgraded. Off again, it only stops further accounts.
 - **A sleeping account** stays on version 2 until it signs in, however long that is, and can be shared with all the while (section 3). Reading version 2 stays for that. If it comes back after version 1 signatures are over, its old files open but read "couldn't confirm who wrote this" (section 4).
 - **Version 1 signatures** stop counting in a release of their own, after the counts show the pass is through and the owners' devices have signed for whoever is away (section 4). It has to be well before Ed25519 is weak: after that, an old record can't be told from a forged one. Carried and frozen parts keep theirs and read as Unverified.
 

@@ -9,11 +9,11 @@
 //! `fixtures/ml-dsa-65-acvp.json` are checked below and by the web's
 //! `ml-dsa-acvp.test.ts`, and must pass again before it moves.
 
-use crate::primitives::bytes::expect_len;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::sizes::ML_DSA_65;
 use ml_dsa::{
-    EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, Seed, Signature, VerifyingKey,
+    EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, MlDsaParams, Seed, Signature,
+    VerifyingKey,
 };
 use zeroize::Zeroize as _;
 
@@ -21,17 +21,20 @@ pub(crate) const ML_DSA_SEED_BYTES: usize = ML_DSA_65.seed;
 pub(crate) const ML_DSA_PUBLIC_KEY_BYTES: usize = ML_DSA_65.public_key;
 pub(crate) const ML_DSA_SIGNATURE_BYTES: usize = ML_DSA_65.signature;
 
-fn signing_key(seed: &[u8]) -> CoreResult<ExpandedSigningKey<MlDsa65>> {
-    expect_len("ML-DSA seed", seed, ML_DSA_SEED_BYTES).map_err(|_| input("Invalid key seed."))?;
+/*
+ * One body for both parameter sets: ML-DSA-65 below, and ML-DSA-87 for a
+ * version 3 identity (pq_v3.rs). Every length is the parameter set's own.
+ */
+fn signing_key<P: MlDsaParams>(seed: &[u8]) -> CoreResult<ExpandedSigningKey<P>> {
     let mut xi = Seed::try_from(seed).map_err(|_| input("Invalid key seed."))?;
-    let key = ExpandedSigningKey::<MlDsa65>::from_seed(&xi);
+    let key = ExpandedSigningKey::<P>::from_seed(&xi);
     xi.as_mut_slice().zeroize();
     Ok(key)
 }
 
 /* ML-DSA.KeyGen_internal(ξ): the encoded public key. */
-pub(crate) fn ml_dsa_public_key(seed: &[u8]) -> CoreResult<Vec<u8>> {
-    Ok(signing_key(seed)?.verifying_key().encode().to_vec())
+pub(crate) fn public_key_of<P: MlDsaParams>(seed: &[u8]) -> CoreResult<Vec<u8>> {
+    Ok(signing_key::<P>(seed)?.verifying_key().encode().to_vec())
 }
 
 /*
@@ -39,8 +42,8 @@ pub(crate) fn ml_dsa_public_key(seed: &[u8]) -> CoreResult<Vec<u8>> {
  * M' = 0 || |ctx| || ctx || M with the 32 bytes of `rnd`. Production passes
  * fresh randomness; only the ACVP vectors pass fixed bytes.
  */
-fn sign_with(
-    key: &ExpandedSigningKey<MlDsa65>,
+fn sign_with<P: MlDsaParams>(
+    key: &ExpandedSigningKey<P>,
     message: &[u8],
     context: &[u8],
     rnd: &[u8; 32],
@@ -52,31 +55,47 @@ fn sign_with(
     Ok(signature.encode().to_vec())
 }
 
-/* A hedged ML-DSA-65 signature by the key `seed` expands to, under `context`. */
-pub(crate) fn ml_dsa_sign(seed: &[u8], message: &[u8], context: &[u8]) -> CoreResult<Vec<u8>> {
-    let key = signing_key(seed)?;
+/* A hedged signature by the key `seed` expands to, under `context`. */
+pub(crate) fn sign_as<P: MlDsaParams>(seed: &[u8], message: &[u8], context: &[u8]) -> CoreResult<Vec<u8>> {
+    let key = signing_key::<P>(seed)?;
     let mut rnd: [u8; 32] = crate::primitives::bytes::random(32).try_into().expect("32 bytes");
     let signature = sign_with(&key, message, context, &rnd);
     rnd.zeroize();
     signature
 }
 
-/* Whether `signature` is `public_key`'s over `message` under `context`. Anything malformed is simply not valid. */
-pub(crate) fn ml_dsa_verify(public_key: &[u8], message: &[u8], signature: &[u8], context: &[u8]) -> bool {
-    if public_key.len() != ML_DSA_PUBLIC_KEY_BYTES || signature.len() != ML_DSA_SIGNATURE_BYTES {
-        return false;
-    }
-    let (Ok(key), Ok(encoded)) = (
-        EncodedVerifyingKey::<MlDsa65>::try_from(public_key),
-        EncodedSignature::<MlDsa65>::try_from(signature),
-    ) else {
+/* Whether `signature` is `public_key`'s over `message` under `context`. Anything malformed, a wrong length included, is simply not valid. */
+pub(crate) fn verify_as<P: MlDsaParams>(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    context: &[u8],
+) -> bool {
+    let (Ok(key), Ok(encoded)) =
+        (EncodedVerifyingKey::<P>::try_from(public_key), EncodedSignature::<P>::try_from(signature))
+    else {
         return false;
     };
     // sigDecode refuses a malformed hint or an out-of-range z before anything is computed.
-    let Some(signature) = Signature::<MlDsa65>::decode(&encoded) else {
+    let Some(signature) = Signature::<P>::decode(&encoded) else {
         return false;
     };
-    VerifyingKey::<MlDsa65>::decode(&key).verify_with_context(message, context, &signature)
+    VerifyingKey::<P>::decode(&key).verify_with_context(message, context, &signature)
+}
+
+/* The ML-DSA-65 public key of a seed. */
+pub(crate) fn ml_dsa_public_key(seed: &[u8]) -> CoreResult<Vec<u8>> {
+    public_key_of::<MlDsa65>(seed)
+}
+
+/* A hedged ML-DSA-65 signature by the key `seed` expands to, under `context`. */
+pub(crate) fn ml_dsa_sign(seed: &[u8], message: &[u8], context: &[u8]) -> CoreResult<Vec<u8>> {
+    sign_as::<MlDsa65>(seed, message, context)
+}
+
+/* Whether `signature` is `public_key`'s ML-DSA-65 signature over `message` under `context`. */
+pub(crate) fn ml_dsa_verify(public_key: &[u8], message: &[u8], signature: &[u8], context: &[u8]) -> bool {
+    verify_as::<MlDsa65>(public_key, message, signature, context)
 }
 
 #[cfg(test)]
@@ -106,7 +125,7 @@ mod tests {
             let seed = hex(&case, "seed");
             assert_eq!(ml_dsa_public_key(&seed).unwrap(), hex(&case, "pk"), "tcId {}", case["tcId"]);
             #[allow(deprecated)]
-            let expanded = signing_key(&seed).unwrap().to_expanded();
+            let expanded = signing_key::<MlDsa65>(&seed).unwrap().to_expanded();
             assert_eq!(expanded.to_vec(), hex(&case, "sk"), "tcId {}", case["tcId"]);
         }
     }
@@ -169,7 +188,7 @@ mod tests {
         assert!(ml_dsa_verify(&public, b"statement", &one, CONTEXT));
         assert!(ml_dsa_verify(&public, b"statement", &two, CONTEXT));
         // The framing with zero randomness is the crate's own deterministic ML-DSA.Sign.
-        let key = signing_key(&seed).unwrap();
+        let key = signing_key::<MlDsa65>(&seed).unwrap();
         assert_eq!(
             sign_with(&key, b"statement", CONTEXT, &[0; 32]).unwrap(),
             key.sign_deterministic(b"statement", CONTEXT).unwrap().encode().to_vec()

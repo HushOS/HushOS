@@ -16,10 +16,11 @@ use crate::primitives::bytes::{decode, encode, expect_len, random, Redacted, Sec
 use crate::primitives::envelope::{context, open_with_nonce, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::pq::{ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_SEED_BYTES};
+use crate::primitives::pq_v3::{kem_1024_public_key, ml_dsa_87_public_key};
 use crate::primitives::signatures::{
     keys_statement, sign_hybrid, succession_statement, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES,
 };
-use crate::primitives::sizes::{IDENTITY_2_SUCCESSION_CONSENT, ML_KEM_768};
+use crate::primitives::sizes::{IDENTITY_2_SUCCESSION_CONSENT, ML_KEM_1024, ML_KEM_768};
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use ml_kem::array::Array;
@@ -34,11 +35,14 @@ pub(crate) const KEM_SEED_BYTES: usize = ML_KEM_768.seed;
 pub(crate) const KEM_PUBLIC_KEY_BYTES: usize = ML_KEM_768.public_key;
 pub(crate) const KEM_CIPHERTEXT_BYTES: usize = ML_KEM_768.ciphertext;
 
-const ENCRYPTION_PURPOSE: &str = "encryption-private-wrap";
-const SIGNING_PURPOSE: &str = "signing-seed-wrap";
-const KEM_PURPOSE: &str = "kem-seed-wrap";
-const ML_DSA_PURPOSE: &str = "ml-dsa-seed-wrap";
-const MISMATCH: &str = "Identity keys do not match.";
+pub(crate) const ENCRYPTION_PURPOSE: &str = "encryption-private-wrap";
+pub(crate) const SIGNING_PURPOSE: &str = "signing-seed-wrap";
+pub(crate) const KEM_PURPOSE: &str = "kem-seed-wrap";
+pub(crate) const ML_DSA_PURPOSE: &str = "ml-dsa-seed-wrap";
+/* Version 3's lattice halves (identity_v3.rs): the same wrapping, under names of their own. */
+pub(crate) const KEM_1024_PURPOSE: &str = "ml-kem-1024-seed-wrap";
+pub(crate) const ML_DSA_87_PURPOSE: &str = "ml-dsa-87-seed-wrap";
+pub(crate) const MISMATCH: &str = "Identity keys do not match.";
 
 /// The identity's ML-KEM-768 key: the public half and the wrapped 64-byte seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +202,7 @@ pub(crate) fn kem_decapsulate(seed: &[u8], ciphertext: &[u8]) -> CoreResult<Zero
  * version 2 carries all of its lattice parts and a keys signature that is not
  * empty, as the web's guard asks.
  */
-fn check_envelope(envelope: &IdentityEnvelope) -> CoreResult<()> {
+pub(crate) fn check_envelope(envelope: &IdentityEnvelope) -> CoreResult<()> {
     let complete = envelope.kem.is_some()
         && envelope.ml_dsa.is_some()
         && envelope.keys_signature.as_deref().is_some_and(|signature| !signature.is_empty());
@@ -213,15 +217,15 @@ fn check_envelope(envelope: &IdentityEnvelope) -> CoreResult<()> {
 
 /* The size of the private half each purpose wraps. */
 fn private_bytes(purpose: &str) -> usize {
-    if purpose == KEM_PURPOSE {
-        KEM_SEED_BYTES
-    } else {
-        32
+    match purpose {
+        KEM_PURPOSE => KEM_SEED_BYTES,
+        KEM_1024_PURPOSE => ML_KEM_1024.seed,
+        _ => 32,
     }
 }
 
 /* The public key a private half derives, by purpose: what an opened half is checked against. */
-fn derived_public_key(purpose: &str, private: &[u8]) -> CoreResult<Vec<u8>> {
+pub(crate) fn derived_public_key(purpose: &str, private: &[u8]) -> CoreResult<Vec<u8>> {
     let mismatch = || CoreError::Sealed("Invalid identity key.".into());
     Ok(match purpose {
         ENCRYPTION_PURPOSE => {
@@ -234,15 +238,17 @@ fn derived_public_key(purpose: &str, private: &[u8]) -> CoreResult<Vec<u8>> {
         }
         KEM_PURPOSE => kem_public_key_from_seed(private).map_err(|_| mismatch())?,
         ML_DSA_PURPOSE => ml_dsa_public_key(private).map_err(|_| mismatch())?,
+        KEM_1024_PURPOSE => kem_1024_public_key(private).map_err(|_| mismatch())?,
+        ML_DSA_87_PURPOSE => ml_dsa_87_public_key(private).map_err(|_| mismatch())?,
         _ => return Err(input("Unknown key purpose.")),
     })
 }
 
 /* A wrapped private half as an envelope carries it: its public key, nonce and ciphertext. */
-struct Wrapped<'a> {
-    public_key: &'a str,
-    nonce: &'a str,
-    encrypted: &'a str,
+pub(crate) struct Wrapped<'a> {
+    pub public_key: &'a str,
+    pub nonce: &'a str,
+    pub encrypted: &'a str,
 }
 
 /*
@@ -250,7 +256,7 @@ struct Wrapped<'a> {
  * envelope names: the public key is in the associated data, and the half must
  * derive it.
  */
-fn open_half(
+pub(crate) fn open_half(
     root: &[u8],
     salt: &[u8],
     user_id: &str,
@@ -271,7 +277,7 @@ fn open_half(
 }
 
 /* Wraps a private half under the root for `purpose`, with its public key in the associated data: (nonce, ciphertext). */
-fn wrap_half(
+pub(crate) fn wrap_half(
     root: &[u8],
     salt: &[u8],
     user_id: &str,

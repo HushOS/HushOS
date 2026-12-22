@@ -140,7 +140,7 @@ fn positive(value: u64, what: &str) -> CoreResult<u64> {
 
 /* The web's safe integers, 1..=2^53-1: an identity's key versions, as the web bounds them. */
 pub(crate) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-fn key_version(value: u64) -> CoreResult<u64> {
+pub(crate) fn key_version(value: u64) -> CoreResult<u64> {
     if !(1..=MAX_SAFE_INTEGER).contains(&value) {
         return Err(input("Invalid key version."));
     }
@@ -1553,7 +1553,7 @@ pub fn hybrid_verify(keys: HybridPublicKey, message: Vec<u8>, signature: Vec<u8>
     verify_hybrid(&keys, &message, &signature)
 }
 
-fn identifier(value: &str, what: &str) -> CoreResult<String> {
+pub(crate) fn identifier(value: &str, what: &str) -> CoreResult<String> {
     if value.is_empty() {
         return Err(input(format!("Invalid {what}.")));
     }
@@ -1561,7 +1561,7 @@ fn identifier(value: &str, what: &str) -> CoreResult<String> {
 }
 
 /* Canonical base64url of the right length, or refused. */
-fn public_key(value: &str, length: usize, what: &str) -> CoreResult<Value> {
+pub(crate) fn public_key(value: &str, length: usize, what: &str) -> CoreResult<Value> {
     decode(what, value, Some(length))?;
     Ok(json!(value))
 }

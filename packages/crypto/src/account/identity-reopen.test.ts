@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type * as aead from '../primitives/aead';
 import { createIdentity, upgradeIdentity, type IdentityEnvelope } from './identity';
+import { completeIdentity, createIdentityV3, upgradeToV3 } from './identity-v3';
 
 /*
  * An identity whose wrapped ML-DSA seed does not open again can never sign
@@ -16,7 +17,7 @@ vi.mock('../primitives/aead', async (importOriginal) => {
         ...real,
         encryptKey: async (...args: Parameters<typeof real.encryptKey>) => {
             const sealed = await real.encryptKey(...args);
-            if (wrap.corrupt && new TextDecoder().decode(args[3]).includes('ml-dsa-seed-wrap'))
+            if (wrap.corrupt && /ml-dsa(-87)?-seed-wrap/.test(new TextDecoder().decode(args[3])))
                 sealed[0]! ^= 1;
             return sealed;
         },
@@ -59,5 +60,18 @@ describe('a wrapped ML-DSA seed that does not open again', () => {
         await expect(upgradeIdentity(root, USER, before)).resolves.toMatchObject({ version: 2 });
         wrap.corrupt = true;
         await expect(upgradeIdentity(root, USER, before)).rejects.toThrow(UNOPENABLE);
+    });
+
+    test('is never handed out as version 3, or by completing version 1 with made seeds', async () => {
+        const root = crypto.getRandomValues(new Uint8Array(32));
+        const { mlDsa, keysSignature, ...made } = await createIdentity(root, USER);
+        wrap.corrupt = true;
+        await expect(createIdentityV3(root, USER)).rejects.toThrow(UNOPENABLE);
+        await expect(upgradeToV3(root, USER, { ...made, mlDsa, keysSignature })).rejects.toThrow(
+            UNOPENABLE,
+        );
+        await expect(completeIdentity(root, USER, { ...made, version: 1 })).rejects.toThrow(
+            UNOPENABLE,
+        );
     });
 });
