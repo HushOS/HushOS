@@ -6,24 +6,23 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
     DropdownMenu,
     DropdownMenuContent,
-    DropdownMenuLabel,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { segmentOn, segmentTrack } from '@/components/ui/segment';
+import type { Theme } from '@/lib/platform/theme';
 
-export const themeOptions = {
+const themeOptions = {
     light: { label: 'Light', icon: SunIcon },
     dark: { label: 'Dark', icon: MoonIcon },
-    system: { label: 'System', icon: MonitorIcon },
-} as const;
+    system: { label: 'Automatic', icon: MonitorIcon },
+} as const satisfies Record<Theme, unknown>;
 
-/* Radio items for the appearance choice, shared by the header and the profile menu. */
-export function ThemeRadioItems() {
+function ThemeRadioItems() {
     const { theme, setTheme } = useTheme();
     return (
-        <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
-            <DropdownMenuLabel>Appearance</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={theme} onValueChange={setTheme} aria-label="Theme">
             {Object.entries(themeOptions).map(([value, { label, icon: OptionIcon }]) => (
                 <DropdownMenuRadioItem
                     key={value}
@@ -31,29 +30,29 @@ export function ThemeRadioItems() {
                     closeOnClick
                     className="whitespace-nowrap"
                 >
-                    <OptionIcon aria-hidden="true" />{' '}
-                    {value === 'system' ? 'Same as this computer' : label}
+                    <OptionIcon aria-hidden="true" /> {label}
                 </DropdownMenuRadioItem>
             ))}
         </DropdownMenuRadioGroup>
     );
 }
 
-/* The site's appearance control: quiet words at the footer's end and in the phone menu. */
+/* The theme in the site's footer: one quiet word that opens the choice. */
 export function AppearanceMenu({ className }: { className?: string }) {
-    const { isPending, error } = useTheme();
+    const { theme, isPending, error } = useTheme();
+    const { icon: ThemeIcon } = themeOptions[theme];
     return (
         <div className="relative flex">
             <DropdownMenu>
                 <DropdownMenuTrigger
                     className={cn(
-                        'flex cursor-pointer items-center rounded-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring aria-expanded:text-foreground disabled:opacity-50',
+                        'flex cursor-pointer items-center gap-1.5 rounded-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring aria-expanded:text-foreground disabled:opacity-50',
                         className,
                     )}
                     disabled={isPending}
                     aria-busy={isPending}
                 >
-                    Light, dark or automatic
+                    <ThemeIcon className="size-4" aria-hidden="true" /> Theme
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" sideOffset={4} className="w-auto min-w-44">
                     <ThemeRadioItems />
@@ -66,6 +65,43 @@ export function AppearanceMenu({ className }: { className?: string }) {
                 >
                     <AlertDescription>{error}</AlertDescription>
                 </Alert>
+            )}
+        </div>
+    );
+}
+
+/* The theme in the site's phone menu: a setting's own row, so it can't be read as one more page. */
+export function ThemeRow({ className }: { className?: string }) {
+    const { theme, setTheme, isPending, error } = useTheme();
+    return (
+        <div className={className}>
+            <div className="flex min-h-[50px] items-center justify-between gap-4">
+                <span className="text-base text-muted-foreground" aria-hidden="true">
+                    Theme
+                </span>
+                <fieldset className={cn('m-0 flex gap-1 rounded-md border-0 p-1', segmentTrack)}>
+                    <legend className="sr-only">Theme</legend>
+                    {(Object.keys(themeOptions) as Theme[]).map((value) => (
+                        <button
+                            key={value}
+                            type="button"
+                            aria-pressed={theme === value}
+                            disabled={isPending}
+                            onClick={() => setTheme(value)}
+                            className={cn(
+                                'h-9 cursor-pointer rounded-sm px-2.5 text-sm font-semibold whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-solid disabled:cursor-default',
+                                theme === value ? segmentOn : 'text-muted-foreground',
+                            )}
+                        >
+                            {themeOptions[value].label}
+                        </button>
+                    ))}
+                </fieldset>
+            </div>
+            {error && (
+                <p role="alert" className="text-[13px] text-destructive">
+                    {error}
+                </p>
             )}
         </div>
     );
