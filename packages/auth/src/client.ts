@@ -12,6 +12,7 @@ export { NAMED_STEP_METHODS } from './login-reply';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
 import type {
     AuthApi,
+    Enrollment,
     KeyAssertion,
     KeyCreationOptions,
     KeyRegistration,
@@ -1838,12 +1839,12 @@ export function createAuthClient(
                 (input) => api.twoStepReauth(input),
             ),
         securityEvents: () => api.securityEvents(),
-        register: (email: string, name: string, password: string) =>
+        register: ({ id: enrollmentId, email }: Enrollment, name: string, password: string) =>
             exclusive(async () => {
                 const start = await own('registerStart', { password });
-                const challenge = await api.registerStart(start);
+                const challenge = await api.registerStart({ enrollmentId, ...start });
                 const finish = await own('registerFinish', challenge);
-                await api.registerFinish({ name, ...finish });
+                await api.registerFinish({ enrollmentId, name, ...finish });
                 try {
                     // A new account has no device here to prove: no need to read the store.
                     return await login(email, password, { asNewDevice: true });

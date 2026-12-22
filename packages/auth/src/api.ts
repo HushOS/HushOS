@@ -322,9 +322,16 @@ export interface AuthApi {
     }): Promise<{ enrollment: Enrollment & { purpose: string } }>;
     verifyEmail(token: string): Promise<{ enrollment: Enrollment & { purpose: string } }>;
     enrollment(purpose: 'register' | 'recover'): Promise<{ enrollment: Enrollment | null }>;
-    registerStart(input: { registrationRequest: string }): Promise<RegistrationChallenge>;
+    /*
+     * `enrollmentId`: the enrollment the page was opened for. The server refuses both with
+     * `enrollment-changed` when this browser has verified something else since.
+     */
+    registerStart(input: {
+        enrollmentId: string;
+        registrationRequest: string;
+    }): Promise<RegistrationChallenge>;
     registerFinish(
-        input: { name: string } & CryptoResults['registerFinish'],
+        input: { enrollmentId: string; name: string } & CryptoResults['registerFinish'],
     ): Promise<{ user: AuthUser }>;
     /*
      * `twoStepMethods: true` is the server's word that it reads that field at `loginFinish`

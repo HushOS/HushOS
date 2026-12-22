@@ -42,7 +42,7 @@ export function VerifiedEmailStep({
                     );
                 cue('ready');
                 // The link did its job: the address it was sent to is not kept any longer.
-                forgetSent();
+                forgetSent({ email: enrollment.email, purpose });
                 setEnrollment(enrollment);
             })
             .catch((error) => {

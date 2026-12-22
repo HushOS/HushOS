@@ -34,7 +34,14 @@ import {
     formatQuota,
     localeHintQueryOptions,
 } from '@/lib/billing/queries';
-import { readSent, rememberSent, subscribeSent } from '@/lib/auth/link-sent';
+import {
+    readSent,
+    rememberSent,
+    replaceSent,
+    type Sent,
+    sentIn,
+    subscribeSent,
+} from '@/lib/auth/link-sent';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -45,23 +52,12 @@ import { cue } from '@/lib/platform/sounds';
  * email is used or someone signs out (lib/auth/link-sent.ts).
  */
 
-type Sent = {
-    email: string;
-    purpose: 'register' | 'recover';
-    intent?: SignupIntent;
-    /* This tab's half of the emailed code; without it, only the link will do. */
-    handle?: string;
-};
-
 /* What this tab last sent for `purpose`: null on the server, and where nothing is kept. */
 export function useSent(purpose: Sent['purpose']): Sent | null {
-    const raw = useSyncExternalStore(subscribeSent, readSent, () => null);
-    try {
-        const parsed = raw ? (JSON.parse(raw) as Sent) : null;
-        return parsed?.purpose === purpose ? parsed : null;
-    } catch {
-        return null;
-    }
+    return sentIn(
+        useSyncExternalStore(subscribeSent, readSent, () => null),
+        purpose,
+    );
 }
 
 export function EmailStep({
@@ -292,7 +288,7 @@ export function CheckEmailStep({
             cue('success');
             setResent(true);
             // Codes are open again: the page that asked for the link becomes the one for the code.
-            if (handle) rememberSent({ ...sent, handle });
+            if (handle) replaceSent(sent, { ...sent, handle });
         } catch (cause) {
             cue('error');
             setError(authError(cause));

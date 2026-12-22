@@ -177,11 +177,48 @@ test('a tab and its duplicate share one code: the first goes on, the second foll
     await context.close();
 });
 
-test('a new code replaces the old one, and the kept words are checked when no kit was saved', async ({
+test('two tabs verify two addresses: the first makes no account for the second one’s', async ({
     browser,
 }) => {
     test.setTimeout(300_000);
-    const page = await newPage(browser, { permissions: ['clipboard-read', 'clipboard-write'] });
+    const context = await newContext(browser);
+    const first = await context.newPage();
+    const [mine, theirs] = [someone(), someone()];
+    const verify = async (page: Page, email: string) => {
+        await askFor(page, email);
+        await codeField(page).fill(await signupCode(email));
+        await expect(page.getByRole('heading', { name: 'Your name and password' })).toBeVisible({
+            timeout: 60_000,
+        });
+        await expect(page.getByText(email)).toBeVisible();
+        await hydrated(page.getByRole('textbox', { name: 'Name' }));
+    };
+    await verify(first, mine);
+    const second = await context.newPage();
+    await verify(second, theirs);
+    // One cookie, two pages: the first still shows its own address, and may not go on with it.
+    await first.getByRole('textbox', { name: 'Name' }).fill('Maya Lindqvist');
+    await first.locator('input[autocomplete=new-password]').fill(PASSWORD);
+    await first.locator('input[autocomplete=new-password]').press('Enter');
+    const elsewhere = first.getByRole('heading', { name: 'Continued in another tab' });
+    await expect(elsewhere).toBeVisible({ timeout: 60_000 });
+    // Nor does a reload make it the other address's page.
+    await first.reload({ waitUntil: 'networkidle' });
+    await expect(elsewhere).toBeVisible();
+    await expect(first.getByText(theirs)).toHaveCount(0);
+    await finishDetails(second, theirs);
+    await context.close();
+});
+
+test('a new code replaces the old one, and the kept words are checked when no kit was saved', async ({
+    browser,
+    browserName,
+}) => {
+    test.setTimeout(300_000);
+    const page = await newPage(browser);
+    // WebKit under Playwright knows no clipboard permission, and copies without one.
+    if (browserName === 'chromium')
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     const email = someone();
     await askFor(page, email);
     const old = await signupCode(email);
