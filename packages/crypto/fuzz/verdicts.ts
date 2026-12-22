@@ -62,6 +62,7 @@ import {
 } from '../src/drive/photo';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
+import { judgeLook, type LookInput } from '../src/drive/look';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
 import {
     keysStatement,
@@ -188,6 +189,7 @@ export const TARGETS = [
     'kept',
     'recovery_phrase',
     'photo',
+    'look',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2182,6 +2184,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return recoveryPhrase(data);
         case 'photo':
             return photo(data);
+        case 'look':
+            return withJson(data, look);
     }
 }
 
@@ -2313,44 +2317,50 @@ const isKeptPage = fields({
     cut: isFlag,
 });
 
-/*
- * A page of kept keys and names (crates/hushos-core/fixtures/kept-cases.md), judged: the verdicts with
- * every key each item had, and what a repair would write with. Invariants as the core's target states.
- */
-async function kept(value: Doc): Promise<Verdict | undefined> {
-    const key = (text: unknown) => {
-        try {
-            return typeof text === 'string' ? decode(text, 32) : undefined;
-        } catch {
-            return undefined;
-        }
-    };
+const keyOf = (text: unknown) => {
+    try {
+        return typeof text === 'string' ? decode(text, 32) : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+/* What a judge has beside the page, or nothing when it isn't in the cases' shape at all. */
+function judgeInput(value: Doc): Omit<KeptInput, 'page'> | undefined {
     if (!Array.isArray(value.workspaceKeys) || !isText(value.workspaceId)) return undefined;
     const workspaceKeys: { version: number; key: Uint8Array }[] = [];
     for (const held of value.workspaceKeys) {
-        const opened = isObject(held) ? key(held.key) : undefined;
+        const opened = isObject(held) ? keyOf(held.key) : undefined;
         if (!opened || !whole(held.version)) return undefined;
         workspaceKeys.push({ version: held.version, key: opened });
     }
     let family: KeptInput['family'] = null;
     if (value.family != null) {
-        const topKey = isObject(value.family) ? key(value.family.topKey) : undefined;
+        const topKey = isObject(value.family) ? keyOf(value.family.topKey) : undefined;
         if (!topKey || !whole((value.family as Doc).version)) return undefined;
         family = { version: (value.family as Doc).version as number, topKey };
     }
     if (value.tries != null && !(whole(value.tries) && (value.tries as number) < 2 ** 32))
         return undefined;
+    return {
+        workspaceId: value.workspaceId as string,
+        workspaceKeys,
+        family,
+        ...(value.tries == null ? {} : { tries: value.tries as number }),
+    };
+}
+
+/*
+ * A page of kept keys and names (crates/hushos-core/fixtures/kept-cases.md), judged: the verdicts with
+ * every key each item had, and what a repair would write with. Invariants as the core's target states.
+ */
+async function kept(value: Doc): Promise<Verdict | undefined> {
+    const input = judgeInput(value);
+    if (!input) return undefined;
     if (!isKeptPage(value.page)) return refused;
     const page = value.page as KeptInput['page'];
     return either(
-        () =>
-            judgeKept({
-                workspaceId: value.workspaceId as string,
-                workspaceKeys,
-                family,
-                page,
-                ...(value.tries == null ? {} : { tries: value.tries as number }),
-            }),
+        () => judgeKept({ ...input, page }),
         ({ verdicts, right, names, keys }) => {
             // An item named twice is read at the later one's epoch, as the core's `keys_had`.
             const epochs = new Map(page.items.map(({ node }) => [node.id, node.keyEpoch]));
@@ -2372,6 +2382,71 @@ async function kept(value: Doc): Promise<Verdict | undefined> {
                     named: names.get(verdict.id)?.name ?? null,
                 };
             });
+        },
+    );
+}
+
+const isLookPage = (value: unknown) =>
+    isKeptPage(value) &&
+    fields({
+        items: every(
+            fields({
+                node: fields({ origin: maybe(isText) }),
+                versions: every(
+                    fields({
+                        id: isText,
+                        objectId: isText,
+                        contentSuite: (suite) => whole(suite) && (suite as number) < 2 ** 32,
+                        contentKeyEnvelope: isText,
+                        unopened: isMark,
+                        origin: maybe(isText),
+                    }),
+                ),
+                nameBefore: maybe(fields({ metadataVersion: u64, metadataEnvelope: isText })),
+            }),
+        ),
+    })(value);
+
+/*
+ * What a key change does with items that failed in it (crates/hushos-core/fixtures/look-cases.md), and what
+ * the next look may leave out. Invariants as the core's target states.
+ */
+async function look(value: Doc): Promise<Verdict | undefined> {
+    const input = judgeInput(value);
+    if (!input || !(value.known == null || Array.isArray(value.known))) return undefined;
+    const known: NonNullable<LookInput['known']>[number][] = [];
+    for (const folder of (value.known ?? []) as unknown[]) {
+        if (!isObject(folder) || !Array.isArray(folder.keys)) return undefined;
+        const keys = folder.keys.map(keyOf);
+        const { nodeId, keyEpoch } = folder;
+        if (!isText(nodeId) || !whole(keyEpoch) || !isFlag(folder.whole)) return undefined;
+        if (keys.some((key) => !key)) return undefined;
+        known.push({
+            nodeId: nodeId as string,
+            keyEpoch: keyEpoch as number,
+            keys: keys as Uint8Array[],
+            whole: folder.whole as boolean,
+        });
+    }
+    if (!isLookPage(value.page)) return refused;
+    const page = value.page as LookInput['page'];
+    return either(
+        () => judgeLook({ ...input, page, known }),
+        ({ looks, folders }) => {
+            for (const verdict of looks)
+                invariant(
+                    verdict.do !== 'freeze' || !verdict.sure || !page.cut,
+                    'certain of what a page that was cut short left out',
+                );
+            return {
+                looks,
+                folders: folders.map(({ nodeId, keyEpoch, keys, whole: all }) => ({
+                    nodeId,
+                    keyEpoch,
+                    whole: all,
+                    keys: keys.length,
+                })),
+            };
         },
     );
 }

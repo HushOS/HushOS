@@ -14,6 +14,7 @@ import {
     joinCheckCases,
     joinSessionScenarios,
     keptCases,
+    lookCases,
     ledgerScenarios,
     photoCases,
     repository,
@@ -847,6 +848,10 @@ export function documents(target: Target): Uint8Array[] {
         case 'kept':
             // The input alone: its name and what it expects are the cases'.
             return keptCases().map((k: Json) =>
+                json({ ...k, name: undefined, expected: undefined }),
+            );
+        case 'look':
+            return lookCases().map((k: Json) =>
                 json({ ...k, name: undefined, expected: undefined }),
             );
         case 'area_ledger':

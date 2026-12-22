@@ -1620,6 +1620,21 @@ pub(crate) fn metadata_rekey_with(
     rekey(old_key, new_key, envelope, &metadata_context(ctx)?)
 }
 
+/*
+ * A kept name in its name's place: the same words, sealed under another key at `version`, as the
+ * rename that would put it back seals them.
+ */
+pub(crate) fn metadata_put_back(
+    ctx: &MetadataContext,
+    version: u64,
+    old_key: &[u8],
+    new_key: &[u8],
+    envelope: &[u8],
+) -> CoreResult<Vec<u8>> {
+    let words = Zeroizing::new(open(old_key, envelope, &metadata_context(ctx)?)?);
+    seal(new_key, &words, &metadata_context(&MetadataContext { metadata_version: version, ..ctx.clone() })?)
+}
+
 /// A version envelope sealed again under a new node key, byte for byte, in
 /// the object's own suite (72 bytes for suite 1, 84 for 2 and 3). What a
 /// rotation writes.

@@ -26,18 +26,21 @@
 
 use crate::account::identity::IdentityKeys;
 use crate::drive::drive::{
-    metadata_rekey_with, origin_key_wrap_with, origin_opening_key_with, version_rekey_with, MetadataContext,
+    metadata_put_back, metadata_read, metadata_rekey_with, origin_key_wrap_with, origin_opening_key_with,
+    version_context, version_envelope_len, version_rekey_with, MetadataContext, MetadataRead,
     OriginKeyContext, OriginRecord, VersionContext,
 };
 use crate::drive::links::{link_seal, link_secret_open, link_secret_seal, LinkContext, LINK_KDF_VERSION};
 use crate::drive::shares::{share_seal, ShareContext};
 use crate::groups::area_ledger::SHARED_IN_FAMILY;
 use crate::groups::family_shares::{link_grantee, CarryItem, GranteeKeys, SignedShareRecord};
-use crate::primitives::error::{input, CoreResult};
+use crate::primitives::envelope::open;
+use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::signatures::{
-    metadata_origin_carry_with, metadata_rekey_sign_with, metadata_resealed_sign_with,
-    version_origin_carry_with, version_rekey_sign_with, version_resealed_sign_with, MetadataStatement,
-    NodeKind, RecordOrigin, RekeyedMetadata, RekeyedVersion, ServedOrigin, VersionStatement,
+    metadata_origin_carry_with, metadata_rekey_sign_with, metadata_reseal_sign_with,
+    metadata_resealed_sign_with, version_origin_carry_with, version_rekey_sign_with,
+    version_resealed_sign_with, Integrity, MetadataStatement, NodeKind, RecordOrigin, RekeyedMetadata,
+    RekeyedVersion, ServedOrigin, VersionStatement,
 };
 use zeroize::Zeroizing;
 
@@ -64,6 +67,47 @@ pub struct RotatingVersion {
     pub signer: Option<String>,
     pub signature: Option<Vec<u8>>,
     pub rekey: Option<ServedRekey>,
+    /// An earlier key change carried it as it was, as this one does: no key is tried on it.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub unopened: bool,
+}
+
+/// The name record a member's batch replaced in this key change, as it was
+/// (the web's `RotateNodeInput.nameBefore`).
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ReplacedName {
+    pub metadata_version: u64,
+    pub envelope: Vec<u8>,
+    pub signer: Option<String>,
+    pub signature: Option<Vec<u8>>,
+    pub rekey: Option<ServedRekey>,
+}
+
+/// A kept name that goes back in its name's place, signed by what its record
+/// verified as (`prior`, as [`crate::metadata_reseal_sign`] has it: refused
+/// while that couldn't be checked).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PutBackName {
+    pub metadata_version: u64,
+    pub envelope: Vec<u8>,
+    pub prior: Integrity,
+}
+
+/// What a look said of an item whose key opens ([`crate::WalkLooks::parts`]):
+/// which name goes in its name's place, if that doesn't open, and what may go
+/// along as it is. Without one, a part that doesn't open refuses the item.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CarriedParts {
+    pub put_back: Option<PutBackName>,
+    /// Nothing opens its name: it goes along.
+    pub name: bool,
+    /// The versions that go along.
+    pub versions: Vec<String>,
+    /// Something may have been left out of the look: what is kept for the item stays.
+    pub hold: bool,
 }
 
 /// One share of a node as the rotation work serves it (the web's
@@ -129,6 +173,20 @@ pub struct RotatingNode {
     pub shares: Vec<RotatingShare>,
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub links: Vec<RotatingLink>,
+    /// An earlier key change carried the name as it was, as this one does: no key is tried on it.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub metadata_unopened: bool,
+    /// The epoch its new key takes, where that isn't the walk's target: the item has the target's
+    /// already, or a later one, with an envelope that opens for nobody. It is given here by its
+    /// previous envelope, or, where a look found its key in a kept one, as it is.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub again_at: Option<u64>,
+    /// With `again_at`: the name record the batch that gave the dead key replaced.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub name_before: Option<ReplacedName>,
+    /// What a look said of it, as it is now.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub parts: Option<CarriedParts>,
 }
 
 impl RotatingNode {
@@ -161,6 +219,9 @@ pub struct RotatedRecord {
     pub signature: Option<Vec<u8>>,
     pub rekey: Option<RekeyOut>,
     pub drop_origin: bool,
+    /// No key opens it: `envelope` is the one it had, nothing is signed, and it is sent as none.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub carried: bool,
 }
 
 /// A version a rotation sealed again.
@@ -221,6 +282,16 @@ pub struct RotatedNode {
     pub unsealable_links: Vec<String>,
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub unopened_links: Vec<String>,
+    /// The kept name that went in its name's place, by its metadata version.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub metadata_from_kept: Option<u64>,
+    /// What is kept for it stays ([`CarriedParts::hold`]).
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub hold: bool,
+    /// Its key wrapped as it should have been before, to be kept as its previous envelope: a device
+    /// that resumes the walk opens what is still under that key with it.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub prev_key_envelope: Option<Vec<u8>>,
 }
 
 /*
@@ -457,7 +528,13 @@ fn rekey_record(
             Statement::Metadata(s) => metadata_resealed_sign_with(signing_seed, s, &next)?,
             Statement::Version(s) => version_resealed_sign_with(signing_seed, s, &next)?,
         };
-        Ok(RotatedRecord { envelope: next.clone(), signature: Some(signature), rekey: None, drop_origin })
+        Ok(RotatedRecord {
+            envelope: next.clone(),
+            signature: Some(signature),
+            rekey: None,
+            drop_origin,
+            carried: false,
+        })
     };
     let origin = if let Some(rekey) = served.rekey {
         // The rekeyed statement names the writer: an origin whose writer is gone, or that names a
@@ -542,13 +619,73 @@ fn rekey_record(
         signature: None,
         rekey: Some(RekeyOut { origin_key_envelope: origin.key_envelope, signature }),
         drop_origin: false,
+        carried: false,
     })
+}
+
+/* The first of the keys that opens an envelope as `open` tries it. */
+fn opening_with<'a>(old: &OldKeys<'a>, mut opens: impl FnMut(&[u8]) -> bool) -> Option<&'a [u8]> {
+    old.present.into_iter().chain(old.former.iter().copied()).find(|key| opens(key))
+}
+
+/* A record nothing opens, as it goes along. */
+fn carried_record(envelope: &[u8]) -> RotatedRecord {
+    RotatedRecord {
+        envelope: envelope.to_vec(),
+        signature: None,
+        rekey: None,
+        drop_origin: false,
+        carried: true,
+    }
+}
+
+fn damaged() -> CoreError {
+    CoreError::Sealed("This item could not be opened. It may be damaged.".into())
+}
+
+/*
+ * Whether `key` opens the node's name and every version of it: what a key found under its folder's
+ * present one has to do to count (opensWhole). A part marked as one nothing opens never does.
+ */
+pub(crate) fn opens_whole(workspace_id: &str, node: &RotatingNode, key: &[u8]) -> bool {
+    let name = MetadataContext {
+        workspace_id: workspace_id.to_string(),
+        node_id: node.node_id.clone(),
+        metadata_version: node.metadata_version,
+    };
+    !node.metadata_unopened
+        && !matches!(metadata_read(&name, key, &node.metadata_envelope), MetadataRead::Unopened)
+        && node.versions.iter().all(|version| {
+            let context = VersionContext {
+                workspace_id: workspace_id.to_string(),
+                node_id: node.node_id.clone(),
+                version_id: version.version_id.clone(),
+                object_id: version.object_id.clone(),
+            };
+            let opens = || {
+                let length = version_envelope_len(version.content_suite).ok()?;
+                let context = version_context(&context, version.content_suite).ok()?;
+                let sealed = Some(&version.envelope).filter(|envelope| envelope.len() == length)?;
+                open(key, sealed, &context).map(Zeroizing::new).ok()
+            };
+            !version.unopened && opens().is_some()
+        })
+}
+
+/* A node's records sealed again, and the kept name that went in its name's place. */
+pub(crate) struct RekeyedRecords {
+    pub(crate) metadata: RotatedRecord,
+    pub(crate) from_kept: Option<u64>,
+    pub(crate) versions: Vec<RotatedVersion>,
 }
 
 /*
  * A node's metadata and versions re-keyed from `old` to `fresh` at
  * `target_epoch` in a family folder (rekeyNode's records, the family judge).
  * Nothing is held; the caller owns both keys.
+ *
+ * Beside the dead key a batch gave the item (`again_at`), what its writers sealed under the one
+ * before it: the record is made of that again, as if that batch had never been.
  */
 pub(crate) fn rekey_node_records(
     workspace_id: &str,
@@ -557,23 +694,15 @@ pub(crate) fn rekey_node_records(
     fresh: &[u8],
     target_epoch: u64,
     signing_seed: &[u8],
-) -> CoreResult<(RotatedRecord, Vec<RotatedVersion>)> {
-    let metadata_statement = MetadataStatement {
-        workspace_id: workspace_id.to_string(),
-        node_id: node.node_id.clone(),
-        kind: node.kind,
-        metadata_version: node.metadata_version,
+) -> CoreResult<RekeyedRecords> {
+    let before = |rekey: &Option<ServedRekey>| {
+        let origin = &rekey.as_ref().filter(|_| node.again_at.is_some())?.origin;
+        let said = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
+        (said(&origin.signer_id) && origin.signature.as_ref().is_some_and(|bytes| !bytes.is_empty()))
+            .then(|| origin.clone())
     };
-    let rekey =
-        |served: Served| old.first(|old| rekey_record(&served, old, fresh, target_epoch, signing_seed));
-    let metadata = rekey(Served {
-        statement: Statement::Metadata(&metadata_statement),
-        envelope: &node.metadata_envelope,
-        signer: node.metadata_signer.as_deref(),
-        signature: node.metadata_signature.as_deref(),
-        rekey: node.metadata_rekey.as_ref(),
-        key_epoch: node.key_epoch,
-    })?;
+    let (metadata, from_kept) =
+        rekey_name(workspace_id, node, old, fresh, target_epoch, signing_seed, before(&node.metadata_rekey))?;
     let mut versions = Vec::with_capacity(node.versions.len());
     for version in &node.versions {
         let statement = VersionStatement {
@@ -583,15 +712,146 @@ pub(crate) fn rekey_node_records(
             object_id: version.object_id.clone(),
             content_suite: version.content_suite,
         };
-        let record = rekey(Served {
+        let context = version_context(
+            &VersionContext {
+                workspace_id: workspace_id.to_string(),
+                node_id: node.node_id.clone(),
+                version_id: version.version_id.clone(),
+                object_id: version.object_id.clone(),
+            },
+            version.content_suite,
+        )?;
+        let length = version_envelope_len(version.content_suite)?;
+        let under = |envelope: &[u8]| {
+            (envelope.len() == length)
+                .then(|| opening_with(old, |key| open(key, envelope, &context).map(Zeroizing::new).is_ok()))
+                .flatten()
+        };
+        let served = Served {
             statement: Statement::Version(&statement),
             envelope: &version.envelope,
             signer: version.signer.as_deref(),
             signature: version.signature.as_deref(),
             rekey: version.rekey.as_ref(),
             key_epoch: node.key_epoch,
-        })?;
+        };
+        let origin = before(&version.rekey);
+        let record = if version.unopened {
+            carried_record(&version.envelope)
+        } else if let Some(key) = under(&version.envelope) {
+            rekey_record(&served, key, fresh, target_epoch, signing_seed)?
+        } else if let Some((origin, key)) =
+            origin.as_ref().and_then(|origin| Some((origin, under(&origin.envelope)?)))
+        {
+            let served = Served {
+                envelope: &origin.envelope,
+                signer: origin.signer_id.as_deref(),
+                signature: origin.signature.as_deref(),
+                rekey: None,
+                ..served
+            };
+            rekey_record(&served, key, fresh, target_epoch, signing_seed)?
+        } else if node.parts.as_ref().is_some_and(|parts| parts.versions.contains(&version.version_id)) {
+            carried_record(&version.envelope)
+        } else {
+            return Err(damaged());
+        };
         versions.push(RotatedVersion { version_id: version.version_id.clone(), record });
     }
-    Ok((metadata, versions))
+    Ok(RekeyedRecords { metadata, from_kept, versions })
+}
+
+/* The name's record, by the first of what may stand for it that a key opens (rekeyNode's rekeyName). */
+fn rekey_name(
+    workspace_id: &str,
+    node: &RotatingNode,
+    old: &OldKeys,
+    fresh: &[u8],
+    target_epoch: u64,
+    signing_seed: &[u8],
+    origin: Option<ServedOrigin>,
+) -> CoreResult<(RotatedRecord, Option<u64>)> {
+    let statement = MetadataStatement {
+        workspace_id: workspace_id.to_string(),
+        node_id: node.node_id.clone(),
+        kind: node.kind,
+        metadata_version: node.metadata_version,
+    };
+    let context = |metadata_version| MetadataContext {
+        workspace_id: workspace_id.to_string(),
+        node_id: node.node_id.clone(),
+        metadata_version,
+    };
+    // Junk sealed under the item's own key is no name.
+    let under = |envelope: &[u8], version| {
+        opening_with(old, |key| {
+            !matches!(metadata_read(&context(version), key, envelope), MetadataRead::Unopened)
+        })
+    };
+    if !node.metadata_unopened {
+        let served = Served {
+            statement: Statement::Metadata(&statement),
+            envelope: &node.metadata_envelope,
+            signer: node.metadata_signer.as_deref(),
+            signature: node.metadata_signature.as_deref(),
+            rekey: node.metadata_rekey.as_ref(),
+            key_epoch: node.key_epoch,
+        };
+        // Or the record that batch replaced, where the origin is older than the key before it.
+        let saved = node
+            .name_before
+            .as_ref()
+            .filter(|name| node.again_at.is_some() && name.metadata_version == node.metadata_version);
+        let ways = [
+            Some(served),
+            origin.as_ref().map(|origin| Served {
+                statement: Statement::Metadata(&statement),
+                envelope: &origin.envelope,
+                signer: origin.signer_id.as_deref(),
+                signature: origin.signature.as_deref(),
+                rekey: None,
+                key_epoch: node.key_epoch,
+            }),
+            saved.map(|name| Served {
+                statement: Statement::Metadata(&statement),
+                envelope: &name.envelope,
+                signer: name.signer.as_deref(),
+                signature: name.signature.as_deref(),
+                rekey: name.rekey.as_ref(),
+                key_epoch: node.key_epoch,
+            }),
+        ];
+        for served in ways.into_iter().flatten() {
+            if let Some(key) = under(served.envelope, node.metadata_version) {
+                return Ok((rekey_record(&served, key, fresh, target_epoch, signing_seed)?, None));
+            }
+        }
+    }
+    let back = node.parts.as_ref().and_then(|parts| parts.put_back.as_ref());
+    if let Some((back, key)) =
+        back.and_then(|back| Some((back, under(&back.envelope, back.metadata_version)?)))
+    {
+        let next = MetadataStatement { metadata_version: node.metadata_version + 1, ..statement };
+        let envelope = metadata_put_back(
+            &context(back.metadata_version),
+            next.metadata_version,
+            key,
+            fresh,
+            &back.envelope,
+        )?;
+        let signature = metadata_reseal_sign_with(signing_seed, back.prior, &next, &envelope)?;
+        let record = RotatedRecord {
+            envelope,
+            signature: Some(signature),
+            rekey: None,
+            drop_origin: false,
+            carried: false,
+        };
+        return Ok((record, Some(back.metadata_version)));
+    }
+    // Marked by an earlier change, or a look found that nothing opens it.
+    if node.metadata_unopened || node.parts.as_ref().is_some_and(|parts| parts.name) {
+        return Ok((carried_record(&node.metadata_envelope), None));
+    }
+    Err(damaged())
 }

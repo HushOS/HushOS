@@ -7,7 +7,7 @@
 #[path = "common/kept.rs"]
 mod kept;
 
-use hushos_core::{base64url_decode, kept_item_page, KeptAnswer, MetadataContext};
+use hushos_core::kept_item_page;
 use kept::{cases, judged, outcome};
 use serde_json::{json, Value};
 
@@ -62,46 +62,4 @@ fn an_item_s_own_page_says_of_it_what_the_whole_page_says() {
     }
     assert!(looked_at > 60, "{looked_at} items");
     assert!(kept_item_page("{}".into(), "x".into()).is_none());
-}
-
-/*
- * An app whose key changes can't take a name along as it is starts none where `carries` says so, and starts
- * one everywhere else. Wrong one way, a key change that can't finish holds up every other; wrong the other
- * way, an item that could have its new keys never gets them.
- */
-#[test]
-fn a_repair_says_its_new_keys_carry_the_name_exactly_where_none_opens() {
-    let (mut carried, mut sealed) = (0, 0);
-    for case in cases() {
-        let Some(Ok(judged)) = judged(&case) else { continue };
-        for verdict in judged.verdicts() {
-            let KeptAnswer::Repair { new_keys, carries, .. } = verdict.answer else { continue };
-            let items = case["page"]["items"].as_array().expect("items");
-            let item = items.iter().find(|item| item["node"]["id"] == json!(verdict.id)).expect("its item");
-            let (node, epoch) = (&item["node"], &item["node"]["keyEpoch"]);
-            let kept = item["names"].as_array().expect("names").iter();
-            let names = kept
-                .filter(|name| &name["keyEpoch"] == epoch && name["unopened"] != json!(true))
-                .chain((node["metadataUnopened"] != json!(true)).then_some(node));
-            let opens = names.into_iter().any(|name| {
-                let ctx = MetadataContext {
-                    workspace_id: case["workspaceId"].as_str().expect("an id").into(),
-                    node_id: verdict.id.clone(),
-                    metadata_version: name["metadataVersion"].as_u64().expect("a version"),
-                };
-                let envelope = name["metadataEnvelope"].as_str().expect("an envelope");
-                base64url_decode(envelope.to_owned()).is_ok_and(|envelope| {
-                    judged.open_metadata_words(ctx, epoch.as_u64().expect("an epoch"), envelope).is_ok()
-                })
-            });
-            // Without new keys (only a name was lost, or one from a later app is there), there is nothing to carry.
-            assert_eq!(carries, new_keys && !opens, "{}", case["name"]);
-            if carries {
-                carried += 1
-            } else if new_keys {
-                sealed += 1
-            }
-        }
-    }
-    assert!(carried > 3 && sealed > 10, "{carried} carried, {sealed} sealed");
 }

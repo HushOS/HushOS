@@ -39,6 +39,7 @@ pub const TARGETS: &[&str] = &[
     "kept",
     "recovery_phrase",
     "photo",
+    "look",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -63,6 +64,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "kept" => with_json(data, kept),
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
+        "look" => with_json(data, look),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1799,6 +1801,28 @@ pub fn kept(value: &Value) -> Option<Value> {
     Some(ok(written))
 }
 
+/// What a key change does with items that failed in it (`fixtures/look-cases.md`),
+/// and what the next look may leave out. Invariant: nothing is certain of a
+/// page that was cut short.
+pub fn look(value: &Value) -> Option<Value> {
+    let (look, folders) = match crate::look::judged(value)? {
+        Ok(judged) => judged,
+        Err(_) => return Some(refused()),
+    };
+    let looks = crate::look::written(&look);
+    for verdict in looks.as_array()? {
+        assert!(
+            verdict["sure"] != true || value["page"]["cut"] == false,
+            "certain of what a page that was cut short left out"
+        );
+    }
+    let folders: Vec<Value> = folders
+        .into_iter()
+        .map(|(id, epoch, whole, keys)| json!({ "nodeId": id, "keyEpoch": epoch, "whole": whole, "keys": keys }))
+        .collect();
+    Some(ok(json!({ "looks": looks, "folders": folders })))
+}
+
 /*
  * An outbox entry's JSON (`entry`, any value) read for the roster-call
  * family, kept under `id` (none: any), with the admin's pin of an admission's
@@ -2697,6 +2721,17 @@ mod tests {
                 let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
                 assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
             }
+        }
+    }
+
+    /* Every shared case of a look through the target and its invariants, its verdicts as stated by hand. */
+    #[test]
+    fn the_look_verdict_holds_to_every_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/look-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let verdict = look(case).expect("a case is the target's shape");
+            assert_eq!(verdict["out"]["looks"], case["expected"], "{}", case["name"]);
         }
     }
 

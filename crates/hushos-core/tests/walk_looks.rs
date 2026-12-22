@@ -1,0 +1,179 @@
+//! What a walk makes of its looks, on pages of the shared cases
+//! (`fixtures/look-cases.md`). A mistake here sets aside an item that isn't the
+//! change's, gives a dead key a second time, or asks for the same look for ever.
+
+#[path = "common/look.rs"]
+mod look;
+
+use hushos_core::{AgainAt, Integrity, ItemAt, LookStep, LookedName, SetAsideResult, WalkLooks};
+use look::{cases, family, page, workspace_keys};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+struct Walk {
+    looks: Arc<WalkLooks>,
+    case: Value,
+    page: Value,
+    id: String,
+    seq: u64,
+}
+
+/* A walk of `root` (the case's first item, unless told) that met that item and couldn't re-key it. */
+fn walk(name: &str, root: Option<&str>, target_epoch: u64) -> Walk {
+    let case = cases().into_iter().find(|case| case["name"] == name).unwrap_or_else(|| panic!("{name}"));
+    let page: Value = serde_json::from_str(&page(&case)).expect("JSON");
+    let node = &page["items"][0]["node"];
+    let id = node["id"].as_str().expect("an id").to_owned();
+    let seq = node["changeSeq"].as_u64().expect("a change number");
+    let workspace = case["workspaceId"].as_str().expect("an id").to_owned();
+    let looks = WalkLooks::new(workspace, root.unwrap_or(&id).to_owned(), target_epoch);
+    assert!(looks.failed(id.clone(), Some(seq)), "a look at it is to come");
+    Walk { looks, case, page, id, seq }
+}
+
+impl Walk {
+    fn answer(&self) -> LookStep {
+        self.looks
+            .answered_as(&workspace_keys(&self.case), family(&self.case).as_ref(), &self.page.to_string())
+            .expect("a page that is whole")
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.looks.ask().map(|ask| ask.items).unwrap_or_default()
+    }
+
+    fn done(&self, change_seq: u64) -> Vec<ItemAt> {
+        let result = SetAsideResult { id: self.id.clone(), done: true, change_seq: Some(change_seq) };
+        self.looks.set_aside(vec![result])
+    }
+}
+
+const NOBODYS: &str = "a key that opens for nobody";
+
+#[test]
+fn an_item_nothing_opens_is_set_aside_and_not_looked_at_again_until_it_changes() {
+    let walk = walk(NOBODYS, None, 9);
+    assert_eq!(walk.asked(), [walk.id.clone()]);
+    let step = walk.answer();
+    assert_eq!(step.freeze, [ItemAt { id: walk.id.clone(), change_seq: walk.seq }]);
+    assert_eq!(walk.done(walk.seq + 1), [ItemAt { id: walk.id.clone(), change_seq: walk.seq + 1 }]);
+    assert!(walk.asked().is_empty());
+    assert!(walk.looks.settle(), "the change closes around it");
+    assert!(!walk.looks.settle(), "said once");
+    assert!(!walk.looks.failed(walk.id.clone(), Some(walk.seq)));
+    assert!(walk.looks.failed(walk.id.clone(), Some(walk.seq + 1)), "it changed");
+}
+
+/* Deleting forever is offered for these: never for one that a kept key left out of the page may open. */
+#[test]
+fn only_what_nothing_opens_for_certain_is_said_to_open_nowhere() {
+    let walk = walk("too much above it, and its key doesn’t", None, 9);
+    assert_eq!(walk.asked().len(), 1);
+    assert_eq!(walk.answer().freeze.len(), 1);
+    assert!(walk.done(walk.seq + 1).is_empty());
+    assert!(walk.looks.settle(), "set aside all the same");
+}
+
+/* The change isn't that item's: setting it aside from here would take it out of its own folder's reach. */
+#[test]
+fn an_item_outside_the_change_is_never_set_aside() {
+    let walk = walk(NOBODYS, Some("99999999-9999-4999-8999-999999999999"), 9);
+    walk.asked();
+    assert_eq!(walk.answer(), LookStep::default());
+    assert!(walk.looks.take_shut_above(), "the change's own item can't have new keys under it");
+    assert!(!walk.looks.take_shut_above(), "said once");
+}
+
+/* A folder that opens for nobody holds up all that is in it: found through any one of them. */
+#[test]
+fn a_folder_above_that_doesn_t_open_is_looked_at_next() {
+    let walk = walk("in a folder that opens for nobody itself", None, 9);
+    walk.asked();
+    assert_eq!(walk.answer(), LookStep::default());
+    let folder = walk.page["items"][0]["node"]["parentId"].as_str().expect("an id").to_owned();
+    assert_eq!(walk.asked(), [folder]);
+    assert!(!walk.looks.settle(), "nothing was found yet");
+    assert!(!walk.looks.failed(walk.id.clone(), Some(walk.seq)));
+}
+
+#[test]
+fn an_item_left_undecided_is_looked_at_again_once_something_moved() {
+    let walk = walk("in a folder that opens for nobody itself", None, 9);
+    walk.asked();
+    walk.answer();
+    assert!(!walk.looks.failed(walk.id.clone(), Some(walk.seq)), "as it was, nothing new is to be learnt");
+    walk.done(walk.seq);
+    assert!(walk.looks.settle());
+    assert!(walk.looks.failed(walk.id.clone(), Some(walk.seq)), "its folder may have a key by now");
+}
+
+#[test]
+fn a_kept_name_goes_back_with_its_words_and_as_what_it_verified() {
+    let walk = walk("noise for a name, the one before kept", None, 9);
+    walk.asked();
+    let step = walk.answer();
+    assert_eq!(step.names, [LookedName { id: walk.id.clone(), version: 1 }]);
+    let parts = walk.looks.parts(walk.id.clone(), walk.seq).expect("decided").parts;
+    let back = parts.put_back.expect("a name");
+    assert_eq!(
+        hushos_core::base64url_encode(back.envelope),
+        walk.page["items"][0]["names"][0]["metadataEnvelope"].as_str().unwrap()
+    );
+    assert_eq!(back.prior, Integrity::Unchecked, "nothing is vouched for before the app checked it");
+    walk.looks.checked(walk.id.clone(), Integrity::Verified);
+    let parts = walk.looks.parts(walk.id.clone(), walk.seq).expect("decided").parts;
+    assert_eq!(parts.put_back.expect("a name").prior, Integrity::Verified);
+    assert!(walk.looks.parts(walk.id.clone(), walk.seq + 1).is_none(), "it changed since");
+}
+
+#[test]
+fn a_dead_key_is_given_again_at_a_fresh_epoch_from_the_one_before_it() {
+    let walk = walk("the same, with what its writers sealed kept beside it", None, 1);
+    walk.asked();
+    let step = walk.answer();
+    assert_eq!(step.again, [walk.id.clone()]);
+    walk.looks.given_again(step.again, 41);
+    assert_eq!(walk.looks.again(walk.id.clone()), Some(AgainAt { epoch: 41, before: true }));
+    walk.looks.landed(vec![walk.id.clone()]);
+    assert_eq!(walk.looks.again(walk.id.clone()), None);
+}
+
+/* At the target, a family's walk carries no key only a kept one leads to: below it, the change gives it one anyway. */
+#[test]
+fn an_item_at_the_target_that_only_a_kept_key_opens_is_given_another() {
+    let name = "an older one moved into it with noise";
+    let at = walk(name, None, 1);
+    let epoch = at.page["items"][0]["node"]["keyEpoch"].as_u64().unwrap();
+    at.asked();
+    let step = at.answer();
+    assert_eq!(step.again, [at.id.clone()]);
+    at.looks.given_again(step.again, 41);
+    assert_eq!(at.looks.again(at.id.clone()), Some(AgainAt { epoch: 41, before: false }));
+    let below = walk(name, None, epoch + 1);
+    below.asked();
+    assert!(below.answer().again.is_empty());
+}
+
+#[test]
+fn what_the_server_left_out_is_asked_for_again_and_a_lost_answer_too() {
+    let mut walk = walk(NOBODYS, None, 9);
+    assert_eq!(walk.asked(), walk.asked(), "until it is answered");
+    let left = "88888888-8888-4888-8888-888888888888";
+    walk.page["left"] = json!([left]);
+    walk.answer();
+    assert_eq!(walk.asked(), [left]);
+    // Not in the drive any more: not asked for a second time.
+    walk.page["left"] = json!([]);
+    walk.answer();
+    assert!(!walk.looks.failed(left.into(), None));
+}
+
+#[test]
+fn a_walk_that_isn_t_served_looks_asks_for_no_more() {
+    let walk = walk(NOBODYS, None, 9);
+    walk.asked();
+    walk.looks.refuse();
+    assert!(walk.looks.ask().is_none());
+    assert!(!walk.looks.failed("another".into(), Some(1)));
+    assert!(walk.looks.parts(walk.id.clone(), walk.seq).is_none());
+}
