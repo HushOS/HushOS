@@ -987,11 +987,12 @@ extension OnFakeDrive {
     }
 
     /*
-     * The first load files every row of the drive, and where each sits goes in one file, read and written whole. Fails if a row
-     * at a time is written: a drive of 10,000 items then writes a file of up to 10,000 lines 10,000 times before Files shows
-     * it. And if any row is left out: Files couldn't find it by its id alone in a process that just started.
+     * The first load files every row of the drive, and where each sits goes in one file, read and written whole. Once for the
+     * top folder, which opens first, and once for the rest (up to 2,000 rows a time). Fails if a row at a time is written, four
+     * times here: a drive of 10,000 items then writes a file of up to 10,000 lines 10,000 times before Files shows it. And if
+     * any row is left out: Files couldn't find it by its id alone in a process that just started.
      */
-    @Test func aFirstLoadWritesWhereItsRowsSitOnce() async throws {
+    @Test func aFirstLoadWritesWhereItsRowsSitOnceABatch() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await vault(feed, page: 100)
@@ -999,7 +1000,7 @@ extension OnFakeDrive {
         await vault.adopt(index: index)
         #expect(await vault.buildCatalogue())
         #expect(index.read() == [server.a: server.root, server.b: server.root, server.f: server.a, server.g: server.b])
-        #expect(writes.all.count == 1, "\(writes.all.count) writes")
+        #expect(writes.all.count == 2, "\(writes.all.count) writes")
     }
 
     /*
