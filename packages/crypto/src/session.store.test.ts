@@ -1,3 +1,4 @@
+import sodium from 'libsodium-wrappers';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity } from './account/identity';
@@ -92,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
 });
 
 /* A session with a folder open, a text file and twenty photos in it, sealed as an upload seals them. */
@@ -121,6 +123,24 @@ async function opened() {
         await call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant });
     };
     await unlock();
+    const signInAgain = () =>
+        // All asked at once, so that nothing asked before finds a gap between them.
+        Promise.all([
+            call('restore', { deviceKey, bundle }),
+            call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant }),
+            call('driveOpenNodes', {
+                workspaceId: WS,
+                nodes: [FOLDER, FILE, PHOTOS[0]!].map((node, at) => ({
+                    id: node,
+                    parentId: at === 0 ? WS : FOLDER,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    keyEnvelope: nodes[at]!.keyEnvelope,
+                    metadataVersion: 1,
+                    metadataEnvelope: nodes[at]!.metadataEnvelope,
+                })),
+            }),
+        ]);
     await call('identityOpen', { userId: USER, identity: await createIdentity(root, USER) });
     const meta = (name: string) => ({ name, mime: null, size: null, modified: null });
     const { nodes } = (await call('driveCreateNodes', {
@@ -143,7 +163,7 @@ async function opened() {
                 metadata: meta(node),
             })),
         ],
-    })) as { nodes: { keyEnvelope: string }[] };
+    })) as { nodes: { keyEnvelope: string; metadataEnvelope: string }[] };
     const folderKey = await openNodeKey(
         decode(nodes[0]!.keyEnvelope, 72),
         await openWorkspaceKey(root, USER, grant),
@@ -211,7 +231,7 @@ async function opened() {
     /* Asked of the folder's keys: it answers only when the queue is free. */
     const folderAnswers = () =>
         call('driveDraftSlot', { userId: USER, workspaceId: WS, nodeId: FILE });
-    return { session, call, unlock, file, photo, sealed, chunk, folderAnswers };
+    return { session, call, unlock, signInAgain, file, photo, sealed, chunk, folderAnswers };
 }
 
 describe('a read from the store', () => {
@@ -278,6 +298,69 @@ describe('a read from the store', () => {
         await expect(text).resolves.toMatchObject({ ok: false, retryable: false });
         await expect(thumbnail).rejects.toThrow('Cancelled');
     });
+
+    /*
+     * The narrowest case: every byte is in, and the session ends in the moment before the second
+     * turn is taken. A sign-in right after has the folder open again by the time that turn comes, so
+     * the keys are all there, and only the turn's own check stands between them and what the ended
+     * session asked for. The moment is a few microtasks wide: the end comes after each number of them.
+     */
+    test.each(['a sign-out and a sign-in', 'a lock'])(
+        'overtaken by %s between its two turns, is not opened with the keys that are there',
+        async (end) => {
+            const opens = vi.spyOn(sodium, 'crypto_aead_xchacha20poly1305_ietf_decrypt');
+            const pictures = () =>
+                opens.mock.results.filter(
+                    ({ value }) => value instanceof Uint8Array && Buffer.from(value).equals(WEBP),
+                ).length;
+            let overtaken = 0;
+            let ahead = 0;
+            for (let ticks = 0; ticks < 24; ticks++) {
+                const { session, call, signInAgain, photo } = await opened();
+                const first = await photo(0);
+                store = [];
+                // Each turn begins by reading the wrapped key, which tells here when the second has.
+                let turns = 0;
+                const { contentKeyEnvelope, ...rest } = first.input.version;
+                const version = {
+                    ...rest,
+                    get contentKeyEnvelope() {
+                        turns++;
+                        return contentKeyEnvelope;
+                    },
+                };
+                const read = call('driveThumbnailFetch', {
+                    ...first.input,
+                    version,
+                    url: 'https://store/t',
+                });
+                const settled = read.catch(() => null);
+                await vi.waitFor(() => expect(store).toHaveLength(1));
+                const before = pictures();
+                const firstTurn = turns;
+                store[0]!.answer(first.object);
+                for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
+                if (turns > firstTurn) {
+                    // Its second turn had begun when the end came: that one is let finish.
+                    ahead++;
+                    await settled;
+                    continue;
+                }
+                if (end === 'a lock') session.lockBegins();
+                else {
+                    session.reset();
+                    await signInAgain();
+                }
+                await expect(read).rejects.toThrow();
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                expect(pictures(), `the end ${ticks} microtasks after the last byte`).toBe(before);
+                overtaken++;
+            }
+            // Both sides of the moment were reached, so the moment itself was too.
+            expect(overtaken).toBeGreaterThan(0);
+            expect(ahead).toBeGreaterThan(0);
+        },
+    );
 
     test('ends when its reader closes, at once, and a new reader of that name gets its own', async () => {
         const { call, file, sealed, chunk } = await opened();
