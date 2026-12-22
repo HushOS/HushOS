@@ -114,6 +114,8 @@ export const authApi = new Elysia()
                 intent: t.Optional(intentSchema),
                 // The phone apps' own sign-up: its link carries ?app=1, which only the apps open.
                 app: t.Optional(t.Boolean()),
+                // The web's: a page that can take the emailed code. Without it, the link alone.
+                code: t.Optional(t.Boolean()),
             }),
             response: { 200: emailSentResponse },
         },
@@ -123,8 +125,32 @@ export const authApi = new Elysia()
                 'register',
                 requestAddress(request),
                 body.intent,
-                { app: body.app },
+                { app: body.app, code: body.code },
             ),
+    )
+    // The code from that email, with the handle the asking tab was given: verifies as the link does.
+    .post(
+        '/auth/register/code',
+        {
+            body: t.Object({
+                email: emailSchema,
+                handle: t.String({ minLength: 75, maxLength: 75 }),
+                code: t.String({ pattern: '^[0-9]{6}$' }),
+            }),
+            response: { 200: verifiedEnrollmentResponse },
+        },
+        async ({ body, enrollmentToken: held, request, set }) => {
+            const { enrollment, enrollmentToken } = await auth.verifySignupCode(
+                body,
+                requestAddress(request),
+                held,
+            );
+            // None for a code this browser already used: sent late, its old cookie would take the
+            // place of what another tab has verified since.
+            if (enrollmentToken)
+                set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
+            return { enrollment };
+        },
     )
     .post(
         '/auth/register/verify',
@@ -145,17 +171,22 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/start',
         {
-            body: t.Object({ registrationRequest: opaqueMessage }),
+            body: t.Object({
+                registrationRequest: opaqueMessage,
+                // The enrollment the page was opened for. The phones name none, and never have to.
+                enrollmentId: t.Optional(uuidSchema),
+            }),
             response: { 200: registrationChallengeResponse },
         },
         ({ enrollmentToken, body }) =>
-            auth.startRegistration(enrollmentToken, body.registrationRequest),
+            auth.startRegistration(enrollmentToken, body.registrationRequest, body.enrollmentId),
     )
     .post(
         '/auth/register/finish',
         {
             body: t.Object({
                 name: t.String({ minLength: 1, maxLength: 200 }),
+                enrollmentId: t.Optional(uuidSchema),
                 registrationRecord: opaqueMessage,
                 envelope: envelopeSchema,
                 recovery: recoverySchema,

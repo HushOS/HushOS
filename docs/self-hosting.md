@@ -412,6 +412,11 @@ The repository does not configure DNS, certificates, or Tailscale.
 - Prefer the environment. Kept in the database, the setup sits beside the password records, and a copy of the database is then all an offline password guess needs.
 - A production instance without it in the environment warns at start.
 - To move one the database made, copy the `value` of its `server_secrets` row (`opaque-setup:<OPAQUE_SERVER_SETUP_ID>`) into `OPAQUE_SERVER_SETUP`.
+- **Sign-up codes need it in the environment to outlive a restart.** The email for a web sign-up has a six-digit code and a link. The code is kept under a key that is never in the database: made from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise made at random by each web process when it starts.
+    - Without it, a code asked for before a restart, or from another web process, can't be checked. The person sees "Codes don’t work right now. Open the link in the email instead.", loses no try, and the link in the same email works. So does Send a new code.
+    - The limits on wrong codes are then counted by each process on its own, and start over with it.
+    - To make codes work across restarts and processes, set `OPAQUE_SERVER_SETUP`. An instance that already has accounts moves the one the database made, as above; never put a new one in its place.
+- **Behind a proxy, sign-up codes need `TRUSTED_PROXY_HEADER` too.** Without it every person has the proxy's address, and wrong codes are limited to 20 a day for each client: 20 typos in a day, all together, and emails go out with the link alone until the day is over.
 
 The startup plugin validates server environment with T3 Env and Zod. An invalid email adapter fails startup.
 
@@ -486,7 +491,7 @@ Unset, `OPAQUE_SERVER_SETUP` is made on first start and kept in the database (`s
 
 - `EMAIL_ADAPTER=log` writes each message to the web service's log instead of sending it.
 - It is the template's default, for a first run. Never use it for an instance other people use.
-- Anyone who can read that log can finish another person's sign-up, so a production instance using it warns at start.
+- The code and the link of a sign-up are both in it. Anyone who can read that log can finish another person's sign-up, so a production instance using it warns at start.
 
 ### Mail in development and production
 
@@ -584,7 +589,7 @@ Stopping cuts the server off at once and then rotates keys. The owner's device g
 
 ### Sharing from family folders
 
-A family's managers choose who may share from its folders (docs/family-sharing-design.md): Off (every family starts there), Managers or Everyone.
+A family's managers choose who may share from its folders (docs/family-sharing-design.md): No one (every family starts there), Managers or Everyone.
 
 - The server refuses, with 409 `family-sharing`, a share or link the family's latest member list does not allow, and one without a record its maker signed.
 - A member list that turns sharing off or narrows it ends, in its own transaction, every share and link it no longer allows.
@@ -2579,6 +2584,11 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### What a link allows (`20261222021246_link_roles`)
+
+- Adds `role` to `drive_links`, `viewer` for every row there is, and a check that it is `viewer` or `editor`. Nothing is rewritten; the `ALTER`s hold an exclusive lock on the table while the check reads it once. It waits at most five seconds for the lock (`lock_timeout`). Run it again if it fails.
+- Every link stays a view link: no route makes another kind. The previous release never reads the column, and its links are view links by the default. Rolling back can leave it.
 
 #### Items that don't open in a key change (`20261222002305_frozen_items`)
 

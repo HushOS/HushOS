@@ -205,12 +205,12 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             'apps/web/src/routes/recover/',
             'apps/web/src/routes/register/',
         ],
-        specs: [...SESSION, ...TWO_STEP],
+        specs: [...SESSION, ...TWO_STEP, 'signup'],
     },
     { paths: ['apps/web/src/routes/join/'], specs: FAMILIES },
     {
-        paths: ['apps/web/src/components/auth/', `${LIB}/auth/`],
-        specs: [...SESSION, ...TWO_STEP, 'account'],
+        paths: ['apps/web/src/components/auth/', `${LIB}/auth/`, 'packages/auth/src/signup-code'],
+        specs: [...SESSION, ...TWO_STEP, 'account', 'signup'],
     },
     {
         paths: [
@@ -222,12 +222,16 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: [...SESSION, ...TWO_STEP, 'account'],
     },
     {
+        paths: ['apps/web/src/components/account/recovery-phrase'],
+        specs: ['recover', 'signup'],
+    },
+    {
         paths: [
             `${APP}/recovery-key`,
             `${APP}/settings/security/recovery-phrase`,
             'apps/web/src/routes/_authenticated/setup/',
         ],
-        specs: ['recover'],
+        specs: ['recover', 'signup'],
     },
     {
         paths: [

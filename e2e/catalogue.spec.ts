@@ -234,7 +234,8 @@ test('after a revoked share is rotated, the rotated items are still found, throu
     const entry = owner.locator(`[data-by-me="${guestEmail}"]`);
     await expect(entry).toBeVisible({ timeout: 60_000 });
     const rotated = await rotationsDone(owner);
-    await entry.getByRole('button', { name: /Stop sharing Project/ }).click();
+    await entry.getByRole('button', { name: 'More for Project' }).click();
+    await owner.getByRole('menuitem', { name: /^Stop sharing with E2E/ }).click();
     await owner.getByRole('alertdialog').getByRole('button', { name: 'Stop sharing' }).click();
     await waitForRotation(owner, rotated);
 

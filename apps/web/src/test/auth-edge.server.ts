@@ -33,7 +33,13 @@ import { loadApiModule } from './api-app';
 const ORIGIN = 'http://localhost:5173';
 export const PASSWORD = 'correct horse battery staple';
 
-export type Reply = { status: number; body: any; session: string | null | undefined };
+export type Reply = {
+    status: number;
+    body: any;
+    session: string | null | undefined;
+    /* The confirmed email's cookie, as `session`: a token, null when cleared, else untouched. */
+    enrollment: string | null | undefined;
+};
 export type Notice = {
     to: string;
     kind: string;
@@ -81,6 +87,8 @@ export async function loadEdge(
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     const state = { address: '203.0.113.1' };
     const outbox: Notice[] = [];
+    /* Sign-up and recovery emails, with their link and code: their plain-text part. */
+    const verifications: { to: string; text: string }[] = [];
     vi.doMock('nitro/context', () => ({
         useRequest: () => ({ ip: state.address, headers: new Headers(), context: {} }),
     }));
@@ -94,9 +102,14 @@ export async function loadEdge(
                     to: string,
                     input: SecurityNotice,
                 ) => { subject: string; text: string };
+                composeVerificationEmail: (...input: unknown[]) => { to: string; text: string };
             };
             return {
                 ...emails,
+                sendVerificationEmail: async (...input: unknown[]) => {
+                    const { to, text } = emails.composeVerificationEmail(...input);
+                    verifications.push({ to, text });
+                },
                 sendSecurityNotice: async (to: string, input: SecurityNotice) => {
                     // Composed for real: a notice whose template lacks a value fails here too.
                     const { subject, text } = emails.composeSecurityNotice(to, input);
@@ -166,7 +179,7 @@ export async function loadEdge(
      * sends it. `session` is the cookie it set: a token, null when cleared.
      */
     async function call(
-        method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+        method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
         path: string,
         body?: unknown,
         options: {
@@ -195,14 +208,18 @@ export async function loadEdge(
         const response = await handleApiRequest(
             new Request(`${ORIGIN}${options.api ?? '/api/auth'}${path}`, init),
         );
-        const cookie = response.headers
-            .getSetCookie()
-            .map((value) => /^hushos-session=([^;]*);/.exec(value)?.[1])
-            .find((value) => value !== undefined);
+        const cookie = (kind: 'session' | 'enrollment') => {
+            const value = response.headers
+                .getSetCookie()
+                .map((header) => new RegExp(`^hushos-${kind}=([^;]*);`).exec(header)?.[1])
+                .find((token) => token !== undefined);
+            return value === undefined ? undefined : value || null;
+        };
         return {
             status: response.status,
             body: await response.json().catch(() => null),
-            session: cookie === undefined ? undefined : cookie || null,
+            session: cookie('session'),
+            enrollment: cookie('enrollment'),
         };
     }
 
@@ -497,6 +514,7 @@ export async function loadEdge(
         notices,
         quiet,
         outbox,
+        verifications,
         emitted,
         state,
         db,

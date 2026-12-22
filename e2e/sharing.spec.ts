@@ -234,7 +234,7 @@ test('someone who may only view is offered nothing that adds', async () => {
     await openFolder(guest, 'Empty');
     await expect(guest.getByText('Nothing here yet')).toBeVisible({ timeout: 60_000 });
     await expect(
-        guest.getByRole('button', { name: /^(Upload files|New folder|Add)$/ }),
+        guest.getByRole('button', { name: /^(Upload files|Upload folder|New folder|Add)$/ }),
     ).toHaveCount(0);
     await guest.goto('/app/drive');
     await expect(row(guest, 'notes.md')).toBeVisible({ timeout: 60_000 });
@@ -280,7 +280,8 @@ test('stopping the share, from the Shared page’s “by me” view, cuts the gu
     await expect(entry).toBeVisible({ timeout: 60_000 });
     await expect(entry).toContainText('Project');
     const rotated = await rotationsDone(owner);
-    await entry.getByRole('button', { name: /Stop sharing Project/ }).click();
+    await entry.getByRole('button', { name: 'More for Project' }).click();
+    await owner.getByRole('menuitem', { name: /^Stop sharing with E2E/ }).click();
     await owner.getByRole('alertdialog').getByRole('button', { name: 'Stop sharing' }).click();
     await expect(owner.getByText(/E2E Tester can’t open “Project” any more/)).toBeVisible();
     await expect(entry).toHaveCount(0);

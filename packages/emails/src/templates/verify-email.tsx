@@ -34,12 +34,15 @@ const label = {
 
 export default function VerifyEmail({
     purpose = 'register',
+    code,
     logoUrl = '/static/hushos-logo-square.png',
     marker = 'preview',
     verificationUrl = 'http://localhost:5173/register/complete#verify=preview',
 }: {
     purpose?: 'register' | 'recover';
     verificationUrl?: string;
+    /** The six digits to type, on a web sign-up. Never in the preview line. */
+    code?: string;
     /** The logo: the brand square as one image, the same in both colour schemes. */
     logoUrl?: string;
     /** Different in every message; see the end of the body. */
@@ -89,7 +92,9 @@ export default function VerifyEmail({
             <Preview>
                 {recover
                     ? 'Verify your email to recover your HushOS account.'
-                    : 'Verify your email to create your HushOS account.'}
+                    : code
+                      ? 'Your code and link to create your HushOS account.'
+                      : 'Verify your email to create your HushOS account.'}
             </Preview>
             <Body
                 className="email-body"
@@ -178,9 +183,43 @@ export default function VerifyEmail({
                         >
                             {recover
                                 ? 'Verify your email, then use your 24-word recovery phrase to choose a new password. This link alone cannot unlock your account.'
-                                : 'Verify your email, then choose your name and password to finish creating your account.'}
+                                : code
+                                  ? 'Enter this code, or open the link below on any device.'
+                                  : 'Verify your email, then choose your name and password to finish creating your account.'}
                         </Text>
                     </Section>
+                    {code && (
+                        <Section className="email-pad" style={{ padding: '0 28px 24px' }}>
+                            <Text
+                                className="email-heading"
+                                style={{
+                                    margin: '0 0 12px',
+                                    fontFamily: mono,
+                                    fontSize: '34px',
+                                    lineHeight: '40px',
+                                    fontWeight: 700,
+                                    letterSpacing: '6px',
+                                    color: '#17203a',
+                                }}
+                            >
+                                {code}
+                            </Text>
+                            {/* What stands between a stranger who typed this address and an account under it. */}
+                            <Text
+                                className="email-value"
+                                style={{
+                                    margin: 0,
+                                    fontSize: '15px',
+                                    lineHeight: '24px',
+                                    color: '#17203a',
+                                }}
+                            >
+                                Type this code only on the HushOS page where you asked for it. Don’t
+                                tell it to anyone, and we will never ask you for it. Whoever has it
+                                can create an account with your email address.
+                            </Text>
+                        </Section>
+                    )}
                     <Section className="email-pad" style={{ padding: '0 28px 24px' }}>
                         <Button
                             className="email-button"
@@ -262,8 +301,9 @@ export default function VerifyEmail({
                                 color: '#5a6380',
                             }}
                         >
-                            If you didn’t request this, you can ignore this email. Nothing changes
-                            until the link is opened.
+                            {code
+                                ? 'If you didn’t request this, you can ignore this email. Nothing changes until the code is typed or the link is opened.'
+                                : 'If you didn’t request this, you can ignore this email. Nothing changes until the link is opened.'}
                         </Text>
                         <Text className="email-muted" style={{ ...label, margin: '0 0 6px' }}>
                             Link

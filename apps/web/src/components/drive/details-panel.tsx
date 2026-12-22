@@ -185,13 +185,11 @@ function Technical({
 function Fold({
     title,
     name,
-    experts = true,
     onToggle,
     children,
 }: {
     title: string;
     name: string;
-    experts?: boolean;
     onToggle?: (open: boolean) => void;
     children: ReactNode;
 }) {
@@ -203,9 +201,6 @@ function Fold({
         >
             <summary className="flex h-11 cursor-pointer list-none items-center gap-2 px-3 text-sm font-semibold select-none [&::-webkit-details-marker]:hidden">
                 <span className="flex-1">{title}</span>
-                {experts && (
-                    <span className="text-xs font-normal text-muted-foreground">For experts</span>
-                )}
                 <ChevronDownIcon
                     aria-hidden="true"
                     className="size-4 text-muted-foreground transition-transform group-open:rotate-180"
@@ -224,7 +219,7 @@ function Fold({
 function PhotoFold({ node }: { node: DriveNode }) {
     const [open, setOpen] = useState(false);
     return (
-        <Fold title="Photo details" name="photo" experts={false} onToggle={setOpen}>
+        <Fold title="Photo details" name="photo" onToggle={setOpen}>
             {open && <PhotoDetails node={node} />}
         </Fold>
     );
@@ -319,13 +314,13 @@ function OwnCopy({ node }: { node: DriveNode }) {
         cue('success', { volume: 0.4 });
     }
 
-    // One line says what the two downloads are for; the raw keys are a link away.
+    // One line says what the two downloads are; the raw keys are a link away.
     return (
-        <>
+        <div data-info="own-copy" className="flex flex-col gap-3 border-t border-rule pt-3">
             <p className="text-[13px] leading-snug text-muted-foreground">
                 {node.kind === 'folder'
-                    ? 'For keeping a copy outside HushOS: everything in this folder exactly as it is stored, still encrypted, and a key file that opens all of it, names and files. Keep the two apart. Both are saved under the folder’s name.'
-                    : 'For keeping a copy outside HushOS: the file exactly as it is stored, still encrypted, and a key file that opens it. Keep the two apart. Anyone with both can open the file. Both are saved under the file’s name.'}
+                    ? 'The sealed copy is this folder as it’s stored, still encrypted. The key file opens it, so keep them apart: anyone with both can open everything in it.'
+                    : 'The sealed copy is this file as it’s stored, still encrypted. The key file opens it, so keep them apart: anyone with both can open the file.'}
             </p>
             <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" disabled={pending} onClick={() => void save()}>
@@ -367,7 +362,7 @@ function OwnCopy({ node }: { node: DriveNode }) {
                     )}
                 </dl>
             )}
-        </>
+        </div>
     );
 }
 
@@ -550,9 +545,6 @@ export function ItemDetails({
             ))}
             <div className="rounded-xl border border-rule">
                 {editableImage(node) && <PhotoFold key={version?.id} node={node} />}
-                <Fold title="Keep your own copy" name="own-copy">
-                    <OwnCopy key={node.id} node={node} />
-                </Fold>
                 <Fold title="Technical details" name="technical">
                     <dl>
                         <Technical
@@ -610,6 +602,7 @@ export function ItemDetails({
                         <Technical label="Workspace" value={node.workspaceId} copy />
                         <Technical label="Key epoch" value={String(node.keyEpoch)} />
                     </dl>
+                    <OwnCopy key={node.id} node={node} />
                 </Fold>
             </div>
         </div>

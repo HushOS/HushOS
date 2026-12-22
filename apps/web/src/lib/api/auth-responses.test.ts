@@ -462,6 +462,10 @@ const cases: Record<string, Case> = {
             sent: {
                 message: 'Check your inbox for a verification link.',
             } satisfies Reply<typeof auth.requestRegistrationEmail>,
+            withCode: {
+                message: 'Check your inbox for a verification link.',
+                handle: 'h'.repeat(75),
+            } satisfies Reply<typeof auth.requestRegistrationEmail>,
         },
         stray: (v) => v,
         required: ['sent', (v) => delete v.message],
@@ -1202,6 +1206,7 @@ const expectedSchemas: Record<string, { 200: AnySchema }> = {
     'POST /api/auth/setup': { 200: setupResponse },
     'POST /api/auth/register/email': { 200: emailSentResponse },
     'POST /api/auth/register/verify': { 200: verifiedEnrollmentResponse },
+    'POST /api/auth/register/code': { 200: verifiedEnrollmentResponse },
     'GET /api/auth/register': { 200: enrollmentResponse },
     'POST /api/auth/register/start': { 200: registrationChallengeResponse },
     'POST /api/auth/register/finish': { 200: authUserResponse },

@@ -64,7 +64,7 @@ export function DeleteFamilyFolderDialog({
                 type: 'success',
                 title: `“${folder.name}” is deleted`,
                 description:
-                    'Its files are deleted from the server, normally after 30 days, and their space is freed when they are.',
+                    'Its space is freed when its files are deleted, normally after 30 days.',
             });
             onOpenChange(false);
             onDeleted();
@@ -90,8 +90,8 @@ export function DeleteFamilyFolderDialog({
                 <AlertDialogHeader>
                     <AlertDialogTitle>Delete “{folder?.name}”?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        It disappears for everyone in {family} now and can’t be restored; anyone who
-                        kept copies or keys keeps them.
+                        Everyone in {family} loses it now, and it can’t be restored. Copies people
+                        kept stay with them.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 {error && (

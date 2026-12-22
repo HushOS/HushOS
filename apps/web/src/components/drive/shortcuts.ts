@@ -51,3 +51,14 @@ export function isTyping(target: EventTarget | null) {
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
     return target instanceof HTMLElement && target.isContentEditable;
 }
+
+/*
+ * Whether a key press lands in something open over the page (a dialog, a menu): never the
+ * page's to act on, whoever opened it.
+ */
+export function inLayer(target: EventTarget | null) {
+    return (
+        target instanceof Element &&
+        target.closest('[role=dialog], [role=alertdialog], [role=menu], [role=listbox]') !== null
+    );
+}

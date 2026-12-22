@@ -15,7 +15,13 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from '@hushos/crypto/groups';
-import { signHybrid } from '@hushos/crypto/signatures';
+import {
+    metadataRekeyedStatement,
+    metadataStatement,
+    signHybrid,
+    type MetadataStatement,
+    type Rekeyed,
+} from '@hushos/crypto/signatures';
 import { driveRepository, groupsRepository, scopedId } from '@hushos/db';
 // The group core's test kit and area commitments: test-only, not package exports.
 import { areaKeyCommitment } from '../../crypto/src/groups/area-keys';
@@ -33,7 +39,6 @@ import {
     driveNodes,
     workspaceDocuments,
 } from '../../db/src/schema';
-import { metadataRekeyedStatement, metadataStatement } from '../../db/src/signatures';
 import { createTestAccount, storeTestIdentity } from '../../db/test/helpers';
 import type {
     GrantWire,
@@ -171,7 +176,7 @@ export function selfGrant(workspaceId: string, workspaceKeyVersion = 1): SelfGra
 }
 
 /* Ed25519 over a node's metadata statement, with the identity's own signing key. */
-async function signMetadata(
+export async function signMetadata(
     by: Person,
     workspaceId: string,
     nodeId: string,
@@ -181,22 +186,19 @@ async function signMetadata(
     await sodium.ready;
     return b64(
         sodium.crypto_sign_detached(
-            metadataStatement({
-                workspaceId,
-                nodeId,
-                kind: 'folder',
-                metadataVersion,
+            await metadataStatement(
+                { workspaceId, nodeId, kind: 'folder', metadataVersion },
                 metadataEnvelope,
-            }),
+            ),
             by.signer.signingKey,
         ),
     );
 }
 
 /* The rekeyed statement over `origin` (as the server will copy it), signed by `by`. */
-async function rekeyMetadata(
+export async function rekeyMetadata(
     by: Person,
-    fields: Parameters<typeof metadataRekeyedStatement>[0],
+    { metadataEnvelope, ...fields }: Rekeyed<MetadataStatement> & { metadataEnvelope: Buffer },
     origin: { envelope: Buffer; signerId: string; signature: Buffer },
 ) {
     await sodium.ready;
@@ -205,7 +207,10 @@ async function rekeyMetadata(
         originKeyEnvelope: b64(keyEnvelope),
         signature: b64(
             sodium.crypto_sign_detached(
-                metadataRekeyedStatement(fields, { ...origin, keyEnvelope }),
+                await metadataRekeyedStatement(fields, metadataEnvelope, {
+                    ...origin,
+                    keyEnvelope,
+                }),
                 by.signer.signingKey,
             ),
         ),

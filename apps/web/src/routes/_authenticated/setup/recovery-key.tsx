@@ -2,10 +2,10 @@ import { createFileRoute, type SearchSchemaInput } from '@tanstack/react-router'
 import { RecoveryPhrase } from '@/components/account/recovery-phrase';
 import { oneOf } from '@/lib/platform/search';
 
-const reason = oneOf(['master-key', 'recovery-key']);
+const reason = oneOf(['signup', 'master-key', 'recovery-key']);
 
 export const Route = createFileRoute('/_authenticated/setup/recovery-key')({
-    /* A rotation from account settings says why the user is here; signup leaves it empty. */
+    /* Sign-up's last step, or a rotation from settings; a reset, or a kit never saved, says nothing. */
     validateSearch: (search: { reason?: unknown } & SearchSchemaInput) => ({
         reason: reason(search.reason),
     }),

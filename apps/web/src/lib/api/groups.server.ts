@@ -25,6 +25,7 @@ import {
     guards,
     hybridSignatureSchema,
     keyEnvelopeSchema,
+    linkRolesQuery,
     memberParams,
     requestAddress,
     revisionSchema,
@@ -409,8 +410,18 @@ export const groupsApi = new Elysia()
             // Route 29: what a holder's device re-keys when a roster rotates the area.
             .get(
                 '/groups/:id/areas/:workspaceId/root',
-                { params: areaParams, response: { 200: areaRootResponse } },
-                async ({ user, params }) => groups.areaRoot(user.id, params.id, params.workspaceId),
+                {
+                    params: areaParams,
+                    query: t.Object({ linkRoles: linkRolesQuery }),
+                    response: { 200: areaRootResponse },
+                },
+                async ({ user, params, query }) =>
+                    groups.areaRoot(
+                        user.id,
+                        params.id,
+                        params.workspaceId,
+                        query.linkRoles?.split(','),
+                    ),
             )
             // Deleting a family folder: its tombstone on the next roster (groups design 2.10).
             .post(

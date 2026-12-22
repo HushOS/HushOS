@@ -1098,7 +1098,7 @@ type BaseResults = {
         familyShares?: {
             carried: number;
             ended: { id: string; reason: CarryReason }[];
-            /* By item, for those with any: counted once the server takes the item. */
+            /* Of an item's carried ones, those made by people now removed (CarryReport `fromRemoved`); by item, none left out. */
             fromRemoved: Record<string, number>;
             /*
              * This device's mark once it has read the list this batch judged by
@@ -3117,7 +3117,8 @@ export function createCryptoSession() {
                             };
                             report.carried += carry.carried.size;
                             report.ended.push(...carry.ended);
-                            if (carry.fromRemoved) report.fromRemoved[node.id] = carry.fromRemoved;
+                            if (carry.fromRemoved > 0)
+                                report.fromRemoved[node.id] = carry.fromRemoved;
                         }
                         out.push(
                             await rotateOne(

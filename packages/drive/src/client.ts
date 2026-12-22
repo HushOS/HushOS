@@ -489,7 +489,7 @@ export type FamilySharing = {
      * shares that count as seen.
      */
     writeMark(workspaceId: string, mark: FamilySharesMark, seen?: true): void;
-    onCarried?(report: FamilyCarried): void;
+    onCarried?(change: FamilyKeyChange): void;
     /*
      * Shares and links the server ended but this device could not yet take off the folder's
      * list, by item and recipient, per folder, kept where the mark is until a later write takes
@@ -518,6 +518,24 @@ export type FamilyCarried = {
     fromRemoved: number;
     listUnchecked?: true;
 };
+/*
+ * What a key change did in a family folder, by item: each item that took its new key, with what
+ * became of its shares and links, all zeros where it had none. A walk that stops part way reports
+ * the items it reached, and the one that goes on the rest, at the same epoch. `whole`: everything
+ * in the folder has new keys now, with nothing set aside, so an item last reported at an older epoch
+ * keeps nothing.
+ */
+export type FamilyKeyChange = {
+    workspaceId: string;
+    epoch: number;
+    whole: boolean;
+    items: ReadonlyMap<string, FamilyCarried>;
+};
+/*
+ * What a walk fills in as it goes: what became of the shares of each family-folder item the server
+ * took, and whether it set any item aside, frozen with its old key.
+ */
+type WalkReport = { items: Map<string, FamilyCarried>; setAside: boolean };
 export const FAMILY_SHARES_DOCUMENT = 'family-shares';
 /* A list is repaired, or read again, this often before this device goes on without it. */
 const LIST_TRIES = 3;
@@ -584,27 +602,30 @@ export function carriedPerNode(
     }[],
     ended: readonly { id: string; reason: CarryReason }[],
     unsealable: ReadonlySet<string> = new Set(),
+    fromRemoved: Readonly<Record<string, number>> = {},
 ) {
     const gone = new Map<string, CarryReason | 'unsealable'>(
         ended.map((entry) => [entry.id, entry.reason]),
     );
     for (const id of unsealable) if (!gone.has(id)) gone.set(id, 'unsealable');
-    const out = new Map<string, { carried: number; ended: number; unchecked: boolean }>();
+    const out = new Map<string, FamilyCarried>();
     for (const node of nodes) {
         const grants = [...node.shares, ...node.links];
         const reasons = grants.flatMap((grant) => {
             const reason = gone.get(grant.id);
             return reason ? [reason] : [];
         });
-        if (grants.length)
-            out.set(node.id, {
-                carried: grants.length - reasons.length,
-                ended: reasons.length,
-                // Ended because the folder's list did not read or check, not by a rule of its own.
-                unchecked: reasons.some(
-                    (reason) => reason === 'list-unreadable' || reason === 'list-mismatch',
-                ),
-            });
+        const carried = grants.length - reasons.length;
+        out.set(node.id, {
+            carried,
+            ended: reasons.length,
+            // Never more than were carried: one of theirs may be a link that could not be sealed again.
+            fromRemoved: Math.min(fromRemoved[node.id] ?? 0, carried),
+            // Ended because the folder's list did not read or check, not by a rule of its own.
+            ...(reasons.some((reason) => reason === 'list-unreadable' || reason === 'list-mismatch')
+                ? { listUnchecked: true as const }
+                : {}),
+        });
     }
     return out;
 }
@@ -4991,6 +5012,46 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         onProgress?: (done: number) => void,
         walk: WalkOptions = {},
     ) {
+        const told: WalkReport = { items: new Map(), setAside: false };
+        let finished = false;
+        try {
+            const result = await walkItems(
+                ws,
+                rootId,
+                targetEpoch,
+                kind,
+                rootParentId,
+                told,
+                onProgress,
+                walk,
+            );
+            finished = true;
+            return result;
+        } finally {
+            // Also when it stopped part way: the shares it ended until then are gone for good, and
+            // the walk that goes on never sees those items. A whole folder's is told even when it
+            // kept and ended nothing, since that is what the folder keeps now, unless an item was
+            // set aside: its shares stay as they are, and so does what was told of them.
+            const whole = finished && !told.setAside && rootId === workspace?.root?.id;
+            if (whole || told.items.size)
+                options.familyShares?.onCarried?.({
+                    workspaceId: ws,
+                    epoch: targetEpoch,
+                    whole,
+                    items: told.items,
+                });
+        }
+    }
+    async function walkItems(
+        ws: string,
+        rootId: string,
+        targetEpoch: number,
+        kind: 'folder' | 'file',
+        rootParentId: string | null,
+        told: WalkReport,
+        onProgress?: (done: number) => void,
+        walk: WalkOptions = {},
+    ) {
         // The root's own chain must be open: its parent key is what the new root key wraps under.
         const from = kind === 'folder' ? rootId : rootParentId;
         const there = from !== null && (await listFolder(from).then(() => true, unlisted));
@@ -5028,7 +5089,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             null;
         // Items with a share or link that wait for the folder's list to be put right, and by whom.
         let waits: ListWaits = null;
-        const carriedReport: FamilyCarried = { carried: 0, ended: 0, fromRemoved: 0 };
         // Whether this walk already put back the empty list a batch made for an unreadable one.
         let listPutBack = false;
         let done = 0;
@@ -5167,7 +5227,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 if (freezing.length) {
                     const { results } = await api.freezeNodes(ws, rootId, freezing);
-                    moved ||= results.some(({ status }) => status === 'ok');
+                    const frozen = results.some(({ status }) => status === 'ok');
+                    told.setAside ||= frozen;
+                    moved ||= frozen;
                     // At the change number the freeze gave it: anything since, and this look says nothing.
                     for (const { id, status, changeSeq } of results)
                         if (status === 'ok' && changeSeq !== undefined && sure.has(id))
@@ -5207,6 +5269,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 { id: rootId, changeSeq: own.changeSeq ?? 0 },
             ]);
             if (results[0]?.status !== 'ok') return false;
+            told.setAside = true;
             pages = createWalkPages(rootId);
             return true;
         }
@@ -5473,11 +5536,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ws,
                 sending.map((n) => ({ id: n.id, keyEpoch: epochOf(n.id) })),
             );
-            // What the worker carried and ended, per node, counted only for the nodes the server
-            // takes below: a node it refuses is walked again, and counted then.
-            let carry: Map<string, { carried: number; ended: number; unchecked: boolean }> | null =
-                null;
-            let fromRemoved: Record<string, number> = {};
+            // What the worker carried and ended, per node, reported only for the nodes the server
+            // takes below: a node it refuses is walked again, and reported then.
+            let carry: Map<string, FamilyCarried> | null = null;
             // The mark, or the list to put back, this batch hands over: kept only if the server
             // takes a node of it.
             let listAfter: FamilyListAfter | undefined;
@@ -5504,8 +5565,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                 : [],
                         ),
                     );
-                    carry = carriedPerNode(input.nodes, sealed.familyShares.ended, unsealable);
-                    fromRemoved = sealed.familyShares.fromRemoved;
+                    carry = carriedPerNode(
+                        input.nodes,
+                        sealed.familyShares.ended,
+                        unsealable,
+                        sealed.familyShares.fromRemoved,
+                    );
                 }
                 const batch = [];
                 for (const [index, result] of sealed.nodes.entries()) {
@@ -5609,15 +5674,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (!isBehind(error) || applied) throw error;
                 behind = true;
             } finally {
-                if (carry) {
-                    for (const [id, counts] of carry)
-                        if (kept.has(id)) {
-                            carriedReport.carried += counts.carried;
-                            carriedReport.ended += counts.ended;
-                            carriedReport.fromRemoved += fromRemoved[id] ?? 0;
-                            if (counts.unchecked) carriedReport.listUnchecked = true;
-                        }
-                }
+                for (const [id, counts] of carry ?? [])
+                    if (kept.has(id)) told.items.set(id, counts);
                 const ids = work.nodes.map((n) => n.id);
                 // The worker holds the target key of each node kept from now on: nothing older from
                 // the device's copy is opened over it (`isCurrent`).
@@ -5688,8 +5746,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
-        if (carriedReport.carried || carriedReport.ended)
-            options.familyShares?.onCarried?.(carriedReport);
         if (pages.end()) throw new RotationUnopenedError(pages.unopened());
         return { rotated: done };
     }

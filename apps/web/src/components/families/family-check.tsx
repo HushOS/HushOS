@@ -127,8 +127,8 @@ export function FamilyCheckDialog({
                         <DialogHeader>
                             <DialogTitle>Help {who} finish joining</DialogTitle>
                             <DialogDescription>
-                                Read these twelve words to {who} so their phone can finish joining;
-                                this doesn’t check {who} on your side.
+                                Read {who} these twelve words to finish joining on their phone. This
+                                doesn’t verify {who} for you.
                             </DialogDescription>
                         </DialogHeader>
                         {older.isPending ? (
@@ -151,9 +151,9 @@ export function FamilyCheckDialog({
                             <DialogTitle>Check it’s {who}</DialogTitle>
                             <DialogDescription>
                                 {stage === 'mismatch'
-                                    ? `These don’t match. Make sure you’re both in ${family}, reload, and compare again. If they still don’t match, ${help}.`
+                                    ? `These don’t match. Reload on both sides and compare again. If they still don’t match, ${help}.`
                                     : shown
-                                      ? `Ask ${who} to open ${family} and choose Check it’s ${me} beside your name. If the twelve words on both screens match, you’ve checked each other.`
+                                      ? `Ask ${who} to choose Check it’s ${me} beside your name in ${family}. If the words match on both screens, you’ve checked each other.`
                                       : null}
                             </DialogDescription>
                         </DialogHeader>
@@ -166,8 +166,8 @@ export function FamilyCheckDialog({
                         )}
                         {code.data?.status === 'own-entry-wrong' && (
                             <p className="text-sm leading-snug" data-own-entry-wrong>
-                                This device can’t check the family with {who}. You can check {who}’s
-                                own twelve words instead.
+                                This device can’t check the family with {who}. Check {who}’s own
+                                twelve words instead.
                             </p>
                         )}
                         {code.data?.status === 'not-admitted' && (
@@ -198,10 +198,9 @@ export function FamilyCheckDialog({
                                         />
                                     </summary>
                                     <p className="mt-2 text-[13px] text-muted-foreground">
-                                        These words are worked out from the family’s member list as
-                                        it was when {who} joined, and from your two accounts. When
-                                        they match, your devices see the same family, and each
-                                        confirms the other’s keys.
+                                        The words come from the family’s member list when {who}{' '}
+                                        joined, and your two accounts. A match confirms you see the
+                                        same family, and each other’s keys.
                                     </p>
                                     <dl className="mt-2 flex flex-col gap-1 text-[13px]">
                                         <div className="flex gap-2">

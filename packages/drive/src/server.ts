@@ -513,11 +513,7 @@ const frozen = () =>
     );
 const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 const rotating = () =>
-    new DriveError(
-        'rotating',
-        'HushOS is finishing a key change for this folder. Try again in a moment.',
-        409,
-    );
+    new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
 const familySharing = () =>
     new DriveError(
@@ -3293,6 +3289,8 @@ export async function rotationWork(
     workspaceId: string,
     nodeId: string,
     after?: string | null,
+    /* The kinds of link the device names (packages/db rotations.ts, knownLinkRoles). */
+    linkRoles?: readonly string[],
 ) {
     await requireMember(userId, workspaceId);
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
@@ -3305,6 +3303,7 @@ export async function rotationWork(
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
+        linkRoles,
     });
     if (!work.nodes.length && !after) {
         const finished = await rotationsRepository.finishRotation({
@@ -3379,6 +3378,8 @@ export type RotatedNodeWire = {
         againAt?: number | null;
         /* Its key wrapped under its folder's key at the epoch it named: a mislabelled child put right. */
         prevKeyEnvelope?: string;
+        /* The kinds of link the device knows; a client that names none knows view links only. */
+        linkRoles?: string[];
     } | null;
 };
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
@@ -3457,6 +3458,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       secretEnvelope: linkSecretEnvelope(link.secretEnvelope),
                   })),
                   unsealableLinks: node.rotated.unsealableLinks,
+                  linkRoles: node.rotated.linkRoles,
               }
             : null,
     };

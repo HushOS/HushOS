@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useDialKit } from 'dialkit';
 import { cn } from 'cn';
-import { MoreHorizontalIcon, UploadIcon } from 'lucide-react';
+import { FolderOpenIcon, MoreHorizontalIcon, UploadIcon } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import { AccessCell, type Access } from '@/components/shared/access-cell';
@@ -128,7 +128,7 @@ export function FileRowsDemo() {
         <Demo
             id="file-rows"
             title="File list rows"
-            note="Rows of at least 56px with 36px marks and a rule between them; Who can open only where it differs. Budget is selected, the passport scan hovered and Notes focused."
+            note="Rows of at least 56px with 36px marks and a rule between them; Shared with only where it differs. Budget is selected, the passport scan hovered and Notes focused."
         >
             <style>{`${scope} tbody tr { height: ${dial.height}px; }
 @media (width >= 48rem) { ${scope} td:first-child > span > button:first-child { padding-left: ${dial.paddingLeft}px; padding-right: ${dial.markGap}px; } ${scope} td:first-child > span > span button { font-size: ${dial.nameSize}px; } }`}</style>
@@ -138,7 +138,7 @@ export function FileRowsDemo() {
                         <thead>
                             <tr className="h-10 border-b border-rule text-[13px] text-muted-foreground">
                                 <th className="pl-4 font-medium md:pl-8">Name</th>
-                                <th className="w-44 font-medium">Who can open</th>
+                                <th className="w-44 font-medium">Shared with</th>
                                 <th className="w-28 font-medium">Changed</th>
                                 <th className="w-24 pr-2 text-right font-medium">Size</th>
                                 <th className="w-16">
@@ -216,14 +216,15 @@ export function FileRowsDemo() {
             <Row label="Empty">
                 <SheetFrame className="w-full">
                     <EmptyState
+                        icon={FolderOpenIcon}
                         title="Nothing here yet"
-                        body="Upload files or make a folder to start."
+                        body="Drop files anywhere on this page"
                     >
-                        <Button variant="outline">New folder</Button>
                         <Button>
                             <UploadIcon />
                             Upload files
                         </Button>
+                        <Button variant="outline">New folder</Button>
                     </EmptyState>
                 </SheetFrame>
             </Row>
@@ -261,8 +262,8 @@ export function PeopleDemo() {
                     </Sample>
                 ))}
             </Row>
-            <Row label="Who can open, in a row">
-                <Sample caption="Only you">
+            <Row label="Shared with, in a row">
+                <Sample caption="Only you (says nothing)">
                     <AccessCell access={undefined} inherited={false} />
                 </Sample>
                 <Sample caption="Inherited">
@@ -428,7 +429,7 @@ export function FamilyGlanceDemo() {
                     <div className="w-full">
                         <FamilyBody>
                             <FamilyPlan place="bottom" {...props} />
-                            <FamilyStorage userId={USER} groupId={GROUP} family={FAMILY} />
+                            <FamilyStorage userId={USER} groupId={GROUP} />
                         </FamilyBody>
                     </div>
                 </StubFamily>
@@ -580,7 +581,7 @@ export function FamilyBillingDemo() {
                                 roles={['organizer', 'billing']}
                                 onCheckoutSeen={() => {}}
                             />
-                            <FamilyStorage userId={USER} groupId={GROUP} family={FAMILY} />
+                            <FamilyStorage userId={USER} groupId={GROUP} />
                         </FamilyBody>
                     </div>
                 </StubFamily>

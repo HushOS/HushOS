@@ -1,12 +1,13 @@
 import { randomBytes, createHash } from 'node:crypto';
 import type { GroupRole } from '@hushos/crypto';
 import type { FamilyListEntry, FamilySharesMark } from '@hushos/crypto/family-shares';
-import { groupsRepository } from '@hushos/db';
+import { db, groupsRepository } from '@hushos/db';
 import { DriveApiError, type DriveApi } from '@hushos/drive/api';
 import {
     createDriveClient,
     RotationWaitsError,
     type FamilyCarried,
+    type FamilyKeyChange,
     type FamilyPair,
     type FamilySharing,
     type Rpc,
@@ -153,6 +154,13 @@ async function deviceOf(who: Person, pins: Person[]) {
         rotateNodes: asDrive((ws: string, id: string, nodes: never) =>
             drive.rotateNodes(me, ws, id, nodes),
         ),
+        rotationItems: asDrive((ws: string, id: string, items: string[]) =>
+            drive.rotationItems(me, ws, id, items),
+        ),
+        lookAt: asDrive((ws: string, ask: never) => drive.lookAt(me, ws, ask)),
+        freezeNodes: asDrive((ws: string, id: string, nodes: never) =>
+            drive.freezeNodes(me, ws, id, nodes),
+        ),
         rekeysDue: asDrive((ws: string) => drive.rekeysDue(me, ws)),
         trashListing: async () => ({ items: [] }),
         kept: asDrive((ws: string, ask: never) => drive.kept(me, ws, ask)),
@@ -161,6 +169,7 @@ async function deviceOf(who: Person, pins: Person[]) {
     const marks = new Map<string, FamilySharesMark>();
     const pending = new Map<string, FamilyPair[]>();
     const carried: FamilyCarried[] = [];
+    const changes: FamilyKeyChange[] = [];
     const ending: FamilyPair[][] = [];
     let groupId = '';
     const rosters = async () =>
@@ -180,7 +189,17 @@ async function deviceOf(who: Person, pins: Person[]) {
         },
         readPending: (ws) => pending.get(ws) ?? [],
         writePending: (ws, pairs) => void pending.set(ws, pairs),
-        onCarried: (report) => void carried.push(report),
+        onCarried: (change) => {
+            changes.push(change);
+            const total: FamilyCarried = { carried: 0, ended: 0, fromRemoved: 0 };
+            for (const item of change.items.values()) {
+                total.carried += item.carried;
+                total.ended += item.ended;
+                total.fromRemoved += item.fromRemoved;
+                if (item.listUnchecked) total.listUnchecked = true;
+            }
+            carried.push(total);
+        },
         live: async (ws) => {
             const { shares, links } = await groupsApi.familyShares(groupId);
             return [
@@ -276,6 +295,7 @@ async function deviceOf(who: Person, pins: Person[]) {
         marks,
         pending,
         carried,
+        changes,
         ending,
         rosters,
         open,
@@ -541,6 +561,64 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
         expect(await walk(f.a, f.groupId)).toBe('walked');
         expect((await f.a.open(f.groupId)).state.view.rotation).toBeNull();
         expect(f.a.carried.at(-1)).toMatchObject({ carried: 2, ended: 0 });
+    });
+
+    test('an item set aside keeps its share, so the folder’s key change isn’t told as all there is', async () => {
+        const { f, one, two, ws } = await shared();
+        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+            status: 'removed',
+        });
+        // One's key opens for nobody any more; a device that never opened One can't know its old one.
+        await db.$client.query('update drive_nodes set key_envelope = $1 where id = $2', [
+            randomBytes(72),
+            one.id,
+        ]);
+        const fresh = await deviceOf(f.alice, []);
+        expect(await walk(fresh, f.groupId)).toBe('walked');
+        expect((await fresh.open(f.groupId)).state.view.rotation).toBeNull();
+        expect(await sharesOf(f.a, ws, one.id)).toBe(1);
+        const change = fresh.changes.at(-1)!;
+        expect(change.whole).toBe(false);
+        expect(change.items.get(two.id)).toMatchObject({ carried: 1 });
+        expect(change.items.has(one.id)).toBe(false);
+    });
+
+    test('a removed member’s share kept by a device that never saw the list is told of the item it is on', async () => {
+        const { f, m, one, three, ws } = await shared();
+        expect(
+            (await m.client.share(await nodeOn(m, three.id), contact(f.dave), 'viewer')).listed,
+        ).toBe(true);
+        (await (await f.a.open(f.groupId)).client.seenFamilyShares(ws)).keep();
+        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+            status: 'removed',
+        });
+        // Bob's device is new here: it can't tell whether she listed it before she was removed.
+        f.b.marks.delete(ws);
+        expect(await walk(f.b, f.groupId)).toBe('walked');
+        const { items } = f.b.changes.at(-1)!;
+        expect(items.get(three.id)).toEqual({ carried: 1, ended: 0, fromRemoved: 1 });
+        expect(items.get(one.id)).toEqual({ carried: 1, ended: 0, fromRemoved: 0 });
+    });
+
+    test('the folder’s key change is told whole, with no shares in it and its listing out of reach at first', async () => {
+        const f = await family();
+        const one = await folderIn(await f.a.open(f.groupId), 'One');
+        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+            status: 'removed',
+        });
+        const at = await f.a.open(f.groupId);
+        const run = at.state.view.rotation!;
+        const children = f.a.driveApi.children.bind(f.a.driveApi);
+        let failed = 0;
+        f.a.driveApi.children = async (...args) => {
+            if (failed++ === 0) throw new Error('offline');
+            return children(...args);
+        };
+        await at.client.walkRotation({ nodeId: run.nodeId, targetEpoch: run.targetEpoch });
+        expect(failed).toBeGreaterThan(1);
+        const change = f.a.changes.at(-1)!;
+        expect(change).toMatchObject({ whole: true, epoch: run.targetEpoch });
+        expect(change.items.get(one.id)).toEqual({ carried: 0, ended: 0, fromRemoved: 0 });
     });
 
     test('with the family’s top folder shared, the removal is never refused over the list', async () => {
