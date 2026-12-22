@@ -1,0 +1,37 @@
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_0122ce2994a597 57-59,202
+docs/photos-design.md
+  s_4677cab5ae2f49::t_d6107e3bcb7262 139,186,333
+packages/drive/src/backup.ts
+  s_4677cab5ae2f49::t_6e2f0b7cd01819 1-191
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_3a40022a007e14 27-28,57-64,135-142
+crates/hushos-core/fixtures/backup-record-cases.md
+  s_4677cab5ae2f49::t_16f05c4ed661d1 79
+apps/web/src/lib/drive/backup-here.ts
+  s_4677cab5ae2f49::t_7e19693a3c6f37 1-93
+packages/drive/package.json
+  s_4677cab5ae2f49::t_26d8fa1fc3815d 23
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_caafd112d46e41 33,206-208,335-351,420-423,540,542-543,545-547,572,578-579,630,636-637,760,882-913,1007,1028,1040-1045
+packages/drive/src/backup.test.ts
+  s_4677cab5ae2f49::t_db07f0a86fb103 1-239
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_d10e869bf73fd9 4,6,46-47,131-137,378-515,815,843,852,861,928,1036,1082,1108,1116,1203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "05811921268dc3ce8a265cc18fd1bf0718f3c898",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
