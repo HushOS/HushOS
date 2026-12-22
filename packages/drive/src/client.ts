@@ -6501,22 +6501,48 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return (await api.versions(node.workspaceId, node.id)).versions;
     }
 
-    /* An item this person shares out, opened through its folder chain: its name and what it is. */
+    /*
+     * An item this person shares out: its name and what it is. The catalogue's row where that is the
+     * very row the server served, settled this session and its key at hand; else opened through its
+     * folder chain, which may ask the server for it.
+     */
     async function openShared(node: NodeView) {
+        const held = catalogue.get(node.id);
+        if (
+            held &&
+            !held.openError &&
+            held.changeSeq !== null &&
+            held.changeSeq === node.changeSeq &&
+            rowSettled(node.id) &&
+            holdsKey(node.id, node.keyEpoch)
+        )
+            return held;
         if (node.parentId && !holdsKey(node.parentId, node.parentKeyEpoch))
             await listFolder(node.parentId);
         const [opened] = await decorate([node]);
         return opened!;
     }
+    /* How many folders `mySharing` asks for at once, of those whose keys aren't open yet. */
+    const FOLDERS_AT_ONCE = 4;
     /* What this person shares out, nodes named, for managing in one place. */
     async function mySharing() {
         const mine = await sharedByMe();
+        const own = ownWorkspaceId();
         const nodes = new Map<string, NodeView>();
         for (const entry of [...mine.shares, ...mine.links]) nodes.set(entry.node.id, entry.node);
-        // Names need the folder chain: open each node's parents by listing them once.
-        const named = new Map<string, DriveNode>();
+        // By the folder each is in: the first of a folder opens it, and the rest go by its keys.
+        const folders = new Map<string, NodeView[]>();
         for (const node of nodes.values()) {
+            const folder = folders.get(node.parentId ?? node.id);
+            if (folder) folder.push(node);
+            else folders.set(node.parentId ?? node.id, [node]);
+        }
+        const named = new Map<string, DriveNode>();
+        const nameOf = async (node: NodeView) => {
             try {
+                // A family folder's keys are its own client's (`openOutgoing` in the app): asking the
+                // server for its folders here opens nothing.
+                if (node.workspaceId !== own) throw new Error('This item could not be opened.');
                 named.set(node.id, await openShared(node));
             } catch (cause) {
                 // One item that cannot be named must not take the whole page with it.
@@ -6530,7 +6556,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     integrity: null,
                 });
             }
-        }
+        };
+        const left = [...folders.values()];
+        await Promise.all(
+            Array.from({ length: FOLDERS_AT_ONCE }, async () => {
+                for (let folder = left.shift(); folder; folder = left.shift())
+                    for (const node of folder) await nameOf(node);
+            }),
+        );
         return {
             shares: mine.shares.map((share) => ({ ...share, node: named.get(share.node.id)! })),
             links: mine.links.map((link) => ({ ...link, node: named.get(link.node.id)! })),

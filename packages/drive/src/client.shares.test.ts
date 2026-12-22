@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { DriveApi, NodeView } from './api';
 import { createDriveClient, type Rpc } from './client';
+import { createMemoryMirror } from './mirror';
 
 /*
  * A folder Maya shares, after she changed its key (she stopped sharing it with someone else). Its
@@ -226,4 +227,141 @@ test('the people of a listing are judged at once, before any share is opened, ea
         'judge maker',
         'judged',
     ]);
+});
+
+/*
+ * What this person shares out: `tops` in the root, one shared item in each, and the server's answers
+ * counted. The device's copy holds the whole tree when `kept`.
+ */
+async function sharingOut({ tops, kept }: { tops: string[]; kept: boolean }) {
+    const at = (id: string, parentId: string | null, changeSeq = 1) => ({
+        ...node(id, parentId, 1, 1, MINE),
+        changeSeq,
+    });
+    const rows = new Map(
+        [at('root', null), ...tops.flatMap((top) => [at(top, 'root'), at(`in ${top}`, top)])].map(
+            (row) => [row.id, row],
+        ),
+    );
+    const names = new Map<string, string>();
+    const asked: string[] = [];
+    const opened: string[] = [];
+    const held = new Set<string>();
+    let out = 0;
+    let most = 0;
+    let shared = tops.map((top) => rows.get(`in ${top}`)!);
+    const api = {
+        workspace: async () => ({
+            workspaceId: MINE,
+            grant: { workspaceKeyVersion: 1 },
+            root: rows.get('root'),
+            changeSeq: 1,
+        }),
+        changes: async () => ({
+            changes: [...rows.values()].map((row) => ({ kind: 'node', changeSeq: 1, node: row })),
+            nextCursor: 1,
+            hasMore: false,
+            resync: false,
+            head: 1,
+            droppedThrough: 0,
+        }),
+        document: async () => ({ document: null }),
+        sharedByMe: async () => ({
+            shares: shared.map((row) => ({ id: `share of ${row.id}`, node: row })),
+            links: shared.map((row) => ({ id: `link of ${row.id}`, node: row })),
+        }),
+        sharedWithMe: async () => {
+            asked.push('sharedWithMe');
+            return { shares: [] };
+        },
+        children: async (_ws: string, id: string) => {
+            asked.push(id);
+            most = Math.max(most, ++out);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            out--;
+            return {
+                folder: rows.get(id),
+                ancestors: [rows.get('root')],
+                children: [...rows.values()].filter((row) => row.parentId === id),
+                nextCursor: null,
+            };
+        },
+    } as unknown as DriveApi;
+    const rpc = (async (operation: string, input: Record<string, unknown>) => {
+        if (operation === 'driveVerify')
+            return {
+                nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
+                    id,
+                    metadata: 'verified',
+                    versions: [],
+                })),
+            };
+        if (operation !== 'driveOpenNodes') return {};
+        return {
+            nodes: (input.nodes as { id: string; parentId: string }[]).map(({ id, parentId }) => {
+                opened.push(id);
+                if (parentId !== MINE && !held.has(parentId))
+                    return { id, error: 'Open the containing folder first.' };
+                held.add(id);
+                return { id, metadata: { name: names.get(id) ?? id } };
+            }),
+        };
+    }) as unknown as Rpc;
+    const client = createDriveClient(rpc, api, {
+        mirror: createMemoryMirror(),
+        signers: async () => ({}),
+    });
+    await client.open('sam');
+    if (kept) await client.buildCatalogue(MINE);
+    opened.length = 0;
+    asked.length = 0;
+    return {
+        client,
+        asked,
+        opened,
+        most: () => most,
+        rename: (id: string, name: string) => {
+            names.set(id, name);
+            const row = { ...rows.get(id)!, metadataVersion: 2, changeSeq: 2 };
+            rows.set(id, row);
+            shared = shared.map((each) => (each.id === id ? row : each));
+        },
+        alsoShares: (row: NodeView) => (shared = [row as (typeof shared)[number], ...shared]),
+    };
+}
+
+test('what I share is named from the device, and only a row changed since is opened again', async () => {
+    const { client, asked, opened, rename } = await sharingOut({
+        tops: ['Trips', 'Home'],
+        kept: true,
+    });
+    const names = async () => (await client.mySharing()).shares.map(({ node }) => node.name);
+    expect(await names()).toEqual(['in Trips', 'in Home']);
+    expect(asked).toEqual([]);
+    expect(opened).toEqual([]);
+    rename('in Home', 'Keys');
+    expect(await names()).toEqual(['in Trips', 'Keys']);
+    expect(opened).toEqual(['in Home']);
+});
+
+test('folders the device has not opened are asked for side by side, each once', async () => {
+    const tops = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const { client, asked, most, alsoShares } = await sharingOut({ tops, kept: false });
+    alsoShares(node('second in a', 'a', 1, 1, MINE));
+    const { shares, links } = await client.mySharing();
+    expect(shares.map(({ node }) => node.openError)).toEqual(Array(7).fill(null));
+    expect(links.map(({ node }) => node.name)).toEqual(shares.map(({ node }) => node.name));
+    expect([...asked].sort()).toEqual(tops);
+    expect(most()).toBe(4);
+});
+
+test('an item of a family folder is left to that folder’s client: nothing is asked for it here', async () => {
+    const { client, asked, alsoShares } = await sharingOut({ tops: ['a'], kept: true });
+    alsoShares(node('photo', 'album', 1, 1, 'family-ws'));
+    const { shares } = await client.mySharing();
+    expect(shares.map(({ node }) => [node.name, node.openError === null])).toEqual([
+        ['Shared folder', false],
+        ['in a', true],
+    ]);
+    expect(asked).toEqual([]);
 });
