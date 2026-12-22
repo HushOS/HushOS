@@ -1,0 +1,60 @@
+apps/web/src/components/auth/auth-input.tsx
+  s_4677cab5ae2f49::t_7b1fa72227c446 2,22,32,40,77-78,85-87
+apps/web/src/components/auth/email-step.tsx
+  s_4677cab5ae2f49::t_246825e7c8fe47 7,17,67,70,72-73,78,81,84,90-92,94,171,174,180-190
+  s_4677cab5ae2f49::t_c81b24176d3137 79,93
+apps/web/src/components/auth/invite-code.tsx
+  s_4677cab5ae2f49::t_b6731de6f8a32d 1-7,9-12,16,22-26,31-33,35-38,40,44-50,52-62,63,67,80-96,98-101,102-125,129-131,133-153,156-161,164-165,184-186,188,190-194,196-202,203-246,248-309
+  s_4677cab5ae2f49::t_c0562e682a628e 8,13-15,17-21,27-30,34,39,41-43,51,64-66,68-79,97,126-128,132,154-155,162-163,166-183,187,189,195,247
+apps/web/src/lib/auth/invite-code.test.ts
+  s_4677cab5ae2f49::t_7ca86662d91d6c 2-11,16-26,29-32
+  s_4677cab5ae2f49::t_290720046ba5e2 1,12-15,27-28
+apps/web/src/lib/auth/invite-code.ts
+  s_4677cab5ae2f49::t_b5c2ac36df030d 7-13,35
+  s_4677cab5ae2f49::t_0c4db9cb1c8766 1-6,14-34
+apps/web/src/lib/billing/growth.ts
+  s_4677cab5ae2f49::t_9534ca2e7e7be6 1-7,61,66-68,70-71
+  s_4677cab5ae2f49::t_e2a75873c63bd8 60,62-65,69
+apps/web/src/routes/register/index.tsx
+  s_4677cab5ae2f49::t_b37972ff25ef4c 3-4,12,14-16,18-21,25,28-29,36-37
+  s_4677cab5ae2f49::t_1d6ef299a2a9b5 10-11,13,17
+  s_4677cab5ae2f49::t_a2f1fb983653c2 9
+e2e/referrals.spec.ts
+  s_4677cab5ae2f49::t_d2f25690691290 76-80,105,108-109,114-118,120
+  s_4677cab5ae2f49::t_08454db0457c0e 119
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_2b771ab04f1a71 316-329,340-341
+  s_4677cab5ae2f49::t_398ba5e97d0ac9 330-339
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_f677eafe647cef 9,205-206,208-212,215-219,221,227-228,231-234,237-241,252-257
+  s_4677cab5ae2f49::t_916400a271a815 51,54-55,152,181,229-230,235-236
+  s_4677cab5ae2f49::t_4a5e0c7137d944 16-17,172-174,176-177,179,186-194,199-202,207,213-214,220,222-226,242-251
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_8dbac79fa35a7e 2730-2741,3809-3831
+  s_4677cab5ae2f49::t_37757e7376d9e4 192-193,801,1243,3538-3576
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_256086cfd91d15 235-236,238-240,242-261,265-269,271-273
+DESIGN.md
+  s_4677cab5ae2f49::t_25797b618cb7e5 834
+apps/web/src/routes/register/route.tsx
+  s_4677cab5ae2f49::t_d9063ae176481f 3
+  s_4677cab5ae2f49::t_23933bf604254a 7-11,15-16,18-21,23-30
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_16cb0b8953e919 417,421-424,470-478,498
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f36026caeb1ffeaa6b610d9b22bd43f1e60933b2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
