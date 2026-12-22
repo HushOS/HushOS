@@ -1463,6 +1463,25 @@ async function freezeNodeIn(
                 ...NO_NAME_BEFORE,
             })
             .where(eq(driveNodes.id, nodeId));
+        // And a share's, sealed under the same key: every app opens the item's own row with the present
+        // one. A batch keeps one its own sender sealed, so it opens under the sharer the row names.
+        await tx
+            .update(driveShares)
+            .set({
+                shareEnvelope: sql`${driveShares.prevShareEnvelope}`,
+                keyEpoch: before!.prevKeyEpoch!,
+                prevShareEnvelope: null,
+                prevKeyEpoch: null,
+                updatedAt: new Date(),
+            })
+            .where(
+                and(
+                    eq(driveShares.nodeId, nodeId),
+                    isNull(driveShares.revokedAt),
+                    eq(driveShares.prevKeyEpoch, before!.prevKeyEpoch!),
+                    sql`octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`,
+                ),
+            );
         // Apart, as a name that went back changes the envelope, which clears the mark by itself.
         if (inPlace && before!.prevMetadataUnopened)
             await tx

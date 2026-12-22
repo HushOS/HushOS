@@ -362,13 +362,15 @@ export async function lookAt(input: {
             const wrapped = await wrapsNamed(tx, ids);
             await tx.execute(NO_JIT);
             for (;;) {
-                // Items under the same folders, at the same epochs, share one path.
+                // Items in one folder, under the same folders at the same epochs, share one path.
                 const paths = new Map<string, string[]>();
                 for (const id of ids) {
                     const missing = [...wrapped.around.get(id)!]
                         .map(refOf)
                         .filter((ref) => !had.has(ref));
-                    const at = [...new Set(missing)].sort().join();
+                    // By its folder too: that one and those above it come along, whatever the device has.
+                    const folder = walks.get(id)!.node.parent_id;
+                    const at = [folder, ...[...new Set(missing)].sort()].join();
                     paths.set(at, [...(paths.get(at) ?? []), id]);
                 }
                 const several = paths.size > 1;
