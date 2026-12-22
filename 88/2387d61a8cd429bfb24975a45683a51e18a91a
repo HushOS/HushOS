@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_43326879f86cba 495
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeptTest.kt
+  s_4677cab5ae2f49::t_c78cad468e4f46 400,404-428
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_9afd8e5d064873 168-192
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeptTests.swift
+  s_4677cab5ae2f49::t_cd9158969d0b92 420,425-445
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/LooksTests.swift
+  s_4677cab5ae2f49::t_27a35fc296a928 138-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "882387d61a8cd429bfb24975a45683a51e18a91a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
