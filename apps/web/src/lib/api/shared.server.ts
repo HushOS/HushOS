@@ -18,6 +18,7 @@ import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
     MAX_KEPT_CONFIRM,
+    MAX_COPIES_CHECK,
     MAX_TRASH_BATCH,
     checkClient,
     legacyMinimums,
@@ -375,6 +376,14 @@ export const lookSchema = t.Object({
             { maxItems: MAX_KEPT_CONFIRM },
         ),
     ),
+});
+/* Files to ask about, each at the version the device knows (drive.checkCopies checks the same again). */
+export const copiesCheckSchema = t.Object({
+    within: t.Optional(uuidSchema),
+    items: t.Array(t.Object({ id: uuidSchema, versionId: uuidSchema }), {
+        minItems: 1,
+        maxItems: MAX_COPIES_CHECK,
+    }),
 });
 /* Items the owner's device checked against every key kept for them, each at its change number. */
 export const keptConfirmationsSchema = t.Array(

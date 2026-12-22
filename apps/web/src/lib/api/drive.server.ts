@@ -17,6 +17,7 @@ import {
     epochSchema,
     guards,
     idSeedSchema,
+    copiesCheckSchema,
     keptConfirmationsSchema,
     lookSchema,
     keyEnvelopeSchema,
@@ -60,6 +61,7 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    copiesCheckedResponse,
     keptConfirmedResponse,
     keptResponse,
     lookResponse,
@@ -397,6 +399,8 @@ export const driveApi = new Elysia()
                         metadataEnvelope: metadataEnvelopeSchema,
                         metadataSignature: signatureSchema,
                         changeSeq: seenSchema,
+                        // Leaves the changed date alone. Refused from anyone who is not a member.
+                        quiet: t.Optional(t.Boolean()),
                     }),
                     response: { 200: nodeResponse },
                 },
@@ -958,6 +962,16 @@ export const driveApi = new Elysia()
                     response: { 200: keptResponse },
                 },
                 async ({ user, params, query }) => drive.kept(user.id, params.id, query),
+            )
+            // Whether a photo's copy is really here, asked before a backup leaves it out.
+            .post(
+                '/drive/workspaces/:id/copies/check',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: copiesCheckSchema,
+                    response: { 200: copiesCheckedResponse },
+                },
+                async ({ user, params, body }) => drive.checkCopies(user.id, params.id, body),
             )
             .post(
                 '/drive/workspaces/:id/kept/confirm',

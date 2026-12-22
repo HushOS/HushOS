@@ -167,6 +167,8 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     // Sent by POST for the length of its list.
     lookAt: read,
     // Sent by POST for the length of its list.
+    checkCopies: read,
+    // Sent by POST for the length of its list.
     rotationItems: read,
     downloadUrl: read,
     // Sent by POST for the length of its list; signs URLs and stores nothing.

@@ -66,6 +66,9 @@ import {
     DOCUMENT_KINDS,
     WORKSPACE_DOCUMENT_BYTES,
     WORKSPACE_DOCUMENT_KINDS,
+    PERSONAL_DOCUMENT_KINDS,
+    MAX_COPIES_CHECK,
+    COPIES_CHECKS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
 } from './protocol';
@@ -796,10 +799,14 @@ export async function renameNode(
         metadataSignature: string;
         /* The item's change number, from a member's device (see api.ts, SeenChange). */
         changeSeq?: number;
+        quiet?: boolean;
     },
 ) {
     const access = await requireAccess(userId, workspaceId, nodeId, 'editor');
     requireOwnNumber(access, input.changeSeq);
+    // The owner's Recent is where a change by someone they shared with shows: never without it.
+    if (input.quiet && access.shareId !== null)
+        throw new DriveError('invalid', 'Only the owner can change this quietly.');
     const view = viewFor(access);
     const result = await driveRepository.renameNode({
         workspaceId,
@@ -810,6 +817,7 @@ export async function renameNode(
         metadataEnvelope: metadataEnvelope(input.metadataEnvelope),
         metadataSignature: signature(input.metadataSignature),
         changeSeq: input.changeSeq,
+        quiet: input.quiet,
     });
     if (result.status === 'too-many-kept') throw ownerFirst();
     if (result.status === 'not-found') throw notFound();
@@ -1604,10 +1612,14 @@ function documentKind(kind: string) {
     if (!DOCUMENT_KIND.test(kind)) throw new DriveError('invalid', 'Invalid document kind.');
     return kind;
 }
-/* A kind a document may be written as: one a shipped client writes (DOCUMENT_KINDS). */
+const unknownDocumentKind = () =>
+    new DriveError('invalid', 'This server does not keep that kind of document.');
+/*
+ * A kind any workspace may hold: one a shipped client writes (DOCUMENT_KINDS). A family folder's key
+ * change carries only these; a personal drive takes PERSONAL_DOCUMENT_KINDS too.
+ */
 function writableDocumentKind(kind: string) {
-    if (!DOCUMENT_KINDS.includes(documentKind(kind)))
-        throw new DriveError('invalid', 'This server does not keep that kind of document.');
+    if (!DOCUMENT_KINDS.includes(documentKind(kind))) throw unknownDocumentKind();
     return kind;
 }
 export async function workspaceDocument(userId: string, workspaceId: string, kind: string) {
@@ -1623,15 +1635,18 @@ export async function putWorkspaceDocument(
     input: { version: number; envelope: string; keyVersion?: number },
 ) {
     await requireMember(userId, workspaceId);
+    const personalOnly = PERSONAL_DOCUMENT_KINDS.includes(kind);
     const result = await driveRepository.putWorkspaceDocument({
         workspaceId,
-        kind: writableDocumentKind(kind),
+        kind: personalOnly ? kind : writableDocumentKind(kind),
+        personalOnly,
         version: input.version,
         envelope: documentEnvelope(input.envelope),
         writer: userId,
         keyVersion: input.keyVersion,
         limits: { kinds: WORKSPACE_DOCUMENT_KINDS, bytes: WORKSPACE_DOCUMENT_BYTES },
     });
+    if (result.status === 'personal-only') throw unknownDocumentKind();
     if (result.status === 'key-changed')
         throw new DriveError(
             'key-changed',
@@ -3735,6 +3750,30 @@ export async function lookAt(
         })),
         left: page.left,
     } satisfies LookPage;
+}
+
+/*
+ * Whether files a device matched, or sent long ago, are really here (driveRepository.checkCopies), for
+ * a member of the workspace. It reads and changes nothing.
+ */
+export type CopyAnswer = driveRepository.CopyAnswer;
+export async function checkCopies(
+    userId: string,
+    workspaceId: string,
+    input: { within?: string; items: { id: string; versionId: string }[] },
+) {
+    const { within, items } = input;
+    if (items.length < 1 || items.length > MAX_COPIES_CHECK)
+        throw new DriveError('invalid', `Send between 1 and ${MAX_COPIES_CHECK} files at a time.`);
+    if (new Set(items.map((item) => item.id)).size !== items.length)
+        throw new DriveError('invalid', 'An item is named twice.');
+    await requireMember(userId, workspaceId);
+    const key = hashToken(`drive:copies-check:user:${userId}`);
+    if (!(await authRepository.consumeRateLimit(key, COPIES_CHECKS_PER_MINUTE, 60_000)))
+        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
+    return {
+        results: await driveRepository.checkCopies({ workspaceId, within: within ?? null, items }),
+    };
 }
 
 /* The owner's device checked these items and nothing is lost: what was kept for them goes. */

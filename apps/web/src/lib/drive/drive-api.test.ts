@@ -85,6 +85,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     updateLink: ['w', 'l', {} as never],
     changes: ['w', 0],
     kept: ['w', {}],
+    checkCopies: ['w', { items: [] }],
     confirmKept: ['w', []],
     lookAt: ['w', { items: ['n'], had: [] }],
     document: ['w', 'tags'],
@@ -104,7 +105,12 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     report: [{ workspaceId: 'w', nodeId: 'n' } as never],
 };
 /* Reads sent by POST for the length of their lists: they store nothing. */
-const READS_BY_POST = new Set<keyof DriveApi>(['downloadUrls', 'lookAt', 'rotationItems']);
+const READS_BY_POST = new Set<keyof DriveApi>([
+    'checkCopies',
+    'downloadUrls',
+    'lookAt',
+    'rotationItems',
+]);
 
 const methods = Object.keys(ARGS) as (keyof DriveApi)[];
 const send = (method: keyof DriveApi) =>

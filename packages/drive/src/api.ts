@@ -213,6 +213,15 @@ export type ChangeFeed = {
  */
 export type SeenChange = number;
 /*
+ * What checkCopies says of one file. A photo may be left out only for `there` with `placed`; only
+ * `missing` is a reason to send one again that this device sent before.
+ */
+export type CopyCheck = {
+    id: string;
+    state: 'there' | 'missing' | 'replaced' | 'trashed' | 'gone';
+    placed: boolean;
+};
+/*
  * `sameKey`, beside SeenChange in a move or a restore to the top folder: the key being wrapped is the
  * item's present one, as in any ordinary move. Without it, on an item with a kept key, the write is
  * taken to put a kept one back, and the item then needs new keys.
@@ -928,6 +937,12 @@ export interface DriveApi {
             /* Signed over `metadataVersion + 1`, the version the server stores. */
             metadataSignature: string;
             changeSeq?: SeenChange;
+            /*
+             * Leaves the item's changed date alone, so it doesn't rise in Recent: for details no one
+             * typed, a photo's time and place or an album's cover. Never for a name. Members only
+             * (400 from anyone else); an older server ignores it and moves the date.
+             */
+            quiet?: boolean;
         },
     ): Promise<{ node: NodeView }>;
     move(
@@ -1089,6 +1104,17 @@ export interface DriveApi {
     /* Change feeds: the caller's workspace, and each share received (410 once it is revoked). */
     changes(workspaceId: string, since: number, limit?: number): Promise<ChangeFeed>;
     kept(workspaceId: string, ask: { after?: string; item?: string }): Promise<KeptPage>;
+    /*
+     * Whether these files are really here, each at the version this device knows, asked before a photo
+     * is left out of a backup because a fingerprint matched, or once a month of photos it sent
+     * (docs/photos-design.md 3.5). At most MAX_COPIES_CHECK, none twice; for members only. `within`:
+     * the folder others can open that the photo is meant for. Left out, `placed` asks whether nobody
+     * else can open the file. No answer, or an older server (404), is a no.
+     */
+    checkCopies(
+        workspaceId: string,
+        input: { within?: string; items: { id: string; versionId: string }[] },
+    ): Promise<{ results: CopyCheck[] }>;
     confirmKept(
         workspaceId: string,
         items: KeptConfirmation[],

@@ -43,6 +43,13 @@ export const WORKSPACE_DOCUMENT_KINDS = 8;
  * while any workspace holds the kind. The limits above stay as the backstop.
  */
 export const DOCUMENT_KINDS: readonly string[] = ['tags', 'family-shares'];
+/*
+ * Kinds kept only in someone's own drive, never in a family folder, where every key change would
+ * have to carry them and any member could read or replace them. `backup`: which of the person's
+ * devices back photos up, to which folders, and whom they agreed may see them
+ * (docs/photos-design.md 3.3). No client writes it yet.
+ */
+export const PERSONAL_DOCUMENT_KINDS: readonly string[] = ['backup'];
 export const WORKSPACE_DOCUMENT_BYTES = 2 * DOCUMENT_ENVELOPE_MAX_BYTES;
 
 /*
@@ -71,6 +78,12 @@ export const MAX_FOLDER_BATCH = 64;
 export const MAX_TRASH_BATCH = 200;
 /* Batch trash and restore requests one account may make a minute, both together. */
 export const TRASH_BATCHES_PER_MINUTE = 60;
+/*
+ * The most files one copies/check request asks about, and how many of them an account makes a
+ * minute: a library of 50,000 photos is 250 requests.
+ */
+export const MAX_COPIES_CHECK = 200;
+export const COPIES_CHECKS_PER_MINUTE = 120;
 /* The most items one kept/confirm request names, for the same reason, and how many an account makes a minute. */
 export const MAX_KEPT_CONFIRM = 200;
 export const KEPT_CONFIRMS_PER_MINUTE = 60;

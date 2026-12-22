@@ -136,7 +136,7 @@ Moving it **between My files and a family folder** is different: these have sepa
 - **Sharing or linking a folder that backup goes to,** or a folder above it, or moving it into a shared one: "Maya's iPhone backs up here. Sam will see new photos too."
 - Settings, Photos shows who can see new photos for as long as others can.
 
-Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by.
+Each yes is written into the sealed `backup` record: the people, the links, and the family. That record is what the phone goes by. _The server takes the new kind since 2026-12-22 (`PERSONAL_DOCUMENT_KINDS`), in someone's own drive only: a family folder refuses it, as every key change there would have to carry it. What is inside is settled with PR 4, which writes it first. A server from before refuses the write, and backup into a folder others can open then waits._
 
 **Choosing a family folder is a yes to the family, not to a list of its members.** Families gain people on purpose, by a manager's signed act, so someone new doesn't stop backup. The person gets one notice, on the phone and in Settings, Photos until they close it, titled with the folder's name:
 
@@ -221,8 +221,11 @@ Each file's sealed details hold a fingerprint of its whole contents (SHA-256; se
 - It must not be in the Trash, and it must be in the right place:
     - **For a folder only the person can open,** any copy in My files that nobody else can open. So two phones with two private folders keep a photo once, in the folder of whichever sent it first; the Photos page shows it either way. A copy in a family folder, an album others can open or a folder shared for backup doesn't count, since others may delete it, or may stop sharing it.
     - **For a folder others can open,** only a copy in that same folder. The photo is there for its people, and one kept elsewhere is no use to them. If someone else put the same photo there, this person's goes up too, since only their own fingerprints count.
+- _Built on the server 2026-12-22 (`checkCopies` in `packages/db/src/drive.ts`), up to 200 files at a time._ The phone names each file and the version it knows, and the folder if others can open it. For each it hears two things:
+    - what became of it: there, stored file missing, another version now, in the Trash, or gone;
+    - whether it is in the right place, by the two rules above. A share or a link counts until it is ended or past its end date, also one waiting to be sealed again after a key change.
 - If the answer is no, or there is no answer, the photo isn't skipped. It waits or goes up. A photo the person deleted in HushOS is the one exception (section 3.6).
-- **Photos on this phone's list (1) are asked about once a month.** If a stored file has gone missing and the phone still has the photo, it goes up again. That repairs a loss nobody had noticed.
+- **Photos on this phone's list (1) are asked about once a month.** If a stored file has gone missing and the phone still has the photo, it goes up again. That repairs a loss nobody had noticed. Only "stored file missing" counts here: a photo in the Trash, deleted, moved or edited is the person's own doing.
 
 This proves less than Free up space asks for: the server's word, not the bytes. It is enough to skip an upload, because the phone keeps its copy. It is never enough to remove one.
 
@@ -451,7 +454,8 @@ It costs one more opening per file, which the photo index then saves. The bytes,
 
 - A phone or browser reads each photo's beginning, not the whole file, and writes the value. Where the details sit elsewhere (some HEIC, most videos) it reads that part, and gives up after a few MB. Then the place is "not known", never "none".
 - It runs on Wi-Fi, on a charging phone or with the web page open, a few hundred at a time. Search says "12,300 of 41,000 photos checked for places" until it is done.
-- **A new, quiet kind of write:** it changes only sealed details and leaves the file's changed date alone, so Recent stays as it was.
+- **A new, quiet kind of write:** it changes only sealed details and leaves the file's changed date alone, so Recent stays as it was. _Built on the server 2026-12-22: a rename may say `quiet`. The other devices still hear of it. Someone the file was shared with can't write quietly, or they could rename it without its owner's Recent showing it. The server can't read what was changed, so it can't tell a quiet rename by a family member from added details._
+- **Which files a device fills in:** its person's own, and in a family folder those they manage or whose name they sealed last. The server keeps every name anyone else replaces, for the owner to look into, and has room for a hundred per file.
 - **Reading part of a file can't give its fingerprint**, so this pass marks it as not known, and never guesses. A known place with an unknown fingerprint is a normal state. The fingerprint is filled in when something reads the whole file anyway: a duplicate check (section 3.5), a download, or a phone that has the same file.
 - One device does each photo: the write carries the version of the details it replaces, and the second is refused.
 - **What the server sees:** a run of small reads and detail writes over a set of files. That tells it which files our apps think are photos. It could guess most already, from sizes and from thumbnails being asked for together. This is the one thing here that is close to new, so it is written down, and it starts only when the person opens Photos or turns backup on.

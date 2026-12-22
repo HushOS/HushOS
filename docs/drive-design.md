@@ -344,6 +344,7 @@ documentEnvelope
     - Documents are not part of the change feed. A client reads the one it needs when it opens Drive and after a refused write.
 - **Kinds.**
     - The server keeps only the kinds shipped clients write: `DOCUMENT_KINDS` in `@hushos/drive/protocol`, `tags` today.
+    - `PERSONAL_DOCUMENT_KINDS` are kept in someone's own drive only: `backup`, which of their devices back photos up and where to (`docs/photos-design.md` 3.3). No client writes it yet. A family folder refuses it, in a write and in a key change.
     - A write of any other kind is 400 `invalid`.
     - Widen the list when a client ships a new kind, before that client is released.
     - Never narrow it while a workspace holds the kind.
@@ -720,6 +721,7 @@ Rename replaces the metadata envelope with `metadata_version + 1`, and states th
 - The server refuses a stale version or a stale epoch with 409.
 - The epoch matters because a rotation re-encrypts metadata without renaming. A rename prepared under the old key and sent after would otherwise commit an envelope nobody can open.
 - The name it replaces is kept for the owner, unless it's the owner's device that says it has seen the item as it is ([below](#envelopes-kept-after-a-move-or-a-rename)).
+- The item's changed date moves, unless the request says `quiet`: for details nobody typed, such as a photo's place added later. Every device still hears of it, under a change number of its own. Only a member may say it, since the owner's Recent is where a change by someone they shared with shows.
 - Nothing else changes.
 
 ### Preconditions on every write
@@ -1892,7 +1894,8 @@ Under `/api/drive/`:
     - `workspaces/:id/root`, `workspaces/:id/changes`, `workspaces/:id/trash` (empty);
     - `workspaces/:id/trash-batch`, `workspaces/:id/restore-batch`, `workspaces/:id/purge-batch`;
     - `workspaces/:id/documents/:kind`;
-    - `workspaces/:id/kept` (cursor-paginated, or `?item=` for one alone), `workspaces/:id/kept/confirm`.
+    - `workspaces/:id/kept` (cursor-paginated, or `?item=` for one alone), `workspaces/:id/kept/confirm`;
+    - `workspaces/:id/copies/check`: whether up to 200 files, each at a version the device names, are really here and in the right place (`docs/photos-design.md` 3.5). Members only, 120 requests a minute. It changes nothing.
 - Nodes:
     - `nodes/:id/children` (cursor-paginated), `nodes` (create);
     - `nodes/:id/metadata`, `nodes/:id/parent`, `nodes/:id/copy`;

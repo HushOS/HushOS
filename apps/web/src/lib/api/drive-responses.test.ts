@@ -20,6 +20,7 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    copiesCheckedResponse,
     keptConfirmedResponse,
     keptResponse,
     lookResponse,
@@ -889,6 +890,19 @@ const cases: Record<string, Case> = {
         stray: (v) => v.results,
         required: ['results', (v) => delete v.results[0].status],
     },
+    'POST /drive/workspaces/:id/copies/check': {
+        schema: copiesCheckedResponse,
+        samples: {
+            results: {
+                results: [
+                    { id: fileId, state: 'there', placed: true },
+                    { id: folderId, state: 'gone', placed: false },
+                ],
+            } satisfies Reply<typeof drive.checkCopies>,
+        },
+        stray: (v) => v.results,
+        required: ['results', (v) => delete v.results[1].state],
+    },
     'POST /drive/workspaces/:id/kept/confirm': {
         schema: keptConfirmedResponse,
         samples: {
@@ -1537,6 +1551,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/workspaces/:id/documents/:kind': documentResponse,
     'GET /api/drive/workspaces/:id/changes': changesResponse,
     'GET /api/drive/workspaces/:id/kept': keptResponse,
+    'POST /api/drive/workspaces/:id/copies/check': copiesCheckedResponse,
     'POST /api/drive/workspaces/:id/kept/confirm': keptConfirmedResponse,
     'POST /api/drive/workspaces/:id/kept/look': lookResponse,
     'GET /api/drive/shares/:id/changes': shareChangesResponse,
