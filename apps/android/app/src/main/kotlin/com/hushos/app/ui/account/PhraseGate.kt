@@ -92,7 +92,9 @@ internal fun PhraseGate(check: PhraseCheck<*>, inFront: Boolean) {
 /* The kit file is on this phone only while the page it is saved from is: gone with the page, but not with a rotation or a fold, when the app picked in the share sheet may not have read it yet. */
 @Composable
 internal fun KitFileWithPage(context: Context) {
-    RetainedEffect(Unit) { onRetire { File(context.applicationContext.cacheDir, "kit").deleteRecursively() } }
+    // Found out here: the effect outlives the activity it began in, and must not hold on to it.
+    val kit = File(context.applicationContext.cacheDir, "kit")
+    RetainedEffect(Unit) { onRetire { kit.deleteRecursively() } }
 }
 
 /* What stands where the words will: the wait, the button that asks again, or the password on a phone that can't check. */

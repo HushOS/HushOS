@@ -64,16 +64,18 @@ struct RecoveryView: View {
         .interactiveDismissDisabled()
         .onAppear { if email.isEmpty { email = model.recoveryEmail.isEmpty ? model.lastEmail : model.recoveryEmail } }
         .onChange(of: model.recoveryLink, initial: true) { openLink() }
+        .onDisappear { if !model.recovering { check?.cancel() } }
     }
 
     /*
      * The emailed link arrived (or opened the app): trade its token for the enrollment. In a task of its own, not the
      * view's: taking the place of an open sign-up, this screen goes and comes back once, which would end the view's
-     * task with the link spent and nothing left to say so. Only a newer link ends it.
+     * task with the link spent and nothing left to say so. A newer link ends it, and leaving the reset does (Cancel, or
+     * a sign-up link in its place): both take the link away.
      */
     private func openLink() {
         // A screen the model has started over from (`recoveryRun`) is on its way out: the one-use link is the new screen's to spend.
-        guard run == model.recoveryRun, let token = model.recoveryLink else { return }
+        guard run == model.recoveryRun, let token = model.recoveryLink else { check?.cancel(); return }
         step = .checking
         check?.cancel()
         check = Task {
@@ -83,10 +85,10 @@ struct RecoveryView: View {
             } catch {
                 next = .linkFailed(ErrorWords.say(error, otherwise: "Please try again.") ?? "Please try again.")
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, run == model.recoveryRun, model.recoveryLink == token else { return }
             // Cleared only now: the same link opened again meanwhile is the one being checked, and works once.
-            if model.recoveryLink == token { model.recoveryLink = nil }
             step = next
+            model.recoveryLink = nil
         }
     }
 
