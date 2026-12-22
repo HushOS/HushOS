@@ -1,0 +1,39 @@
+apps/web/server/csp.test.ts
+  s_4677cab5ae2f49::t_599ed7cec06013 31-32
+apps/web/server/csp.ts
+  s_4677cab5ae2f49::t_33ab22be01f852 61-65
+apps/web/src/components/auth/code-step.tsx
+  s_4677cab5ae2f49::t_4a45a60420257d 106
+apps/web/src/components/auth/email-step.tsx
+  s_4677cab5ae2f49::t_b8072613396ccc 143
+apps/web/src/components/auth/sign-in-step.tsx
+  s_4677cab5ae2f49::t_d64e4e00e5bcfb 241
+apps/web/src/components/auth/unlock-device.tsx
+  s_4677cab5ae2f49::t_b0bcaae7188a7c 106
+apps/web/src/routes/login/route.tsx
+  s_4677cab5ae2f49::t_1e095ca2d6e3d3 230
+apps/web/src/routes/recover/complete.tsx
+  s_4677cab5ae2f49::t_4a4b43cf2a693d 168
+apps/web/src/routes/register/complete.tsx
+  s_4677cab5ae2f49::t_912ee31a46f4f7 143
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_056e62f2f5aba6 285,406
+e2e/csp.spec.ts
+  s_4677cab5ae2f49::t_b8ffa1deee0766 30-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9a3ac4a913b5fd02cc5cb54dbfd4749102ad3211",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
