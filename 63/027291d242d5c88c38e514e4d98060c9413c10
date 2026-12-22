@@ -1,0 +1,97 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_a8523e876bf0de 91,93
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_b1aa02284a1513 219
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Tags.kt
+  s_4677cab5ae2f49::t_48ae9c869bbedd 134
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/TrashBatches.kt
+  s_4677cab5ae2f49::t_39448782d36a85 39
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_e85c9f034bf5d0 24
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_8303e22f7e49c0 29
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_1a3d7bee2ab4fd::t_b0452a2f70e993 52,56,90,101
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_bf7a9543c9cc1f 20-22,24,41,46,67,76,79
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_1a3d7bee2ab4fd::t_e8ab349a1702a3 3012
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/StopWords.kt
+  s_1a3d7bee2ab4fd::t_ddee107619643d 30-33
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_9f93ed5c073b28 772
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_92b06bad44f05e 401-403,883,1077
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyLeaveTest.kt
+  s_4677cab5ae2f49::t_6dd231fcfe16fa 163
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTrashTest.kt
+  s_4677cab5ae2f49::t_17b98983ab3f28 149,167
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ProblemsTest.kt
+  s_4677cab5ae2f49::t_37dcb7e1872ebe 42,94
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_1a3d7bee2ab4fd::t_dc96fa559aa566 717
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/StopWordsTest.kt
+  s_4677cab5ae2f49::t_4dfb287c8e7f73 14-16,18-19
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/TrashBatchTest.kt
+  s_4677cab5ae2f49::t_a6780b768b706d 211,260
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_46011d84af1746 172,187,195-198,206-207,224,343
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_f505ccfa4fdc02 888,1104,1321,1332
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_daa49c1e97e859 102
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_bae1aea2b1b1ca 224,232,279,285
+apps/ios/App/Transfers/Transfers.swift
+  s_4677cab5ae2f49::t_9598ccec45c0ba 14-16,25-26
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_1a3d7bee2ab4fd::t_83d65fef4607d3 134-135
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_30be1454dd43a1 514
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashBatch.swift
+  s_4677cab5ae2f49::t_a4cc2cf771c0d2 277
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWords.swift
+  s_4677cab5ae2f49::t_1b1afee5f226e7 19
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_fe242b1f4ee8a6 54,57
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_074f6fdcaa1139 87
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_cda19e9b9ddc21 68,133,281,310,374-375,1185,1950,1957
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashBatchTests.swift
+  s_4677cab5ae2f49::t_f55fcd14d444cf 249,297
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLeaveTests.swift
+  s_4677cab5ae2f49::t_880e7d6c42ee3f 89
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_4677cab5ae2f49::t_dc1b91af3d844a 119,148
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_c9aea9367635bf 1440
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/PlanStandingTests.swift
+  s_4677cab5ae2f49::t_63d63c7c80299c 38,47
+apps/ios/Share/SaveModel.swift
+  s_4677cab5ae2f49::t_680c5c02dac215 76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63027291d242d5c88c38e514e4d98060c9413c10",
+  "prompts": {},
+  "sessions": {
+    "s_1a3d7bee2ab4fd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29caf-b81b-7b72-a8b1-0ff487e9cd4e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
