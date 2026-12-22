@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRebuildTests.swift
+  s_9d96995f4f0998::t_25cb6dad9f43ef 15-16,41-52,197,231,252-257,259
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a8035dd39ceb3e88d1e882ccbb18f76c802f8a0",
+  "prompts": {},
+  "sessions": {
+    "s_9d96995f4f0998": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a839763d5aa95b56d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

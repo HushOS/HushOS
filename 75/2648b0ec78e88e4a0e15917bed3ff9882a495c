@@ -1,0 +1,39 @@
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_68799bf593cb7b 971-972
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_63f9f03b3d9639 187-189
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_5e0898e67c9ac5 75-79,445-446,448-449,454-457,520-528,537-553,580-591,924,945-946,956-958
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRebuild.swift
+  s_4677cab5ae2f49::t_934cdf4c71e1c2 1-184
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyReplaceKeys.swift
+  s_4677cab5ae2f49::t_ef6885ae2e34d7 26-34,52,79-84,92
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_a150f15bc3d7cc 367,375-383
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_4677cab5ae2f49::t_4bb1c8924a679a 300-301,306,370-376,385,389,458-459,463,479-483,491
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_2af87ca338d9ad 86-90,441,443,445-446
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRebuildTests.swift
+  s_4677cab5ae2f49::t_d72fc985dc9940 1-311
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_9d44481fd617f8 1436-1441
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_3ea7e78b6f5f66 253-258,292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "752648b0ec78e88e4a0e15917bed3ff9882a495c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
