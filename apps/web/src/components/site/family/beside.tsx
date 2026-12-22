@@ -4,7 +4,7 @@ import { yearFor } from '@/components/site/family/seats';
 import { container, H2, section, sectionHeading } from '@/components/site/site';
 import { familyTierName, type YearlyFamily } from '@/lib/billing/plans';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import {
     familyChecked,
     familyPlanPrice,
