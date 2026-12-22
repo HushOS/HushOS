@@ -198,7 +198,7 @@ extension OnFakeDrive {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ContactServerProtocol.self]
             Auth.testTransport = configuration
-            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
             await vault.adopt(accountKey: root)
             let writes = GuardSwitch()
             // No key of its own: the vault seals it under the account's settings key, as the app does.
@@ -469,7 +469,7 @@ extension OnFakeDrive {
             #expect(try await phone.vault.contactGuard.entry(maya) != nil)
             // The same account on this phone with no account key opened (signed in, nothing unlocked): ciphertext only.
             let session = SharedKeychain.Session(origin: "https://contacts.test", token: "t-\(me)", userId: me)
-            let locked = Vault(api: DriveAPI(session: session, configuration: Auth.testTransport!), session: session)
+            let locked = Vault(api: DriveAPI(session: session, configuration: Auth.testTransport!), session: session, account: CopyEpoch())
             await locked.adopt(guard: guardStore(folder, AccountOwner(session), key: nil))
             await locked.resolveGuardKey()
             await #expect(throws: GuardError.unreadable) { _ = try await locked.contactGuard.entries() }

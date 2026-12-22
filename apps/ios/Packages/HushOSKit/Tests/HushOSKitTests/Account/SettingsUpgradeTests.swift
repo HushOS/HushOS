@@ -22,7 +22,7 @@ extension OnFakeDrive {
             configuration.protocolClasses = [SettingsServerProtocol.self]
             Auth.testTransport = configuration
             defer { Auth.testSession = nil; Auth.testTransport = nil; SettingsServer.current = nil }
-            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
             let key = try settingsKeyCreate(userId: me, accountKey: try randomBytes(length: 32)).key
             await vault.adopt(settingsKey: key)
 
@@ -49,7 +49,7 @@ extension OnFakeDrive {
             configuration.protocolClasses = [SettingsServerProtocol.self]
             Auth.testTransport = configuration
             defer { Auth.testSession = nil; Auth.testTransport = nil; SettingsServer.current = nil }
-            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
             await vault.adopt(settingsKey: try settingsKeyCreate(userId: me, accountKey: try randomBytes(length: 32)).key)
             _ = try await vault.saveShare(node: "node-a", grantee: "someone")
             // The server drops the document and serves none, one sequence on, so the sequence alone wouldn't tell.
@@ -68,7 +68,7 @@ extension OnFakeDrive {
             configuration.protocolClasses = [SettingsServerProtocol.self]
             Auth.testTransport = configuration
             defer { Auth.testSession = nil; Auth.testTransport = nil; SettingsServer.current = nil }
-            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
             await vault.adopt(settingsKey: try settingsKeyCreate(userId: me, accountKey: try randomBytes(length: 32)).key)
             try await RollbackMarkStore.shared(session: "t").raise(userId: me, to: RollbackMarks(settings: 9, settingsDocument: false, identity: 0, identityVersion: 0), keys: await vault.marksKeys())
             await #expect(throws: ContactError.message(SettingsMarks.rolledBack)) { _ = try await vault.loadedSettingsVersion() }

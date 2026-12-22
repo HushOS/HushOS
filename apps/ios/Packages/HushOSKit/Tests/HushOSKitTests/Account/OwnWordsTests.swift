@@ -27,7 +27,7 @@ extension OnFakeDrive {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [IdentityServerProtocol.self]
             Auth.testTransport = configuration
-            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
             await vault.adopt(accountKey: root)
             return vault
         }

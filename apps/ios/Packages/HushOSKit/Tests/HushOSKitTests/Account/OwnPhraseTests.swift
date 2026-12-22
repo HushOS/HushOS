@@ -31,7 +31,7 @@ extension OnFakeDrive {
             configuration.protocolClasses = [StepServerProtocol.self]
             Auth.testTransport = configuration
             let session = SharedKeychain.Session(origin: "https://words.test", token: UUID().uuidString, userId: userId)
-            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
             await vault.adopt(accountKey: root)
             return vault
         }

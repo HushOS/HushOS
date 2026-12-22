@@ -447,6 +447,7 @@ import Testing
 /*
  * A family file's plaintext copy against a wipe that lands while it comes down. Fails if any
  * chunk, the finished copy or its folder outlives the forget, or if the copy is handed on.
+ * Each gate has an epoch of its own: a sign-in in another suite (Auth.land) ends the process's.
  */
 @Suite(.serialized) struct FamilyCopyGateTests {
     /*
@@ -490,7 +491,7 @@ import Testing
         let ws = UUID().uuidString.lowercased()
         let folder = try #require(TemporaryCopies.openedFolder(itemId: "item", version: "v", familyWorkspace: ws, in: temporary))
         let destination = folder.appendingPathComponent("Recipes.txt")
-        let gate = TemporaryCopies.copyGate(familyWorkspace: ws)
+        let gate = TemporaryCopies.copyGate(familyWorkspace: ws, account: CopyEpoch())
         await #expect(throws: FamilyFailure.self) {
             try await Resumable.download(to: destination, count: 3, chunkBytes: 4, gate: gate) { index in
                 // The family is forgotten while the second chunk is on its way.
@@ -510,7 +511,7 @@ import Testing
         let ws = UUID().uuidString.lowercased()
         let folder = try #require(TemporaryCopies.openedFolder(itemId: "item", version: "v", familyWorkspace: ws, in: temporary))
         let destination = folder.appendingPathComponent("Recipes.txt")
-        let gate = TemporaryCopies.copyGate(familyWorkspace: ws)
+        let gate = TemporaryCopies.copyGate(familyWorkspace: ws, account: CopyEpoch())
         await #expect(throws: FamilyFailure.self) {
             try await Resumable.download(to: destination, count: 2, chunkBytes: 4, progress: { fraction in
                 if fraction >= 1 { TemporaryCopies.forgetFamily([ws], in: temporary) }
@@ -523,14 +524,15 @@ import Testing
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("copies-\(UUID().uuidString)")
         let ws = UUID().uuidString.lowercased()
         TemporaryCopies.forgetFamily([ws], in: temporary)
-        let after = TemporaryCopies.copyGate(familyWorkspace: ws)
+        let account = CopyEpoch()
+        let after = TemporaryCopies.copyGate(familyWorkspace: ws, account: account)
         let folder = try #require(TemporaryCopies.openedFolder(itemId: "item", version: "v", familyWorkspace: ws, in: temporary))
         try await Resumable.download(to: folder.appendingPathComponent("f"), count: 1, chunkBytes: 4, gate: after) { _ in Data("abcd".utf8) }
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("f").path))
         // Another family's forget doesn't touch it; a personal copy's gate always lets it through.
         TemporaryCopies.forgetFamily([UUID().uuidString], in: temporary)
         try after.check()
-        try TemporaryCopies.copyGate(familyWorkspace: nil).check()
+        try TemporaryCopies.copyGate(familyWorkspace: nil, account: account).check()
     }
 
     /*

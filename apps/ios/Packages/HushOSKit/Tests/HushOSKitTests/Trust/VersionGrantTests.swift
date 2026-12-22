@@ -31,7 +31,7 @@ struct VersionGrantTests {
     /* The vault, the photo it holds the key of, and Sam as checked. */
     func setUp(_ server: GrantServer) async throws -> (Vault, Opened, CheckedGrantee) {
         GrantServer.current = server
-        let vault = Vault(api: DriveAPI(session: session, configuration: GrantServer.configuration), session: session)
+        let vault = Vault(api: DriveAPI(session: session, configuration: GrantServer.configuration), session: session, account: CopyEpoch())
         // The account's own workspace, as the server answered for it: a write reads it first (`catchUpBeforeWriting`).
         await vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
         await vault.adopt(identity: identity)

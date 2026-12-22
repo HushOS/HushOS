@@ -76,6 +76,7 @@ import Testing
         lazy var gate = FilesGate<String>(
             owner: { [unowned self] in owner },
             session: { [unowned self] in session },
+            account: CopyEpoch(),
             changed: { [unowned self] in served.append($0) },
             refusedForeign: { [unowned self] in foreign.append($0) },
             make: { [unowned self] in made.append($0); return "vault for \($0.userId)" }
@@ -102,7 +103,7 @@ import Testing
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("claim-\(UUID().uuidString)", isDirectory: true)
         let account = CopyEpoch()
         let (owner, signedIn) = (alice, session(alice))
-        let gate = FilesGate<Vault>(owner: { owner }, session: { signedIn },
+        let gate = FilesGate<Vault>(owner: { owner }, session: { signedIn }, account: account,
                                     changed: { TemporaryCopies.claim($0, in: temporary, account: account) },
                                     make: { Vault(api: DriveAPI(session: $0), session: $0, account: account) })
         let copies = try gate.open().copyGate(familyWorkspace: nil)

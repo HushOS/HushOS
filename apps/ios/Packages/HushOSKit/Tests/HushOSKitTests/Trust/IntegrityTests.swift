@@ -524,7 +524,7 @@ extension OnFakeDrive {
             Auth.testSession = session
             Auth.testTransport = FakeDrive.configuration
             defer { Auth.testSession = nil; Auth.testTransport = nil }
-            let vault = Vault(api: DriveAPI(session: session, configuration: FakeDrive.configuration), session: session)
+            let vault = Vault(api: DriveAPI(session: session, configuration: FakeDrive.configuration), session: session, account: CopyEpoch())
             let mine = try makeIdentity(me).keys
             await vault.adopt(identity: mine)
             let state = await TrustState.load { try await vault.signers() }

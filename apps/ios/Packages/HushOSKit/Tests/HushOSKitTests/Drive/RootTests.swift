@@ -28,7 +28,7 @@ struct RootTests {
 
     func vault(_ server: RootServer) async -> Vault {
         RootServer.current = server
-        let vault = Vault(api: DriveAPI(session: session, configuration: RootServer.configuration), session: session)
+        let vault = Vault(api: DriveAPI(session: session, configuration: RootServer.configuration), session: session, account: CopyEpoch())
         await vault.adopt(identity: identity)
         return vault
     }
