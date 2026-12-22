@@ -1,0 +1,31 @@
+apps/web/src/components/auth/email-step.tsx
+  s_8edc29829df00e::t_f526fc43762910 46,112-114,147
+apps/web/src/lib/auth/typed-early.ts
+  s_8edc29829df00e::t_f925f070eec40d 1-22
+apps/web/src/routes/login/route.tsx
+  s_8edc29829df00e::t_d0e90e1beab866 28,183-185,234
+apps/web/src/routes/recover/complete.tsx
+  s_8edc29829df00e::t_77151ef3f65f22 22,101-109,178,242
+apps/web/src/routes/register/complete.tsx
+  s_8edc29829df00e::t_048d075cc5fc57 16,131-133,147
+e2e/areas.ts
+  s_8edc29829df00e::t_43963c3b0ceb73 208,213
+e2e/typed-early.spec.ts
+  s_8edc29829df00e::t_2e513d5d2c2be3 1-133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "390eaa53fcffe9039ed674d3adba552907d2ce2a",
+  "prompts": {},
+  "sessions": {
+    "s_8edc29829df00e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad09dfaa726b1579b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
