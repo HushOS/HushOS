@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { dropNameLock, guessKeys, lockName, readyNameLock } from '@/components/site/name-lock';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 /*
  * The security page's opening: a file name on the left, and on the right what our server would
- * hold of it, one dot a bit. The lock is the app's own (name-lock.ts), fetched when someone
+ * hold of it, one dot a bit. The lock is the app's own (name-lock.worker.ts), fetched when someone
  * reaches for the field; until then the dots are a sample it made of the name already there.
  */
 
@@ -72,8 +73,6 @@ function LockedBits({ envelope, dealt }: { envelope: Uint8Array; dealt: boolean 
     );
 }
 
-const loadLock = () => import('@/components/site/name-lock');
-
 /* How many digits the years it would take to try every 256-bit key has, at this speed. */
 const yearsDigits = (perSecond: number) =>
     Math.floor(256 * Math.log10(2) - Math.log10(perSecond * 31_557_600)) + 1;
@@ -85,7 +84,11 @@ type Attempt =
 
 export function LockedName() {
     const input = useRef<HTMLInputElement>(null);
-    const [locked, setLocked] = useState({ envelope: sample, bytes: NAME.length, deal: 0 });
+    const [locked, setLocked] = useState<{ envelope: Uint8Array; bytes: number; deal: number }>({
+        envelope: sample,
+        bytes: NAME.length,
+        deal: 0,
+    });
     const [refused, setRefused] = useState(false);
     const [attempt, setAttempt] = useState<Attempt>({ state: 'idle' });
     /* The newest letter typed wins, whatever order the locks finish in. */
@@ -99,31 +102,29 @@ export function LockedName() {
         const mine = ++typed.current;
         guessing.current?.abort();
         setAttempt({ state: 'idle' });
-        const lockName = await loadLock().then(
-            (loaded) => loaded.lockName,
-            () => undefined,
-        );
-        if (mine !== typed.current) return;
-        if (!lockName) return setAttempt({ state: 'failed' });
         try {
             const envelope = await lockName(name);
             if (mine !== typed.current) return;
-            setRefused(false);
-            setLocked((before) => ({
-                envelope,
-                bytes: new TextEncoder().encode(name).length,
-                deal: before.deal + 1,
-            }));
-        } catch {
             // A name the app refuses too: empty, or with a slash in it.
-            if (mine === typed.current) setRefused(true);
+            setRefused(!envelope);
+            if (envelope)
+                setLocked((before) => ({
+                    envelope,
+                    bytes: new TextEncoder().encode(name).length,
+                    deal: before.deal + 1,
+                }));
+        } catch {
+            if (mine === typed.current) setAttempt({ state: 'failed' });
         }
     }
 
     /* Something typed before the page came to life is locked as soon as it does. */
     useEffect(() => {
         if (input.current && input.current.value !== NAME) void lock();
-        return () => guessing.current?.abort();
+        return () => {
+            guessing.current?.abort();
+            dropNameLock();
+        };
     }, []);
 
     async function guess() {
@@ -132,7 +133,6 @@ export function LockedName() {
         guessing.current = controller;
         setAttempt({ state: 'guessing', tried: 0 });
         try {
-            const { guessKeys } = await loadLock();
             const { tried, seconds } = await guessKeys(locked.envelope, {
                 signal: controller.signal,
                 onCount: (count) =>
@@ -161,7 +161,7 @@ export function LockedName() {
                         spellCheck={false}
                         aria-describedby={helpId}
                         aria-invalid={refused || undefined}
-                        onFocus={() => void loadLock().catch(() => undefined)}
+                        onFocus={() => readyNameLock()}
                         onChange={() => void lock()}
                         className="h-[58px] bg-background px-4 text-xl font-semibold md:text-xl"
                     />

@@ -1,51 +1,80 @@
-import { openMetadata, sealMetadata } from '@hushos/crypto/drive';
-
 /*
- * The security page's file name, locked by the function the app locks every name with. Loaded only
- * when someone touches the demo: it brings the cryptography with it.
+ * The page's side of name-lock.worker.ts. The worker starts when someone reaches for the demo, and
+ * is let go if it fails, so the next try starts a new one.
  */
 
-/* Made-up ids: an envelope is bound to its item, so sealing one needs an item to name. */
-const ITEM = {
-    workspaceId: '0192f2c7-0000-7000-8000-000000000001',
-    nodeId: '0192f3a1-0000-7000-8000-000000000002',
-    metadataVersion: 1,
-};
+export type NameLockRequest = { id: number } & ({ name: string } | { envelope: Uint8Array } | {});
+export type NameLockAnswer = { id: number } & (
+    | { envelope: Uint8Array }
+    | { refused: true }
+    | { failed: true }
+    | { tried: number; seconds?: number }
+);
 
-const newKey = () => crypto.getRandomValues(new Uint8Array(32));
+let worker: Worker | undefined;
+let last = 0;
+const waiting = new Map<number, (answer: NameLockAnswer) => void>();
 
-/* Locks the name under a key made for it and thrown away: this page keeps none either. */
-export function lockName(name: string) {
-    return sealMetadata({ name, mime: null, size: null, modified: null }, newKey(), ITEM);
+/* Starts the worker, so the first letter typed doesn't wait for it. */
+export function readyNameLock() {
+    if (worker) return worker;
+    const made = new Worker(new URL('./name-lock.worker.ts', import.meta.url), { type: 'module' });
+    made.addEventListener('message', ({ data }: MessageEvent<NameLockAnswer>) =>
+        waiting.get(data.id)?.(data),
+    );
+    made.addEventListener('error', () => {
+        made.terminate();
+        if (worker === made) worker = undefined;
+        for (const [id, tell] of waiting) tell({ id, failed: true });
+    });
+    return (worker = made);
 }
 
-/*
- * Tries random keys on the envelope for five seconds, a few milliseconds at a time so the page
- * stays usable, and says how many it tried and how long that took.
- */
-export async function guessKeys(
+/* Lets the worker go with the page that used it. */
+export function dropNameLock() {
+    worker?.terminate();
+    worker = undefined;
+    waiting.clear();
+}
+
+function ask<T>(
+    request: { name: string } | { envelope: Uint8Array },
+    /* The answer to give back, or nothing while more is to come. */
+    settled: (answer: NameLockAnswer) => T | undefined,
+    id = ++last,
+) {
+    return new Promise<T>((resolve, reject) => {
+        waiting.set(id, (answer) => {
+            const result = 'failed' in answer ? undefined : settled(answer);
+            if (result === undefined && !('failed' in answer)) return;
+            waiting.delete(id);
+            if (result === undefined) reject(new Error('The name lock failed.'));
+            else resolve(result);
+        });
+        readyNameLock().postMessage({ id, ...request } satisfies NameLockRequest);
+    });
+}
+
+/* What our server would hold of the name, or null for a name the app refuses. */
+export const lockName = (name: string) =>
+    ask({ name }, (answer) => ('envelope' in answer ? answer.envelope : null));
+
+/* Tries random keys on the envelope for five seconds, telling `onCount` how many as it goes. */
+export function guessKeys(
     envelope: Uint8Array,
     { signal, onCount }: { signal: AbortSignal; onCount: (tried: number) => void },
 ) {
-    const start = performance.now();
-    let tried = 0;
-    let told = start;
-    while (!signal.aborted && performance.now() - start < 5_000) {
-        const slice = performance.now();
-        while (performance.now() - slice < 10) {
-            try {
-                await openMetadata(envelope, newKey(), ITEM);
-            } catch (error) {
-                // Only a key that didn't fit counts; anything else is ours to report.
-                if (!(error instanceof Error && error.name === 'UnopenedError')) throw error;
-                tried++;
-            }
-        }
-        if (performance.now() - told > 400) {
-            told = performance.now();
-            onCount(tried);
-        }
-        await new Promise((resolve) => setTimeout(resolve));
-    }
-    return { tried, seconds: (performance.now() - start) / 1_000 };
+    const id = ++last;
+    // Anything newer stops the guess, and nothing is asked of the worker by this.
+    signal.addEventListener('abort', () => worker?.postMessage({ id: ++last }), { once: true });
+    return ask(
+        { envelope },
+        (answer) => {
+            if (!('tried' in answer)) return;
+            if (answer.seconds !== undefined)
+                return { tried: answer.tried, seconds: answer.seconds };
+            onCount(answer.tried);
+        },
+        id,
+    );
 }
