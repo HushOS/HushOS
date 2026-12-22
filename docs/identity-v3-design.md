@@ -617,6 +617,13 @@ So **the server must refuse old apps before the first version 3 identity exists*
 5. **Then the slow passes**, each resumable, 200 at a time: shares, a manager's seals, own signatures.
 6. **New files** go out as suite 4 with version 2 statements some days later, by a second switch and with no new version needed. If something is wrong with either, we know which.
 
+**Before any app writes suite 4, the comparison of replaced records has to know it**, on the web, in the core and on both phones (#809). It is what finds a file a key change got wrong and puts it back.
+
+- **To an app that doesn't know the suite, such a file waits,** and is never put back.
+- **An app that knows only part of it is worse off:** once the core takes the length of suite 4's envelope but can't open the record, it refuses the whole page, and every item on that page waits.
+
+So all of it goes in with reading suite 4, in one PR (section 13, 7), and a test has a suite 4 file on a page beside others.
+
 If we find a mistake in the writing after the release, the version number and the date move to the release that fixes it.
 
 **Self-hosted servers** get both switches with a later server release, which has the lowest app version in it, and its notes say so at the top.
@@ -701,7 +708,7 @@ Web, Rust, iOS and Android go together in each, unless it says otherwise. #679 g
 4. **Suite 5 and reports' keys:** reading, sealing, the passes, people listed once, the request limits.
 5. **Member lists with version 3 members** (section 3), with the family key and folder grant seals. In both crypto libraries before anything calls it, and in every app before `identity` can be switched on. Only the web makes a family today, and gives it the size of the maker's own keys. The core's exported functions for it know ML-DSA-65 only. The apps' part gives them the size as well, so that no phone or Mac can ever start a family small. It also has the family key's own change to the larger size in it.
 6. **Statements version 2:** the one form for names, versions and history, writer kinds, `rekeyed` in personal drives, the tree, the second table and its route, the digests in #688's ring, the columns on #679's rows, report snapshots, own records signed again and the owner's pass for those who are away.
-7. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system, and whether a device remembers who writes in the new form (section 4).
+7. **Suite 4, reading:** the list and its route, the comparison of replaced records on every client (section 8), checked reads for previews, video, downloads, the Mac's file system, and whether a device remembers who writes in the new form (section 4).
 8. **Suite 4, writing:** addresses made for a hash, opening again before sending, signing with the last chunk, the journal of sealed hashes, the server's check of the root.
 9. **Files in pieces:** the server's side, addresses for reading, the upload window, the replica job.
 10. **The lowest version:** in the code, on every route, sign-in and contacts included. Off with the switch.
