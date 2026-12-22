@@ -643,6 +643,13 @@ How the item's key reaches operators:
 - The operators are the ones the server lists, which is to say whoever runs the instance.
 - An instance with no operator takes no reports. Grant one first.
 - An operator promoted later cannot open reports filed before the promotion, since nothing was sealed to them. Another operator can.
+- Each copy is sealed under X25519 and ML-KEM-768 together. The first releases sealed under X25519 alone; the server no longer takes such a copy, and one stored then still opens. To count those you have, by the state of their report:
+
+    ```sql
+    select r.status, r.held_at is not null as held, count(distinct r.id) as reports, count(*) as sealed_copies
+    from drive_report_keys k join drive_reports r on r.id = k.report_id
+    where octet_length(k.key_envelope) = 112 group by 1, 2;
+    ```
 
 ### What a report holds
 
@@ -772,7 +779,7 @@ Every account has an invite link (`/r/<code>`, shown under Invite friends in Dri
 - When someone they invited first pays for a plan, the inviter earns `REFERRAL_PAID_BONUS_BYTES` more, up to `REFERRAL_PAID_CAP_BYTES`.
 - `0` turns a reward off.
 - Every reward is a storage entitlement, never money. Rewards are ordinary entitlements, granted when the new account finishes setting up or when Polar reports the first paid order.
-- When either person deletes their account, the other keeps the storage they were given. Nothing left names an inviter who has gone: not their account, nor their invite code.
+- When either person deletes their account, the other keeps the storage they were given. What an inviter keeps still counts toward their limits, and on their Invite friends page. Nothing left names an inviter who has gone: not their account, nor their invite code.
 
 ### Affiliates
 
@@ -1580,7 +1587,7 @@ Before a checkout, HushOS reads each `unpaid`, `incomplete` or `paused` personal
 - Gone at Polar (404), or already ended, is nothing to do.
 - A family ending its owner left before it was revoked is dropped and taken over.
 
-The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, whose payment didn't go through, then opens Polar's checkout". It asks even when the person arrives from the pricing page, or from a plan chosen at sign-up.
+The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, then opens checkout". It asks even when the person arrives from the pricing page, or from a plan chosen at sign-up.
 
 When the revoke doesn't go through:
 

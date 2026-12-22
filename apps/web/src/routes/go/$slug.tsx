@@ -146,7 +146,7 @@ function OfferPage() {
                 window.location.assign(url);
                 return;
             }
-            void navigate({ to: '/app/billing' });
+            void navigate({ to: '/app/settings/storage' });
         } catch (error) {
             setCheckoutError(authError(error));
             setStarting(null);

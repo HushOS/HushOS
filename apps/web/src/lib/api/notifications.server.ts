@@ -101,7 +101,12 @@ export const notificationsApi = new Elysia()
             .put(
                 '/notifications/settings',
                 {
-                    body: t.Object({ shared: t.Boolean(), family: t.Boolean() }),
+                    // Only what is given changes: a screen that read them a while ago never puts an
+                    // older answer back over a switch turned off on another device.
+                    body: t.Object(
+                        { shared: t.Optional(t.Boolean()), family: t.Optional(t.Boolean()) },
+                        { minProperties: 1 },
+                    ),
                     response: { 200: notificationSettingsResponse },
                 },
                 ({ sessionToken, body }) => auth.putNotificationSettings(sessionToken, body),

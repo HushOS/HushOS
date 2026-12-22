@@ -374,7 +374,7 @@ export const keyEnvelopeSchema = t.String({
     pattern: '^[A-Za-z0-9_-]+$',
 });
 export const MAX_REPORT_OPERATORS = 500;
-/* A report key envelope: 112 bytes sealed under X25519 alone, or 1224 hybrid. */
+/* A report key envelope: 1224 bytes, or 112 of the retired suite, which the domain answers with 409. */
 export const reportEnvelopeSchema = t.Union([
     t.String({ minLength: 150, maxLength: 150, pattern: '^[A-Za-z0-9_-]+$' }),
     t.String({ minLength: 1632, maxLength: 1632, pattern: '^[A-Za-z0-9_-]+$' }),

@@ -294,7 +294,7 @@ export async function getNotificationSettings(sessionToken: string | null) {
 
 export async function putNotificationSettings(
     sessionToken: string | null,
-    settings: { shared: boolean; family: boolean },
+    settings: { shared?: boolean; family?: boolean },
 ) {
     const userId = await requireAccount(sessionToken);
     return {

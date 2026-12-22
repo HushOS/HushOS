@@ -97,7 +97,7 @@ describe('device security notices', () => {
         for (const message of sent) {
             // The notice did go out, to the owner, about this account: a blank one would pass too.
             expect(message.subject).toMatch(/· HushOS$/);
-            expect(message.html).toContain('https://hush.example/app/account#devices');
+            expect(message.html).toContain('https://hush.example/app/settings/devices');
             for (const part of [message.subject, message.html, message.text]) {
                 expect(part.toLowerCase()).not.toContain(HOSTILE.toLowerCase());
                 for (const piece of DISTINCTIVE) expect(part).not.toMatch(word(piece));

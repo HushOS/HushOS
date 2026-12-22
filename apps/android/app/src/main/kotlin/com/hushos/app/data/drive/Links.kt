@@ -35,6 +35,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
 
 /* A link as the owner sees it: what `GET /api/drive/nodes/:id/links` lists. */
 data class LinkView(
@@ -75,6 +76,12 @@ class OldLink : Refused("Ask for a new link", "This link was made by an older ve
 object LinkKdf {
     /* At least this many characters in a link password; the core refuses shorter ones too. */
     const val MIN_PASSWORD = 8
+
+    /* Counted as the core counts: code points in Unicode NFC, so an accent typed as its own mark adds nothing. */
+    fun tooShort(password: String): Boolean {
+        val composed = Normalizer.normalize(password, Normalizer.Form.NFC)
+        return composed.codePointCount(0, composed.length) < MIN_PASSWORD
+    }
 
     fun current(kdfVersion: Int?, supported: Int = linkKdfVersion().toInt()) = kdfVersion == supported
 

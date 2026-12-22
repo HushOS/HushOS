@@ -5,9 +5,12 @@ import {
     generateLinkSecret,
     openLinkKey,
     openLinkSecret,
+    passwordKey,
     sealLinkKey,
     sealLinkSecret,
 } from './links';
+import { decode } from '../primitives/keys';
+import older from '../../../../crates/hushos-core/fixtures/link-passwords.json';
 
 /*
  * A link opens for whoever holds the fragment secret (and the password when
@@ -62,6 +65,44 @@ describe('link envelopes', () => {
         await expect(
             openLinkKey(envelope, secret, 'correct horse', new Uint8Array(8), ctx),
         ).rejects.toThrow(/salt/);
+    }, 60_000);
+});
+
+/*
+ * Links as made before passwords were put in NFC, by the code of that day: under the characters
+ * as each keyboard sent them. The core reads the same file (tests/web_fixtures.rs).
+ */
+describe('a password with accents', () => {
+    const made = Object.fromEntries(older.links.map((link) => [link.name, link]));
+    const visit = (link: (typeof older.links)[number], typed: string) =>
+        openLinkKey(
+            decode(link.envelope),
+            decode(older.secret),
+            typed,
+            decode(older.salt),
+            older.ctx,
+        );
+    const composed = 'crème brûlée'.normalize('NFC');
+    const decomposed = composed.normalize('NFD');
+
+    test('opens an older link typed either way, on either kind of keyboard', async () => {
+        for (const link of [made.composed!, made.decomposed!])
+            for (const typed of [composed, decomposed])
+                expect(await visit(link, typed)).toEqual(decode(older.nodeKey));
+        // Half and half, as a paste can be: opens for whoever has the same characters.
+        expect(await visit(made.mixed!, made.mixed!.password)).toEqual(decode(older.nodeKey));
+        // Another word stays wrong, accents or none.
+        await expect(visit(made.composed!, 'crême brulee')).rejects.toThrow();
+        await expect(visit(made.composed!, 'creme brulee')).rejects.toThrow();
+    }, 60_000);
+
+    test('a new link has one key however it is typed, and its length is counted as people do', async () => {
+        const salt = decode(older.salt);
+        expect(await passwordKey(decomposed, salt)).toEqual(decode(made.composed!.passwordKey));
+        expect(await passwordKey(composed, salt)).toEqual(decode(made.composed!.passwordKey));
+        // Seven letters, fourteen code points when taken apart.
+        expect(() => checkLinkPassword('ééééééé'.normalize('NFD'))).toThrow(/at least 8/);
+        expect(() => checkLinkPassword('éééééééé'.normalize('NFD'))).not.toThrow();
     }, 60_000);
 });
 

@@ -2601,7 +2601,7 @@ export const REPORT_CATEGORIES = [
     'other',
 ] as const;
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
-const REPORT_ENVELOPE_BYTES = 112;
+const RETIRED_REPORT_ENVELOPE_BYTES = 112;
 const HYBRID_REPORT_ENVELOPE_BYTES = 1224;
 const REPORTS_PER_HOUR = 20;
 
@@ -2718,10 +2718,16 @@ function servedOperator(o: Parameters<typeof publicIdentity>[0] & { userId: stri
     return { ...publicIdentity(o), userId: o.userId };
 }
 
-/* A report key envelope of either suite: 112 bytes sealed under X25519 alone, 1224 hybrid. */
+/*
+ * A report key envelope as sealed now: suite 2, 1224 bytes, X25519 and ML-KEM-768 together.
+ * Suite 1, 112 bytes under X25519 alone, is a client that has not updated, told so with 409.
+ * Those stored before are still served to the operators they were sealed to.
+ */
 function reportEnvelope(value: string) {
     const bytes = decodeEnvelope(value, undefined, HYBRID_REPORT_ENVELOPE_BYTES);
-    if (bytes.length !== REPORT_ENVELOPE_BYTES && bytes.length !== HYBRID_REPORT_ENVELOPE_BYTES)
+    if (bytes.length === RETIRED_REPORT_ENVELOPE_BYTES)
+        throw new DriveError('unsupported', 'Update HushOS to report this.', 409);
+    if (bytes.length !== HYBRID_REPORT_ENVELOPE_BYTES)
         throw new DriveError('invalid', 'Invalid report envelope.');
     return bytes;
 }

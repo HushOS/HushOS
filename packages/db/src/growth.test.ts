@@ -1,11 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { eq } from 'drizzle-orm';
-import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
-import { getStorageAllowance } from './auth';
+import { eq, sql } from 'drizzle-orm';
+import { registered, signedIn } from '../test/accounts';
+import {
+    closeDatabase,
+    createTestAccount,
+    createTestIdentity,
+    resetDatabase,
+} from '../test/helpers';
+import { getAccount } from './admin';
+import { deleteAccount, getStorageAllowance } from './auth';
 import { db } from './client';
 import * as growth from './growth';
 import {
+    accountIdentities,
     affiliateEarnings,
     referralRewards,
     referrals,
@@ -99,6 +107,11 @@ describe('referral rewards', () => {
         expect(await db.select().from(storageEntitlements)).toHaveLength(2);
         const summary = await growth.getReferralSummary(inviter.userId);
         expect(summary).toMatchObject({ joined: 1, signup: { count: 1, bytes: GIB } });
+        // The bonus for having joined is no friend of the joiner's own.
+        expect(await growth.getReferralSummary(joiner.userId)).toMatchObject({
+            joined: 0,
+            signup: { count: 0, bytes: 0n },
+        });
     });
 
     test('the referrer stops earning at the cap; the people they invite still do', async () => {
@@ -183,6 +196,170 @@ describe('referral rewards', () => {
         expect(granted).toEqual({ referrer: false, referred: false });
         expect((await getStorageAllowance(joiner.userId))?.quotaBytes).toBe(GIB.toString());
     });
+});
+
+/* An account that can be deleted: a credential, a live session and an identity to sign with. */
+async function deletable() {
+    const { user } = await registered();
+    await db.delete(accountIdentities).where(eq(accountIdentities.userId, user.id));
+    await createTestIdentity(user.id);
+    const sessionTokenHash = await signedIn(user.id);
+    return {
+        userId: user.id,
+        remove: () => deleteAccount({ userId: user.id, credentialVersion: 1, sessionTokenHash }),
+    };
+}
+
+/* The limits and the page count the storage an account holds from invites. */
+describe('storage from friends, counted as held', () => {
+    const quotaOf = async (userId: string) =>
+        BigInt((await getStorageAllowance(userId))!.quotaBytes);
+
+    /* A friend who joins through the code and can delete their own account. */
+    async function joins(code: string, signupCapBytes: bigint) {
+        const { userId, remove } = await deletable();
+        const referral = (await growth.attributeSignup({ userId, code }))!;
+        const granted = await growth.grantReferralRewards({
+            referralId: referral.id,
+            bonusBytes: GIB,
+            signupCapBytes,
+        });
+        return {
+            userId,
+            earned: granted.referrer,
+            leaves: async () => expect(await remove()).toBe(true),
+        };
+    }
+
+    test('a friend leaves: the space, the count and the operator’s figures stay as they were', async () => {
+        const inviter = await createTestAccount();
+        const code = await growth.ensureReferralCode(inviter.userId);
+        const first = await joins(code, 5n * GIB);
+        await joins(code, 5n * GIB);
+        const paid = { bonusBytes: 5n * GIB, paidCapBytes: 50n * GIB };
+        await growth.grantPaidReferralReward({ referredUserId: first.userId, ...paid });
+        const before = await growth.getReferralSummary(inviter.userId);
+        expect(before).toMatchObject({
+            joined: 2,
+            signup: { count: 2, bytes: 2n * GIB },
+            paid: { count: 1, bytes: 5n * GIB },
+        });
+
+        await first.leaves();
+
+        expect(await growth.getReferralSummary(inviter.userId)).toEqual(before);
+        expect(await quotaOf(inviter.userId)).toBe(8n * GIB);
+        const seen = (await getAccount(inviter.userId))!;
+        expect(seen.grants.reduce((total, grant) => total + grant.quotaBytes, GIB)).toBe(8n * GIB);
+    });
+
+    test('the caps count what is held, for joining and for a plan', async () => {
+        const inviter = await createTestAccount();
+        const code = await growth.ensureReferralCode(inviter.userId);
+        const joined: boolean[] = [];
+        const paid: boolean[] = [];
+        for (let i = 0; i < 4; i++) {
+            const friend = await joins(code, 2n * GIB);
+            joined.push(friend.earned);
+            paid.push(
+                await growth.grantPaidReferralReward({
+                    referredUserId: friend.userId,
+                    bonusBytes: 5n * GIB,
+                    paidCapBytes: 10n * GIB,
+                }),
+            );
+            await friend.leaves();
+        }
+        expect(joined).toEqual([true, true, false, false]);
+        expect(paid).toEqual([true, true, false, false]);
+        expect(await quotaOf(inviter.userId)).toBe(13n * GIB);
+    });
+});
+
+test('grants to one inviter are counted one at a time', async () => {
+    const inviter = await createTestAccount();
+    const code = await growth.ensureReferralCode(inviter.userId);
+    const friends = await Promise.all(
+        Array.from({ length: 8 }, async () => {
+            const friend = await createTestAccount();
+            const referral = (await growth.attributeSignup({ userId: friend.userId, code }))!;
+            return { ...friend, referralId: referral.id };
+        }),
+    );
+    const joined = await Promise.all(
+        friends.map(({ referralId }) =>
+            growth.grantReferralRewards({ referralId, bonusBytes: GIB, signupCapBytes: GIB }),
+        ),
+    );
+    expect(joined.filter((granted) => granted.referrer)).toHaveLength(1);
+    expect(joined.every((granted) => granted.referred)).toBe(true);
+    const paid = await Promise.all(
+        friends.map(({ userId }) =>
+            growth.grantPaidReferralReward({
+                referredUserId: userId,
+                bonusBytes: 5n * GIB,
+                paidCapBytes: 5n * GIB,
+            }),
+        ),
+    );
+    expect(paid.filter(Boolean)).toHaveLength(1);
+    expect((await getStorageAllowance(inviter.userId))?.quotaBytes).toBe((7n * GIB).toString());
+});
+
+test('a grant and the deletion of the inviter’s account wait for each other, never deadlock', async () => {
+    const inviter = await createTestAccount();
+    const joiner = await createTestAccount();
+    const code = await growth.ensureReferralCode(inviter.userId);
+    const referral = (await growth.attributeSignup({ userId: joiner.userId, code }))!;
+    let grant!: ReturnType<typeof growth.grantReferralRewards>;
+    // As the deletion does: the account first, then the rows that name it.
+    await db.transaction(async (tx) => {
+        await tx.select().from(users).where(eq(users.id, inviter.userId)).for('update');
+        grant = growth.grantReferralRewards({
+            referralId: referral.id,
+            bonusBytes: GIB,
+            signupCapBytes: 5n * GIB,
+        });
+        grant.catch(() => {});
+        await expect
+            .poll(
+                async () => {
+                    const { rows } = await db.execute<{ waits: number }>(
+                        sql`select 1 as waits from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+                    );
+                    return rows.length;
+                },
+                { timeout: 10_000 },
+            )
+            .toBe(1);
+        await tx
+            .update(referrals)
+            .set({ referrerUserId: null, code: null })
+            .where(eq(referrals.id, referral.id));
+    });
+    expect(await grant).toEqual({ referrer: false, referred: true });
+    expect((await getStorageAllowance(inviter.userId))?.quotaBytes).toBe(GIB.toString());
+    expect((await getStorageAllowance(joiner.userId))?.quotaBytes).toBe((2n * GIB).toString());
+});
+
+test('a reward and the inviter’s deletion at the same instant both go through, and the friend keeps their space', async () => {
+    for (let round = 0; round < 6; round++) {
+        const inviter = await deletable();
+        const joiner = await createTestAccount();
+        const code = await growth.ensureReferralCode(inviter.userId);
+        const referral = (await growth.attributeSignup({ userId: joiner.userId, code }))!;
+        const [removed, granted] = await Promise.all([
+            inviter.remove(),
+            growth.grantReferralRewards({
+                referralId: referral.id,
+                bonusBytes: GIB,
+                signupCapBytes: 5n * GIB,
+            }),
+        ]);
+        expect(removed).toBe(true);
+        expect(granted.referred).toBe(true);
+        expect((await getStorageAllowance(joiner.userId))?.quotaBytes).toBe((2n * GIB).toString());
+    }
 });
 
 describe('affiliates and earnings', () => {

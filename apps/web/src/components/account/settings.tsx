@@ -7,10 +7,9 @@ import { SECRET_FIELD } from '@/components/auth/password-input';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 
 /*
- * The pieces Account, Plan and storage and Family are built from: the page across the
- * pane, a group with its title and no rule beneath, rows with the label
- * left and the actions right, a segmented choice, and a labelled field for the
- * dialogs that ask for a password.
+ * The pieces Settings and Family are built from: the page across the pane, a group with
+ * its title and no rule beneath, rows with the label left and the actions right, a
+ * segmented choice, and a labelled field for the dialogs that ask for a password.
  */
 
 /*
@@ -32,22 +31,44 @@ export function SettingsPage({ className, children, ...props }: ComponentProps<'
  * A group of rows under its title. `status` says the group's state once, beside the
  * title (On, Off); `action` is the group's own, at the end of that line. A group says
  * what it is in its title and has no sentence beneath: `description` is for the pages
- * that explain a choice (a plan, a family), not for Account.
+ * that explain a choice (a plan, a family), not for the rest of Settings.
+ *
+ * `outlined`, for Settings: the rows sit in one card with a hairline between them, so the eye
+ * follows a label to its button across a wide pane. A group whose section already says what
+ * it is (a name and an email under Profile) has no title.
  */
 export function SettingsGroup({
     title,
     status,
     description,
     action,
+    outlined = false,
     children,
 }: {
-    title: string;
+    title?: string;
     status?: ReactNode;
     description?: string;
     action?: ReactNode;
+    outlined?: boolean;
     children?: ReactNode;
 }) {
     const id = useId();
+    const rows = outlined ? (
+        <div
+            className={cn(
+                'flex flex-col rounded-xl border border-rule',
+                // Whatever the group holds, a row, a list of rows or a line of words, keeps one gutter.
+                '**:data-setting:px-4 [&>:is(p,[aria-busy])]:px-4',
+                '[&>*+*]:border-t [&>*+*]:border-rule [&>ul>li+li]:border-t [&>ul>li+li]:border-rule',
+                title !== undefined && 'mt-2',
+            )}
+        >
+            {children}
+        </div>
+    ) : (
+        children
+    );
+    if (title === undefined) return rows;
     return (
         <section aria-labelledby={id} className="flex flex-col">
             <div className="hang-end flex items-end justify-between gap-4 pb-1">
@@ -72,7 +93,7 @@ export function SettingsGroup({
                 </div>
                 {action}
             </div>
-            {children}
+            {rows}
         </section>
     );
 }
@@ -130,11 +151,16 @@ export function SettingsDisclosure({
  * padding, `hang-end`, for the pages that have one: its words end on the same edge.) A row without a label (a key under its kind,
  * a device) keeps the columns: its text starts where the values do.
  *
- * On a phone the label has a line of its own and the actions stay at the right edge:
+ * What fits is the row's own to say, not the window's: a narrow pane beside an open sidebar is as
+ * tight as a phone. There the label has a line of its own and the actions stay at the right edge:
  * beside the value while they fit, on a line beneath it when they don't. The value keeps
- * 160px beside them, so one action sits beside it and two go beneath: a name is never
+ * 144px beside them, so one action sits beside it and two go beneath: a name is never
  * squeezed until it breaks inside a word. A row with no value (a switch) keeps its label
  * and its action on one line.
+ *
+ * Every row is 60px tall, or 68px for a finger: a button with 12px above and below. One without
+ * a button (an email, a switch) is no shorter, and a label on two lines still fits; only two
+ * lines of value make a taller row. Label, value and action share its centre line.
  */
 export function Setting({
     label,
@@ -155,40 +181,54 @@ export function Setting({
 }) {
     const bare = children === undefined || children === null || children === false;
     return (
-        <div {...data} className="flex flex-col gap-2 py-3">
+        <div {...data} data-setting className="@container/row flex flex-col gap-2 py-2.5">
             <div
                 className={cn(
-                    'flex flex-wrap gap-x-4 gap-y-1.5 sm:grid sm:grid-cols-[8.5rem_minmax(0,1fr)_auto] sm:gap-x-6',
-                    top ? 'items-start' : 'items-center',
+                    'flex flex-wrap gap-x-4 gap-y-1.5 @[22rem]/row:gap-x-6',
+                    top ? 'items-start' : 'min-h-10 items-center pointer-coarse:min-h-12',
                 )}
             >
                 {label !== undefined && (
                     <span
                         className={cn(
                             'text-sm font-semibold wrap-break-word',
-                            bare ? 'min-w-0 flex-1 sm:col-span-2' : 'w-full sm:w-auto',
+                            bare
+                                ? 'min-w-0 flex-1'
+                                : 'w-full @[22rem]/row:w-34 @[22rem]/row:shrink-0',
                         )}
                     >
                         {label}
                     </span>
                 )}
                 {!bare && (
-                    <div className="min-w-0 flex-1 basis-40 text-[15px] sm:col-start-2">
+                    <div
+                        className={cn(
+                            'min-w-0 max-w-full flex-1 basis-36 text-[15px] @[22rem]/row:min-w-min @[22rem]/row:basis-20',
+                            // Without a label its words still start where the other values do.
+                            label === undefined && '@[22rem]/row:ml-40',
+                            // A box of its own: in the line of text it would sit on its baseline, lower.
+                            '[&>.font-mono]:block',
+                            // Under its label it is a line of its own, as tall as one with a button.
+                            !top &&
+                                '@max-[22rem]/row:min-h-9 @max-[22rem]/row:content-center @max-[22rem]/row:pointer-coarse:min-h-11',
+                        )}
+                    >
                         {children}
                     </div>
                 )}
                 <div
                     data-setting-actions
-                    className="hang-end ms-auto flex flex-wrap items-center justify-end gap-2 empty:hidden sm:col-start-3"
+                    className="hang-end ms-auto flex flex-wrap items-center justify-end gap-2 empty:hidden"
                 >
                     {action}
                 </div>
             </div>
-            {below && <div className="sm:pl-[calc(8.5rem+1.5rem)]">{below}</div>}
+            {below && <div className="@[22rem]/row:pl-40">{below}</div>}
         </div>
     );
 }
 
+/* As tall as a button with its track, 36px or 44px for a finger. */
 export function Segmented<T extends string>({
     label,
     options,
@@ -218,7 +258,7 @@ export function Segmented<T extends string>({
                     disabled={disabled}
                     onClick={() => onChange(option.value)}
                     className={cn(
-                        'h-8 cursor-pointer rounded-sm px-3.5 text-sm font-semibold whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:cursor-default',
+                        'h-7 cursor-pointer rounded-sm px-2.5 text-sm font-semibold sm:px-3.5 pointer-coarse:h-9 whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:cursor-default',
                         value === option.value
                             ? segmentOn
                             : 'text-muted-foreground hover:text-foreground',

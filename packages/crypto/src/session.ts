@@ -101,6 +101,7 @@ import {
 } from './groups/family-shares';
 import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
 import {
+    checkLinkPassword,
     generateLinkSalt,
     generateLinkSecret,
     openLinkKey,
@@ -2652,6 +2653,7 @@ export function createCryptoSession() {
             }
             case 'driveSealLink': {
                 const { workspaceId, nodeId, keyEpoch, linkId, password } = message.input;
+                checkLinkPassword(password);
                 requireWritable(workspaceId);
                 // In a family folder the link carries its maker's record, signed before anything
                 // is minted (docs/family-sharing-design.md 2).
@@ -2791,6 +2793,7 @@ export function createCryptoSession() {
             }
             case 'driveResealLink': {
                 const { workspaceId, nodeId, keyEpoch, linkId, password } = message.input;
+                checkLinkPassword(password);
                 // A family link's record names the link, not its password: a new one keeps it.
                 requireWritable(workspaceId);
                 const node = writableNodeKey(workspaceId, nodeId);

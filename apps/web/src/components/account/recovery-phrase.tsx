@@ -70,11 +70,17 @@ export function downloadKit(user: SessionUser, backup: Backup) {
 }
 
 /* The 24 words, numbered, in the order they must be typed. */
-export function PhraseGrid({ phrase }: { phrase: string }) {
+export function PhraseGrid({ phrase, fit = false }: { phrase: string; fit?: boolean }) {
     return (
         <ol
             aria-label="Recovery phrase"
-            className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4 print:grid-cols-4"
+            className={cn(
+                'grid grid-cols-2 gap-1.5 print:grid-cols-4',
+                // As many columns as the longest word fits in, where the window's width doesn't say.
+                fit
+                    ? 'sm:grid-cols-[repeat(auto-fill,minmax(8.75rem,1fr))]'
+                    : 'sm:grid-cols-3 md:grid-cols-4',
+            )}
         >
             {phrase.split(' ').map((word, index) => (
                 <li

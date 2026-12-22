@@ -354,7 +354,7 @@ function PricingPage() {
                 window.location.assign(url);
                 return;
             }
-            void navigate({ to: '/app/billing' });
+            void navigate({ to: '/app/settings/storage' });
         } catch (error) {
             setCheckoutError(authError(error));
             setFailedTier(tierKey);
@@ -417,7 +417,7 @@ function PricingPage() {
             </Button>
         ) : (
             <Link
-                to={hasSession ? '/app/billing' : '/register'}
+                to={hasSession ? '/app/settings/storage' : '/register'}
                 search={{ plan: plan.id }}
                 className={buttonVariants({
                     size,

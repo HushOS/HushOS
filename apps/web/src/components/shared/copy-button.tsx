@@ -1,5 +1,7 @@
 import { m } from 'motion/react';
 import { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/toast';
 import { cue } from '@/lib/platform/sounds';
 
 const spring = { type: 'spring', duration: 0.35, bounce: 0 } as const;
@@ -43,16 +45,8 @@ export function CopyCheckIcon({ done, className = '' }: { done: boolean; classNa
     );
 }
 
-/* A small copy affordance beside a value (IDs, emails, phrases). */
-export function CopyButton({
-    value,
-    label,
-    className = '',
-}: {
-    value: string;
-    label: string;
-    className?: string;
-}) {
+/* Copies, then says so for a moment. */
+function useCopied(value: string) {
     const [copied, setCopied] = useState(false);
     useEffect(() => {
         if (!copied) return;
@@ -64,10 +58,26 @@ export function CopyButton({
             await navigator.clipboard.writeText(value);
             cue('success', { volume: 0.4 });
             setCopied(true);
+            return true;
         } catch {
             cue('error');
+            return false;
         }
     }
+    return { copied, copy };
+}
+
+/* A small copy affordance beside a value (IDs, emails, phrases). */
+export function CopyButton({
+    value,
+    label,
+    className = '',
+}: {
+    value: string;
+    label: string;
+    className?: string;
+}) {
+    const { copied, copy } = useCopied(value);
     return (
         <button
             type="button"
@@ -78,5 +88,31 @@ export function CopyButton({
         >
             <CopyCheckIcon done={copied} className="size-3.5" />
         </button>
+    );
+}
+
+/* A settings row's Copy: its value's own button, in the column of the others. */
+export function CopyRowButton({ value, label }: { value: string; label: string }) {
+    const { copied, copy } = useCopied(value);
+    return (
+        <Button
+            type="button"
+            variant="outline"
+            aria-label={copied ? 'Copied' : `Copy ${label}`}
+            // Wide enough for both words, so nothing moves when one takes the other's place.
+            className="min-w-20"
+            onClick={() =>
+                void copy().then((done) => {
+                    if (done) return;
+                    toast.add({
+                        type: 'error',
+                        title: 'Copy failed',
+                        description: 'Select the value and copy it instead.',
+                    });
+                })
+            }
+        >
+            {copied ? 'Copied' : 'Copy'}
+        </Button>
     );
 }

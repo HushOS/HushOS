@@ -214,7 +214,7 @@ Non-exportability does not stop XSS: a compromised origin can still misuse a sav
 
 `/recover` needs both your email and your recovery phrase. It replaces your password and keeps the root key and permanent identity. It also revokes existing sessions and replaces the recovery phrase.
 
-`/app/account` offers these changes. Each needs fresh OPAQUE password confirmation.
+`/app/settings/security` offers these changes. Each needs fresh OPAQUE password confirmation.
 
 | Change                | What it does                                                                                                                |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------- |

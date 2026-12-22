@@ -93,7 +93,7 @@ export const sections: RoadmapSection[] = [
                 month: 'November 2026',
                 area: 'Platform',
                 title: 'Two-step sign-in',
-                body: 'After your password, a passkey or security key, a code from an authenticator app, one of ten backup codes, or your recovery phrase. You choose which is asked for first. It’s asked for at sign-in and before you change your password or your keys, turn the step off, add or remove a way to pass it, or delete your account. Turn it on in Account → Two-step sign-in; phones need version 1.6 to sign in once it’s on, and version 1.7 to use a passkey, in the apps on hushos.com.',
+                body: 'After your password, a passkey or security key, a code from an authenticator app, one of ten backup codes, or your recovery phrase. You choose which is asked for first. It’s asked for at sign-in and before you change your password or your keys, turn the step off, add or remove a way to pass it, or delete your account. Turn it on in Settings → Sign-in and security; phones need version 1.6 to sign in once it’s on, and version 1.7 to use a passkey, in the apps on hushos.com.',
                 links: [
                     {
                         kind: 'blog',
@@ -108,7 +108,7 @@ export const sections: RoadmapSection[] = [
                 month: 'November 2026',
                 area: 'Platform',
                 title: 'Approving a sign-in on another device',
-                body: 'A device you’re already signed in on can confirm a new sign-in: the new screen shows two digits and a word, and you type them on the other device, or scan the screen with your phone. It sits beside a passkey and the authenticator app as a second step, and you choose which one HushOS asks for first. On the web and in the iPhone and Android apps. Turn it on in Account → Two-step sign-in.',
+                body: 'A device you’re already signed in on can confirm a new sign-in: the new screen shows two digits and a word, and you type them on the other device, or scan the screen with your phone. It sits beside a passkey and the authenticator app as a second step, and you choose which one HushOS asks for first. On the web and in the iPhone and Android apps. Turn it on in Settings → Sign-in and security, or Account → Two-step sign-in on a phone.',
                 links: [
                     {
                         kind: 'blog',

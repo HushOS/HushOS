@@ -111,31 +111,13 @@ describe('reports by people who are not signed in', () => {
         const owner = await fixtures.member();
         const node = await fixtures.folder(owner, await fixtures.root(owner));
         const token = await fixtures.link(owner, node);
-        return (reason: string) => {
-            const report = fixtures.minted('report', owner.workspaceId);
-            return edge.call(
+        return (reason: string) =>
+            edge.call(
                 'POST',
                 '/drive/reports',
-                {
-                    id: report.id,
-                    reportIdSeed: report.seed,
-                    workspaceId: owner.workspaceId,
-                    nodeId: node.id,
-                    keyEpoch: node.keyEpoch,
-                    category: 'other',
-                    reason,
-                    via: { link: token },
-                    reporterEmail: null,
-                    keys: [
-                        {
-                            operatorUserId: operator.userId,
-                            keyEnvelope: Buffer.alloc(112, 7).toString('base64url'),
-                        },
-                    ],
-                },
+                fixtures.report(owner, node, operator, { reason, via: { link: token } }),
                 { api: '/api', headers: { 'hushos-client': 'web/99.0.0' } },
             );
-        };
     }
 
     test('two people on one network each leave their own report, and one person leaves one', async () => {

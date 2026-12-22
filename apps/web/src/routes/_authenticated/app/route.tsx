@@ -9,6 +9,7 @@ import { SearchButton } from '@/components/app/search-button';
 import { DeviceControl, openDeviceDialog } from '@/components/account/device-control';
 import { AccountDialogs } from '@/components/app/user-menu';
 import { NavigationBar } from '@/components/app/navigation-bar';
+import { BarTitle } from '@/components/app/page-title';
 import { ApprovalBanner } from '@/components/account/device-approvals';
 import { NotificationsAsk } from '@/components/account/notifications-ask';
 import { ReleaseNotice } from '@/components/app/release-notice';
@@ -172,7 +173,7 @@ function AppLayout() {
                 }
                 if (active)
                     await router.navigate({
-                        to: '/app/billing',
+                        to: '/app/settings/storage',
                         search: { plan: landing.plan },
                         replace: true,
                     });
@@ -208,7 +209,7 @@ function AppLayout() {
             <SidebarInset className="min-w-0 bg-panel md:my-2.5 md:mr-2.5 md:h-[calc(100svh-1.25rem)] md:overflow-hidden md:rounded-xl md:border md:border-rule">
                 {/*
                  * Below a desk the sidebar is a rail or a sheet, so a compact bar keeps the menu
-                 * and search in reach. On a desk the sidebar's brand line holds search, and the
+                 * and search in reach. On a phone it holds the page's title too, between them. On a desk the sidebar's brand line holds search, and the
                  * page's own header starts the sheet. The account menu is the sidebar's last row.
                  */}
                 <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-1 bg-panel px-3 sm:px-5 md:px-8 lg:hidden">
@@ -218,7 +219,8 @@ function AppLayout() {
                         size="icon"
                         className="-ml-2 text-muted-foreground hover:text-foreground"
                     />
-                    <div className="flex-1" />
+                    <BarTitle />
+                    <div className="flex-1 max-md:hidden" />
                     <SearchButton className="-mr-0.5" />
                 </header>
                 <div

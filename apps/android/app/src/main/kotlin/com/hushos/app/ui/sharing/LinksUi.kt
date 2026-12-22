@@ -945,7 +945,7 @@ private fun LinkOptionsSheet(model: DriveViewModel, item: Opened, link: LinkView
         add("never" to "Never"); add("7" to "7 days"); add("30" to "30 days"); add("365" to "A year")
     }
     // A new password needs eight characters (the core refuses fewer); empty keeps the current one.
-    val tooShort = withPassword && password.isNotEmpty() && password.length < LinkKdf.MIN_PASSWORD
+    val tooShort = withPassword && password.isNotEmpty() && LinkKdf.tooShort(password)
     val passwordReady = !withPassword || (password.isNotEmpty() && !tooShort) || (password.isEmpty() && link.hasPassword)
     Sheet(onDismissRequest = dismiss, full = true) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
