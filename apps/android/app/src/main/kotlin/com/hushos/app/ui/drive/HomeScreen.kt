@@ -208,7 +208,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         }
     }
     val carrying = filterTag?.let { tag -> (if (filterPlace == null) state.tags else state.tagsIn(filterPlace))?.nodesWith(tag.id)?.toSet() }
-    val tagged = rememberTagged(tagFilter, carrying) { filterTag?.let { if (filterPlace == null) model.tagged(it.id) else model.taggedIn(filterPlace, it.id) }.orEmpty() }
+    val tagged = rememberTagged(tagFilter, carrying, state.latest.takeIf { filterPlace == null }) { filterTag?.let { if (filterPlace == null) model.tagged(it.id) else model.taggedIn(filterPlace, it.id) }.orEmpty() }
     // Only a tag whose list is here shows its files: never ones found for a family folder that has since gone.
     val rows = if (filterTag != null) tagged.orEmpty() else state.recents
     // Recent's rows on screen: the drive's first rows, if Home is where it opened (OpenMarks).
@@ -310,13 +310,14 @@ internal fun DriveState.removedAlone(entry: Offline.Entry): Boolean = keptFolder
 
 /*
  * The items the chosen tag names (`tag`; `carrying`: the ids its list gives it, null before that list is here): looked for
- * whenever it is the one chosen, however it came to be (a fold, coming back to Home), and again when what carries it changes.
+ * whenever it is the one chosen, however it came to be (a fold, coming back to Home), and again when what carries it changes
+ * or the drive does (`changes`: a file replaced meanwhile is a newer one).
  * What lost the tag leaves at once. Null until the first look answers. A look ends with its tag.
  */
 @Composable
-internal fun rememberTagged(tag: String?, carrying: Set<String>?, find: suspend () -> List<Opened>): List<Opened>? {
+internal fun rememberTagged(tag: String?, carrying: Set<String>?, changes: Any?, find: suspend () -> List<Opened>): List<Opened>? {
     var found by remember(tag) { mutableStateOf<List<Opened>?>(null) }
-    LaunchedEffect(tag, carrying) { if (carrying != null) found = find() }
+    LaunchedEffect(tag, carrying, changes) { if (carrying != null) found = find() }
     return found?.filter { carrying?.contains(it.id) == true }
 }
 

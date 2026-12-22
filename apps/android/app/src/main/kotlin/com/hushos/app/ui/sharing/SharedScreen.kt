@@ -121,7 +121,8 @@ import kotlinx.coroutines.launch
 private fun first(name: String, email: String) = name.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() } ?: email.substringBefore('@')
 
 /* What Stop sharing or Turn off link was asked for: some of an item's people, or one of its links. */
-private data class Stopping(val item: Opened, val name: String, val shares: List<OwnedShare>, val link: LinkView?)
+/* What is about to stop. `linked`: a link opens the item too, and goes on doing so for the people taken off it. */
+private data class Stopping(val item: Opened, val name: String, val shares: List<OwnedShare>, val link: LinkView?, val linked: Boolean)
 
 /*
  * Shared, in two halves. With me: what others handed this account, each row
@@ -321,7 +322,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     outgoing?.let { row ->
         val item = row.item ?: return@let
         val name = nameOf(item)
-        fun ask(shares: List<OwnedShare>, link: LinkView? = null) { outgoing = null; stopping = Stopping(item, name, shares, link) }
+        fun ask(shares: List<OwnedShare>, link: LinkView? = null) { outgoing = null; stopping = Stopping(item, name, shares, link, linked = row.links.any { opensStill(it) }) }
         Sheet(onDismissRequest = { outgoing = null }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
                 // Everyone, not the row's first two: this is where the whole of it is read.
@@ -341,7 +342,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                 if (!item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { outgoing = null; sending = item }
                 HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4), color = alpine.divider)
                 for (share in row.shares) SheetRow("Stop sharing with ${shortName(share, row.shares)}", Icons.Outlined.PersonRemove, danger = true) { ask(listOf(share)) }
-                if (row.shares.size > 1) SheetRow("Stop sharing with everyone", Icons.Outlined.PersonRemove, danger = true) { ask(row.shares) }
+                if (row.shares.size > 1) SheetRow("Stop sharing with these people", Icons.Outlined.PersonRemove, danger = true) { ask(row.shares) }
                 for (link in row.links) SheetRow(if (row.links.size == 1) "Turn off link" else "Turn off link · ${linkIs(link)}", Icons.Outlined.LinkOff, danger = true) { ask(emptyList(), link) }
             }
         }
@@ -352,7 +353,11 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         AlertDialog(
             onDismissRequest = { stopping = null },
             title = { Text(if (row.link != null) "Turn off this link?" else "Stop sharing “${row.name}”?") },
-            text = { Text(if (row.link != null) "It stops working for everyone who has it." else "$who can’t open it any more. Copies they downloaded stay with them.") },
+            text = { Text(when {
+                row.link != null -> "It stops working for everyone who has it."
+                row.linked -> "Anyone with the link can still open it, $who too. Turn off the link to stop that."
+                else -> "$who can’t open it any more. Copies they downloaded stay with them."
+            }) },
             confirmButton = { TextButton(onClick = {
                 stopping = null
                 scope.launch {
@@ -364,6 +369,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         !ok && row.link != null -> "Couldn’t turn the link off. Check your connection and try again."
                         !ok -> "Couldn’t stop sharing. Check your connection and try again."
                         row.link != null -> "Link turned off"
+                        row.linked -> "Sharing stopped. The link still works."
                         else -> "$who can’t open “${row.name}” any more"
                     })
                     // By me reads its list again when the answer changed (accessLoads).

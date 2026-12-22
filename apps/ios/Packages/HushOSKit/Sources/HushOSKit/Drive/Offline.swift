@@ -162,15 +162,17 @@ public enum Offline {
      * every file kept from that workspace go. `own` is this account's workspace; `shared`
      * the workspaces shares still open; `ended` the files kept on their own that no share reaches
      * any more although their workspace still shares something (Vault.endedShareFiles). A family's
-     * are no share's and stay. Returns what was removed, a folder's files not counted apart.
+     * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, from a newer
+     * share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
+     * files not counted apart.
      */
     @discardableResult
-    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = []) -> [Unshared] {
+    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = [], among: Set<KeptID>? = nil) -> [Unshared] {
         changing { () -> [Unshared] in
-            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) }
+            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) && among?.contains($0.keptID) != false }
             for folder in folders { forget(folder: folder) }
             let files = entries().filter { entry in
-                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own else { return false }
+                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own, among?.contains(entry.keptID) != false else { return false }
                 return !shared.contains(workspace) || ended.contains(entry.keptID)
             }
             for entry in files { forget(entry) }

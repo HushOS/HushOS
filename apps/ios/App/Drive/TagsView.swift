@@ -425,9 +425,14 @@ private struct TagItemsView: View {
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: rows, store: store)
         .refreshable { _ = await store.refreshTags(in: place.workspace); await look() }
-        // Looked for again when what carries it changes.
-        .task(id: list.nodes(with: tagId)) { await look() }
+        // Looked for again when what carries it changes, and when the drive does: a file replaced meanwhile is a newer one.
+        .task(id: Look(nodes: list.nodes(with: tagId), drive: place.workspace == nil ? store.catalogueVersion : 0)) { await look() }
         .onChange(of: placed == nil) { _, gone in if gone { dismiss() } }
+    }
+
+    private struct Look: Equatable {
+        let nodes: [String]
+        let drive: Int
     }
 
     private func look() async {

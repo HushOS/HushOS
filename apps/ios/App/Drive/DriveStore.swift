@@ -2321,9 +2321,14 @@ final class DriveStore {
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
         await refreshMounts()
+        await settleKeptShares()
+        refreshKeptFolders(includingShares: true)
+    }
+
+    /* The shares were listed, by Shared or the tick: what an ended one left on this phone goes, and a replaced file is fetched. */
+    func settleKeptShares() async {
         await dropUnshared()
         await refreshKeptShareFiles()
-        refreshKeptFolders(includingShares: true)
     }
 
     /* Files kept on their own out of shares whose newer version couldn't be fetched: tried again after a growing wait, as a kept folder's are. */
@@ -2345,11 +2350,14 @@ final class DriveStore {
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
     private func dropUnshared() async {
-        guard mountsLoaded, mountsError == nil, let own = myWorkspace else { return }
+        guard mountsLoaded, mountsError == nil, let own = myWorkspace, let session = beginSession() else { return }
         let shared = Set(mounts.map(\.share.workspaceId))
-        let ended = await vault.endedShareFiles(roots: Set(mounts.map(\.share.node.id)), shared: shared)
-        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared, ended: ended) }
-        guard !removed.isEmpty else { return }
+        // Taken before the server is asked file by file: what is kept meanwhile isn't what those answers are about.
+        let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
+        let ended = await session.owner.endedShareFiles(roots: Set(mounts.map(\.share.node.id)), shared: shared)
+        guard current(session) else { return }
+        let removed = await Offline.apart { Offline.forgetUnshared(own: own, shared: shared, ended: ended, among: kept) }
+        guard !removed.isEmpty, current(session) else { return }
         offlineVersion += 1
         notify(removed.count == 1
             ? "“\(removed[0].name)” is no longer shared with you, so this phone removed it."
@@ -2378,7 +2386,8 @@ final class DriveStore {
         if keep, let family = familyPlace(of: item) {
             // Queued too, and fetched through its family alone (FamilyKeeps).
             BackgroundTransfers.shared.keep(item, family: family)
-        } else if keep, let parent = item.node.parentId, await ownDrive(parent) {
+        } else if keep, !isReceived(item), let parent = item.node.parentId, await ownDrive(parent) {
+            // A shared file's folder isn't known here, and an unknown one counts as this drive's: its own row says whose it is.
             // Queued like an upload: fetched by iOS, whether or not the app is open.
             BackgroundTransfers.shared.keep(item)
         } else if keep {
@@ -3216,6 +3225,7 @@ final class DriveStore {
         guard let version = item.node.currentVersion?.id else { return nil }
         do {
             _ = try await vault.api.versionURL(version, workspaceId: item.node.workspaceId)
+            offline = false
             return nil
         } catch {
             if case DriveAPIError.transport = error { offline = true }

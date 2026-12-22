@@ -515,7 +515,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         override fun onAvailable(network: android.net.Network) {
             if (!state.value.unreachable) return
             _state.update { it.copy(unreachable = false) }
-            viewModelScope.launch { sync() }
+            viewModelScope.launch {
+                sync()
+                // What others share isn't in this drive's feed: an ended share, or a file replaced, while there was no connection.
+                refreshKeptFolders(withShares = true)
+            }
         }
         override fun onLost(network: android.net.Network) {
             // A switch from Wi-Fi to mobile loses one network while the other is already up: only no network at all is offline.
@@ -1727,7 +1731,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (result != null && result.skipped.isNotEmpty()) notify("Some shares weren’t sealed again. " + result.skipped.joinToString(" "))
     }
 
-    /* Pulls what changed since the cursor and redraws the lists it touched. */
+    /* Rounds of `liveSync` in this run; main thread only. */
+    private var liveTicks = 0
+
     /*
      * Keeps lists current while the app is open, as the web polls its feed:
      * changes from other devices appear without a pull. Quiet: a failure here
@@ -1736,6 +1742,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun liveSync() {
         if (state.value.gate != Gate.SIGNED_IN || vault == null) return
         sync(quiet = true)
+        // Every half minute, as on the iPhone.
+        if (++liveTicks % 3 == 0) refreshKeptFolders(withShares = true)
         families.tick()
         // A landed upload's folder whose listing failed, or was never made, is listed again: its row waits on nothing else.
         relistLanded(pendingUploads.waitingOn(state.value))
@@ -1921,9 +1929,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * itself gone) runs its keep job again: one job per folder, in the transfers panel.
      */
     /*
-     * `withShares`: on foreground and pull to refresh, folders kept out of shares are looked at too,
-     * through their shares (a few requests, so not on every tick), and a share that stopped takes
-     * its kept copies with it.
+     * `withShares`: on foreground, on pull to refresh, back online and every third tick, folders kept out of
+     * shares are looked at too, through their shares (a few requests, so not on every tick), and a share that
+     * stopped takes its kept copies with it.
      */
     private fun refreshKeptFolders(withShares: Boolean = false) {
         val folders = Offline.folders(context)
@@ -1946,16 +1954,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Folders and files kept out of shares that stopped: their copies leave the phone, and the app says so. */
     private suspend fun dropUnshared(mounts: List<Vault.ShareMount>) {
+        val from = vault
         val received = mounts.associate { it.share.node.id to it.share.workspaceId }
         val folders = com.hushos.app.data.drive.KeepRules.unshared(Offline.folders(context), received.keys)
         val files = quietly { vault -> vault.ownWorkspaceId?.let { own -> com.hushos.app.data.drive.KeepRules.unsharedFiles(Offline.entries(context), own, received, vault::sharedFileGone) } }.orEmpty()
         val gone = folders.map { it.name } + files.map { it.name }
-        if (gone.isEmpty()) return
+        // Asked of the last session, whose files went with it: the one signed in since loses nothing by its answers.
+        if (gone.isEmpty() || vault !== from) return
         withContext(Dispatchers.IO) {
             folders.forEach { Offline.forgetFolder(context, it.key) }
             files.forEach { Offline.forget(context, it.key) }
         }
         refreshOffline()
+        closeRemovedReading()
         notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
     }
 
@@ -2098,6 +2109,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return access to listingOf(shares.map { it.first }, links.map { it.first })
     }
 
+    // With its password and its end: By me says both, so a link given another end is a changed list.
+    private fun listingOf(shares: List<OwnedShare>, links: List<LinkView>) =
+        SharingRefresh.listing(shares.map { it.id to it.role }, links.map { "${it.id} ${it.hasPassword} ${it.expiresAt}" })
+
     private suspend fun loadAccess() {
         val (access, listing) = readAccess() ?: return
         // The marks only when they differ (the same ones would redraw every row); By me whenever what is listed
@@ -2109,10 +2124,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (relist) marked.copy(accessLoads = s.accessLoads + 1) else marked
         }
     }
-    // With its password and its end: By me says both, so a link given another end is a changed list.
-    private fun listingOf(shares: List<OwnedShare>, links: List<com.hushos.app.data.drive.LinkView>) =
-        SharingRefresh.listing(shares.map { it.id to it.role }, links.map { "${it.id} ${it.hasPassword} ${it.expiresAt}" })
-
 
     /* Everything search can look through: the whole drive once the catalogue is built, else what this session opened. */
     fun searchable(): List<Opened> {
@@ -2610,9 +2621,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun refreshTags() = viewModelScope.launch {
         val from = vault
         val read = io { it.tags().first }
-        if (read != null) _state.update { it.copy(tags = read, tagsRead = true) }
-        // Never over a list already shown, nor for an account since left.
-        else if (vault === from) _state.update { it.copy(tagsRead = it.tagsRead ?: false) }
+        // An account since left has no tags to show here.
+        if (vault !== from) return@launch
+        // A failure never over a list already shown.
+        _state.update { if (read != null) it.copy(tags = read, tagsRead = true) else it.copy(tagsRead = it.tagsRead ?: false) }
         refreshFamilyTags()
     }
 
@@ -2629,7 +2641,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun editTags(workspaceId: String? = null, change: (TagRegistry) -> Unit) = viewModelScope.launch {
         val ws = workspaceId?.takeIf { families.isFamilyWorkspace(it) }?.lowercase()
         if (ws == null) {
-            io { it.saveTags(change = change) }?.let { tags -> _state.update { it.copy(tags = tags, tagsRead = true) } }
+            val from = vault
+            io { it.saveTags(change = change) }?.let { tags -> if (vault === from) _state.update { it.copy(tags = tags, tagsRead = true) } }
             return@launch
         }
         val began = vault ?: return@launch
@@ -2949,7 +2962,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         com.hushos.app.ui.sharing.pathNow(item, { folder, after -> vault.api.children(folder, ws, after) }, { vault.item(ws, it)?.node },
             { vault.api.shares(it, ws) }, { vault.api.links(it, ws) })
     }
+    /*
+     * By me's own list. The next answer is held against it, not against the last ask: a share made writes nothing to the feed,
+     * so By me could show one the last ask never saw, and its end then looked like no change.
+     */
     suspend fun sharedByMe(): List<SharedByMe>? = io { it.sharedByMe() }
+        ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
         .onSuccess { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
     /*
@@ -2967,7 +2985,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                              closed: () -> Unit): OwnedShare =
         granting(cleaned, "Couldn’t share. Check your connection and try again.",
             made = { if (it.trustChanged) trustMoved(); if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }, closed = { closed() }) { vault, onSend ->
-        ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
             vault.share(cleaned.item, grantee, role, cleaned.versionId, onSend)
         }.share
 

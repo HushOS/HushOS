@@ -35,6 +35,8 @@ struct SharedView: View {
         let item: Opened
         var share: ShareView?
         var link: LinkView?
+        /* Set with `share`: a link opens it too, and goes on doing so. */
+        var linked = false
     }
     /* The Shared tab is the one on screen. */
     private let visible: Bool
@@ -347,7 +349,7 @@ struct SharedView: View {
                 if !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
                 Divider()
                 ForEach(row.shares) { share in
-                    Button("Stop sharing with \(row.name(of: share))", systemImage: "person.badge.minus", role: .destructive) { stopping = Stopping(item: item, share: share) }
+                    Button("Stop sharing with \(row.name(of: share))", systemImage: "person.badge.minus", role: .destructive) { stopping = Stopping(item: item, share: share, linked: row.linked) }
                         .disabled(store.keyChanges.ending.contains(share.id))
                 }
                 ForEach(row.links) { link in
@@ -385,6 +387,7 @@ struct SharedView: View {
         guard let stopping else { return "" }
         if stopping.link != nil { return "It stops working for everyone who has it." }
         let who = stopping.share.map { $0.grantee.name.isEmpty ? $0.grantee.email : $0.grantee.name } ?? ""
+        if stopping.linked { return "Anyone with the link can still open it, \(who) too. Turn off the link to stop that." }
         return "\(who) can’t open it any more. Copies they downloaded stay with them."
     }
 
@@ -396,7 +399,8 @@ struct SharedView: View {
             do {
                 if let share = row.share {
                     try await store.revokeAndRotate(share, for: item)
-                    store.notify("\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
+                    store.notify(row.linked ? "Sharing stopped. The link still works."
+                        : "\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
                 } else if let link = row.link {
                     try await store.turnOffLink(link, for: item)
                     store.notify("Link turned off")
@@ -419,16 +423,17 @@ struct SharedView: View {
         if byMe {
             do {
                 mine = try await store.vault.sharedByMe()
+                store.showing(byMe: mine)
                 mineError = nil
             } catch {
                 // Left before it answered: what was shown stays.
                 guard let words = ErrorWords.say(error) else { return }
-                store.showing(byMe: mine)
                 mineError = words
             }
             mineLoaded = true
         } else {
             await store.refreshMounts()
+            await store.settleKeptShares()
         }
     }
 }

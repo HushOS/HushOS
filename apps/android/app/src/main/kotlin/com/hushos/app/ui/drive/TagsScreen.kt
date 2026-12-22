@@ -228,7 +228,8 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag,
     }
     when (asked) {
         Asked.RENAME -> {
-            var draft by rememberSaveable { mutableStateOf(tag.name) }
+            // Names stay in memory: saved state is written outside the app.
+            var draft by retain { mutableStateOf(tag.name) }
             val others = (if (place.workspace == null) state.tags else state.tagsIn(place.workspace))?.tags.orEmpty().filter { it.id != tag.id }
             val problem = nameProblem(draft, others)
             AlertDialog(
@@ -275,7 +276,8 @@ private fun nameProblem(typed: String, others: List<Tag>): String? {
 @Composable
 private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: TagsPlace, registryOf: (TagsPlace) -> TagRegistry?, adding: (TagsPlace) -> Unit, dismiss: () -> Unit) {
     val alpine = Alpine.colors
-    var name by rememberSaveable { mutableStateOf("") }
+    // Names stay in memory: saved state is written outside the app.
+    var name by retain { mutableStateOf("") }
     var chosen by rememberSaveable { mutableStateOf(first.workspace) }
     var colour by rememberSaveable { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
@@ -291,7 +293,7 @@ private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: T
             Text("New tag", style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(
                 value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") },
-                isError = problem != null, supportingText = (problem ?: "Only you see it.".takeIf { places.size == 1 })?.let { { Text(it) } },
+                isError = problem != null, supportingText = (problem ?: "Only you see it.".takeIf { places.size == 1 && place != null })?.let { { Text(it) } },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -333,7 +335,7 @@ private fun TagItemsScreen(model: DriveViewModel, state: DriveState, placed: Pla
     var selected by rememberSavedItem(model)
     BackHandler(onBack = onBack)
     folder?.let { BrowseScreen(model, state, start = it, onLeave = { folder = null }); return }
-    val found = rememberTagged(placed.key, registry?.nodesWith(placed.tag.id)?.toSet()) { if (workspace == null) model.tagged(placed.tag.id) else model.taggedIn(workspace, placed.tag.id) }
+    val found = rememberTagged(placed.key, registry?.nodesWith(placed.tag.id)?.toSet(), state.latest.takeIf { workspace == null }) { if (workspace == null) model.tagged(placed.tag.id) else model.taggedIn(workspace, placed.tag.id) }
     // A family folder's rows carry its family's marks, as in the family folder itself.
     LaunchedEffect(found?.map { it.id to it.node.changeSeq }) { found?.let { model.families.showing(it); model.families.judge(it) } }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { model.families.showing(emptyList()) } }
