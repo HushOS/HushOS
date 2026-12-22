@@ -1,0 +1,25 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_128f924014fca1 164-167
+apps/android/app/src/main/kotlin/com/hushos/app/ui/WindowPrivacy.kt
+  s_4677cab5ae2f49::t_3f2eb48298a0f6 9,31,36-38,42,44-62,69-73
+apps/android/app/src/test/kotlin/com/hushos/app/ui/WindowPrivacyTest.kt
+  s_4677cab5ae2f49::t_b48463857b6012 4,6-7,15,24-30,32,34-36,38,40-46,54,56-68,76,89
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_7e7e796f549af3 270
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e7fa146a23af451a488ab00dd9a89c6c958df370",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
