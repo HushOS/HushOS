@@ -567,7 +567,7 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
     await expect(page.getByRole('heading', { name: 'Save your new recovery phrase' })).toBeVisible({
         timeout: 120_000,
     });
-    await expect(page.getByText('your old recovery phrase no longer works')).toBeVisible();
+    await expect(page.getByText('your old phrase no longer works')).toBeVisible();
     const fresh = await wordsOn(page);
     expect(fresh.split(' ')).toHaveLength(24);
     expect(fresh).not.toBe(phrase);
@@ -635,7 +635,7 @@ test('a new recovery phrase whose reply is lost does not lock out someone with o
     });
     await expect(page).toHaveURL(/\/login/);
     await expect(
-        page.getByText('Keep both until you know which one your account uses.'),
+        page.getByText('Either these words or your old ones are your phrase now. Keep both.'),
     ).toBeVisible();
     const fresh = await wordsOn(page);
     expect(fresh.split(' ')).toHaveLength(24);
@@ -687,7 +687,7 @@ test('a new recovery phrase is shown at once wherever the person lands, and is g
     await expect(gate.getByRole('heading', { name: 'Save your new recovery phrase' })).toBeVisible({
         timeout: 120_000,
     });
-    await expect(gate.getByText('Your old recovery phrase no longer works.')).toBeVisible();
+    await expect(gate.getByText('Your old phrase no longer works.')).toBeVisible();
     const fresh = (await gate.getByRole('listitem').allInnerTexts())
         .map((item) => item.trim().split(/\s+/).at(-1))
         .join(' ');
