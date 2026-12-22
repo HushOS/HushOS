@@ -931,6 +931,7 @@ extension Vault {
         let keepName: Bool
         /* What a replacement's name record may be re-signed against once it lands (`Landing`). */
         let landing: Landing?
+        let expiresAt: Date?
     }
 
     /*
@@ -1143,7 +1144,8 @@ extension Vault {
             workspaceId: workspace.workspaceId, uploadId: begun.upload.id, nodeId: nodeId, parentId: parentId, nodeKey: nodeKey, keyEpoch: replacing?.node.keyEpoch ?? 1,
             content: content, chunkCount: layout.chunkCount, chunkBytes: layout.chunkBytes, plaintextSize: plaintextSize,
             urls: urls, final: final, replacing: replacing != nil, versionId: versionId, keepName: keepName,
-            landing: replacing.map { Landing(versionId: versionId, metadataVersion: $0.node.metadataVersion) }
+            landing: replacing.map { Landing(versionId: versionId, metadataVersion: $0.node.metadataVersion) },
+            expiresAt: parseDate(begun.upload.expiresAt)
         )
     }
 
@@ -1482,6 +1484,8 @@ extension Vault {
         public var landing: Landing? = nil
         /* Whether the upload was begun as the family's (under its ledger's keys): what its completion is gated against. */
         public var family: Bool? = nil
+        /* When the server closes the upload if it hasn't landed (nil in a record kept before it was stored). */
+        public var expiresAt: Date? = nil
 
         /* The record this upload seals when it lands, attributes and all. */
         var final: NodeMetadata { NodeMetadata(name: name, mime: mime, size: size, modified: modified, attributes: attributes ?? [:]) }
@@ -1646,7 +1650,8 @@ extension Vault {
                 partCount: Int(begun.chunkCount), replacing: begun.replacing,
                 name: begun.final.name, mime: begun.final.mime, size: begun.final.size, modified: begun.final.modified,
                 attributes: begun.final.attributes.isEmpty ? nil : begun.final.attributes,
-                urls: urls.mapValues(\.url), landing: begun.landing, family: WriteIntent.decision(begun.workspaceId)
+                urls: urls.mapValues(\.url), landing: begun.landing, family: WriteIntent.decision(begun.workspaceId),
+                expiresAt: begun.expiresAt
             )
         } catch {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)

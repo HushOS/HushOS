@@ -867,6 +867,10 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - Uploads and downloads run a Live Activity (`Widgets/`, Dynamic Island and Lock Screen).
 - Transfers hold a UIKit background task, so a lock or Home press does not suspend them at once.
 - Uploads into a family folder: see [Family uploads](docs/families.md#family-uploads).
+- A queued upload's file (`QueuedFile`, `transfers/<id>/content`) stays beside its sealed parts until the upload lands: the queue moved it out of the picker, so it is often the only copy. It goes when the upload lands or is cancelled, when a failed row is removed, and on sign-out.
+- What a refusal means is `UploadSetback` (HushOSKit): wait, start again, or fail with the file kept for Retry.
+    - The server closes an upload a day after it began (409 `expired`), and its hourly sweep lets go of it: a new file's is then a 404, a replacement's a plain 409. Both mean closed only past the upload's own `expiresAt`; before it, someone cancelled it.
+    - A closed one is aborted, sealed again from the file and sent, three times at most, then it fails. A replacement whose file got a newer version meanwhile fails instead of replacing it.
 
 ### Save to HushOS
 
@@ -875,8 +879,8 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - Every family call goes through the session's own `FamilySync.shared(for:)` (none once the session ended). Only while the sheet's session is still the keychain's (`SaveTargets.stands`, `SessionEnded`).
 - Before sealing into a family folder, the family is checked again (`SaveTargets.open`).
 - The file is then sealed as the queue's family upload (`SaveTargets.sealFamily` over `FamilyUploads.seal`).
-- Its plaintext is kept beside the parts for a re-seal after a key change (`StagedSave.seal(keep:)`):
-    - the sheet's copy is hard-linked in, never moved, so a refused family seal that removes the folder leaves the sheet the file to save elsewhere;
+- Any shared file is kept beside the parts, to be sealed again after a key change or once the server closed its upload (`StagedSave.seal`):
+    - the sheet's copy is hard-linked in, never moved, so a refused seal that removes the folder leaves the sheet the file to save elsewhere;
     - it sits under the queue folder's protection (`Unbacked.protectFile`), so a re-seal while locked can read it.
 - The note carries the family (`ShareHandoff.family`). The app adopts it as a family record (`record.family`) that `FamilyUploads` finishes or seals again.
 - Every share task and landed-part file names the server's upload (`ShareHandoff.taskDescription`, `etag-<upload>-<n>`).
@@ -890,7 +894,7 @@ What someone else's move or rename replaced, which the server keeps for the owne
 ### Staging and sweeps
 
 - Save to HushOS's plaintext is swept by owner, not by age alone.
-- A staging folder, and a `transfers/<id>` folder before the copy moves in to be sealed (`StagedSave`), names the extension process that made it (`ShareHandoff.claim`, a marker, never a lock).
+- A staging folder, and a `transfers/<id>` folder before the file goes in to be sealed (`StagedSave`), names the extension process that made it (`ShareHandoff.claim`, a marker, never a lock).
 - It stays while that process may run: only ESRCH counts as gone. A sheet suspended mid-seal, whose folder holds the only copy, is never swept for being quiet.
 - A queue folder with no note and no transfer goes when its claimant is gone, or after a day (`sweepOrphans`, run by the app's queue).
 - Adopting a note writes the queue's records first, and only then removes the note and the part files it read (`ShareHandoff.adopt`).

@@ -102,7 +102,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 
 ### Completion
 
-- The plaintext stays in the queue until the upload lands.
+- The plaintext stays in the queue until the upload lands, as every upload's does. One the server closed before that is sealed again from it (`UploadSetback`).
 - A completion refused by a key change reached mid-flight aborts, deletes the `part-N` files and seals afresh from `content` (`FamilyUploads.finish`, which also opens the family after a background launch). Such refusals:
     - 409 `conflict` with `data.conflicted` (`DriveAPIError.conflicted`);
     - a late `rotating`/`stale`;

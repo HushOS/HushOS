@@ -20,15 +20,18 @@ import UIKit
  * the app to run with a network: in the foreground, or when iOS grants the
  * background task below. Once sealed, iOS's own session waits for a network.
  *
+ * An upload's file stays beside its parts until it lands: an upload the server closed before
+ * that (a phone off for a day) begins again from it by itself. What an answer means for it is
+ * HushOSKit's `UploadSetback`.
+ *
  * An upload into a family folder is sealed with the area ledger's keys (the family checked in
  * this process first, which a background launch does from its device record). A key change the
  * folder hasn't reached yet (the ledger's KEY_CHANGE_PENDING, the server's 409 `rotating`) is a
  * wait, not a failure: the row says "Finishing a key change…" and the upload is looked up and
  * sealed again (5 s, doubling to a minute), in a task of its own so the rest of the queue keeps
  * moving, until it goes or half an hour from when it began waiting (kept in the record) has
- * passed. Its plaintext stays until it lands: a key change that reaches the folder while the
- * parts are in flight makes the server refuse the completion, and the upload is sealed afresh
- * from the file, waiting as before, rather than lost.
+ * passed. A key change that reaches the folder while the parts are in flight makes the server
+ * refuse the completion, and the upload is sealed afresh from the file, waiting as before.
  *
  * A family folder's file kept on this phone goes through its family alone (HushOSKit's FamilyKeeps):
  * planned, given fresh addresses and decrypted in a task of the family's own, once the family is
@@ -85,6 +88,8 @@ final class BackgroundTransfers {
         var replacingVersionId: String?
         /* A family replacement that went live whose name record is still to be signed again (FamilyUploads). */
         var published: Vault.Published?
+        /* How often the upload was begun again because the server closed it (UploadSetback.limit). */
+        var restarts: Int?
         /* A family's keep: the family's mark as it was asked for, moved once what was kept from the family is let go of (Offline.mark). */
         var keepMark: String?
 
@@ -156,6 +161,8 @@ final class BackgroundTransfers {
         if let data = try? Data(contentsOf: root.appendingPathComponent("records.json")),
            let saved = try? JSONDecoder().decode([Record].self, from: data) {
             records = saved.filter { $0.state != .done }
+            // Landed, and the app stopped before its folder went: the file in it goes now.
+            for landed in saved where landed.state == .done { try? FileManager.default.removeItem(at: root.appendingPathComponent(landed.id.uuidString, isDirectory: true)) }
         }
         let configuration = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
         configuration.sessionSendsLaunchEvents = true
@@ -205,7 +212,7 @@ final class BackgroundTransfers {
         record.replacingVersionId = replacingVersionId
         let directory = folder(record.id)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let content = directory.appendingPathComponent("content")
+        let content = QueuedFile.url(in: directory)
         if (try? FileManager.default.moveItem(at: fileURL, to: content)) == nil {
             try? FileManager.default.copyItem(at: fileURL, to: content)
         }
@@ -442,7 +449,7 @@ final class BackgroundTransfers {
                 // The server completed it; only its row didn't open in this process.
                 land(id, opened: false)
             } catch {
-                fail(id, error)
+                if await !startAgain(id, after: error, vault) { fail(id, error) }
             }
         }
         save()
@@ -474,7 +481,7 @@ final class BackgroundTransfers {
     private func seal(_ record: Record, _ vault: Vault) async throws {
         try versionKept(record.id)
         let directory = folder(record.id)
-        let content = directory.appendingPathComponent("content")
+        let content = QueuedFile.url(in: directory)
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
@@ -491,8 +498,7 @@ final class BackgroundTransfers {
         case .sealed(let sealed):
             // The looks of a wait are no failures of the parts, which have a limit of their own.
             update(record.id) { $0.sealed = sealed; $0.state = .sending; $0.keyChangeSince = nil; $0.failures = 0 }
-            // The parts hold the file now, sealed, and the record says so on disk; the plaintext copy goes.
-            if save() { try? FileManager.default.removeItem(at: content) }
+            save()
             start(record.id, skipping: [])
         }
     }
@@ -511,6 +517,24 @@ final class BackgroundTransfers {
     /* Before an upload is sealed: the version its record names and the disk doesn't is written, or nothing is sent. */
     private func versionKept(_ id: UUID) throws {
         if unkept.contains(id), let version = record(id)?.replacingVersionId { try goesOver(version, id) }
+    }
+
+    /* An upload the server closed before it landed, begun again from its file by the next pass. False: not such an upload. */
+    private func startAgain(_ id: UUID, after error: Error, _ vault: Vault) async -> Bool {
+        guard let record = record(id), let sealed = record.sealed,
+              UploadSetback.of(error, expiresAt: sealed.expiresAt, restarts: record.restarts ?? 0, in: folder(id)) == .startAgain else { return false }
+        // Whatever the server still holds for it is room the new one needs.
+        await vault.abortUpload(sealed)
+        guard self.record(id)?.sealed?.uploadId == sealed.uploadId else { return true }
+        update(id) {
+            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.restarts = (record.restarts ?? 0) + 1
+        }
+        inFlight[id] = nil
+        save()
+        QueuedFile.dropAttempt(in: folder(id))
+        for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
+        pumpAgain = true
+        return true
     }
 
     /*
@@ -575,7 +599,7 @@ final class BackgroundTransfers {
         case .landedUnopened:
             land(id, opened: false)
         case .reseal:
-            // Sealed again from the kept file, waiting out the key change as before; none of the old parts goes (their
+            // Sealed again from the kept file, waiting out a key change as before; none of the old parts goes (their
             // tasks are stopped, and a late callback names the old upload, so its ETag is dropped).
             update(id) { $0.state = .waiting; $0.expired = []; $0.failures = 0 }
             save()
@@ -762,14 +786,20 @@ final class BackgroundTransfers {
         save()
     }
 
-    /* An expired address is signed again; anything else waits a growing while and goes again, up to a limit (QueuePause). */
+    /*
+     * An expired address is signed again; anything else waits a growing while and goes again, up to a limit (QueuePause). The
+     * store answers 404 to a part of an upload it let go of: asked for a new address, the server says whether it is closed.
+     */
     private func retry(_ id: UUID, piece: Int, status: Int) {
-        guard let failures = record(id)?.failures else { return }
-        switch pause.part(status: status, failures: failures + 1) {
+        guard let record = record(id) else { return }
+        switch pause.part(status: status, failures: record.failures + 1) {
         case .waits:
             break
         case .signAgain:
             update(id) { $0.expired.insert(piece) }
+            Task { await pump() }
+        case .again where status == 404 && record.kind == .upload:
+            update(id) { $0.expired.insert(piece); $0.failures += 1 }
             Task { await pump() }
         case .again(let delay):
             update(id) { $0.failures += 1 }
@@ -968,15 +998,8 @@ final class BackgroundTransfers {
                 }
             }
         }
-        // An upload that failed before it was sealed still has its file: that stays for a retry, the rest goes.
-        let content = folder(id).appendingPathComponent("content")
-        if FileManager.default.fileExists(atPath: content.path) {
-            for item in (try? FileManager.default.contentsOfDirectory(at: folder(id), includingPropertiesForKeys: nil)) ?? [] where item.lastPathComponent != "content" {
-                try? FileManager.default.removeItem(at: item)
-            }
-        } else {
-            try? FileManager.default.removeItem(at: folder(id))
-        }
+        // An upload's file stays for a retry; the rest goes.
+        QueuedFile.dropAttempt(in: folder(id))
         if let record = record(id) { ended(record, reason: message) }
     }
 
@@ -993,15 +1016,14 @@ final class BackgroundTransfers {
 
     /* Whether a failed upload kept its file, so it can be sent again. */
     func canRetry(_ record: Record) -> Bool {
-        record.kind == .upload && record.state == .failed
-            && FileManager.default.fileExists(atPath: folder(record.id).appendingPathComponent("content").path)
+        record.kind == .upload && record.state == .failed && QueuedFile.isKept(in: folder(record.id))
     }
 
     /* Sends a failed upload again from the file it kept: sealed anew, since the server dropped the first attempt. */
     func retry(_ id: UUID) {
         guard let record = records.first(where: { $0.id == id }), canRetry(record) else { return }
         update(id) {
-            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil
+            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil
         }
         save()
         Task { await pump() }
@@ -1133,7 +1155,7 @@ extension BackgroundTransfers.Record {
     var familyUpload: FamilyUpload? {
         guard let family, let folderId else { return nil }
         return FamilyUpload(family: family, folderId: folderId, name: name, mime: mime, replacingId: replacingId, replacingVersionId: replacingVersionId,
-                            sealed: sealed, etags: etags, keyChangeSince: keyChangeSince, published: published)
+                            sealed: sealed, etags: etags, keyChangeSince: keyChangeSince, published: published, restarts: restarts)
     }
 
     /* A family's keep, as HushOSKit decides about it. */
@@ -1166,5 +1188,6 @@ extension BackgroundTransfers.Record {
         keyChangeSince = upload.keyChangeSince
         replacingVersionId = upload.replacingVersionId
         published = upload.published
+        restarts = upload.restarts
     }
 }
