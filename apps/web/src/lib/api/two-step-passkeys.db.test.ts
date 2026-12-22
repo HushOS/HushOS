@@ -934,3 +934,24 @@ describe('the default', () => {
         expect((await edge.signIn(who)).status).toBe(200);
     });
 });
+    test('that refusal takes none of the token’s five answers: told on the fifth, the next press with the same token goes through', async () => {
+        const { cookie, factorId, codes } = await withKey();
+        const { token } = await stepUp(cookie);
+        const remove = async (code: string, body: object) =>
+            edge.call(
+                'DELETE',
+                `/two-step/methods/${factorId}`,
+                {
+                    ...(await password(cookie)),
+                    twoStep: { token, proof: { kind: 'backup', code } },
+                    ...body,
+                },
+                { cookie },
+            );
+        for (let wrong = 0; wrong < 4; wrong += 1)
+            expect((await remove('AAAAA-AAAAA', { stepStays: true })).body.code).toBe('step-wrong');
+        for (let told = 0; told < 2; told += 1)
+            expect((await remove(codes[0]!, { stepStays: true })).body.code).toBe('last-method');
+        expect((await remove(codes[0]!, {})).body).toEqual({ removed: true, on: false });
+    });
+

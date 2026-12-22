@@ -1101,6 +1101,16 @@ function AppDialog({
     onDone,
 }: Omit<SetupProps, 'first'> & {
     /* `on`: the account's first method. `add`: an app beside its keys. `replace`: a new app for the old. */
+    // The new title is read out from there; the press was elsewhere.
+    const toTitle = () => document.getElementById(`${frameId}-title`)?.focus();
+    /* True when the account turns out to have an app this dialog did not know of. */
+    async function appThere() {
+        if (replacing) return false;
+        const now = await queryClient.fetchQuery({ ...twoStepQueryOptions, staleTime: 0 });
+        if (!now.methods.some(({ kind }) => kind === 'totp')) return false;
+        setReplacing(true);
+        return true;
+    }
     mode: 'on' | 'add' | 'replace';
 }) {
     const codeId = useId();
@@ -1108,12 +1118,24 @@ function AppDialog({
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
     const [pending, setPending] = useState(false);
+            // Before anything is sent: a replacement is agreed to as one.
+            if (step.challenge && (await appThere())) return toTitle();
     const [error, setError] = useState('');
     const [app, setApp] = useState<{ id: string; secret: string; uri: string } | null>(null);
     const [code, setCode] = useState('');
     const [signOutOthers, setSignOutOthers] = useState(true);
     const on = useTurnedOn({ user, onClose, onDone });
-    const replacing = mode === 'replace';
+    // An account has one app, so with one there this replaces it. Another tab can add it while
+    // this is open: the dialog then says so, and waits for another press (`appThere`).
+    const [replacing, setReplacing] = useState(mode === 'replace');
+    const queryClient = useQueryClient();
+            // The step went on elsewhere, perhaps with an app: said with the step's fields. If it
+            // can't be read now, the next press looks again.
+            const there =
+                (cause as { code?: unknown } | null)?.code === 'two-step' &&
+                (await appThere().catch(() => false));
+    const { id: frameId } = useContext(FrameContext);
+            if (there) toTitle();
     // Another tab can turn the step on while this is open: it then asks for the step, and this
     // app is added beside the method there.
     const turningOn = mode === 'on' && !step.challenge;
@@ -1437,8 +1459,12 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
             if (at !== era.current) return;
             cue('success');
             if (!added.backupCodes) {
-                // The server's own answer, or it would not have been read: the key is on the
-                // account. Without codes the step was on already, turned on in another tab.
+                // Turning the step on always comes back with the codes: without them they were
+                // missed, and the section behind is read again.
+                if (turningOn)
+                    throw new LostReply(
+                        'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
+                    );
                 onDone('Passkey or security key added');
                 onClose();
                 return;

@@ -436,7 +436,8 @@ export async function recordStepFailure(answer: StepAttempt): Promise<StepFailur
 /*
  * Gives back the slot an answer took, when the answer could not be looked at for a reason of
  * the server's own (a key it no longer has): nothing was guessed, so nothing is used up. Only
- * a slot that is still open goes back; one already counted wrong stays counted.
+ * a slot that is still open goes back; one already counted wrong stays counted. Also when a right
+ * answer was not spent, because the person has to be told something first (`last-method`).
  */
 export async function returnStepAnswer(answer: StepAttempt) {
     await db.transaction(async (tx) => {

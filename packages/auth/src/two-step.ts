@@ -1291,12 +1291,17 @@ export async function removeTwoStepMethod(
     await settleChangeStep(checked, removed, removed.status === 'ok', {
         codesGone: removed.status === 'ok' && removed.turnedOff,
     });
-    if (removed.status === 'last')
+    if (removed.status === 'last') {
+        // Asked again once they know: the slot goes back too, or on the token's last one the
+        // press that agrees would find the step over.
+        if (checked)
+            await quietly('last-method', () => twoStepRepository.returnStepAnswer(checked.attempt));
         throw new AuthError(
             'This is your only method now, so removing it turns two-step sign-in off.',
             409,
             { code: 'last-method' },
         );
+    }
     if (removed.status !== 'ok') throw new AuthError('This method isn’t on your account.', 404);
     if (removed.turnedOff) {
         await record({ userId: user.id, kind: 'two-step-off', method: removed.kind });
