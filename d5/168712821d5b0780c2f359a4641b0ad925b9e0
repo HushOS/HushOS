@@ -1,0 +1,39 @@
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_340f5e1d36c849 482-486,770-771,778-779,781-791
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Tags.swift
+  s_4677cab5ae2f49::t_a65f1cfa518a7f 196-199,201-208
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyReplaceKeys.swift
+  s_4677cab5ae2f49::t_8d4d02f4dfa45c 44-46,64-73,97
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_54ffce3d54e569 160-161,163,165-172,216-217,219-221,247-264,266,271,275-276,278,284,295,306,310-324,331-332,390-397,405,440-448,497,571-592,651-688,710-714,736-740,742,771-774,776-777,780,786,790,794-795,797-798,802-807
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalkWork.swift
+  s_4677cab5ae2f49::t_66ec909d29b211 148-150
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_8af68b55fc506d 334-336,342,345-349,356-363
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_0e08a8f3ba7a13 364-368
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_1860b3c404c21e 88-89
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_651102c26f31f9 49-54,56-61,63-64,90-91,535-557,1506-1507,1552-1558,1586-1745,1923
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_24df145815300b 1438
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_d02ed700352545 280-281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d5168712821d5b0780c2f359a4641b0ad925b9e0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
