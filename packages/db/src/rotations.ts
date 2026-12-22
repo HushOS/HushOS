@@ -3,7 +3,9 @@ import { db } from './client';
 import {
     LINK_KDF_VERSION,
     LOW_EPOCH_MAX,
-    SHARE_ENVELOPE_BYTES,
+    SHARE_ENVELOPE_LENGTHS,
+    ofServedLength,
+    shareFormsHold,
     activeRotation,
     inRepair,
     REPAIR_MS,
@@ -1036,6 +1038,37 @@ export async function rotateNodeIn(
         ready.some((row) => !submitted.has(row.id))
     )
         return 'stale';
+    // Sealed for keys that somebody has replaced since by upgrading: read and sealed again. Left to
+    // the share's own row below, the share would end with nobody having asked for it.
+    const sealed = rotated.shares.filter((share) =>
+        SHARE_ENVELOPE_LENGTHS.includes(share.shareEnvelope.length),
+    );
+    const held = sealed.length
+        ? await tx
+              .select({ id: driveShares.id, granteeUserId: driveShares.granteeUserId })
+              .from(driveShares)
+              .where(
+                  and(
+                      inArray(
+                          driveShares.id,
+                          sealed.map((share) => share.id),
+                      ),
+                      eq(driveShares.nodeId, item.id),
+                      isNull(driveShares.revokedAt),
+                  ),
+              )
+        : [];
+    const grantees = new Map(held.map((row) => [row.id, row.granteeUserId]));
+    const forms = sealed.flatMap((share) => {
+        const granteeUserId = grantees.get(share.id);
+        if (!granteeUserId) return [];
+        return [share.shareEnvelope, share.prevShareEnvelope].flatMap((shareEnvelope) =>
+            shareEnvelope && SHARE_ENVELOPE_LENGTHS.includes(shareEnvelope.length)
+                ? [{ granteeUserId, shareEnvelope }]
+                : [],
+        );
+    });
+    if (!(await shareFormsHold(tx, input.userId, forms))) return 'stale';
     const key = await currentSigningKey(tx, input.userId);
     if (!key) return 'bad-signature';
     // Every record is checked before anything is written. Signed over what is stored: the
@@ -1358,18 +1391,17 @@ export async function rotateNodeIn(
             })),
         );
     /*
-     * Only suite 3 is written; anything else is left unsealed and revoked below. In a family folder
+     * Only suites 4 and 5 are written; anything else is left unsealed and revoked below. In a family folder
      * a share to the walker is left too: they open the item as a member, and the walker becomes
      * every share's granter, which no share to oneself may have (drive_shares_not_self), so
      * sealing it would roll the whole node back. One made before they joined ends here.
      */
-    for (const share of rotated.shares.filter(
-        (entry) => entry.shareEnvelope.length === SHARE_ENVELOPE_BYTES,
-    )) {
+    for (const share of sealed) {
         // The walker's own previous envelope, sealed at the node's current epoch: taken only in
-        // suite 4 and only where the share's row stands at that epoch (what it was sealed for).
+        // suite 4 or 5 and only where the share's row stands at that epoch (what it was sealed for).
         const resealed =
-            share.prevShareEnvelope?.length === SHARE_ENVELOPE_BYTES
+            share.prevShareEnvelope &&
+            SHARE_ENVELOPE_LENGTHS.includes(share.prevShareEnvelope.length)
                 ? share.prevShareEnvelope
                 : null;
         const theirs = resealed
@@ -1620,7 +1652,7 @@ async function freezeNodeIn(
                     eq(driveShares.nodeId, nodeId),
                     isNull(driveShares.revokedAt),
                     eq(driveShares.prevKeyEpoch, before!.prevKeyEpoch!),
-                    sql`octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`,
+                    ofServedLength(driveShares.prevShareEnvelope),
                 ),
             );
         // Apart, as a name that went back changes the envelope, which clears the mark by itself.

@@ -117,13 +117,18 @@ export const ROTATION_REQUEST_BYTES = 4 * 1024 * 1024;
 
 /*
  * A share envelope is suite 4 (an ephemeral X25519 key, ML-KEM-768 and the
- * granter's hybrid signature, docs/identity-pq-design.md), and nothing
- * else is written or served. Suites 1, 2 and 3 no longer open on any client;
- * their lengths are kept only so the server can tell an outdated client to update rather than call its envelope
- * malformed.
+ * granter's hybrid signature, docs/identity-pq-design.md) or, where one of the two
+ * people is on version 3 keys, suite 5 in the length their keys give it
+ * (docs/identity-v3-design.md 3); nothing else is written or served. Suites 1, 2 and 3
+ * no longer open on any client; their lengths are kept only so the server can tell an
+ * outdated client to update rather than call its envelope malformed.
  */
-export const SHARE_SUITE = 4;
-export const SHARE_ENVELOPE_BYTES = SIZES.share[SHARE_SUITE];
+export const SHARE_ENVELOPE_LENGTHS: readonly number[] = [
+    SIZES.share[4],
+    ...Object.values(SIZES.shareV5),
+];
+/* The longest of them, which every limit of a request makes room for. */
+export const MAX_SHARE_ENVELOPE_BYTES = SIZES.shareV5['87-1024'];
 
 /*
  * The most shares, and links, not yet ended on all the top folders of one family together: a

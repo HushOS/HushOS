@@ -1,3 +1,4 @@
+import { upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
 import type * as drive from '@hushos/drive/server';
@@ -155,7 +156,7 @@ const shareFields = {
     role,
     keyEpoch: t.Integer(),
     createdAt: t.String(),
-    suite: t.Union([t.Literal(1), t.Literal(2), t.Literal(3), t.Literal(4)]),
+    suite: t.Union([t.Literal(1), t.Literal(2), t.Literal(3), t.Literal(4), t.Literal(5)]),
     grantee: t.Object({ id: t.String(), name: t.String(), email: t.String() }),
     // In a family folder: who made it (docs/family-sharing-design.md 5).
     sharedById: t.Optional(t.Nullable(t.String())),
@@ -234,27 +235,30 @@ export const spacesResponse = t.Object({
     ),
 });
 
+const receivedShareFields = {
+    id: t.String(),
+    workspaceId: t.String(),
+    role,
+    keyEpoch: t.Integer(),
+    shareEnvelope: t.String(),
+    // Set together while a rotation in flight replaced an envelope that still opens, null otherwise.
+    prevShareEnvelope: t.Nullable(t.String()),
+    prevKeyEpoch: t.Nullable(t.Integer()),
+    createdAt: t.String(),
+    cursor: t.String(),
+    node,
+};
 /* GET /drive/shares: each share received, its node a root of its own seen as a grantee. */
 export const sharedWithMeResponse = t.Object({
     shares: t.Array(
         t.Object({
-            id: t.String(),
-            workspaceId: t.String(),
-            role,
-            keyEpoch: t.Integer(),
-            shareEnvelope: t.String(),
-            // Set together while a rotation in flight replaced a suite 4 envelope, null otherwise.
-            prevShareEnvelope: t.Nullable(t.String()),
-            prevKeyEpoch: t.Nullable(t.Integer()),
-            createdAt: t.String(),
-            cursor: t.String(),
+            ...receivedShareFields,
             granter: t.Object({
                 id: t.String(),
                 name: t.String(),
                 email: t.String(),
                 ...servedIdentityFields,
             }),
-            node,
             // A family share: the family's name, its maker and their record (family sharing, 5).
             family: t.Optional(
                 t.Nullable(
@@ -280,6 +284,42 @@ export const sharedWithMeResponse = t.Object({
 export const sharedByMeResponse = t.Object({
     shares: t.Array(t.Object({ ...shareFields, node, granteeIdentity: servedIdentity })),
     links: t.Array(t.Object({ ...linkFields, node })),
+});
+
+/* Everybody in one of the two lists below, once, with their keys and the link that brought them there. */
+const people = t.Array(
+    t.Object({
+        id: t.String(),
+        name: t.String(),
+        email: t.String(),
+        ...servedIdentityFields,
+        // Only for somebody whose keys now came by the upgrade to version 3.
+        upgrade: t.Optional(upgradeLink),
+    }),
+);
+/* GET /drive/shares/received: GET /drive/shares, with everybody listed once and named by id. */
+export const sharesReceivedResponse = t.Object({
+    shares: t.Array(
+        t.Object({
+            ...receivedShareFields,
+            granterId: t.String(),
+            family: t.Nullable(
+                t.Object({
+                    name: t.String(),
+                    sharedById: t.Nullable(t.String()),
+                    record: shareRecord,
+                }),
+            ),
+        }),
+    ),
+    people,
+});
+/* GET /drive/shares/given: GET /drive/shares/mine, the same way. */
+const { grantee: _grantee, ...givenShareFields } = shareFields;
+export const sharesGivenResponse = t.Object({
+    shares: t.Array(t.Object({ ...givenShareFields, node, granteeId: t.String() })),
+    links: t.Array(t.Object({ ...linkFields, node })),
+    people,
 });
 
 /* GET /drive/nodes/:id/children: a page of a folder; nodes as a grantee sees them through a share. */

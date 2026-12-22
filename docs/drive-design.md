@@ -1857,7 +1857,7 @@ A share or link of an item whose own key was lost isn't among what is kept: it e
 - A batch is sent in parts of at most 4 MiB, in order, each node whole (`rotationParts` on every client). A node heavier than that goes alone.
     - Why: a page of widely shared files runs to megabytes (a hybrid share is about 6 KB), and the server applies each node on its own, so nothing ties a batch to one request.
     - The part size is `ROTATION_REQUEST_BYTES` on the web and Android and `rotationRequestBytes` on iOS; each client's tests hold it at or below the server's cap.
-    - The server's cap on the route is 8 MiB, above the heaviest node its schema accepts (about 6.8 MiB). `rotation-body.test.ts` holds the two together.
+    - The server's cap on the route is 20 MiB, above the heaviest node its schema accepts (about 17.4 MiB). `heaviest-body.test.ts` holds the two together.
     - What one part applied is kept even if a later part fails. Tests: `a part that landed stays applied when a later part is lost` (web), `aPartThatLandedStaysAppliedWhenALaterPartOfTheBatchIsLost` (iOS `RotationTests`, Android `ContactTrustTest`).
 - The node's `change_seq` as the client read it is the precondition on every row.
 - A fresh subtree is not work (`listRotationWork`): nodes made after the rotation began, each wrapped under its parent's current key, the top one under a parent already at the target.

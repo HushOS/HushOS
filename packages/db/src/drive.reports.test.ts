@@ -7,6 +7,7 @@ import {
     createTestAccount,
     createTestIdentity,
     heldByAddLink,
+    onVersion3,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -126,7 +127,7 @@ async function report(
         reporterUserId: null,
         reporterEmail: null,
         reporterAddressHash: hash('1.2.3.4'),
-        keys: operators.map((o) => ({ operatorUserId: o.userId, keyEnvelope: randomBytes(112) })),
+        keys: operators.map((o) => ({ operatorUserId: o.userId, keyEnvelope: randomBytes(1224) })),
         ...overrides,
     });
 }
@@ -144,8 +145,7 @@ beforeEach(async () => {
         wrappingNonce: randomBytes(24),
         encryptedKey: randomBytes(48),
     });
-    await identityFor(owner.userId);
-    await identityFor(operator.userId);
+    for (const { userId } of [owner, guest, operator]) await identityFor(userId);
     await db.update(users).set({ role: 'admin' }).where(eq(users.id, operator.userId));
     const created = await signed.createRoot({
         workspaceId: owner.workspaceId,
@@ -203,7 +203,7 @@ describe('filing a report', () => {
         expect(deep?.children[0]?.metadataSigner).toEqual({ id: owner.userId });
         expect(deep?.children[0]?.versionSigner?.id).toBe(owner.userId);
         expect(await reports.listReportChildren(made.report.id, rootId)).toBeNull();
-        expect(await reports.getReportKey(made.report.id, operator.userId)).toHaveLength(112);
+        expect(await reports.getReportKey(made.report.id, operator.userId)).toHaveLength(1224);
         expect(await reports.getReportKey(made.report.id, guest.userId)).toBeNull();
         const detail = await reports.getReport(made.report.id);
         expect(detail?.events.map((e) => e.action)).toEqual(['reported']);
@@ -223,14 +223,14 @@ describe('filing a report', () => {
         expect(
             (
                 await report(inner, {
-                    keys: [{ operatorUserId: guest.userId, keyEnvelope: randomBytes(112) }],
+                    keys: [{ operatorUserId: guest.userId, keyEnvelope: randomBytes(1224) }],
                 })
             ).status,
         ).toBe('operators-changed');
         expect((await report(inner, { keys: [] })).status).toBe('operators-changed');
     });
 
-    test('a key envelope is a sealed box or a hybrid envelope, and nothing between', async () => {
+    test('a key envelope is of the suite its operator’s keys ask for, and no other', async () => {
         const inner = await folder(rootId, rootEpoch);
         const operators = await reports.listOperators();
         // The reporter needs each operator's full identity to seal a hybrid envelope and check
@@ -254,27 +254,42 @@ describe('filing a report', () => {
         });
         if (hybrid.status !== 'ok') throw new Error(hybrid.status);
         // Each attempt is a different reporter, so it is refused for its envelope, not as a duplicate.
-        for (const size of [111, 113, 1223, 1225]) {
-            await expect(
-                report(inner, {
-                    id: randomUUID(),
-                    reporterAddressHash: hash(`reporter-${size}`),
-                    keys: operators.map((o) => ({
-                        operatorUserId: o.userId,
-                        keyEnvelope: randomBytes(size),
-                    })),
-                }),
-            ).rejects.toThrow();
-        }
-        // A later seal for a promoted operator may be hybrid while the reporter's was not.
+        const sealed = (size: number) =>
+            report(inner, {
+                id: randomUUID(),
+                reporterAddressHash: hash(`reporter-${size}`),
+                keys: operators.map((o) => ({
+                    operatorUserId: o.userId,
+                    keyEnvelope: randomBytes(size),
+                })),
+            });
+        for (const size of [112, 1223, 1225, 1704])
+            expect(await sealed(size)).toEqual({ status: 'operators-changed' });
+        // On the larger keys now: what was sealed to the smaller ones is made again.
+        await onVersion3(operators[0]!.userId);
+        for (const size of [1224, 1703, 1705])
+            expect(await sealed(size)).toEqual({ status: 'operators-changed' });
+        expect((await sealed(1704)).status).toBe('ok');
         const later = await createTestAccount();
         await identityFor(later.userId);
         await db.update(users).set({ role: 'admin' }).where(eq(users.id, later.userId));
         const added = await reports.addReportKeys(hybrid.report.id, operators[0]!.userId, [
-            { operatorUserId: later.userId, keyEnvelope: randomBytes(112) },
+            { operatorUserId: later.userId, keyEnvelope: randomBytes(1224) },
         ]);
         expect(added).toEqual({ status: 'ok', added: 1 });
-        expect((await reports.getReportKey(hybrid.report.id, later.userId))!.length).toBe(112);
+        expect((await reports.getReportKey(hybrid.report.id, later.userId))!.length).toBe(1224);
+        // The same for a copy another operator makes.
+        const last = await createTestAccount();
+        await identityFor(last.userId);
+        await onVersion3(last.userId);
+        await db.update(users).set({ role: 'admin' }).where(eq(users.id, last.userId));
+        const copy = (size: number) =>
+            reports.addReportKeys(hybrid.report.id, operators[0]!.userId, [
+                { operatorUserId: last.userId, keyEnvelope: randomBytes(size) },
+            ]);
+        expect(await copy(1224)).toEqual({ status: 'operators-changed' });
+        expect(await reports.getReportKey(hybrid.report.id, last.userId)).toBeNull();
+        expect(await copy(1704)).toEqual({ status: 'ok', added: 1 });
     });
 
     test('a file report and a folder report survive the owner purging the tree', async () => {
@@ -820,17 +835,17 @@ describe('re-sealing', () => {
         expect(await reports.getReportKey(made.report.id, later.userId)).toBeNull();
 
         const added = await reports.addReportKeys(made.report.id, operator.userId, [
-            { operatorUserId: later.userId, keyEnvelope: randomBytes(112) },
+            { operatorUserId: later.userId, keyEnvelope: randomBytes(1224) },
             // The original operator's key must not be swapped out.
-            { operatorUserId: operator.userId, keyEnvelope: randomBytes(112) },
+            { operatorUserId: operator.userId, keyEnvelope: randomBytes(1224) },
             // A member is not an operator, whatever the caller says.
-            { operatorUserId: guest.userId, keyEnvelope: randomBytes(112) },
+            { operatorUserId: guest.userId, keyEnvelope: randomBytes(1224) },
         ]);
         expect(added).toEqual({ status: 'ok', added: 1 });
         expect(
             (await reports.getReportKey(made.report.id, operator.userId))!.equals(original),
         ).toBe(true);
-        expect(await reports.getReportKey(made.report.id, later.userId)).toHaveLength(112);
+        expect(await reports.getReportKey(made.report.id, later.userId)).toHaveLength(1224);
         expect(await reports.getReportKey(made.report.id, guest.userId)).toBeNull();
         expect((await reports.listReportKeyHolders(made.report.id)).every((o) => o.sealed)).toBe(
             true,
@@ -842,7 +857,7 @@ describe('re-sealing', () => {
         // Nothing to add is not an event.
         expect(
             await reports.addReportKeys(made.report.id, operator.userId, [
-                { operatorUserId: later.userId, keyEnvelope: randomBytes(112) },
+                { operatorUserId: later.userId, keyEnvelope: randomBytes(1224) },
             ]),
         ).toEqual({ status: 'ok', added: 0 });
         expect((await reports.getReport(made.report.id))?.events).toHaveLength(2);
@@ -879,7 +894,7 @@ describe('release', () => {
         expect((await reports.getReport(dismissed.report.id))?.events.map((e) => e.action)).toEqual(
             ['reported', 'dismissed'],
         );
-        expect(await reports.getReportKey(held.report.id, operator.userId)).toHaveLength(112);
+        expect(await reports.getReportKey(held.report.id, operator.userId)).toHaveLength(1224);
         const kept = (await reports.getReport(held.report.id))!.report;
         expect(reports.isReleased(kept)).toBe(false);
         expect(kept.reporterAddressHash).toHaveLength(32);
@@ -889,7 +904,6 @@ describe('release', () => {
     test('a release clears who reported it, through which share, their reason and the snapshot’s envelopes; the purge still finds the copies', async () => {
         const project = await folder(rootId, rootEpoch);
         const doc = await file(project.id, project.keyEpoch);
-        await identityFor(guest.userId);
         const shared = await drive.createShare({
             workspaceId: owner.workspaceId,
             nodeId: project.id,
@@ -1080,7 +1094,7 @@ describe('release', () => {
             expect([dismissal, filing]).toEqual(['closed', 'ok']);
             expect(final.status).toBe('filed');
             expect(final.heldAt).not.toBeNull();
-            expect(await reports.getReportKey(made.report.id, operator.userId)).toHaveLength(112);
+            expect(await reports.getReportKey(made.report.id, operator.userId)).toHaveLength(1224);
         }
         expect(['ok', 'released']).toContain(hold);
     });
@@ -1091,13 +1105,13 @@ describe('release', () => {
         if (open.status !== 'ok' || closed.status !== 'ok') throw new Error('not filed');
         await reports.setReportHold(open.report.id, operator.userId, true);
         await reports.setReportHold(open.report.id, operator.userId, false);
-        expect(await reports.getReportKey(open.report.id, operator.userId)).toHaveLength(112);
+        expect(await reports.getReportKey(open.report.id, operator.userId)).toHaveLength(1224);
 
         await reports.resolveReport(closed.report.id, operator.userId, {
             status: 'removed',
             hold: true,
         });
-        expect(await reports.getReportKey(closed.report.id, operator.userId)).toHaveLength(112);
+        expect(await reports.getReportKey(closed.report.id, operator.userId)).toHaveLength(1224);
         await reports.setReportHold(closed.report.id, operator.userId, false);
         expect(await reports.getReportKey(closed.report.id, operator.userId)).toBeNull();
     });
@@ -1114,7 +1128,7 @@ describe('release', () => {
         await db.update(users).set({ role: 'admin' }).where(eq(users.id, later.userId));
         expect(
             await reports.addReportKeys(made.report.id, operator.userId, [
-                { operatorUserId: later.userId, keyEnvelope: randomBytes(112) },
+                { operatorUserId: later.userId, keyEnvelope: randomBytes(1224) },
             ]),
         ).toEqual({ status: 'released' });
         expect(await reports.getReportKey(made.report.id, later.userId)).toBeNull();
