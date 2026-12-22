@@ -647,6 +647,28 @@ class KeptTest {
         assertNotEquals(before, server.node(f).version?.id)
     }
 
+    /*
+     * A file someone shared on its own, renamed by its owner before the lost answer was asked again: the folder above it isn't
+     * this account's to list. Fails if that refusal is given out as the save's: the version is in, and it would be sent again.
+     */
+    @Test
+    fun aSavedFileSharedOnItsOwnIsNoFailureOnceItsOwnerRenamedIt() {
+        val t = server.file(server.graceRoot, "t.txt", ByteArray(5))
+        server.shareWithMe(t)
+        server.pinGrace()
+        val held = vault.mountShares().single().root!!
+        listening { _, path, _ -> if (path.takeLast(2) == listOf(server.graceRoot, "children")) 404 to JSONObject().put("message", "Not found") else null }
+        val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
+        var lost = false
+        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.renamedBy(carol, t, "theirs.txt") } } }
+        val saved = vault.upload(file, "t.txt", "text/plain", server.graceRoot, held)
+        assertTrue(lost)
+        assertEquals(t, saved.id)
+        assertEquals("theirs.txt", server.record(t).name)
+        assertNotEquals(held.node.currentVersion?.id, server.node(t).version?.id)
+        assertTrue(bodies("metadata").isEmpty())
+    }
+
     private fun savedAcrossAKeyChange(rekeyed: List<String>) {
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }

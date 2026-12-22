@@ -3698,9 +3698,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val now = rowKey(node)
             val same = if (now != null) now.contentEquals(nodeKey) else !isFamilyWorkspace(ws) && node.keyEpoch == replacing.node.keyEpoch && opens(node, nodeKey)
             if (!ours(node) || !same) {
-                // From its folder, listed again: the file's key opens under that one's.
-                listChildren(node.parentId ?: ws, ws)
-                val served = nodes.row(ws, nodeId) ?: throw ApiError(500, "Node not opened")
+                // From its folder, as the server lists it now: the file's key opens under that one's. The folder of a file shared on
+                // its own isn't this account's to list. The version has landed either way, so the row held answers for it then, and
+                // the name stays as it is.
+                try { list(node.parentId ?: ws, ws, fresh = true) } catch (error: Exception) { error.rethrowIfCancelled(); if (closed) throw error }
+                val served = nodes.row(ws, nodeId) ?: return Opened(node, final)
                 if (!ours(served.node)) return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
                 node = served.node
                 key = if (isFamilyWorkspace(ws)) writableKey(served) else nodes.key(served) ?: throw ApiError(500, "Node not opened")
