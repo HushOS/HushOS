@@ -1,0 +1,21 @@
+apps/ios/App/Drive/BrowseView.swift
+  s_96f4481bfb3750::t_769534b5f00fdb 687-688,701-703
+apps/ios/App/Drive/RecentsView.swift
+  s_96f4481bfb3750::t_8dcd5ce46093ab 128-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "103918c5387c91e504a631da75d8a4c53f2871e5",
+  "prompts": {},
+  "sessions": {
+    "s_96f4481bfb3750": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a4428788a70a99969",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
