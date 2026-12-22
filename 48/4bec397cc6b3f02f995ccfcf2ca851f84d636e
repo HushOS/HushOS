@@ -1,0 +1,21 @@
+.github/undo-finder.py
+  s_4677cab5ae2f49::t_8f98aebefdac53 1-15
+.github/workflows/probe-finder.yml
+  s_4677cab5ae2f49::t_dcc820eda1dfca 1-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "484bec397cc6b3f02f995ccfcf2ca851f84d636e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
