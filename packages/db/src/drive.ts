@@ -3980,9 +3980,15 @@ async function purgeOne(
  * Delete forever: a person's request for one trashed node, or the sweep's for a
  * trash root past retention. The node itself must carry `trashed_at`; anything
  * merely inside a trashed folder goes with that folder. A person's (`writer`) only
- * for what they may delete (deletes.ts); the sweep asks nobody.
+ * for what they may delete (deletes.ts), and as part of emptying the Trash (`emptying`) only
+ * while they hold the drive, their own items too; the sweep asks nobody.
  */
-export async function purgeNode(input: { workspaceId: string; nodeId: string; writer?: string }) {
+export async function purgeNode(input: {
+    workspaceId: string;
+    nodeId: string;
+    writer?: string;
+    emptying?: boolean;
+}) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         switch (purgeRefusal(await walk(tx, input.nodeId), input.workspaceId)) {
@@ -3995,7 +4001,9 @@ export async function purgeNode(input: { workspaceId: string; nodeId: string; wr
         }
         if (
             input.writer &&
-            !(await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size
+            !(input.emptying
+                ? await isHolder(tx, input.workspaceId, input.writer)
+                : (await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size > 0)
         )
             return { status: 'forbidden' as const };
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
@@ -4342,17 +4350,20 @@ async function liveTrashRoots(workspaceId: string, limit: number) {
  * Empty trash, in bounded steps: up to `limit` trash roots are purged in their
  * own transactions, and the caller learns how many remain, so a trash holding
  * a hundred thousand roots is drained by repeated requests rather than one.
+ * Somebody who stops holding the drive on the way empties no more: `forbidden`, with
+ * what went before it gone.
  */
 export async function emptyTrash(workspaceId: string, limit = 100, writer?: string) {
     const roots = await liveTrashRoots(workspaceId, limit);
     let purged = 0;
     for (const root of roots) {
-        const result = await purgeNode({ workspaceId, nodeId: root, writer });
+        const result = await purgeNode({ workspaceId, nodeId: root, writer, emptying: true });
+        if (result.status === 'forbidden') return { status: 'forbidden' as const, purged };
         if (result.status === 'ok') purged++;
     }
     // Bounded like the batch itself: the caller only needs zero or not.
     const remaining = (await liveTrashRoots(workspaceId, limit + 1)).length;
-    return { purged, remaining };
+    return { status: 'ok' as const, purged, remaining };
 }
 
 /*

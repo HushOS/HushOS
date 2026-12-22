@@ -891,6 +891,7 @@ export async function trashNode(userId: string, workspaceId: string, nodeId: str
 const notYoursToDelete = () => forbidden('Only a family manager can delete this for good.');
 const notEveryVersion = () =>
     forbidden('Only a family manager can delete everyone’s earlier versions.');
+const notWholeTrash = () => forbidden('Only a family manager can empty this Trash.');
 async function requireHolder(userId: string, workspaceId: string, refused: () => DriveError) {
     await requireMember(userId, workspaceId);
     if (!(await driveRepository.holdsDrive(workspaceId, userId))) throw refused();
@@ -1660,12 +1661,15 @@ export async function discardSupersededVersions(userId: string, workspaceId: str
     return { purged, remaining };
 }
 
-/* Empties the trash a batch of roots at a time; the client calls until nothing remains. */
+/*
+ * Empties the trash a batch of roots at a time; the client calls until nothing remains. Refused part
+ * of the way too, as discardSupersededVersions.
+ */
 export async function emptyTrash(userId: string, workspaceId: string) {
-    await requireHolder(userId, workspaceId, () =>
-        forbidden('Only a family manager can empty this Trash.'),
-    );
-    return driveRepository.emptyTrash(workspaceId, 100, userId);
+    await requireHolder(userId, workspaceId, notWholeTrash);
+    const result = await driveRepository.emptyTrash(workspaceId, 100, userId);
+    if (result.status === 'forbidden') throw notWholeTrash();
+    return { purged: result.purged, remaining: result.remaining };
 }
 
 export async function listTrash(userId: string, workspaceId: string, after?: string) {

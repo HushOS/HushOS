@@ -76,33 +76,51 @@ test('a member can’t empty the Trash or everyone’s earlier versions; a manag
     expect(await server.emptyTrash(maya.userId, ws())).toEqual({ purged: 1, remaining: 0 });
 });
 
-test('a manager who stops managing between two earlier versions deletes no more, and is told', async () => {
-    const other = await folder.file(top, 'other');
-    await (await folder.upload({ onto: other }, ben.userId)).finish();
-    // Their role goes with the first version deleted, so before the second one's transaction.
+/* Runs `ask` with Maya's role taken away as soon as the first row of `table` is purged. */
+async function demotedAfterOne<T>(table: 'file_versions' | 'drive_nodes', ask: () => Promise<T>) {
     await db.execute(
         `create function test_demote() returns trigger language plpgsql as $$ begin
             update group_memberships set roles = '{}' where user_id = '${maya.userId}'; return new;
         end $$`,
     );
     await db.execute(
-        `create trigger test_demote after update on file_versions for each row
-            when (new.status = 'purged' and old.status <> 'purged')
+        `create trigger test_demote after update on ${table} for each row
+            when (new.purged_at is not null and old.purged_at is null)
             execute function test_demote()`,
     );
     try {
-        expect(await refusal(server.discardSupersededVersions(maya.userId, ws()))).toEqual([
-            403,
-            'forbidden',
-            'Only a family manager can delete everyone’s earlier versions.',
-        ]);
+        return await ask();
     } finally {
         await db.execute(`drop function test_demote() cascade`);
     }
+}
+
+test('a manager who stops managing between two earlier versions deletes no more, and is told', async () => {
+    const other = await folder.file(top, 'other');
+    await (await folder.upload({ onto: other }, ben.userId)).finish();
+    const answer = await demotedAfterOne('file_versions', () =>
+        refusal(server.discardSupersededVersions(maya.userId, ws())),
+    );
+    expect(answer).toEqual([
+        403,
+        'forbidden',
+        'Only a family manager can delete everyone’s earlier versions.',
+    ]);
     const left = [doc, other].map(
         async (item) => (await server.listVersions(ben.userId, ws(), item.id)).versions.length,
     );
     expect(new Set(await Promise.all(left))).toEqual(new Set([1, 2]));
+});
+
+test('a manager who stops managing while the Trash empties empties no more of it, their own file neither', async () => {
+    const hers = [await folder.file(top, 'one'), await folder.file(top, 'two')];
+    for (const item of hers) await server.trashNode(maya.userId, ws(), item.id);
+    const answer = await demotedAfterOne('drive_nodes', () =>
+        refusal(server.emptyTrash(maya.userId, ws())),
+    );
+    expect(answer).toEqual([403, 'forbidden', 'Only a family manager can empty this Trash.']);
+    const gone = await Promise.all(hers.map(async (item) => (await rowOf(item.id)).purgedAt));
+    expect(gone.map((at) => at !== null)).toEqual([true, false]);
 });
 
 test('a manager whose changes are paused deletes no earlier version', async () => {
