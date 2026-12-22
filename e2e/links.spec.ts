@@ -109,7 +109,7 @@ test('a visitor with no account browses, previews and downloads byte-exact', asy
     // Folders inside the link open; the breadcrumb stays inside it.
     await row(visitor, 'inner').locator('button').first().click(grip);
     await expect(visitor).toHaveURL(/folder=/);
-    await expect(visitor.getByText('Nothing in this folder.')).toBeVisible();
+    await expect(visitor.getByText('This folder is empty')).toBeVisible();
     await visitor.locator('[data-crumb-id]').first().click();
     await expect(row(visitor, 'notes.md')).toBeVisible();
 
@@ -272,7 +272,7 @@ test('a link can be shown again, given a password, and shown as a QR code, witho
     await visitor.reload();
     await visitor.getByLabel('Password', { exact: true }).fill('later on');
     await visitor.getByRole('button', { name: 'Open' }).click();
-    await expect(visitor.getByText('Nothing in this folder.')).toBeVisible({ timeout: 60_000 });
+    await expect(visitor.getByText('This folder is empty')).toBeVisible({ timeout: 60_000 });
     await expect(visitor.locator('[data-crumb-id]')).toHaveCount(2);
     await visitor.context().close();
 

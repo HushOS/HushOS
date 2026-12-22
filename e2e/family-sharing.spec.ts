@@ -294,9 +294,9 @@ test.describe.serial('sharing from a family folder', () => {
         expect(shared.shared_by).toBe(await userIdOf(db, sam.email));
         await opensShared(ana, 'plan.txt', text);
         await ana.page.screenshot({ path: test.info().outputPath('02-ana-opens.png') });
-        // Who can open, in the family folder's list, for a member who shared nothing.
+        // Shared with, in the family folder's list, for a member who shared nothing.
         await openFamilyFolder(maya, 'Family');
-        await expect(maya.page.getByRole('columnheader', { name: 'Who can open' })).toBeVisible({
+        await expect(maya.page.getByRole('columnheader', { name: 'Shared with' })).toBeVisible({
             timeout: 60_000,
         });
         await expect(fileRow(maya.page, 'plan.txt')).toContainText('2 people', {

@@ -1,10 +1,12 @@
+import { recentAcross, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, queryOptions, useQuery } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
  * Home for someone whose My files is empty. What they have may all be in the family's folders, which
- * open and are indexed after the family's check: until then, an empty account isn't said.
+ * open and are indexed after the family's check: until then, an empty account isn't said. And
+ * what may be done to a recent item, on Home's tiles as in the list of all recent files.
  */
 const world = vi.hoisted(() => ({
     groups: true,
@@ -20,6 +22,11 @@ const world = vi.hoisted(() => ({
     acted: [] as string[],
     /* The files the preview's arrows step through. */
     previewFiles: [] as string[],
+    /* The file open in the viewer, and the one the address asks for. */
+    previewing: null as string | null,
+    asked: undefined as string | undefined,
+    /* Tells Home that something of From others' is open over it. */
+    layer: (_open: boolean) => {},
     /* What the transfers panel holds. */
     uploads: [] as object[],
 }));
@@ -39,19 +46,22 @@ vi.mock('@/lib/drive/drive', () => ({
         // A family folder's catalogue whose pull failed never settles.
         rowSettled: () => (workspaceId === 'family' ? false : world.settled),
     }),
-    driveClient: { ancestorsOf: () => [] },
+    driveClient: { ancestorsOf: () => [], parentOf: () => null },
     folderQueryOptions: () =>
         queryOptions({
             queryKey: ['top'],
             queryFn: async () => ({ folder: { id: 'root' }, ancestors: [], children: [] }),
         }),
     formatWhen: () => 'today',
+    formatAgo: () => 'today',
     groupOfSpace: () => null,
     // What the top folder's listing and the pending rows add, ahead of the catalogues' rows.
-    recentEverywhere: (_limit: number, _keep: unknown, fresher: object[] = []) => [
-        ...fresher,
-        ...world.rows,
-    ],
+    // By the rule the app collapses by, so a longer list is another list.
+    recentEverywhere: (limit: number, _keep: unknown, fresher: DriveNode[] = []) =>
+        recentAcross(
+            [{ nodes: [...fresher, ...(world.rows as DriveNode[])], parentOf: () => null }],
+            limit,
+        ),
     useCatalogueState: () => ({ phase: world.phase }),
     useCataloguesVersion: () => 0,
     wantRecent: () => {},
@@ -91,15 +101,27 @@ vi.mock('@/components/drive/node-actions', () => ({
     useWideScreen: () => false,
 }));
 vi.mock('@/components/drive/sharing/unverified-mark', () => ({ UnverifiedMark: () => null }));
-vi.mock('@/components/drive/add-menu', () => ({ AddMenu: () => null }));
+vi.mock('@/components/drive/add-menu', () => ({
+    AddMenu: () => null,
+    AddFirst: () => null,
+    DROP_HINT: '',
+}));
+vi.mock('@/components/drive/from-others', () => ({
+    FromOthers: ({ onLayer }: { onLayer: (open: boolean) => void }) => {
+        world.layer = onLayer;
+        return null;
+    },
+}));
 vi.mock('@/components/drive/restored-line', () => ({
+    RestoredLine: () => null,
     RestoredLineWith: () => null,
     useRestoredLine: () => ({ restored: null, id: undefined }),
 }));
 vi.mock('@/components/drive/details-panel', () => ({ DetailsPanel: () => null }));
 vi.mock('@/components/drive/viewers/preview', () => ({
-    Preview: ({ files }: { files: { id: string }[] }) => {
+    Preview: ({ files, current }: { files: { id: string }[]; current: { id: string } | null }) => {
         world.previewFiles = files.map((file) => file.id);
+        world.previewing = current?.id ?? null;
         return null;
     },
 }));
@@ -117,12 +139,17 @@ vi.mock('@tanstack/react-router', () => ({
     Link: () => null,
     useNavigate: () => () => {},
     useRouter: () => ({}),
-    useSearch: () => ({}),
+    useSearch: () => ({ preview: world.asked }),
 }));
+globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+} as unknown as typeof ResizeObserver;
 window.matchMedia ??= () =>
     ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
 
-const { HomeView } = await import('./home-view');
+const { HomeView, RecentFilesView } = await import('./home-view');
 const { familyIndexed, familyIndexing, forgetFamilyIndex } =
     await import('@/lib/families/family-index-state');
 const { familiesSyncAllKey, familySynced } = await import('@/lib/families/families-keys');
@@ -143,12 +170,12 @@ function Runtime() {
     });
     return null;
 }
-const show = async () => {
+const show = async (View = HomeView) => {
     const client = new QueryClient();
     render(
         <QueryClientProvider client={client}>
             <Runtime />
-            <HomeView />
+            <View />
         </QueryClientProvider>,
     );
     await settled();
@@ -176,6 +203,8 @@ beforeEach(() => {
         settled: true,
         acted: [],
         previewFiles: [],
+        previewing: null,
+        asked: undefined,
         uploads: [],
     });
     forgetFamilyIndex();
@@ -272,10 +301,14 @@ const press = async (key: string, options: KeyboardEventInit = {}) => {
         );
     });
 };
+/* A list's row says it itself; a tile's button does. */
+const isPicked = (id: string) => {
+    const row = rowOf(id);
+    const says = row.matches('tr') ? row : row.querySelector('[data-row-name]')!;
+    return (says.getAttribute('aria-selected') ?? says.getAttribute('aria-pressed')) === 'true';
+};
 const rowOf = (id: string) =>
-    [...document.querySelectorAll(`tr[data-node-id="${id}"], tr[data-pending-row="${id}"]`)].at(
-        -1,
-    )!;
+    [...document.querySelectorAll(`[data-node-id="${id}"], [data-pending-row="${id}"]`)].at(-1)!;
 /* Every row picked (each name clicked, the rest added with the platform's key), then every key. */
 const tryEverything = async (ids: string[]) => {
     for (const [index, id] of ids.entries()) {
@@ -293,141 +326,193 @@ const tryEverything = async (ids: string[]) => {
     for (const key of ['Delete', 'Backspace', 'F2', 'm']) await press(key);
 };
 
-test('rows from the device’s copy act once the pull is in, not before, and not only once the tree is open', async () => {
-    world.families = [];
-    world.rows = [recentRow('notes', 'mine')];
-    // The tree is still opening throughout: the catalogue is not ready.
-    world.phase = 'opening';
-    world.settled = false;
-    await show();
-    expect(rowOf('notes')).toHaveAttribute('inert');
-    await tryEverything(['notes']);
-    expect(world.acted).toEqual([]);
+describe.each([
+    ['Home', HomeView],
+    ['all recent files', RecentFilesView],
+])('on %s', (_page, View) => {
+    test('rows from the device’s copy act once the pull is in, not before, and not only once the tree is open', async () => {
+        world.families = [];
+        world.rows = [recentRow('notes', 'mine')];
+        // The tree is still opening throughout: the catalogue is not ready.
+        world.phase = 'opening';
+        world.settled = false;
+        await show(View);
+        expect(rowOf('notes')).toHaveAttribute('inert');
+        await tryEverything(['notes']);
+        expect(world.acted).toEqual([]);
 
-    // The pull is at the head and taken in; the rest of the tree still opens.
-    world.settled = true;
-    await show();
-    expect(rowOf('notes')).not.toHaveAttribute('inert');
-    await tryEverything(['notes']);
-    expect(world.acted).toContain('trash notes');
-});
+        // The pull is at the head and taken in; the rest of the tree still opens.
+        world.settled = true;
+        await show(View);
+        expect(rowOf('notes')).not.toHaveAttribute('inert');
+        await tryEverything(['notes']);
+        expect(world.acted).toContain('trash notes');
+    });
 
-test('a family folder whose catalogue failed holds up only its own rows', async () => {
-    world.families = [];
-    world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
-    world.phase = 'ready';
-    world.settled = true;
-    await show();
-    expect(rowOf('mine')).not.toHaveAttribute('inert');
-    expect(rowOf('theirs')).toHaveAttribute('inert');
-    await tryEverything(['mine', 'theirs']);
-    // Both picked: only the settled row is in the selection, and so in the trash.
-    expect(world.acted).toContain('trash mine');
-    expect(world.acted.join(' ')).not.toContain('theirs');
-});
+    test('a family folder whose catalogue failed holds up only its own rows', async () => {
+        world.families = [];
+        world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
+        world.phase = 'ready';
+        world.settled = true;
+        await show(View);
+        expect(rowOf('mine')).not.toHaveAttribute('inert');
+        expect(rowOf('theirs')).toHaveAttribute('inert');
+        await tryEverything(['mine', 'theirs']);
+        // Both picked: only the settled row is in the selection, and so in the trash.
+        expect(world.acted).toContain('trash mine');
+        expect(world.acted.join(' ')).not.toContain('theirs');
+    });
 
-test('a box drawn across the list picks only the settled rows', async () => {
-    world.families = [];
-    world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
-    await show();
-    const list = rowOf('mine').closest('table')!;
-    await act(async () => {
-        list.dispatchEvent(
-            new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: -10, clientY: -10 }),
+    test('a box drawn across the list picks only the settled rows', async () => {
+        world.families = [];
+        world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
+        await show(View);
+        const list = rowOf('mine').parentElement!;
+        await act(async () => {
+            list.dispatchEvent(
+                new MouseEvent('pointerdown', {
+                    bubbles: true,
+                    button: 0,
+                    clientX: -10,
+                    clientY: -10,
+                }),
+            );
+            window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+        });
+        expect(isPicked('mine')).toBe(true);
+        expect(isPicked('theirs')).toBe(false);
+    });
+
+    test('a row that settles while a box is being drawn is picked when the box reaches it', async () => {
+        world.families = [];
+        world.rows = [recentRow('notes', 'mine')];
+        world.settled = false;
+        const client = new QueryClient();
+        const tree = () => (
+            <QueryClientProvider client={client}>
+                <View />
+            </QueryClientProvider>
         );
-        window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
-        window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+        const { rerender } = render(tree());
+        await vi.waitFor(() => expect(rowOf('notes')).toHaveAttribute('inert'));
+        const list = rowOf('notes').parentElement!;
+        await act(async () => {
+            list.dispatchEvent(
+                new MouseEvent('pointerdown', {
+                    bubbles: true,
+                    button: 0,
+                    clientX: -10,
+                    clientY: -10,
+                }),
+            );
+        });
+        // The pull is in while the pointer is still down.
+        world.settled = true;
+        rerender(tree());
+        await vi.waitFor(() => expect(rowOf('notes')).not.toHaveAttribute('inert'));
+        await act(async () => {
+            window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+        });
+        expect(isPicked('notes')).toBe(true);
     });
-    expect(rowOf('mine')).toHaveAttribute('aria-selected', 'true');
-    expect(rowOf('theirs')).toHaveAttribute('aria-selected', 'false');
-});
 
-test('a row that settles while a box is being drawn is picked when the box reaches it', async () => {
-    world.families = [];
-    world.rows = [recentRow('notes', 'mine')];
-    world.settled = false;
-    const client = new QueryClient();
-    const tree = () => (
-        <QueryClientProvider client={client}>
-            <HomeView />
-        </QueryClientProvider>
-    );
-    const { rerender } = render(tree());
-    await vi.waitFor(() => expect(rowOf('notes')).toHaveAttribute('inert'));
-    const list = rowOf('notes').closest('table')!;
-    await act(async () => {
-        list.dispatchEvent(
-            new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: -10, clientY: -10 }),
+    test('the preview’s arrows step only through settled files', async () => {
+        world.families = [];
+        world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
+        await show(View);
+        expect(world.previewFiles).toEqual(['mine']);
+    });
+
+    /*
+     * A folder being made, or a file on its way, is drawn at once and takes no action until the
+     * server's own row replaces it (lib/drive/pending-rows.ts), whatever state the catalogue is in.
+     */
+    test('a pending row refuses every action, and the server’s row that replaces it takes them', async () => {
+        const { addPendingFolders, dropPendingRows } = await import('@/lib/drive/pending-rows');
+        world.families = [];
+        const ids = addPendingFolders({ id: 'root', workspaceId: 'mine' }, ['Reports']);
+        const client = await show(View);
+        const pending = rowOf(ids[0]!);
+        expect(pending).toHaveAttribute('inert');
+        expect(pending).toHaveAttribute('aria-busy', 'true');
+        await tryEverything([ids[0]!]);
+        expect(world.acted).toEqual([]);
+
+        // The server answered: its row goes into the listing, and the pending one goes with it.
+        act(() => {
+            client.setQueryData(['top'], {
+                folder: { id: 'root' },
+                ancestors: [],
+                children: [{ ...recentRow('reports', 'mine'), kind: 'folder', parentId: 'root' }],
+            });
+            dropPendingRows(ids);
+        });
+        await vi.waitFor(() =>
+            expect(document.querySelector(`[data-pending-row="${ids[0]}"]`)).toBeNull(),
         );
+        expect(rowOf('reports')).not.toHaveAttribute('inert');
+        await tryEverything(['reports']);
+        expect(world.acted).toContain('trash reports');
     });
-    // The pull is in while the pointer is still down.
-    world.settled = true;
-    rerender(tree());
-    await vi.waitFor(() => expect(rowOf('notes')).not.toHaveAttribute('inert'));
-    await act(async () => {
-        window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
-        window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
-    });
-    expect(rowOf('notes')).toHaveAttribute('aria-selected', 'true');
-});
 
-test('the preview’s arrows step only through settled files', async () => {
-    world.families = [];
-    world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
-    await show();
-    expect(world.previewFiles).toEqual(['mine']);
+    test('a file on its way is drawn pending, and acts on nothing', async () => {
+        world.families = [];
+        world.uploads = [
+            {
+                id: 'u1',
+                name: 'notes.txt',
+                size: 12,
+                parentId: 'root',
+                status: 'uploading',
+                startedAt: null,
+                finishedAt: null,
+                nodeId: null,
+                move: null,
+            },
+        ];
+        await show(View);
+        const pending = rowOf('pending:upload:u1');
+        expect(pending).toHaveAttribute('inert');
+        await tryEverything(['pending:upload:u1']);
+        expect(world.acted).toEqual([]);
+    });
 });
 
 /*
- * A folder being made, or a file on its way, is drawn at once and takes no action until the
- * server's own row replaces it (lib/drive/pending-rows.ts), whatever state the catalogue is in.
+ * Home asks for six rows and the viewer for fifty. A folder that comes into the longer list stands
+ * in for its files, the one just opened among them.
  */
-test('a pending row refuses every action, and the server’s row that replaces it takes them', async () => {
-    const { addPendingFolders, dropPendingRows } = await import('@/lib/drive/pending-rows');
+test('a tile opens its file even where the longer list folds that file into its folder', async () => {
     world.families = [];
-    const ids = addPendingFolders({ id: 'root', workspaceId: 'mine' }, ['Reports']);
-    const client = await show();
-    const pending = rowOf(ids[0]!);
-    expect(pending).toHaveAttribute('inert');
-    expect(pending).toHaveAttribute('aria-busy', 'true');
-    await tryEverything([ids[0]!]);
-    expect(world.acted).toEqual([]);
-
-    // The server answered: its row goes into the listing, and the pending one goes with it.
-    act(() => {
-        client.setQueryData(['top'], {
-            folder: { id: 'root' },
-            ancestors: [],
-            children: [{ ...recentRow('reports', 'mine'), kind: 'folder', parentId: 'root' }],
-        });
-        dropPendingRows(ids);
+    const at = (id: string, minutes: number, more: object = {}) => ({
+        ...recentRow(id, 'mine'),
+        updatedAt: new Date(Date.UTC(2026, 11, 1, 12, 60 - minutes)).toISOString(),
+        ...more,
     });
-    await vi.waitFor(() =>
-        expect(document.querySelector(`[data-pending-row="${ids[0]}"]`)).toBeNull(),
-    );
-    expect(rowOf('reports')).not.toHaveAttribute('inert');
-    await tryEverything(['reports']);
-    expect(world.acted).toContain('trash reports');
+    world.rows = [
+        at('report', 0, { parentId: 'work' }),
+        ...['a', 'b', 'c', 'd', 'e'].map((id, index) => at(id, index + 1)),
+        at('work', 10, { kind: 'folder' }),
+        at('older', 20),
+    ];
+    world.asked = 'report';
+    await show();
+    expect(world.previewing).toBe('report');
+    // Its arrows go on past what Home shows.
+    expect(world.previewFiles).toEqual(['report', 'a', 'b', 'c', 'd', 'e', 'older']);
 });
 
-test('a file on its way is drawn pending, and acts on nothing', async () => {
+test('nothing on Home acts on the picked tile while something of From others is open', async () => {
     world.families = [];
-    world.uploads = [
-        {
-            id: 'u1',
-            name: 'notes.txt',
-            size: 12,
-            parentId: 'root',
-            status: 'uploading',
-            startedAt: null,
-            finishedAt: null,
-            nodeId: null,
-            move: null,
-        },
-    ];
+    world.rows = [recentRow('mine', 'mine')];
     await show();
-    const pending = rowOf('pending:upload:u1');
-    expect(pending).toHaveAttribute('inert');
-    await tryEverything(['pending:upload:u1']);
+    act(() => world.layer(true));
+    await tryEverything(['mine']);
+    expect(isPicked('mine')).toBe(true);
     expect(world.acted).toEqual([]);
+    act(() => world.layer(false));
+    await press('Delete');
+    expect(world.acted).toEqual(['trash mine']);
 });

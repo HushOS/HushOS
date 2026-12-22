@@ -21,7 +21,7 @@ async function sealedCopyOf(page: Page, name: string) {
     await page.keyboard.press('i');
     const details = page.locator('[data-details]');
     await expect(details).toContainText(name);
-    await details.getByText('Keep your own copy').click();
+    await details.getByText('Technical details').click();
     const [download] = await Promise.all([
         page.waitForEvent('download'),
         details.getByRole('button', { name: 'Download sealed copy' }).click(),

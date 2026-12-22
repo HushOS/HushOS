@@ -90,7 +90,13 @@ export const contacts: NavItem = {
  */
 export const workspace: NavItem[] = [
     // Home is where the app opens; My files is the top folder and every folder page.
-    { to: '/app', label: 'Home', icon: HouseIcon, active: (p) => p === '/app' || p === '/app/' },
+    {
+        to: '/app',
+        label: 'Home',
+        icon: HouseIcon,
+        // All recent files opens from Home, so Home stays marked there.
+        active: (p) => p === '/app' || p === '/app/' || under('/app/recent')(p),
+    },
     {
         to: '/app/drive',
         label: 'My files',

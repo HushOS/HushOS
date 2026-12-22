@@ -234,9 +234,16 @@ export async function moveWithNoise(page: Page, name: string, into: string) {
     return { workspaceId: listing!.folder.workspaceId };
 }
 
-/* Opens the New folder dialog from the folder's Add menu. */
+/* Opens the New folder dialog from the folder's Add menu, or from an empty folder's own button, which stands in for it. */
 export async function newFolder(page: Page) {
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const add = page.getByRole('button', { name: 'Add', exact: true });
+    const first = page.getByRole('button', { name: 'New folder', exact: true });
+    await expect(add.or(first).first()).toBeVisible({ timeout: 60_000 });
+    if (await first.isVisible()) {
+        await first.click();
+        return;
+    }
+    await add.click();
     await page.getByRole('menuitem', { name: /new folder/i }).click();
     // Gone, not only hidden behind the dialog (by role it is, at once): a folder can be made before the menu has
     // faded, and the next press on Add would find this one's items, with its own menu still to open.
