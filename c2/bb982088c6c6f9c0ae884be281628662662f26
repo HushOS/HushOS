@@ -1,0 +1,27 @@
+crates/hushos-core/fixtures/backup-record-cases.json
+  s_4677cab5ae2f49::t_5143547e07f437 4880-5012
+crates/hushos-core/fixtures/backup-record-cases.md
+  s_4677cab5ae2f49::t_797787449e65c8 73-80
+crates/hushos-core/src/drive/backup_record.rs
+  s_4677cab5ae2f49::t_8d70688c279a92 540-543
+packages/crypto/scripts/backup-record-cases.ts
+  s_4677cab5ae2f49::t_1154582f985f4e 740-748
+packages/crypto/src/drive/backup-record.ts
+  s_4677cab5ae2f49::t_993b12a0998ee5 448-450
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c2bb982088c6c6f9c0ae884be281628662662f26",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
