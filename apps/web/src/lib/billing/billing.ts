@@ -5,7 +5,7 @@ import { storageEnv } from '@hushos/env/storage';
 import type { BillingSummary } from '@hushos/billing/api';
 import { billingEnabled, getSummary, listCatalogue } from '@hushos/billing/server';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { createIsomorphicFn, createServerFn } from '@tanstack/react-start';
+import { createIsomorphicFn, createServerFn, createServerOnlyFn } from '@tanstack/react-start';
 import { useRequest } from 'nitro/context';
 import { billingApi } from '@/lib/billing/billing-api';
 import { familyPageExists } from '@/lib/billing/family-page.server';
@@ -53,27 +53,8 @@ export const billingQueryOptions = queryOptions({
     retry: false,
 });
 
-/*
- * Answered on the server either way: directly when rendering the document,
- * over one request when the browser asks, which happens when the root loads
- * on the client before the dehydrated answer has landed. Answering "no" from
- * the browser hid Billing until a reload.
- */
-const getBillingEnabledServerFn = createServerFn().handler(() => billingEnabled());
-export const readBillingEnabled = createIsomorphicFn()
-    .server(() => billingEnabled())
-    .client(() => getBillingEnabledServerFn());
-
-/*
- * Whether this instance sells plans: answered once on the server, dehydrated
- * with the first document, and never refetched in the browser.
- */
-const billingEnabledQueryOptions = queryOptions({
-    queryKey: ['billing', 'enabled'],
-    queryFn: () => readBillingEnabled(),
-    staleTime: Infinity,
-    gcTime: Infinity,
-});
+/* Whether this instance sells plans, for the server's own files (the sitemap). Pages have it from `siteFacts`. */
+export const readBillingEnabled = createServerOnlyFn(() => billingEnabled());
 
 /*
  * Where the visitor is, as far as the request says: the country a geolocating
@@ -126,52 +107,8 @@ export const quoteStartingPrice = (queryClient: QueryClient) =>
         PRICE_WAIT_MS,
     );
 
-export function billingHint(queryClient: QueryClient) {
-    return queryClient.ensureQueryData(billingEnabledQueryOptions);
-}
-
-/*
- * Whether this instance sells family plans the family comparison page can compare: that page, and
- * every link to it, only then. Answered once on the server and dehydrated, like the billing flag.
- */
-const getFamiliesSoldServerFn = createServerFn().handler(() => familyPageExists());
-/* The server code stays inside `.server`, which the browser build drops, as with billing above. */
-export const readFamiliesSold = createIsomorphicFn()
-    .server(() => familyPageExists())
-    .client(() => getFamiliesSoldServerFn());
-const familiesSoldQueryOptions = queryOptions({
-    queryKey: ['billing', 'families'],
-    queryFn: () => readFamiliesSold(),
-    staleTime: Infinity,
-    gcTime: Infinity,
-});
-
-export function familiesHint(queryClient: QueryClient) {
-    return queryClient.ensureQueryData(familiesSoldQueryOptions);
-}
-
-/*
- * The free allowance (INITIAL_STORAGE_QUOTA_BYTES), as bytes in a string: known on the server, so
- * the first document already says "Start free with 2 GB" instead of growing the words after the
- * catalogue arrives. Dehydrated like the billing flag and never refetched.
- */
-const getFreeQuotaServerFn = createServerFn().handler(() =>
-    appEnv.INITIAL_STORAGE_QUOTA_BYTES.toString(),
-);
-const readFreeQuota = createIsomorphicFn()
-    .server(() => appEnv.INITIAL_STORAGE_QUOTA_BYTES.toString())
-    .client(() => getFreeQuotaServerFn());
-
-const freeQuotaQueryOptions = queryOptions({
-    queryKey: ['billing', 'free-quota'],
-    queryFn: () => readFreeQuota(),
-    staleTime: Infinity,
-    gcTime: Infinity,
-});
-
-export function freeQuotaHint(queryClient: QueryClient) {
-    return queryClient.ensureQueryData(freeQuotaQueryOptions);
-}
+/* Whether the family comparison page exists here, for the server's own files (the sitemap, llms.txt). */
+export const readFamiliesSold = createServerOnlyFn(() => familyPageExists());
 
 /* The largest file this server takes (DRIVE_MAX_FILE_BYTES), as bytes in a string, for the pricing page. */
 const getMaxFileServerFn = createServerFn().handler(() =>
