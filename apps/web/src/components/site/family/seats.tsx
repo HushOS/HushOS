@@ -3,10 +3,12 @@ import { RadioGroup } from '@base-ui/react/radio-group';
 import { Link, useRouteContext } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { type CSSProperties, useId, useState } from 'react';
+import { StandingAction } from '@/components/site/family/standing-action';
 import { familyCost } from '@/components/site/pricing/fit-answer';
 import { SiteSwitch } from '@/components/site/site';
 import { buttonVariants } from '@/components/ui/button';
 import type { YearlyFamily } from '@/lib/billing/plans';
+import { useVisitorStanding } from '@/lib/families/visitor-standing';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { otherFamilyPlans } from '@/lib/site/family-compare';
 
@@ -36,6 +38,7 @@ export function Seats({
     onPeople: (people: number) => void;
 }) {
     const { hasSession } = useRouteContext({ from: '__root__' });
+    const standing = useVisitorStanding(hasSession);
     const [size, setSize] = useState(families[0]!.plan.id);
     const chosen = families.find(({ plan }) => plan.id === size) ?? families[0]!;
     /* Where the row was filled to before the last press: the wave starts there. */
@@ -118,30 +121,31 @@ export function Seats({
                             className="mt-5 w-fit"
                         />
                     )}
-                    <div className="mt-5">
-                        {hasSession ? (
+                    {/* Its place is kept while a signed-in visitor's families are read. */}
+                    <div className="mt-5 min-h-11">
+                        {standing?.kind === 'none' ? (
                             <Link
                                 to="/app/family"
-                                search={{ create: chosen.plan.id, currency: 'usd' }}
+                                search={{ create: chosen.plan.id, currency: 'usd', people }}
+                                className={button}
+                            >
+                                Start your family
+                            </Link>
+                        ) : standing?.kind === 'signed-out' ? (
+                            <Link
+                                to="/register"
+                                search={{ plan: chosen.plan.id, currency: 'usd', people }}
                                 className={button}
                             >
                                 Start your family
                             </Link>
                         ) : (
-                            <Link
-                                to="/register"
-                                search={{ plan: chosen.plan.id, currency: 'usd' }}
-                                className={button}
-                            >
-                                Start your family
-                            </Link>
+                            <StandingAction standing={standing} className={button} />
                         )}
                     </div>
                 </div>
                 <div>
-                    <p className="mb-1.5 font-semibold">
-                        {past > 0 ? 'The others stop at six.' : 'The others, for up to six'}
-                    </p>
+                    <p className="mb-1.5 font-semibold">The others, for up to six</p>
                     <ul>
                         {others.map((other) => (
                             <li key={other.plan} className="flex justify-between gap-4 py-[7px]">
