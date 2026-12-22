@@ -1249,6 +1249,45 @@ describe('a link whose secret opens with no key of its item as it is now', () =>
         expect(requests.filter(({ what }) => what === 'look')).toHaveLength(3);
     });
 
+    /*
+     * The item opens, so what a look for its link says of the item itself counts for nothing: a page
+     * that stopped short of its keys can take it for lost, or for one to wait with.
+     */
+    test.each(['freeze', 'wait'] as const)(
+        'never keeps its item from its new keys, though each look answers %s',
+        async (verdict) => {
+            const { nodes, made } = await twoLinked();
+            // The second one's link opens with nothing at all.
+            await db.$client.query(
+                'update drive_links set secret_envelope = $1 where node_id = $2',
+                [randomBytes(136), nodes[1]!.id],
+            );
+            const { client, requests, worker } = await looking(await unlocked());
+            const { answer } = worker;
+            const looks: number[] = [];
+            worker.answer = async (operation, input) => {
+                const result = await answer(operation, input);
+                if (operation !== 'driveLookNodes') return result;
+                const judged = result as CryptoResults['driveLookNodes'];
+                looks.push(judged.looks.length);
+                const said = judged.looks.map(({ id, changeSeq }) =>
+                    verdict === 'freeze'
+                        ? { id, changeSeq, do: verdict, sure: false }
+                        : { id, changeSeq, do: verdict },
+                );
+                return { ...judged, looks: said, cut: said.map(({ id }) => id) };
+            };
+            expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+            expect(await running()).toBeNull();
+            expect(requests.filter(({ what }) => what === 'freeze')).toEqual([]);
+            // The first look's keys open the one link; the other's item once more by itself, and it ends.
+            expect(looks).toEqual([2, 1]);
+            expect(await urls(nodes[0]!)).toEqual([made[0]]);
+            expect(await urls(nodes[1]!)).toEqual([]);
+            expect((await rekeyed(shared, ...nodes)).slice(1)).toEqual(['Plans', 'Notes']);
+        },
+    );
+
     test('ends where nothing does, after one look, and the change finishes', async () => {
         const plans = await folder(shared, 'Plans');
         await link(plans);

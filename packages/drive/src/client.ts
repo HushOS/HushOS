@@ -5128,25 +5128,41 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const putBackAs = new Map<string, SignatureForm>();
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
         let extra: RotationWorkNode[] = [];
-        /* Items, at their change numbers, whose every former key was tried on their links: only then does one end. */
+        /*
+         * Items that open, with a link that doesn't, at their change numbers: looked at for the keys kept
+         * for them alone. Nothing such a look says of the item itself counts, so it never freezes one or
+         * keeps it waiting: after one with others, and one by itself where that wasn't enough, the item
+         * goes on with what opened it. Apart from `lookedAt`: one that stops opening is looked at as any.
+         */
+        const lookedForLinks = new Set<string>();
+        /* Those whose links were tried with every key a look gives: only then does a link end. */
         const linksTried = new Set<string>();
-        /* Items looked at among others, where not every key could be tried: looked at again by themselves. */
-        const alone = new Set<string>();
-        /* Items to look at, by id, at their change numbers. */
-        const toLook = new Map<string, number>();
+        /* Items to look at, by id: at which change number, and whether for their links alone. */
+        const toLook = new Map<string, { changeSeq: number; links: boolean }>();
         /* A folder above the change's own item opens for nobody as it is, and no ordinary move puts it right. */
         let shutAbove = false;
+        const wants = (n: { id: string; changeSeq?: number | null }, links = false) =>
+            toLook.set(n.id, { changeSeq: n.changeSeq ?? 0, links });
         async function look() {
-            const asking = [...toLook]
-                .filter(([id, seq]) => alone.has(id) || !lookedAt.has(`${id}:${seq}`))
-                .map(([id]) => id)
-                .sort((a, b) => Number(alone.has(b)) - Number(alone.has(a)));
+            const items: string[] = [];
+            const forLinks: string[] = [];
+            const alone: string[] = [];
+            const at = new Map(
+                [...toLook].map(([id, { changeSeq }]) => [id, `${id}:${changeSeq}`]),
+            );
+            for (const [id, { links }] of toLook) {
+                const before = lookedAt.has(at.get(id)!);
+                if (!links && !before) items.push(id);
+                if (links) (before || lookedForLinks.has(at.get(id)!) ? alone : forLinks).push(id);
+            }
             toLook.clear();
-            if (!canLook || !asking.length) return false;
+            if (!canLook) return false;
             let moved = false;
             const undecided: string[] = [];
-            while (asking.length) {
-                const single = alone.has(asking[0]!);
+            while (items.length || forLinks.length || alone.length) {
+                const asking = items.length ? items : forLinks.length ? forLinks : alone;
+                const single = asking === alone;
+                const links = asking !== items;
                 const batch = asking.splice(0, single ? 1 : MAX_LOOK);
                 let page: LookPage;
                 try {
@@ -5169,6 +5185,23 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 asking.unshift(...page.left);
                 // Served a look: this account holds the drive (its owner, or a manager of the family).
                 holder = true;
+                if (links) {
+                    const judged = await rpc('driveLookNodes', {
+                        workspaceId: ws,
+                        page: lookInput(page),
+                        fresh: firstLook || single,
+                        forLinks: true,
+                    });
+                    firstLook = false;
+                    had = judged.had;
+                    for (const id of batch) {
+                        if (page.left.includes(id)) continue;
+                        moved = true;
+                        lookedForLinks.add(at.get(id)!);
+                        if (single || !judged.cut.includes(id)) linksTried.add(at.get(id)!);
+                    }
+                    continue;
+                }
                 // The folders above, as they are now, opened here as a listing would: one in the
                 // Trash is listed by nothing, and what is in it takes its key from it all the same.
                 // So one that opens for nobody itself is found here, and looked at next.
@@ -5182,7 +5215,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const judged = await rpc('driveLookNodes', {
                     workspaceId: ws,
                     page: lookInput(page),
-                    fresh: firstLook || single,
+                    fresh: firstLook,
                 });
                 firstLook = false;
                 had = judged.had;
@@ -5206,8 +5239,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (verdict.do === 'wait') undecided.push(looked);
                     if (verdict.do !== 'rekey') continue;
                     moved = true;
-                    if (single || !judged.cut.includes(verdict.id)) linksTried.add(looked);
-                    alone.delete(verdict.id);
+                    if (!judged.cut.includes(verdict.id)) linksTried.add(looked);
                     if (typeof verdict.name === 'number')
                         putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
                     // At the target already, and moved with noise since it was made: a family's
@@ -5376,8 +5408,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         // In the Trash, or gone: what is in it waits, and the rest goes on. A look
                         // has the keys of a folder in the Trash all the same.
                         unlisted(error);
-                        for (const n of open)
-                            if (n.parentId === parentId) toLook.set(n.id, n.changeSeq ?? 0);
+                        for (const n of open) if (n.parentId === parentId) wants(n);
                         return [];
                     },
                 );
@@ -5385,7 +5416,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const at = chain.findIndex((folder) => folder.openError);
                 if (at >= 0 && unopenedKeys.has(chain[at]!)) {
                     pages.shut(chain[at]!, 'key', { below: chain.slice(at + 1) });
-                    toLook.set(chain[at]!.id, chain[at]!.changeSeq ?? 0);
+                    wants(chain[at]!);
                 }
             }
             if (parents.size) open = pages.worthTrying(open);
@@ -5580,7 +5611,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         if (result.error === SHARED_IN_FAMILY) shared = true;
                         if (result.unopened) {
                             pages.shut(source, result.unopened, result);
-                            toLook.set(source.id, source.changeSeq ?? 0);
+                            wants(source);
                         }
                         continue;
                     }
@@ -5594,8 +5625,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         result.links.some((link) => 'unopened' in link) &&
                         !linksTried.has(at)
                     ) {
-                        if (lookedAt.has(at)) alone.add(source.id);
-                        toLook.set(source.id, source.changeSeq ?? 0);
+                        wants(source, true);
                         continue;
                     }
                     const signed = result.metadataSignature || result.metadataRekey;

@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, openIdentitySigningKey } from './account/identity';
-import { generateKey, metadataContext, openNodeKey, wrapContentKey } from './drive/drive';
+import {
+    generateKey,
+    metadataContext,
+    openNodeKey,
+    wrapContentKey,
+    wrapNodeKey,
+} from './drive/drive';
 import { openLinkKey } from './drive/links';
 import { createCryptoSession } from './session';
 import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
@@ -1175,10 +1181,11 @@ describe('rotation', () => {
             keys: [],
             names: [],
         };
-        const look = (item: ReturnType<typeof node>) =>
+        const look = (item: ReturnType<typeof node>, forLinks = false) =>
             call('driveLookNodes', {
                 workspaceId: WS,
                 fresh: true,
+                forLinks,
                 page: { items: [item], above: [folder], steps: [], cut: false },
             }) as Promise<{ looks: { do: string; name?: unknown }[] }>;
         const rotate = async (changeSeq: number, served: object = {}) => {
@@ -1225,6 +1232,22 @@ describe('rotation', () => {
         // Bytes that decrypt under its own key and are no name don't count as its name.
         expect((await rotate(5)).unopened).toBe('name');
 
+        // A look for links alone leaves the item the key it opened with, whatever else the page names.
+        const row = { parentKeyEpoch: 1, metadataVersion: 1 };
+        await call('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [
+                { id: A, parentId: WS, keyEpoch: 1, ...row, ...a },
+                { id: B, parentId: A, keyEpoch: 2, ...row, ...b },
+            ],
+        });
+        const swapped = node(4, []);
+        swapped.node.keyEnvelope = encode(await wrapNodeKey(generateKey(), aKey, bAt));
+        await look(swapped, true);
+        const { keyEnvelope } = swapped.node;
+        const healthy = { metadataEnvelope: b.metadataEnvelope, metadataVersion: 1, keyEnvelope };
+        expect((await rotate(4, healthy)).unopened).toBeUndefined();
+
         // With the first name kept, that one goes back, at the version after the junk's.
         expect(
             (await look(node(5, [{ metadataVersion: 1, metadataEnvelope: b.metadataEnvelope }])))
@@ -1251,6 +1274,12 @@ describe('rotation', () => {
         const carried = await rotate(7);
         expect(carried).toMatchObject({ metadataCarried: true, metadataEnvelope: junk });
         expect(carried.metadataSignature).toBeNull();
+        // A look for links alone undoes nothing that was decided, and decides nothing itself.
+        const kept = [{ metadataVersion: 1, metadataEnvelope: b.metadataEnvelope }];
+        await look(node(7, kept), true);
+        expect(await rotate(7)).toMatchObject({ metadataCarried: true, metadataEnvelope: junk });
+        await look(node(10, kept), true);
+        expect((await rotate(10)).unopened).toBe('name');
         // Once marked, never tried again, though its own key opens it.
         const marked = {
             metadataEnvelope: b.metadataEnvelope,
