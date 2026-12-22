@@ -356,17 +356,17 @@ extension Auth {
     /*
      * The old password opens the account key; the new one seals it again one credential version up.
      * `twoStep` is the second step's answer, for an account that has it on: without one the server
-     * refuses with `two-step` (`StepError.refused(.required, …)`) and nothing changes.
+     * refuses with `two-step` (`StepError.refused(.required, …)`) and nothing changes. `asked`: the session it was asked
+     * under, read before anything waits; all of it goes out under that one.
      */
-    public static func changePassword(current: String, new: String, twoStep: StepAnswer? = nil) async throws {
+    public static func changePassword(as asked: SharedKeychain.Session, current: String, new: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let asked = try testSession ?? session()
         let login = try opaqueStartLogin(password: current)
         let registration = try opaqueStartRegistration(password: new)
         let challenge = try await call("/api/auth/security/start", method: "POST", body: [
             "action": "password", "startLoginRequest": login.request, "registrationRequest": registration.request,
-        ])
+        ], as: asked)
         guard let attemptToken = challenge["attemptToken"] as? String, let loginResponse = challenge["loginResponse"] as? String,
               let registrationResponse = challenge["registrationResponse"] as? String, let userId = challenge["userId"] as? String,
               let envelopeJson = challenge["envelope"] as? [String: Any]
@@ -388,7 +388,7 @@ extension Auth {
         ]
         // No replacement session is asked for (`keepSession`): this phone signs in again, and is asked for the step.
         if let twoStep { body["twoStep"] = try twoStep.json() }
-        try done(try await call("/api/auth/security/finish", method: "POST", body: body, whole: true, lost: StepWords.lostSaved), lost: StepWords.lostSaved)
+        try done(try await call("/api/auth/security/finish", method: "POST", body: body, as: asked, whole: true, lost: StepWords.lostSaved), lost: StepWords.lostSaved)
         // The device memory names the credential version; remember the account key under the new one.
         let memory = try deviceRemember(userId: userId, accountKey: accountKey, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
         // Not if the person signed out while the server was answering: no key of the account comes back then.
@@ -562,14 +562,14 @@ extension Auth {
      * nothing shows the rotation was made, the words are shown all the same, with "keep both until you
      * have signed in".
      */
-    public static func rotateKeysKit(email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
+    public static func rotateKeysKit(as asked: SharedKeychain.Session, email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
         let login = try opaqueStartLogin(password: password)
         let registration = try opaqueStartRegistration(password: password)
         let challenge = try await call("/api/auth/security/start", method: "POST", body: [
             "action": "master-key", "startLoginRequest": login.request, "registrationRequest": registration.request,
-        ])
+        ], as: asked)
         guard let attemptToken = challenge["attemptToken"] as? String, let loginResponse = challenge["loginResponse"] as? String,
               let registrationResponse = challenge["registrationResponse"] as? String, let userId = challenge["userId"] as? String,
               let envelopeJson = challenge["envelope"] as? [String: Any], let recoveryJson = challenge["recovery"] as? [String: Any],
@@ -610,7 +610,6 @@ extension Auth {
         ]
         if let settingsKey { body["settingsKey"] = json(settingsKey) }
         if let twoStep { body["twoStep"] = try twoStep.json() }
-        let asked = try testSession ?? session()
         // Everything the caller needs is made before the request goes: nothing after it may throw but an answered refusal.
         let phrase = recovery.phrase
         let kit = json(recovery.envelope)
@@ -621,7 +620,7 @@ extension Auth {
         if case .refused = sent { proved = .unknown } else {
             proved = await Reset.prove {
                 await proveReset(origin: asked.origin, email: email, password: password, phrase: phrase,
-                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, replaces: asked)
+                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, by: .change(asked), keepsSession: true)
             }
         }
         var kept: DeviceMemory?

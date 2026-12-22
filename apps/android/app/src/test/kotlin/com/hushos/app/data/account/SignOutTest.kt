@@ -98,8 +98,8 @@ class SignOutTest {
     }
 
     /* The person's sign-out, which may not wait for the server's answer (held until the test lets it go). */
-    private fun signOut(shown: Shared.Session?): Boolean? {
-        var cleared: Boolean? = null
+    private fun signOut(shown: Shared.Session?): Auth.SignedOut? {
+        var cleared: Auth.SignedOut? = null
         val leaving = thread { cleared = Auth.signOut(app, shown) }
         leaving.join(10_000)
         assertFalse("the sign-out waits for the server", leaving.isAlive)
@@ -108,7 +108,7 @@ class SignOutTest {
 
     private fun signsOutBeforeTheServerAnswers(drops: Boolean) {
         this.drops = drops
-        assertEquals(true, signOut(alice))
+        assertEquals(Auth.SignedOut.WIPED, signOut(alice))
         assertEquals("nothing of the account stays", emptyList<String>(), held())
         val asked = told.poll(10, TimeUnit.SECONDS)
         assertNotNull("the server is told", asked)
@@ -144,7 +144,7 @@ class SignOutTest {
     @Test
     fun aSessionStoredByAPickerSinceIsLeftAlone() {
         val bob = bobSignsIn()
-        assertEquals(false, signOut(alice))
+        assertEquals(Auth.SignedOut.REPLACED, signOut(alice))
         assertEquals(bob, Shared.session(app))
         assertEquals(listOf("session", "account key", "owner", "files"), held())
         assertEquals("hushos-session=${alice.token}", told.poll(10, TimeUnit.SECONDS)?.cookie)
@@ -156,7 +156,7 @@ class SignOutTest {
         val waiting = CountDownLatch(1)
         val signIn = thread { SessionGuard.signingIn { waiting.countDown(); answers.await(30, TimeUnit.SECONDS) } }
         assertTrue(waiting.await(5, TimeUnit.SECONDS))
-        assertEquals(true, signOut(alice))
+        assertEquals(Auth.SignedOut.WIPED, signOut(alice))
         assertEquals(emptyList<String>(), held())
         answers.countDown()
         signIn.join(5_000)
@@ -174,11 +174,136 @@ class SignOutTest {
         Auth.rememberDevice(app, alice, key)
         assertEquals("kept while the account is here", 2uL, Shared.device(app)?.bundle?.credentialVersion)
 
-        assertEquals(true, signOut(alice))
+        assertEquals(Auth.SignedOut.WIPED, signOut(alice))
         Auth.rememberDevice(app, alice, key)
         assertNull("the account's key is back", Shared.device(app))
         val bob = bobSignsIn()
         Auth.rememberDevice(app, alice, key)
         assertEquals(bob.userId, Shared.device(app)?.bundle?.userId)
+    }
+
+    /* The phone after the account a change was asked under left it: signed out, someone else's, or signed in again as the same person. */
+    private fun leavings(): Map<String, () -> Unit> = mapOf(
+        "signed out" to { signOut(alice); told.poll(10, TimeUnit.SECONDS) },
+        "someone else" to { bobSignsIn() },
+        "the same person again" to { aliceAgain() },
+    )
+    private fun aliceAgain() = SessionGuard.storing { Shared.writeSession(app, alice.copy(token = "alice-again")) }
+    private val step get() = PendingSignIn(alice.origin, "alice@example.org",
+        com.hushos.core.StepChallenge("step", listOf(com.hushos.core.StepMethod.TOTP), "2026-12-22T10:05:00.000Z", null, null, false, false), ByteArray(64))
+
+    /*
+     * The sign-ins the app makes by itself after a password change or a rotation, each of their requests: none goes out once
+     * the account left the phone, as the finish would end a newer session on this device and prove itself with its key. The
+     * person's own go out. Fails if a request reaches the server.
+     */
+    @Test
+    fun theAppsOwnSignInSendsNothingOnceItsSessionIsNotThePhones() {
+        answers.countDown()
+        val own = SignInBy.change(alice)
+        val requests = mapOf<String, (SignInBy) -> Unit>(
+            "/api/auth/login/start" to { Auth.startSignIn(app, alice.origin, "alice@example.org", "a password here", it) },
+            "/api/auth/login/finish" to { Auth.finishHalf(app, alice.origin, "alice@example.org", "{}", "attempt", "request", ByteArray(64), it) },
+            "/api/auth/login/two-step" to { Auth.answerStep(app, step, com.hushos.core.StepProof.Totp("123456"), it) },
+        )
+        for ((path, send) in requests) {
+            // The server's empty answer is no sign-in: what matters is that it was asked.
+            assertTrue(runCatching { send(own) }.isFailure)
+            assertEquals("the account is here", path, told.poll(10, TimeUnit.SECONDS)?.path)
+        }
+        for ((left, leave) in leavings()) {
+            aliceIsBack()
+            leave()
+            for ((path, send) in requests) {
+                val refused = runCatching { send(own) }.exceptionOrNull()
+                assertTrue("$left, $path: $refused", refused is SignedOutMeanwhile)
+                assertEquals("$left, $path was sent", null, told.poll(200, TimeUnit.MILLISECONDS)?.path)
+                runCatching { send(SignInBy.Person) }
+                assertEquals("$left, the person's", path, told.poll(10, TimeUnit.SECONDS)?.path)
+            }
+        }
+    }
+
+    private fun aliceIsBack() = SessionGuard.storing {
+        AccountStore.of(app).claim(alice.userId)
+        Shared.writeSession(app, alice)
+        alice = Shared.session(app)!!
+    }
+
+    /* The session a sign-in's last answer hands over. */
+    private fun handedOver(attached: Boolean) = Auth.RawReply(200, "", org.json.JSONObject()
+        .put("user", org.json.JSONObject().put("id", alice.userId).put("email", "alice@example.org").put("name", "Alice"))
+        .put("envelope", org.json.JSONObject()).put("device", org.json.JSONObject().put("id", "d").put("registered", true).put("attached", attached)), "handed-over", null)
+
+    /*
+     * The account left while the last answer was on its way. The session it hands over is not stored, and is ended; but for one
+     * on the very device a stored session is on, whose end would remove that device. Fails if it takes the phone, stays signed
+     * in at the server, or takes the newer session's device with it.
+     */
+    @Test
+    fun aSessionHandedOverAfterTheAccountLeftIsEndedAndNotStored() {
+        answers.countDown()
+        val own = SignInBy.change(alice)
+        for ((left, leave) in leavings()) for (attached in listOf(false, true)) {
+            aliceIsBack()
+            leave()
+            val now = Shared.session(app)
+            assertTrue(left, runCatching { Auth.openSession(app, alice.origin, "alice@example.org", ByteArray(64), handedOver(attached), own) }.exceptionOrNull() is SignedOutMeanwhile)
+            assertEquals(left, now, Shared.session(app))
+            assertEquals("$left, attached $attached", "hushos-session=handed-over".takeIf { !attached || now == null }, told.poll(if (attached && now != null) 300 else 10_000, TimeUnit.MILLISECONDS)?.cookie)
+        }
+    }
+
+    /* The phone's store refusing to write: what it holds is read again at the next start. */
+    private class Refusing(private val real: android.content.SharedPreferences) : android.content.SharedPreferences by real {
+        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor by real.edit() {
+            override fun remove(key: String?) = this
+            override fun commit() = false
+        }
+    }
+    private fun store() = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+
+    /*
+     * The disk refuses the sign-out's write. The files go, nobody is signed in for anything that asks, the sign-out doesn't
+     * pass for done, nobody signs in over it, and the next start finishes it. Fails if the session is found again meanwhile
+     * (by the app, the Files provider, a job), or if the refusal is said to nobody.
+     */
+    @Test
+    fun aStoreThatRefusesLeavesNobodySignedInAndIsTriedAgain() {
+        val real = store().get(null) as android.content.SharedPreferences
+        answers.countDown()
+        store().set(null, Refusing(real))
+        assertEquals(Auth.SignedOut.OWED, signOut(alice))
+        assertTrue("the test's store lost the session", real.contains("session"))
+        assertEquals("found again", emptyList<String>(), held())
+        assertFalse("passes for done", Auth.finishSignOut(app))
+        told.clear()
+        val refused = runCatching { Auth.openSession(app, alice.origin, "alice@example.org", ByteArray(64), handedOver(false), SignInBy.Person) }.exceptionOrNull()
+        assertEquals("signed in over it", Auth.STILL_LEAVING, refused?.message)
+        assertEquals("hushos-session=handed-over", told.poll(10, TimeUnit.SECONDS)?.cookie)
+
+        store().set(null, real)
+        assertTrue(Auth.finishSignOut(app))
+        assertFalse("still on disk", real.contains("session") || real.contains("device") || real.contains("device-identity"))
+        assertFalse(AccountStore.leaving(app))
+        bobSignsIn()
+        assertEquals("bobs", Shared.session(app)?.token)
+    }
+
+    /*
+     * Alice's drive is still on screen after Bob signed in from a file picker and queued uploads. Her sign-out stops hers alone.
+     * Fails if Bob's stop too, or hers go on.
+     */
+    @Test
+    fun onlyTheLeavingAccountsWorkStops() {
+        fun queue(session: Shared.Session) = androidx.work.OneTimeWorkRequestBuilder<com.hushos.app.data.UploadWorker>().setInitialDelay(1, TimeUnit.HOURS)
+            .addTag(com.hushos.app.data.TransferQueue.TAG).addTag(com.hushos.app.data.TransferQueue.accountTag(session)).build()
+        val work = androidx.work.WorkManager.getInstance(app)
+        val bob = bobSignsIn()
+        val (hers, his) = queue(alice) to queue(bob)
+        work.enqueue(listOf(hers, his)).result.get()
+        assertEquals(Auth.SignedOut.REPLACED, signOut(alice))
+        assertEquals(androidx.work.WorkInfo.State.CANCELLED, work.getWorkInfoById(hers.id).get()?.state)
+        assertEquals(androidx.work.WorkInfo.State.ENQUEUED, work.getWorkInfoById(his.id).get()?.state)
     }
 }

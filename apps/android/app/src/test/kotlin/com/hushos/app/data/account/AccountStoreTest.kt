@@ -87,21 +87,20 @@ class AccountStoreTest {
     }
 
     /*
-     * The app was stopped partway through a sign-out, the session gone and the files still here. Fails if nothing says so at
-     * the next start, or if the same account signing in again finds what it had signed out of.
+     * The app was stopped partway through a sign-out, or the disk kept the session. Fails if nothing says so at the next start,
+     * if the files stay because the session did, or if it passes for done before the session went.
      */
     @Test
-    fun aSignOutCutShortIsKnownAndFinished() {
+    fun aSignOutCutShortIsKnownUntilItIsFinished() {
         store.claim("alice")
         leaveAlicesData()
         assertTrue(runCatching { store.leave { throw InterruptedException("stopped") } }.isFailure)
-        assertTrue("nothing says the account is leaving", AccountStore(files, cache, noBackup).leaving())
-        store.claim("alice")
-        for (file in aliceFiles) assertFalse("$file came back with the same account", file.exists())
-        assertFalse("still leaving", store.leaving())
-        leaveAlicesData()
-        store.claim("alice")
-        for (file in aliceFiles) assertTrue("$file was lost after it", file.exists())
+        assertTrue("nothing says the account is leaving", AccountStore.leaving(files))
+        assertFalse("done with the session still on disk", AccountStore(files, cache, noBackup).leave { false })
+        for (file in aliceFiles) assertFalse("$file waits for the session to go", file.exists())
+        assertTrue("forgotten with the session still on disk", AccountStore.leaving(files))
+        assertTrue(store.leave { true })
+        assertFalse("still leaving", AccountStore.leaving(files))
     }
 
     @Test

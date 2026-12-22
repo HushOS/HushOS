@@ -41,8 +41,8 @@ import java.io.File
  */
 class AccountStore(private val files: File, private val cache: File, private val noBackup: File, private val forgetStores: () -> Unit = {}) {
     private val ownerFile = File(files, "account-owner")
-    /* A sign-out begun and not finished: there from before anything of the account goes until all of it went. */
-    private val leavingFile = File(files, "account-leaving")
+    /* A sign-out begun and not finished: there from before anything of the account goes until all of it went. Nobody is signed in while it is (Shared.session). */
+    private val leavingFile = File(files, LEAVING)
 
     /* The account whose data is on the phone, or null when none is recorded. */
     fun owner(): String? = ownerFile.takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
@@ -50,11 +50,11 @@ class AccountStore(private val files: File, private val cache: File, private val
     /*
      * Before `userId` signs in: another account's data, or data nobody is recorded as
      * owning (kept before this store existed), is removed first. The same account
-     * signing in again (after its session ended) keeps what it kept, unless it had signed out and that was cut short.
+     * signing in again (after its session ended) keeps what it kept.
      */
     fun claim(userId: String) {
         val owner = owner()
-        if (owner == null || !owner.equals(userId, ignoreCase = true) || leaving()) wipe(keepRecoveryFor = userId)
+        if (owner == null || !owner.equals(userId, ignoreCase = true)) wipe(keepRecoveryFor = userId)
         // A recovery marker is this account's or nobody's.
         RecoveryWords.keepOnlyFor(userId)
         files.mkdirs()
@@ -66,15 +66,20 @@ class AccountStore(private val files: File, private val cache: File, private val
         if (owner() == null) { files.mkdirs(); ownerFile.writeText(userId) }
     }
 
-    /* Whether the app was stopped in the middle of `leave`, with some of the account still here. */
-    fun leaving(): Boolean = leavingFile.exists()
-
-    /* The account leaves the phone: its session and keys (`keys`), then its files. Cut short, the next start finishes it. */
-    fun leave(keys: () -> Unit) {
-        runCatching { files.mkdirs(); leavingFile.writeText("") }
-        keys()
-        wipe()
+    /*
+     * The account leaves the phone: its session and keys (`keys`, whether they are gone from disk), then its files, whatever
+     * became of the keys. Whether all of it went; cut short or refused, the mark stays, and the next start tries again.
+     */
+    fun leave(keepRecoveryFor: String? = null, keys: () -> Boolean): Boolean {
+        val marked = mark()
+        val gone = keys()
+        wipe(keepRecoveryFor)
+        // Refused before (a full disk), written now that the files went.
+        if (!gone && !marked) mark()
+        return gone && (leavingFile.delete() || !leavingFile.exists())
     }
+
+    private fun mark(): Boolean = runCatching { files.mkdirs(); leavingFile.writeText("") }.isSuccess
 
     /* Sign-out and account deletion: every account file, decrypted or not, and the owner. */
     fun wipe(keepRecoveryFor: String? = null) {
@@ -113,10 +118,15 @@ class AccountStore(private val files: File, private val cache: File, private val
         FamilyRecords.deleteAll(noBackup)
         forgetStores()
         ownerFile.delete()
-        leavingFile.delete()
     }
 
     companion object {
+        private const val LEAVING = "account-leaving"
+
+        /* Whether some of an account that signed out is still here. */
+        fun leaving(context: Context): Boolean = leaving(context.filesDir)
+        internal fun leaving(files: File): Boolean = File(files, LEAVING).exists()
+
         /*
          * Under filesDir: kept files, the upload queue's copies, the node-to-parent index, failed transfers and the ones
          * awaiting a notification, and the upload reservations ledger: another account's session can't settle them (a

@@ -399,7 +399,7 @@ object Auth {
         if (made.sent !is Reset.Sent.Refused) {
             sent(made.userId)
             // Nothing after the reset's request may throw but an answered refusal: the new phrase may be the account's.
-            proved = runCatching { Reset.prove { proveReset(context, origin, enrollment.email, password, made) } }.getOrDefault(Reset.Proved.Unknown)
+            proved = runCatching { Reset.prove { proveReset(context, origin, enrollment.email, password, made, SignInBy.Person, keepsSession = false) } }.getOrDefault(Reset.Proved.Unknown)
         }
         return when (val settled = Reset.settle(made.sent, proved)) {
             is Reset.Settled.Refused -> throw AuthFailure(Reset.refusal(settled.said, StepWords.NOT_RESET))
@@ -469,23 +469,22 @@ object Auth {
      *   is not answered, so no wrong answer is counted. Not proof that nothing changed (Reset.settle).
      * - No reply carries a salt: unknown.
      *
-     * `replaces`: a rotation's, the session it was asked under. The new one takes its place only (openSession), and is kept
-     * whatever the salt says (`proved`).
+     * A rotation's (`keepsSession`) is the app's own sign-in, by the session the rotation was asked under.
      */
-    private fun proveReset(context: Context, origin: String, email: String, password: String, made: ResetMade, replaces: Shared.Session? = null): Reset.Proved = SessionGuard.signingIn {
+    private fun proveReset(context: Context, origin: String, email: String, password: String, made: ResetMade, by: SignInBy, keepsSession: Boolean): Reset.Proved = SessionGuard.signingIn {
         proved(
             probe = {
-                when (val met = passwordHalf(context, origin, email, password)) {
+                when (val met = passwordHalf(context, origin, email, password, by)) {
                     is Met.Step -> Probe.Step(met.pending)
                     is Met.Session -> Probe.Session(
                         met.reply.body.optJSONObject("envelope")?.optString("wrappingSalt")?.ifEmpty { null },
-                        open = { openSession(context, origin, email, met.exportKey, met.reply, replaces = replaces) },
+                        open = { openSession(context, origin, email, met.exportKey, met.reply, by) },
                         end = { met.reply.cookie?.let { endSession(origin, it) } },
                     )
                 }
             },
-            answer = { pending, proof -> answerStep(context, pending, proof, replaces) },
-            envelopeSalt = made.envelopeSalt, recoverySalt = made.recoverySalt, freshPhrase = made.phrase, keepsSession = replaces != null,
+            answer = { pending, proof -> answerStep(context, pending, proof, by) },
+            envelopeSalt = made.envelopeSalt, recoverySalt = made.recoverySalt, freshPhrase = made.phrase, keepsSession = keepsSession,
         )
     }
 
@@ -591,7 +590,7 @@ object Auth {
      * sign-in): an account that asks for a second step is told to sign in from the app's own screen.
      */
     fun signIn(context: Context, origin: String, email: String, password: String): SessionUser =
-        when (val result = startSignIn(context, origin, email, password)) {
+        when (val result = startSignIn(context, origin, email, password, SignInBy.Person)) {
             is SignIn.SignedIn -> result.user
             is SignIn.Step -> throw AuthFailure(StepWords.OPEN_APP)
         }
@@ -603,8 +602,8 @@ object Auth {
     }
 
     /* Under SessionGuard: a removal wipe never runs while a sign-in stores its session, in any screen of the app. */
-    fun startSignIn(context: Context, origin: String, email: String, password: String): SignIn =
-        SessionGuard.signingIn { startSignInNow(context, origin, email, password) }
+    fun startSignIn(context: Context, origin: String, email: String, password: String, by: SignInBy): SignIn =
+        SessionGuard.signingIn { startSignInNow(context, origin, email, password, by) }
 
     /*
      * The password's half of a sign-in (docs/two-step-design.md 4). `twoStep: 1` says this build can
@@ -612,35 +611,45 @@ object Auth {
      * only the step, and what the password opened waits in `PendingSignIn` for the answer. The reply
      * is read whole by the core: one that is neither the session nor the step is a `LostReply`.
      */
-    private fun startSignInNow(context: Context, origin: String, email: String, password: String): SignIn =
-        when (val met = passwordHalf(context, origin, email, password)) {
-            is Met.Session -> SignIn.SignedIn(openSession(context, origin, email, met.exportKey, met.reply))
-            is Met.Step -> SignIn.Step(met.pending)
+    private fun startSignInNow(context: Context, origin: String, email: String, password: String, by: SignInBy): SignIn =
+        when (val met = passwordHalf(context, origin, email, password, by)) {
+            is Met.Session -> SignIn.SignedIn(openSession(context, origin, email, met.exportKey, met.reply, by))
+            is Met.Step -> { by.require(context); SignIn.Step(met.pending) }
         }
 
     /* What the password's half met, with nothing stored yet: the session's reply (whole, with its cookie), or the step. */
-    private sealed class Met {
+    internal sealed class Met {
         class Session(val reply: RawReply, val exportKey: ByteArray) : Met()
         class Step(val pending: PendingSignIn) : Met()
     }
 
-    private fun passwordHalf(context: Context, origin: String, email: String, password: String): Met {
+    private fun passwordHalf(context: Context, origin: String, email: String, password: String, by: SignInBy): Met {
+        by.require(context)
         val start = opaqueStartLogin(password)
         val heard = post(origin, "/api/auth/login/start", JSONObject().put("email", email).put("startLoginRequest", start.request))
         val started = heard.body
         val attemptToken = started.optString("attemptToken").ifEmpty { throw AuthFailure("HushOS didn’t answer as expected. Try again in a moment.") }
         val loginResponse = started.optString("loginResponse").ifEmpty { throw AuthFailure("HushOS didn’t answer as expected. Try again in a moment.") }
         val finish = opaqueFinishLogin(password, start.state, loginResponse) ?: throw WrongPassword()
+        return finishHalf(context, origin, email, heard.text, attemptToken, finish.request, finish.exportKey, by)
+    }
+
+    /*
+     * The finish itself. It ends the session this phone's device has at the server, so for the app's own sign-in the device key
+     * is read first and `by` asked after, before each request: a session stored since is never the one it ends.
+     */
+    internal fun finishHalf(context: Context, origin: String, email: String, startText: String, attemptToken: String, request: String, exportKey: ByteArray, by: SignInBy): Met {
         // The device key's proof, only for the account it was made for: the same device comes back.
         val identity = Shared.deviceIdentity(context)
         val device = deviceProof(identity, email, attemptToken)
         val passkeys = Passkeys.usable(origin)
-        val reply = finishNamed(StepAdverts.stored(context), origin, heard.text, passkeys, { methods -> finishBody(attemptToken, finish.request, device, methods) }) {
+        val reply = finishNamed(StepAdverts.stored(context), origin, startText, passkeys, { methods -> finishBody(attemptToken, request, device, methods) }) {
+            by.require(context)
             send(origin, "/api/auth/login/finish", it)
         }
         return when (val read = signInReply(reply, StepWords.LOST_SIGN_IN)) {
-            null -> Met.Session(reply, finish.exportKey)
-            else -> Met.Step(pending(origin, email, read, finish.exportKey, passkeys, identity.takeIf { device != null }))
+            null -> Met.Session(reply, exportKey)
+            else -> Met.Step(pending(origin, email, read, exportKey, passkeys, identity.takeIf { device != null }))
         }
     }
 
@@ -678,8 +687,8 @@ object Auth {
      * a step they would need those words for. A step that names another key is left for the person, and so is
      * one whose answer did not come back as a session.
      */
-    fun signInHolding(context: Context, origin: String, email: String, password: String, phrase: String, recoverySalt: String): SignIn =
-        holding(startSignIn(context, origin, email, password), phrase, recoverySalt) { pending, proof -> answerStep(context, pending, proof) }
+    fun signInHolding(context: Context, origin: String, email: String, password: String, phrase: String, recoverySalt: String, by: SignInBy): SignIn =
+        holding(startSignIn(context, origin, email, password, by), phrase, recoverySalt) { pending, proof -> answerStep(context, pending, proof, by) }
 
     /* `recoverySalt`: the held recovery key's own wrapping salt. The step names it only when that key is the account's. */
     internal fun holding(taken: SignIn, phrase: String, recoverySalt: String, answer: (PendingSignIn, com.hushos.core.StepProof) -> SessionUser): SignIn {
@@ -723,9 +732,10 @@ object Auth {
      * without a step, and the envelope opens under what the password gave. A wrong answer, an ended
      * step and a lost reply are thrown; `StepOutcome` says what the screen does next.
      */
-    fun answerStep(context: Context, pending: PendingSignIn, proof: com.hushos.core.StepProof, replaces: Shared.Session? = null): SessionUser = SessionGuard.signingIn {
+    fun answerStep(context: Context, pending: PendingSignIn, proof: com.hushos.core.StepProof, by: SignInBy): SessionUser = SessionGuard.signingIn {
+        by.require(context)
         val reply = answerStepAt(pending.origin, pending.challenge.token, proof)
-        openSession(context, pending.origin, pending.email, pending.exportKey, reply, made = pending.deviceKey?.made, replaces = replaces)
+        openSession(context, pending.origin, pending.email, pending.exportKey, reply, by, made = pending.deviceKey?.made)
     }
 
     /* The request itself: the reply when it is the session's, a throw for anything else. */
@@ -737,25 +747,28 @@ object Auth {
 
     /* The session's reply, whole (the core checked): the session and the device memory are stored, and the account returned. */
     /* `made`: the device key this sign-in made to ask another device with, which the phone then registers (`registerDevice`). */
-    /*
-     * `replaces`: the session of the change this sign-in follows by itself (a rotation). The person may have signed out while
-     * the server was answering: then the new session is ended, and nothing of the account comes back to the phone.
-     */
-    private fun openSession(context: Context, origin: String, email: String, exportKey: ByteArray, finished: RawReply, made: com.hushos.core.DeviceSigningKey? = null,
-                            replaces: Shared.Session? = null): SessionUser {
+    /* The person may have signed out while the server was answering the app's own sign-in (`by`): nothing of the account comes back to the phone then. */
+    internal fun openSession(context: Context, origin: String, email: String, exportKey: ByteArray, finished: RawReply, by: SignInBy,
+                             made: com.hushos.core.DeviceSigningKey? = null): SessionUser {
         val user = finished.body.optJSONObject("user")?.let(SessionUser::from) ?: throw AuthFailure("Signed in, but the session was not returned.")
         val envelopeJson = finished.body.optJSONObject("envelope") ?: throw AuthFailure("Signed in, but the session was not returned.")
         val token = finished.cookie ?: throw AuthFailure("Signed in, but the session was not returned.")
-        val session = SessionGuard.storing {
-            if (replaces != null && !stillHere(context, replaces)) return@storing null
+        val session = runCatching { SessionGuard.storing {
+            by.require(context)
+            // The last account's sign-out first, if something of it was left: until then nobody is signed in here (Shared.session).
+            if (!finishSignOut(context, keepRecoveryFor = user.id)) throw AuthFailure(STILL_LEAVING)
             // Another account's data on this phone goes before this one's session exists, and that account's session goes
             // first, so nothing still at work for it (a rollback mark) writes after the wipe.
             if (!AccountStore.of(context).owner().equals(user.id, ignoreCase = true)) Shared.clearSession(context)
             AccountStore.of(context).claim(user.id)
             Shared.writeOrigin(context, origin)
             Shared.Session(origin, token, user.id, user.email).also { Shared.writeSession(context, it) }
+        } }.getOrElse { refused ->
+            // Not kept, so ended, but for one that took over a device the stored session is on: ending it would remove that device.
+            val attached = finished.body.optJSONObject("device")?.optBoolean("attached") == true
+            if (!(attached && Shared.session(context) != null)) endSession(origin, token)
+            throw refused
         }
-        if (session == null) { endSession(origin, token); throw AuthFailure(SIGNED_OUT_MEANWHILE) }
         // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch.
         SessionDevice.from(finished.body.optJSONObject("device"))?.let { device ->
             // A key made for this sign-in that could not be registered is dropped with this call: the next launch registers a fresh one.
@@ -1205,25 +1218,23 @@ object Auth {
      * nobody has seen yet, so no one is sent to a step they would need those words for. When nothing shows
      * the rotation was made, the words are shown all the same, with "keep both until you have signed in".
      */
-    fun rotateKeysKit(context: Context, email: String, password: String, twoStep: StepAnswer? = null): RotatedKeys {
-        // The session it was asked under, read before waiting for the turn: one read after could be another
-        // account's, signed in while this waited, and rotating that one would be rotating the wrong account.
-        val session = sessionOf(context)
-        return passwordTurn { rotateKeysFor(context, session, email, password, twoStep) }
-    }
+    // `session`: the one it was asked under, read by the caller before anything waits: one read later could be another
+    // account's, signed in meanwhile, and rotating that one would be rotating the wrong account.
+    fun rotateKeysKit(context: Context, session: Shared.Session, email: String, password: String, twoStep: StepAnswer? = null): RotatedKeys =
+        passwordTurn { rotateKeysFor(context, session, email, password, twoStep) }
 
     private fun rotateKeysFor(context: Context, session: Shared.Session, email: String, password: String, twoStep: StepAnswer?): RotatedKeys {
-        if (!stillSignedIn(Shared.session(context), session)) throw AuthFailure(SIGNED_OUT_MEANWHILE)
+        if (!stillSignedIn(Shared.session(context), session)) throw SignedOutMeanwhile()
         val made = rotateKeysAt(session, password, twoStep)
         // From here nothing may throw but an answered refusal: the phrase is the account's, or may be.
         // (An answered refusal changed nothing: the session is still this one, and nothing is tried with the password.)
         val proved = if (made.sent is Reset.Sent.Refused) Reset.Proved.Unknown
-            else runCatching { Reset.prove { proveReset(context, session.origin, email, password, made, replaces = session) } }.getOrDefault(Reset.Proved.Unknown)
+            else runCatching { Reset.prove { proveReset(context, session.origin, email, password, made, SignInBy.change(session), keepsSession = true) } }.getOrDefault(Reset.Proved.Unknown)
         return rotated(made, Reset.settle(made.sent, proved)) { rememberDevice(context, session, it) }
     }
 
-    /* Said when a change waited its turn while this phone was signed out (and maybe into another account). */
-    internal const val SIGNED_OUT_MEANWHILE = "HushOS was signed out meanwhile. Nothing was changed."
+    /* Said when the last account's session couldn't be cleared from this phone, so nobody else can sign in yet: iOS's words (SessionBusy). */
+    internal const val STILL_LEAVING = "HushOS is still finishing with the last session on this device. Try again in a moment."
 
     /* Whether the session stored now is still the one a change was asked under. */
     internal fun stillSignedIn(now: Shared.Session?, asked: Shared.Session) = now != null && now.userId == asked.userId && now.token == asked.token && now.origin == asked.origin
@@ -1360,8 +1371,7 @@ object Auth {
      * refuses with `two-step` (`StepRefused`) and nothing changes. No replacement session is asked for
      * (`keepSession`): this phone signs in again, and is asked for the step.
      */
-    fun changePassword(context: Context, current: String, new: String, twoStep: StepAnswer? = null) {
-        val session = sessionOf(context)
+    fun changePassword(context: Context, session: Shared.Session, current: String, new: String, twoStep: StepAnswer? = null) {
         rememberDevice(context, session, changePasswordAt(session, current, new, twoStep))
     }
 
@@ -1396,7 +1406,7 @@ object Auth {
         // What is cleared is the deleted account's. A sign-in by someone else while this waited is left alone; but the
         // session may already be gone (the feed's poll can hear the server's 401 first), and then the deleted account's
         // key and files still go, when this phone's data is theirs (as a removal's are, mayForgetRemoved).
-        SessionGuard.storing { if (stillHere(context, session)) clearAccount(context) }
+        SessionGuard.storing { if (stillHere(context, session)) clearAccount(context, session) }
     }
 
     /* Under the session named, in its turn: the server's part of deleting the account. */
@@ -1408,42 +1418,67 @@ object Auth {
             .apply { twoStep?.let { put("twoStep", it.json()) } }, whole = true, lost = StepWords.LOST_DELETED).let { done(it, StepWords.LOST_DELETED) }
     }
 
+    /* How a sign-out ended on this phone, as iOS's `AccountWipe.Outcome`. */
+    enum class SignedOut {
+        /* The session, the keys and every file of the account went. */
+        WIPED,
+        /* The files went, but the session or a key could not be removed from disk: nobody is signed in all the same, and the next start tries again. */
+        OWED,
+        /* Someone else's session was stored first: nothing of theirs was touched. */
+        REPLACED,
+    }
+
     /*
      * The phone first, then the server, as on iPhone: the session, the keys and every file of the account are gone when this
      * returns, whatever the network does. The server is told behind it, once, by the token in memory alone, and its answer is
      * read by nobody. One it never reaches lists the device as signed in until the session runs out; nothing that could use
      * that session is left here. The relay that sends this phone's notices is told by the wipe, with a secret of its own.
      *
-     * `shown`: the session of the account on screen; the stored one when it is that account's newer one. False when someone
-     * else's session was stored meanwhile (a file picker's sign-in, which cleared this account before it): nothing of theirs
-     * is touched, and only the session shown ends.
+     * `shown`: the session of the account on screen; the stored one when it is that account's newer one. Someone else's
+     * session stored meanwhile (a file picker's sign-in, which cleared this account before it) is left alone, and so is what
+     * they queued: only the session shown ends.
      */
-    fun signOut(context: Context, shown: Shared.Session?): Boolean {
-        val (leaving, cleared) = SessionGuard.storing {
+    fun signOut(context: Context, shown: Shared.Session?): SignedOut {
+        val (leaving, outcome) = SessionGuard.storing {
             val stored = Shared.session(context)
             val leaving = if (shown == null || (stored != null && stored.origin == shown.origin && stored.userId.equals(shown.userId, ignoreCase = true))) stored else shown
-            // With nobody signed in and nobody recorded, what is left is nobody else's.
-            val here = leaving == null || stillHere(context, leaving) || (stored == null && AccountStore.of(context).owner() == null)
-            if (here) clearAccount(context)
-            leaving to here
+            // With nobody signed in and nobody recorded, what is left is nobody else's; so is what a sign-out cut short left.
+            val here = leaving == null || stillHere(context, leaving) || AccountStore.leaving(context) || (stored == null && AccountStore.of(context).owner() == null)
+            leaving to when {
+                !here -> SignedOut.REPLACED.also { leaving?.let { stopWork(context, it) } }
+                clearAccount(context, leaving) -> SignedOut.WIPED
+                else -> SignedOut.OWED
+            }
         }
         if (leaving != null) Thread({ endSession(leaving.origin, leaving.token) }, "HushOSSignOut").start()
-        return cleared
+        return outcome
     }
 
-    /* A sign-out the app was stopped in the middle of, finished: at every start of the process, and before a stored session opens. */
-    fun finishSignOut(context: Context) {
-        if (AccountStore.of(context).leaving()) SessionGuard.storing { if (AccountStore.of(context).leaving()) clearAccount(context) }
+    /*
+     * A sign-out something of was left (the app stopped in it, the disk refused), finished: at every start of the process,
+     * before a stored session opens, and before a sign-in (`keepRecoveryFor`'s) stores one. Whether nothing is left.
+     */
+    fun finishSignOut(context: Context, keepRecoveryFor: String? = null): Boolean =
+        !AccountStore.leaving(context) || SessionGuard.storing { !AccountStore.leaving(context) || clearAccount(context, null, keepRecoveryFor) }
+
+    /* Everything of the account; whether it all went. Signing out removes this device on the server; its key goes too, so the next sign-in is a new device. */
+    private fun clearAccount(context: Context, session: Shared.Session?, keepRecoveryFor: String? = null): Boolean = SessionGuard.storing {
+        session?.let { stopWork(context, it) }
+        AccountStore.of(context).leave(keepRecoveryFor) { Shared.clearAccount(context) }
     }
 
-    /* Signing out removes this device on the server; its key goes too, so the next sign-in is a new device. */
-    private fun clearAccount(context: Context) = SessionGuard.storing { AccountStore.of(context).leave { Shared.clearAccount(context) } }
+    /* What `session`'s account queued stops, and only that: by its own tags. */
+    private fun stopWork(context: Context, session: Shared.Session) {
+        com.hushos.app.data.TransferQueue.cancelAccount(context, session)
+        com.hushos.app.data.FamilyWalkWork.cancelSession(context, session)
+    }
 
     /*
      * Whether what this phone holds is still `session`'s account's: that session is the stored one, or it ended and nobody
-     * signed in since. Asked, and acted on, under SessionGuard.storing.
+     * signed in since. Not while a sign-out is unfinished. Asked, and acted on, under SessionGuard.storing.
      */
-    private fun stillHere(context: Context, session: Shared.Session): Boolean {
+    internal fun stillHere(context: Context, session: Shared.Session): Boolean {
+        if (AccountStore.leaving(context)) return false
         val now = Shared.session(context)
         return if (now != null) stillSignedIn(now, session) else mayForgetRemoved(session, null, AccountStore.of(context).owner())
     }
@@ -1456,5 +1491,5 @@ object Auth {
      * The server says this phone was removed from the account: everything of the account on the phone
      * goes, as on sign-out, without asking the server for anything more. Housekeeping, not a guarantee.
      */
-    fun forgetRemoved(context: Context) = clearAccount(context)
+    fun forgetRemoved(context: Context, session: Shared.Session?) = clearAccount(context, session)
 }

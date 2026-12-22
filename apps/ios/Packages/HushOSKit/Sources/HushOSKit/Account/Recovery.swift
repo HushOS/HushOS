@@ -423,7 +423,7 @@ extension Auth {
         if case .refused = sent {} else {
             proved = await Reset.prove {
                 await proveReset(origin: origin, email: enrollment.email, password: password, phrase: fresh.phrase,
-                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: fresh.envelope.wrappingSalt)
+                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: fresh.envelope.wrappingSalt, by: .person, keepsSession: false)
             }
         }
         switch Reset.settle(sent: sent, proved: proved) {
@@ -467,25 +467,24 @@ extension Auth {
      *   is not answered, so no wrong answer is counted. Not proof that nothing changed (`Reset.settle`).
      * - No reply carries a salt: unknown.
      *
-     * `replaces`: a rotation's, the session it was asked under. The new one takes its place only (`openSession`), and is kept
-     * whatever the salt says (`proved`).
+     * A rotation's (`keepsSession`) is the app's own sign-in, by the session the rotation was asked under.
      */
     static func proveReset(origin: String, email: String, password: String, phrase: String, envelopeSalt: String, recoverySalt: String,
-                           replaces: SharedKeychain.Session? = nil) async -> Reset.Proved {
+                           by: SignInBy, keepsSession: Bool) async -> Reset.Proved {
         await proved(
             probe: {
-                switch try await passwordHalf(origin: origin, email: email, password: password) {
+                switch try await passwordHalf(origin: origin, email: email, password: password, by: by) {
                 case .step(let pending):
                     return .step(pending)
                 case .session(let reply, let exportKey, let advertised):
                     let salt = (reply.body["envelope"] as? [String: Any])?["wrappingSalt"] as? String
                     return .session(envelopeSalt: salt.flatMap { $0.isEmpty ? nil : $0 },
-                                    open: { try await openSession(origin: origin, email: email, exportKey: exportKey, reply: reply, advertised: advertised, replaces: replaces) },
+                                    open: { try await openSession(origin: origin, email: email, exportKey: exportKey, reply: reply, by: by, advertised: advertised) },
                                     end: { if let token = reply.cookie { await endSession(origin: origin, token: token) } })
                 }
             },
-            answer: { pending, proof in try await answerStep(pending, proof: proof, replaces: replaces) },
-            envelopeSalt: envelopeSalt, recoverySalt: recoverySalt, phrase: phrase, keepsSession: replaces != nil
+            answer: { pending, proof in try await answerStep(pending, proof: proof, by: by) },
+            envelopeSalt: envelopeSalt, recoverySalt: recoverySalt, phrase: phrase, keepsSession: keepsSession
         )
     }
 

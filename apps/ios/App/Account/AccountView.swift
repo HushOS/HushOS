@@ -733,13 +733,15 @@ struct ChangePasswordSheet: View {
     private func submit() {
         let sending: StepSending?
         do { sending = try step.prove() } catch { if !(error is StepUp.Unready) { self.error = ErrorWords.say(error) ?? "" }; return }
+        // Read on the press: this form can be closed meanwhile, and someone else signed in by the time the server answers.
+        guard let asked = SharedKeychain.session, let email = model.user?.email else { self.error = ErrorWords.generic; return }
         pending = true
         error = ""
         Task {
             do {
                 // A passkey or security key is asked here, on this press; closed, nothing is sent and the form stays.
                 let twoStep = try await step.answer(sending)
-                try await Auth.changePassword(current: current, new: new, twoStep: twoStep)
+                try await Auth.changePassword(as: asked, current: current, new: new, twoStep: twoStep)
             } catch {
                 if let words = await step.failed(error) { self.error = words }
                 pending = false
@@ -750,7 +752,7 @@ struct ChangePasswordSheet: View {
             do {
                 // The server ends every session on a password change, as on the web; sign in again with the new one. An
                 // account with two-step sign-in is asked for its step again there: the app goes to that screen.
-                if let email = model.user?.email { try await model.signIn(email: email, password: new) }
+                try await model.signIn(email: email, password: new, by: .change(asked))
                 dismiss()
             } catch {
                 if let words = ErrorWords.say(error) { self.error = words }
@@ -933,6 +935,8 @@ struct ResetKeysSheet: View {
      * for someone whose other methods are gone.
      */
     @State private var signInAfter = false
+    /* The session the rotation was asked under: the sign-in after the words is its own (`SignInBy`). */
+    @State private var asked: SharedKeychain.Session?
     /* The rotation's reply was lost and nothing could say whether it was made. */
     @State private var uncertain = false
     @State private var recoveryVersion: UInt64 = 0
@@ -997,7 +1001,7 @@ struct ResetKeysSheet: View {
                     // Nothing confirmed the rotation: the account may still hold its old phrase, and a check of these words is not recorded against it.
                     CheckWordsView(phrase: phrase, recoveryVersion: nil, records: !signInAfter && !uncertain) {
                         NoticeCenter.shared.show("Recovery phrase saved")
-                        guard signInAfter, let email = model.user?.email, let userId = model.user?.id else {
+                        guard signInAfter, let asked, let email = model.user?.email, let userId = model.user?.id else {
                             model.ownChange.released()
                             dismiss()
                             // A session that ended while the words were held was not said then: it is asked about now
@@ -1012,7 +1016,7 @@ struct ResetKeysSheet: View {
                         Task {
                             // Muted until the sign-in has answered: a late 401 from the old session says nothing over it.
                             // A second step that names these words' recovery key is answered with them; any other is the person's.
-                            let signedIn = try? await model.signIn(email: email, password: password, holding: (phrase, recovery.value?["wrappingSalt"] as? String ?? ""))
+                            let signedIn = try? await model.signIn(email: email, password: password, by: .change(asked), holding: (phrase, recovery.value?["wrappingSalt"] as? String ?? ""))
                             model.ownChange.settled()
                             // No sign-in (no connection): the ended session is said now, as it would have been.
                             if signedIn == nil { await model.sessionEnded() }
@@ -1027,6 +1031,8 @@ struct ResetKeysSheet: View {
     private func reset() {
         let sending: StepSending?
         do { sending = try step.prove() } catch { if !(error is StepUp.Unready) { self.error = ErrorWords.say(error) ?? "" }; return }
+        guard let asked = SharedKeychain.session else { self.error = ErrorWords.generic; return }
+        self.asked = asked
         pending = true
         error = ""
         // Raised before the request goes: the rotation ends this session, and another request's 401 can arrive first.
@@ -1036,7 +1042,7 @@ struct ResetKeysSheet: View {
                 // The rotation and the sign-in after it, whose second step the new phrase answers. The words are shown
                 // whatever follows: the old phrase no longer opens the account, and this is the only time the new one is shown.
                 let twoStep = try await step.answer(sending)
-                let made = try await model.rotateKeys(password: password, twoStep: twoStep)
+                let made = try await model.rotateKeys(as: asked, password: password, twoStep: twoStep)
                 recovery.value = made.recovery
                 recoveryVersion = made.recoveryVersion
                 uncertain = !made.certain

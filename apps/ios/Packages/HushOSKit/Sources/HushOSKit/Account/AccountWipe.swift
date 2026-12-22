@@ -49,12 +49,45 @@ public enum AccountWipe {
 
     /*
      * A key that a server's answer brought for `session`'s account, stored by `write` in one step with the look, so never after
-     * the account's wipe. Without the lock nothing is stored: the next unlock makes the key again.
+     * the account's wipe: whether it was. Nil without the lock, with nothing stored: the next unlock makes that key again, and
+     * one that can't be made twice is `keep`'s.
      */
+    @discardableResult
     static func ifHere(_ session: SharedKeychain.Session, store: AccountStore = .shared,
                        stored: @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
-                       write: () throws -> Void) async throws {
-        _ = try await SessionLock.hold(patience: .seconds(5)) { _ in if stillHere(session, store: store, stored: stored()) { try write() } }
+                       patience: Duration = .seconds(5), write: () throws -> Void) async throws -> Bool? {
+        try await SessionLock.hold(patience: patience) { _ in
+            guard stillHere(session, store: store, stored: stored()) else { return false }
+            try write()
+            return true
+        }
+    }
+
+    /*
+     * A key the server knows already and that is only here, stored as `ifHere` does. When the lock isn't had, or the keychain
+     * refuses, tried again in this process for as long as the account is still here (the task returned): lost, this phone's
+     * device would have a key at the server that nobody holds.
+     */
+    @discardableResult
+    static func keep(_ session: SharedKeychain.Session, store: AccountStore = .shared,
+                     stored: @escaping @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
+                     patience: Duration = .seconds(5), pause: @escaping @Sendable (_ tries: Int) -> Duration = { .seconds(min(1 << $0, 60)) },
+                     write: @escaping @Sendable () throws -> Void) async -> Task<Void, Never>? {
+        @Sendable func settled() async -> Bool { (try? await ifHere(session, store: store, stored: stored, patience: patience, write: write)) != nil }
+        if await settled() { return nil }
+        return Task {
+            for tries in 0... {
+                try? await Task.sleep(for: pause(min(tries, 6)))
+                if Task.isCancelled { return }
+                if await settled() { return }
+            }
+        }
+    }
+
+    /* A wipe's last step: the session and the keys (`keys`, whether they are gone), then the data, whatever became of the keys. Whether it all went. */
+    public static func clear(_ store: AccountStore = .shared, keys: () -> Bool = { SharedKeychain.deleteAccount() }) -> Bool {
+        let gone = keys()
+        return store.wipe() && gone
     }
 
     /*
@@ -112,7 +145,7 @@ public enum AccountWipe {
      */
     public static func finishOwed(
         store: AccountStore = .shared, stored: @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
-        deleteSession: @Sendable () -> Void = { SharedKeychain.delete(SharedKeychain.sessionAccount) }
+        deleteSession: @Sendable () -> Void = { SharedKeychain.deleteAccount() }
     ) async {
         guard store.owed() != nil else { return }
         _ = await SessionLock.hold(patience: .zero) { _ in

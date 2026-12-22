@@ -165,7 +165,7 @@ public enum Auth {
      */
     @discardableResult
     public static func signIn(origin: String, email: String, password: String) async throws -> SessionUser {
-        switch try await startSignIn(origin: origin, email: email, password: password) {
+        switch try await startSignIn(origin: origin, email: email, password: password, by: .person) {
         case .signedIn(let user): return user
         case .step: throw AuthError.message(StepWords.openApp)
         }
@@ -184,11 +184,12 @@ public enum Auth {
      * is read whole by the core: one that is neither the session nor the step is `StepError.lost`.
      * `asksDevice`: whether the caller can ask another device (`namedAtSignIn`).
      */
-    public static func startSignIn(origin: String, email: String, password: String, asksDevice: Bool = true) async throws -> SignIn {
-        switch try await passwordHalf(origin: origin, email: email, password: password, asksDevice: asksDevice) {
+    public static func startSignIn(origin: String, email: String, password: String, by: SignInBy, asksDevice: Bool = true) async throws -> SignIn {
+        switch try await passwordHalf(origin: origin, email: email, password: password, by: by, asksDevice: asksDevice) {
         case .session(let reply, let exportKey, let advertised):
-            return .signedIn(try await openSession(origin: origin, email: email, exportKey: exportKey, reply: reply, advertised: advertised))
+            return .signedIn(try await openSession(origin: origin, email: email, exportKey: exportKey, reply: reply, by: by, advertised: advertised))
         case .step(let pending):
+            try by.require()
             return .step(pending)
         }
     }
@@ -199,9 +200,9 @@ public enum Auth {
      * nobody is sent to a step they would need those words for. A step that names another key is left
      * for the person, and so is one whose answer did not come back as a session.
      */
-    public static func signInHolding(origin: String, email: String, password: String, phrase: String, recoverySalt: String) async throws -> SignIn {
-        await holding(try await startSignIn(origin: origin, email: email, password: password), phrase: phrase, recoverySalt: recoverySalt) { pending, proof in
-            try await answerStep(pending, proof: proof)
+    public static func signInHolding(origin: String, email: String, password: String, phrase: String, recoverySalt: String, by: SignInBy) async throws -> SignIn {
+        await holding(try await startSignIn(origin: origin, email: email, password: password, by: by), phrase: phrase, recoverySalt: recoverySalt) { pending, proof in
+            try await answerStep(pending, proof: proof, by: by)
         }
     }
 
@@ -225,7 +226,8 @@ public enum Auth {
      * `linkHost`: the host this build is associated with, which decides whether a passkey or security
      * key is named to this server (`passkeysUsable`). The extensions carry none and name no key.
      */
-    static func passwordHalf(origin: String, email: String, password: String, linkHost: String? = Passkeys.linkHost, asksDevice: Bool = true) async throws -> Met {
+    static func passwordHalf(origin: String, email: String, password: String, by: SignInBy, linkHost: String? = Passkeys.linkHost, asksDevice: Bool = true) async throws -> Met {
+        try by.require()
         let start = try opaqueStartLogin(password: password)
         let begun = try await post(origin, "/api/auth/login/start", ["email": email, "startLoginRequest": start.request])
         let started = begun.body
@@ -237,6 +239,16 @@ public enum Auth {
         guard let finish = try opaqueFinishLogin(password: password, state: start.state, loginResponse: loginResponse) else {
             throw AuthError.wrongPassword
         }
+        return try await finishHalf(origin: origin, email: email, attemptToken: attemptToken, request: finish.request, exportKey: finish.exportKey, by: by,
+                                    advertised: advertised, linkHost: linkHost, asksDevice: asksDevice)
+    }
+
+    /*
+     * The finish itself. It ends the session this phone's device has at the server, so for the app's own sign-in the device key
+     * is read first and `by` asked after, before each request: a session stored since is never the one it ends.
+     */
+    static func finishHalf(origin: String, email: String, attemptToken: String, request: String, exportKey: Data, by: SignInBy,
+                           advertised: Bool, linkHost: String?, asksDevice: Bool) async throws -> Met {
         // The device key's proof, only for the account it was made for: the same device comes back.
         let identity = SharedKeychain.deviceIdentity
         let proof = deviceProof(identity: identity, email: email, attemptToken: attemptToken)
@@ -246,20 +258,21 @@ public enum Auth {
         // more without the field.
         let reply = try await StepMethodsField.send(
             advert: advertised ? .advertised : .notAdvertised, named: namedAtSignIn(origin: origin, linkHost: linkHost, asksDevice: asksDevice),
-            body: finishBody(attemptToken: attemptToken, finishRequest: finish.request, device: proof), status: \.status
+            body: finishBody(attemptToken: attemptToken, finishRequest: request, device: proof), status: \.status
         ) { body in
-            try await send(origin, "/api/auth/login/finish", body)
+            try by.require()
+            return try await send(origin, "/api/auth/login/finish", body)
         }
         .reply
         switch signInReplyRead(status: UInt16(clamping: reply.status), body: reply.text) {
         case .done:
             // The session is its body and its cookie: without the cookie nothing was handed over, whatever the body says.
             guard reply.cookie != nil else { throw StepError.lost(StepWords.lostSignIn) }
-            return .session(reply, exportKey: finish.exportKey, advertised: advertised)
+            return .session(reply, exportKey: exportKey, advertised: advertised)
         case .step(let challenge):
             // What this sign-in would ask another device with: the key whose proof just went, or one made now.
             let deviceKey = challenge.methods.contains(.device) ? StepDeviceKey.forSignIn(proved: proof == nil ? nil : identity) : nil
-            return .step(PendingSignIn(origin: origin, email: email, challenge: challenge, exportKey: finish.exportKey, advertised: advertised, deviceKey: deviceKey))
+            return .step(PendingSignIn(origin: origin, email: email, challenge: challenge, exportKey: exportKey, advertised: advertised, deviceKey: deviceKey))
         case .refused(let refusal, let message):
             // A wrong password and the limiter's 429 are a sign-in's own refusals, in the server's words as before.
             throw refusal == .other || refusal == .busy ? AuthError.message(message) : StepError.refused(refusal, message)
@@ -296,19 +309,15 @@ public enum Auth {
      * without a step, and the envelope opens under what the password gave. A wrong answer, an ended
      * step and a lost reply are thrown as `StepError`; `StepOutcome` says what the screen does next.
      */
-    public static func answerStep(_ pending: PendingSignIn, proof: StepProof) async throws -> SessionUser {
-        try await answerStep(pending, proof: proof, replaces: nil)
-    }
-
-    /* `replaces`: see `openSession`. */
-    static func answerStep(_ pending: PendingSignIn, proof: StepProof, replaces: SharedKeychain.Session?) async throws -> SessionUser {
+    public static func answerStep(_ pending: PendingSignIn, proof: StepProof, by: SignInBy) async throws -> SessionUser {
         let body = try StepAnswer(token: pending.challenge.token, proof: proof).json()
+        try by.require()
         let reply = try await send(pending.origin, "/api/auth/login/two-step", body)
         switch signInReplyRead(status: UInt16(clamping: reply.status), body: reply.text) {
         case .done:
             guard reply.cookie != nil else { throw StepError.lost(StepWords.lostStep) }
             return try await openSession(
-                origin: pending.origin, email: pending.email, exportKey: pending.exportKey, reply: reply, advertised: pending.advertised, made: pending.deviceKey?.made, replaces: replaces
+                origin: pending.origin, email: pending.email, exportKey: pending.exportKey, reply: reply, by: by, advertised: pending.advertised, made: pending.deviceKey?.made
             )
         case .refused(let refusal, let message):
             throw StepError.refused(refusal, message)
@@ -329,19 +338,15 @@ public enum Auth {
     ) async throws -> SessionUser {
         let answer = try await sending.answer(key: key)
         made(answer)
-        return try await answerStep(pending, proof: answer.proof)
+        return try await answerStep(pending, proof: answer.proof, by: .person)
     }
 
     /* The session's reply, whole (the core checked): the session and the device memory are stored, and the account returned. */
     /* `advertised`: what this sign-in's `login/start` said of `twoStepMethods`, kept for the session's changes once it is stored. */
     /* `made`: the device key this sign-in made to ask another device with, which the phone then registers (`registerDevice`). */
-    /*
-     * `replaces`: the session of the change this sign-in follows by itself (a rotation). The person may have signed out while
-     * the server was answering: then the new session is ended, and nothing of the account comes back to the phone.
-     */
+    /* The person may have signed out while the server was answering the app's own sign-in (`by`): nothing of the account comes back to the phone then. */
     static func openSession(
-        origin: String, email: String, exportKey: Data, reply: RawReply, advertised: Bool? = nil, adverts: StepAdverts = .stored, made: DeviceSigningKey? = nil,
-        replaces: SharedKeychain.Session? = nil
+        origin: String, email: String, exportKey: Data, reply: RawReply, by: SignInBy, advertised: Bool? = nil, adverts: StepAdverts = .stored, made: DeviceSigningKey? = nil
     ) async throws -> SessionUser {
         guard let userJson = reply.body["user"] as? [String: Any] else { throw AuthError.message("Signed in, but HushOS returned no account.") }
         let user = try JSONDecoder().decode(SessionUser.self, from: JSONSerialization.data(withJSONObject: userJson))
@@ -363,7 +368,7 @@ public enum Auth {
         )
         let device = reply.body["device"] as? [String: Any]
         do {
-            try await land(AccountOwner(userId: user.id, origin: origin), if: { replaces.map { AccountWipe.stillHere($0) } ?? true }) {
+            try await land(AccountOwner(userId: user.id, origin: origin), by: by) {
                 // A remembered device for this user and credential is kept (read after the claim, which removes another account's).
                 let existing = try? SharedKeychain.device?.open()
                 if existing?.bundle.userId.lowercased() != user.id.lowercased() || existing?.bundle.credentialVersion != envelope.credentialVersion {
@@ -372,14 +377,11 @@ public enum Auth {
                 try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
                 try SharedKeychain.write(SharedKeychain.sessionAccount, SharedKeychain.Session(origin: origin, token: token, userId: user.id))
             }
-        } catch let left as SignedOutMeanwhile {
-            await endSession(origin: origin, token: token)
-            throw left
-        } catch let busy as SessionBusy {
-            // On a device the server made for this sign-in alone, it would stand in Devices signed in. One the phone's key brought
-            // back may be a stored session's, which ending this one would sign out: left to run out.
-            if device?["attached"] as? Bool == false { await endSession(origin: origin, token: token) }
-            throw busy
+        } catch {
+            if (error is SignedOutMeanwhile || error is SessionBusy), mayEnd(attached: device?["attached"] as? Bool, stored: SharedKeychain.sessionLookup) {
+                await endSession(origin: origin, token: token)
+            }
+            throw error
         }
         // After the claim above, which wipes another account's state: this is the new session's.
         if let advertised { adverts.remember(advertised, for: origin) }
@@ -391,18 +393,28 @@ public enum Auth {
     }
 
     /*
+     * Whether a session handed over and not stored is ended at the server, where it would stand in Devices signed in. On a
+     * device made for this sign-in alone, or with nobody signed in here, it is. One this phone's key brought back (`attached`)
+     * may be the stored session's, which ending this one would remove: left to run out.
+     */
+    static func mayEnd(attached: Bool?, stored: SharedKeychain.Lookup<SharedKeychain.Session>) -> Bool {
+        if case .read(nil) = stored { return true }
+        return attached == false
+    }
+
+    /*
      * A sign-in claims the phone and stores its session (`store`) in one step under `SessionLock`: before a wipe's last look,
      * or after the wipe. Another account's data goes before this one's session exists, and that account's session first, so
      * nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe. `waits`: an
      * extension (the Files sheet) that can't have the lock, or the last account's data gone, stores nothing (`SessionBusy`). The app goes on without it: its
      * sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one (`AccountWipe.finishOwed`) is over
-     * long before the wait is. `stands`: asked first, under the lock; a no stores nothing (`SignedOutMeanwhile`).
+     * long before the wait is. `by`: asked first, under the lock; a no stores nothing.
      */
-    static func land(_ owner: AccountOwner, in phone: AccountStore = .shared, if stands: () -> Bool = { true }, waits: Bool = Bundle.main.bundleURL.pathExtension == "appex",
+    static func land(_ owner: AccountOwner, in phone: AccountStore = .shared, by: SignInBy, waits: Bool = Bundle.main.bundleURL.pathExtension == "appex",
                      patience: Duration = .seconds(15), deleteSession: () -> Void = { SharedKeychain.delete(SharedKeychain.sessionAccount) },
                      store: () throws -> Void) async throws {
         func step() throws {
-            guard stands() else { throw SignedOutMeanwhile() }
+            try by.require()
             if phone.wouldWipe(owner) { deleteSession() }
             try phone.claim(owner, whole: waits)
             // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
@@ -455,7 +467,7 @@ public enum Auth {
         try await registerDevice(
             if: device, userId: userId, email: email, made: made, name: await deviceName(),
             register: { name, key in try await Devices.register(kind: "ios", name: name, signingPublicKey: key).id },
-            store: { identity in try await AccountWipe.ifHere(session) { try SharedKeychain.write(SharedKeychain.deviceIdentityAccount, identity) } }
+            store: { identity in await AccountWipe.keep(session) { try SharedKeychain.write(SharedKeychain.deviceIdentityAccount, identity) } }
         )
         #endif
     }
