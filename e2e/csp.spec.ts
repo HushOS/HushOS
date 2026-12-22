@@ -27,3 +27,60 @@ test('no page reports a Content Security Policy violation', async ({ page }) => 
     );
     expect(violations).toEqual([]);
 });
+
+/*
+ * The server draws the sign-in form, and a person can fill it in before the page's script is there
+ * to take it. The browser must not send it then: HushOS's server never sees a password. The policy
+ * says so, and without the policy (a proxy or an extension can drop it) the address at least never
+ * carries what was typed, which would leave it in the history and in a server's log.
+ */
+for (const policy of [true, false])
+    test(`before the page’s script has loaded, ${policy ? 'Enter sends nothing' : 'and with no policy, Enter puts nothing typed in the address'}`, async ({
+        page,
+    }) => {
+        const email = 'typed-early@hushos.local';
+        const password = 'typed-before-the-script-7';
+        const typed = (text: string) =>
+            [email, password].some((value) => decodeURIComponent(text).includes(value));
+        await page.route('**/*', (route) =>
+            // Held, never answered: the script is on its way for as long as this test looks.
+            route.request().resourceType() === 'script' ? undefined : route.fallback(),
+        );
+        if (!policy)
+            await page.route('**/login', async (route) => {
+                if (route.request().method() !== 'GET') return route.fallback();
+                const response = await route.fetch();
+                const headers = response.headers();
+                delete headers['content-security-policy'];
+                await route.fulfill({ response, headers });
+            });
+        const blocked: string[] = [];
+        await page.exposeFunction('blockedByPolicy', (what: string) => blocked.push(what));
+        await page.addInitScript(() =>
+            document.addEventListener('securitypolicyviolation', (event) =>
+                (window as unknown as { blockedByPolicy: (what: string) => void }).blockedByPolicy(
+                    event.effectiveDirective,
+                ),
+            ),
+        );
+        // Not `load`: that waits for the script.
+        await page.goto('/login', { waitUntil: 'commit' });
+        const address = page.url();
+        await page.locator('input[name=email]').fill(email);
+        await page.locator('input[name=password]').fill(password);
+        const asked: { page: boolean; url: string; body: string }[] = [];
+        page.on('request', (request) =>
+            asked.push({
+                page: request.isNavigationRequest(),
+                url: request.url(),
+                body: request.postData() ?? '',
+            }),
+        );
+        // Playwright would wait for the page a submitted form leads to, and a blocked one leads nowhere.
+        await page.locator('input[name=password]').press('Enter', { noWaitAfter: true });
+        // The browser did try to send the form, and was either stopped or asked for the next page.
+        await expect.poll(() => blocked.length > 0 || asked.some((ask) => ask.page)).toBe(true);
+        const carried = asked.filter(({ url, body }) => typed(url) || (policy && typed(body)));
+        expect(carried).toEqual([]);
+        expect(page.url()).toBe(address);
+    });

@@ -282,6 +282,7 @@ function MissingKey() {
                 The end of the link is missing. Paste the whole link.
             </p>
             <form
+                method="post"
                 className="flex w-full gap-2 pt-2 text-left"
                 onSubmit={(event) => {
                     event.preventDefault();
@@ -402,6 +403,7 @@ function Unlock({
             </h1>
             <p className="text-sm text-muted-foreground">Ask whoever shared it for the password.</p>
             <form
+                method="post"
                 className="flex w-full flex-col gap-3 pt-2 text-left"
                 noValidate
                 onSubmit={(event) => {

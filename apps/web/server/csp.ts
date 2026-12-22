@@ -58,7 +58,11 @@ export function buildCsp(input: CspInput) {
         ['manifest-src', ["'self'"]],
         ['object-src', ["'none'"]],
         ['base-uri', ["'self'"]],
-        ['form-action', ["'self'"]],
+        // Every form is the page's script's to send, never the browser's own to: until the script
+        // has loaded, Enter would hand what was typed to the server, a password included. The
+        // forms the server draws also say `method="post"`, so that without this policy (a proxy or
+        // an extension that drops it) nothing typed is ever in an address.
+        ['form-action', ["'none'"]],
         ['frame-ancestors', ["'none'"]],
     ];
     return directives.map(([name, values]) => `${name} ${values.join(' ')}`).join('; ');

@@ -165,6 +165,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
             }
         >
             <form
+                method="post"
                 noValidate
                 aria-busy={pending}
                 onSubmit={(event) => {
