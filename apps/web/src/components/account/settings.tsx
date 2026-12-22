@@ -151,7 +151,8 @@ export function SettingsDisclosure({
  * padding, `hang-end`, for the pages that have one: its words end on the same edge.) A row without a label (a key under its kind,
  * a device) keeps the columns: its text starts where the values do.
  *
- * On a phone the label has a line of its own and the actions stay at the right edge:
+ * What fits is the row's own to say, not the window's: a narrow pane beside an open sidebar is as
+ * tight as a phone. There the label has a line of its own and the actions stay at the right edge:
  * beside the value while they fit, on a line beneath it when they don't. The value keeps
  * 144px beside them, so one action sits beside it and two go beneath: a name is never
  * squeezed until it breaks inside a word. A row with no value (a switch) keeps its label
@@ -180,10 +181,10 @@ export function Setting({
 }) {
     const bare = children === undefined || children === null || children === false;
     return (
-        <div {...data} data-setting className="flex flex-col gap-2 py-2.5">
+        <div {...data} data-setting className="@container/row flex flex-col gap-2 py-2.5">
             <div
                 className={cn(
-                    'flex flex-wrap gap-x-4 gap-y-1.5 sm:grid sm:grid-cols-[8.5rem_minmax(0,1fr)_auto] sm:gap-x-6',
+                    'flex flex-wrap gap-x-4 gap-y-1.5 @sm/row:gap-x-6',
                     top ? 'items-start' : 'min-h-10 items-center pointer-coarse:min-h-12',
                 )}
             >
@@ -191,7 +192,7 @@ export function Setting({
                     <span
                         className={cn(
                             'text-sm font-semibold wrap-break-word',
-                            bare ? 'min-w-0 flex-1 sm:col-span-2' : 'w-full sm:w-auto',
+                            bare ? 'min-w-0 flex-1' : 'w-full @sm/row:w-34 @sm/row:shrink-0',
                         )}
                     >
                         {label}
@@ -200,12 +201,14 @@ export function Setting({
                 {!bare && (
                     <div
                         className={cn(
-                            'min-w-0 flex-1 basis-36 text-[15px] sm:col-start-2',
+                            'min-w-0 max-w-full flex-1 basis-36 text-[15px] @sm/row:min-w-min @sm/row:basis-20',
+                            // Without a label its words still start where the other values do.
+                            label === undefined && '@sm/row:ml-40',
                             // A box of its own: in the line of text it would sit on its baseline, lower.
                             '[&>.font-mono]:block',
                             // Under its label it is a line of its own, as tall as one with a button.
                             !top &&
-                                'max-sm:min-h-9 max-sm:content-center max-sm:pointer-coarse:min-h-11',
+                                '@max-sm/row:min-h-9 @max-sm/row:content-center @max-sm/row:pointer-coarse:min-h-11',
                         )}
                     >
                         {children}
@@ -213,12 +216,12 @@ export function Setting({
                 )}
                 <div
                     data-setting-actions
-                    className="hang-end ms-auto flex flex-wrap items-center justify-end gap-2 empty:hidden sm:col-start-3"
+                    className="hang-end ms-auto flex flex-wrap items-center justify-end gap-2 empty:hidden"
                 >
                     {action}
                 </div>
             </div>
-            {below && <div className="sm:pl-[calc(8.5rem+1.5rem)]">{below}</div>}
+            {below && <div className="@sm/row:pl-40">{below}</div>}
         </div>
     );
 }

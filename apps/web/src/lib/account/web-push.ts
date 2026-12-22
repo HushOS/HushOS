@@ -389,6 +389,7 @@ export async function notificationSettings() {
     return data.settings;
 }
 
-export async function saveNotificationSettings(settings: { shared: boolean; family: boolean }) {
+/* Saves the settings given; answers with both. */
+export async function saveNotificationSettings(settings: { shared?: boolean; family?: boolean }) {
     return (await unwrap(apiClient().notifications.settings.put(settings))).settings;
 }

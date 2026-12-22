@@ -19,6 +19,8 @@ type Bar = {
     before: HTMLElement | null;
     after: HTMLElement | null;
     end: HTMLElement | null;
+    /* The drawn title itself, which a phone's width shows in place of the h1. */
+    words: HTMLElement | null;
 };
 const useBar = create<Bar>(() => ({
     title: null,
@@ -26,7 +28,11 @@ const useBar = create<Bar>(() => ({
     before: null,
     after: null,
     end: null,
+    words: null,
 }));
+
+/* The title as the bar draws it: what a page's heading answers to, a drag, has to be on both. */
+export const useBarWords = () => useBar((state) => state.words);
 
 /* useLayoutEffect warns on the server, where nothing is laid out. */
 const useBrowserLayoutEffect = typeof window === 'undefined' ? () => {} : useLayoutEffect;
@@ -142,6 +148,7 @@ export function BarTitle() {
              * twice.
              */}
             <span
+                ref={keepWords}
                 aria-hidden="true"
                 data-bar-title={title}
                 className="min-w-0 truncate text-[17px] leading-tight font-bold tracking-[-0.01em] before:content-[attr(data-bar-title)]"
@@ -154,3 +161,4 @@ export function BarTitle() {
 const keepBefore = (before: HTMLElement | null) => useBar.setState({ before });
 const keepAfter = (after: HTMLElement | null) => useBar.setState({ after });
 const keepEnd = (end: HTMLElement | null) => useBar.setState({ end });
+const keepWords = (words: HTMLElement | null) => useBar.setState({ words });

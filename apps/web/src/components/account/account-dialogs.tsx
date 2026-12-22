@@ -268,7 +268,7 @@ export function ReplaceSharingKeysDialog({
                 type: failed ? 'warning' : 'success',
                 title: 'Sharing keys replaced',
                 description: failed
-                    ? 'Your twelve words changed too. Some shares will update when you next open your files.'
+                    ? 'Your twelve words changed too. Some shares weren’t updated yet. HushOS will try again.'
                     : 'Your twelve words changed too.',
             });
             onOpenChange(false);

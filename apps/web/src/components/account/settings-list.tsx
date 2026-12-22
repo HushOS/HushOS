@@ -127,8 +127,11 @@ export function SettingsList({
         );
     };
     return (
-        <nav aria-label="Settings" className="flex min-w-0 flex-col max-md:gap-5">
-            <ul className={cn('m-0 flex list-none flex-col p-0', PHONE_CARD)}>
+        <nav
+            aria-label="Settings"
+            className="flex min-w-0 flex-col max-md:gap-5 md:flex-row md:flex-wrap md:gap-0.5 @[40rem]/settings:md:flex-col @[40rem]/settings:md:flex-nowrap"
+        >
+            <ul className={cn('m-0 flex list-none flex-col p-0 md:contents', PHONE_CARD)}>
                 <li>
                     {link(
                         profile!,
@@ -154,7 +157,7 @@ export function SettingsList({
                     )}
                 </li>
             </ul>
-            <ul className={cn('m-0 flex list-none flex-col p-0 md:mt-0.5 md:gap-0.5', PHONE_CARD)}>
+            <ul className={cn('m-0 flex list-none flex-col p-0 md:contents', PHONE_CARD)}>
                 {rest.map((section) => (
                     // On a phone About is the last arrow row, under Help.
                     <li key={section.to} className={cn(section.to === ABOUT && 'max-md:hidden')}>

@@ -7,3 +7,12 @@ import { afterEach } from 'vitest';
 configure({ asyncUtilTimeout: process.env.CI ? 10_000 : 1_000 });
 
 afterEach(cleanup);
+
+// Every browser has it and jsdom doesn't: here no query matches, unless a test says otherwise.
+if (typeof window !== 'undefined')
+    window.matchMedia ??= ((query: string) => ({
+        media: query,
+        matches: false,
+        addEventListener() {},
+        removeEventListener() {},
+    })) as never;

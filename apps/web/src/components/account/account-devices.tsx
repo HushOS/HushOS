@@ -387,8 +387,8 @@ function RemoveDialog({
                         <AlertDialogTitle>{title}</AlertDialogTitle>
                         <AlertDialogDescription>
                             {many
-                                ? `This signs out ${count} devices. Files already on them may stay. If one is lost or stolen, change your password too.`
-                                : 'This signs out the device. Files already on it may stay. If it’s lost or stolen, change your password too.'}
+                                ? `This signs out ${count} devices. Files already on them may stay there. If one is lost or stolen, change your password too.`
+                                : 'This signs out the device. Files already on it may stay there. If it’s lost or stolen, change your password too.'}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <DialogField

@@ -21,8 +21,8 @@ type Toggles = { shared: boolean; family: boolean };
 export function AccountNotifications({ userId }: { userId: string }) {
     const queryClient = useQueryClient();
     const options = notificationSettingsQueryOptions(userId);
-    const settings = useQuery(options);
-    const setToggles = (next: Toggles) => queryClient.setQueryData(options.queryKey, next);
+    // Read again on opening: another device may have changed them.
+    const settings = useQuery({ ...options, refetchOnMount: 'always' });
     const [browser, setBrowser] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -61,15 +61,23 @@ export function AccountNotifications({ userId }: { userId: string }) {
     }
 
     async function setToggle(key: keyof Toggles, on: boolean) {
-        const before = toggles!;
-        // A reading on its way would put back what is being changed.
-        void queryClient.cancelQueries({ queryKey: options.queryKey });
-        setToggles({ ...before, [key]: on });
+        const read = settings.data;
+        const show = (value: boolean) =>
+            queryClient.setQueryData(options.queryKey, (now) => ({
+                ...(now ?? toggles!),
+                [key]: value,
+            }));
         setError(null);
+        // A reading on its way would put back what is being changed.
+        await queryClient.cancelQueries({ queryKey: options.queryKey });
+        show(on);
         try {
-            setToggles(await saveNotificationSettings({ ...before, [key]: on }));
+            // Only this switch is sent and shown: the other may have changed since it was read.
+            const saved = await saveNotificationSettings({ [key]: on });
+            if (read) show(saved[key]);
+            else queryClient.setQueryData(options.queryKey, saved);
         } catch {
-            setToggles(before);
+            show(!on);
             setError('Couldn’t save that. Try again.');
         }
     }

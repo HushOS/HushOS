@@ -3637,7 +3637,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await expect(rosa.page.locator('[data-plan="Free"]')).toHaveCount(0);
         await expect(rosa.page.locator('[data-family-plans]')).toHaveCount(0);
         await expect(rosa.page.locator('[data-pool-line]')).toContainText(
-            'The family’s storage, for everyone’s own files and the family folders.',
+            /Shared by the whole family\. Your files take \d+(\.\d+)? \S+\. \d+(\.\d+)? \S+ free\./,
         );
     });
 

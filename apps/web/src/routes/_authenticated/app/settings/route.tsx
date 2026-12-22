@@ -1,4 +1,4 @@
-import { createFileRoute, Outlet, useLocation } from '@tanstack/react-router';
+import { createFileRoute, Outlet, useMatches } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { SettingsPage } from '@/components/account/settings';
 import { SettingsList, useSettingsSections } from '@/components/account/settings-list';
@@ -23,7 +23,10 @@ const PHRASE = '/app/settings/security/recovery-phrase';
 
 function Settings() {
     const { user } = Route.useRouteContext();
-    const path = useLocation({ select: (location) => location.pathname.replace(/\/$/, '') });
+    // The page the router matched, not the address as typed: /app/settings/Devices is Devices too.
+    const path = useMatches({
+        select: (matches) => matches.at(-1)!.fullPath.replace(/\/$/, '') as string,
+    });
     const sections = useSettingsSections(user.id);
     const section = sections.find((each) => path === each.to || path.startsWith(`${each.to}/`));
     // A phone's title is the page on screen; wider, the page is Settings and the list says which.
@@ -51,18 +54,24 @@ function Settings() {
                     }
                 />
             )}
-            <div className="grid gap-x-8 px-5 sm:px-8 md:grid-cols-[12.5rem_minmax(0,1fr)] lg:gap-x-10">
-                <div
-                    className={cn(
-                        // Its tinted rows hang outside the column, as the sidebar's do.
-                        'min-w-0 md:sticky md:top-7 md:-ml-3 md:self-start',
-                        section && 'max-md:hidden',
-                    )}
-                >
-                    <SettingsList user={user} open={section?.to ?? null} />
-                </div>
-                <div className={cn('min-w-0', !section && 'max-md:hidden')}>
-                    <Outlet />
+            {/*
+             * The list stands beside the section where the pane has room for both, however much of
+             * the window the sidebar takes; with less, it is a few lines of links above it.
+             */}
+            <div className="@container/settings px-5 sm:px-8">
+                <div className="grid gap-x-8 gap-y-6 @[40rem]/settings:grid-cols-[12.5rem_minmax(0,1fr)] lg:gap-x-10">
+                    <div
+                        className={cn(
+                            // Its tinted rows hang outside the column, as the sidebar's do.
+                            'min-w-0 md:-ml-3 @[40rem]/settings:md:sticky @[40rem]/settings:md:top-7 @[40rem]/settings:md:self-start',
+                            section && 'max-md:hidden',
+                        )}
+                    >
+                        <SettingsList user={user} open={section?.to ?? null} />
+                    </div>
+                    <div className={cn('min-w-0', !section && 'max-md:hidden')}>
+                        <Outlet />
+                    </div>
                 </div>
             </div>
         </SettingsPage>

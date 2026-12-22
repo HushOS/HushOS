@@ -1,4 +1,4 @@
-import { PageTitle } from '@/components/app/page-title';
+import { PageTitle, useBarWords } from '@/components/app/page-title';
 import {
     AccessBanner,
     AccessCell,
@@ -1222,6 +1222,7 @@ export function FolderView({ folderId }: { folderId: string }) {
      */
     const [dragging, setDragging] = useState(false);
     const registered = useRef<(() => void) | null>(null);
+    const barWords = useBarWords();
     useEffect(() => () => registered.current?.(), []);
     useEffect(() => {
         if (dragging) return;
@@ -1240,8 +1241,13 @@ export function FolderView({ folderId }: { folderId: string }) {
                 );
         }
         // Every folder in the path but the top one can be picked up, the open folder included.
-        for (const element of root.querySelectorAll<HTMLElement>('[data-crumb-drag]')) {
-            const id = element.dataset.crumbDrag!;
+        const sources = [...root.querySelectorAll<HTMLElement>('[data-crumb-drag]')].map(
+            (element) => ({ element, id: element.dataset.crumbDrag! }),
+        );
+        // In a narrow window the open folder's name is the top bar's.
+        const open = root.querySelector<HTMLElement>('h1[data-crumb-drag]');
+        if (open && barWords) sources.push({ element: barWords, id: open.dataset.crumbDrag! });
+        for (const { element, id } of sources) {
             cleanups.push(
                 draggable({
                     element,
@@ -1252,7 +1258,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             );
         }
         registered.current = combine(...cleanups);
-    }, [crumbs, dragging, dropTarget]);
+    }, [crumbs, dragging, dropTarget, barWords]);
 
     /* The card that follows the pointer while rows or a crumb are dragged, in place of the browser's snapshot. */
     const [ghost, setGhost] = useState<{

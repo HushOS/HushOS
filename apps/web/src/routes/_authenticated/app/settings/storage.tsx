@@ -497,8 +497,9 @@ function BillingPage() {
                     </SettingsGroup>
                 )}
 
+                {/* The Terms send people to "Billing" to switch or cancel a plan: keep the heading in step with them. */}
                 {selling && !summary.isPending && !pooled && (
-                    <SettingsGroup title="Your plan">
+                    <SettingsGroup title="Billing">
                         <div
                             className={cn(
                                 'mt-2 flex flex-col gap-4 rounded-xl border px-4 py-5',
