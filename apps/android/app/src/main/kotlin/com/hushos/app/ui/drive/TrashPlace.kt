@@ -166,7 +166,7 @@ object TrashWords {
         "Items this device can’t change stay up to 30 days.".takeIf { plan.stays > 0 },
         OPEN_TO_CHECK.takeIf { plan.stays > 0 && plan.keysChanged },
         "Only a family manager can delete what others added or changed.".takeIf { plan.others > 0 },
-        "Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.".takeIf { plan.unopened },
+        "Some family folders couldn’t be opened, so their Trash isn’t shown.".takeIf { plan.unopened },
         "${items(plan.unread.size)} couldn’t be opened on this phone, so ${if (plan.unread.size == 1) "it isn’t" else "they aren’t"} shown here.".takeIf { plan.unread.isNotEmpty() },
     ).ifEmpty { null }?.joinToString(" ")
 
@@ -237,7 +237,7 @@ object TrashWords {
         val failed = plan.going.count { it.item.id !in gone }
         val unread = plan.unread.size - plan.unreadInside(gone)
         val left = listOfNotNull(
-            "${items(plan.stays)} in folders this phone can’t change ${if (plan.stays == 1) "is" else "are"} still there.".takeIf { plan.stays > 0 },
+            "${items(plan.stays)} this device can’t change ${if (plan.stays == 1) "is" else "are"} still there.".takeIf { plan.stays > 0 },
             othersStay(plan.others),
             "${items(unread)} this phone couldn’t open ${if (unread == 1) "is" else "are"} still there.".takeIf { unread > 0 },
             "Trash in family folders that couldn’t be opened is still there.".takeIf { plan.unopened },

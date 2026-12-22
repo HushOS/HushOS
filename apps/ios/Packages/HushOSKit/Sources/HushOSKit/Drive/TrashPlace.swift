@@ -245,7 +245,7 @@ public enum TrashWords {
             if plan.keysChanged { parts.append(openToCheck) }
         }
         if plan.others > 0 { parts.append("Only a family manager can delete what others added or changed.") }
-        if plan.unopened { parts.append("Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.") }
+        if plan.unopened { parts.append("Some family folders couldn’t be opened, so their Trash isn’t shown.") }
         if !plan.unread.isEmpty { parts.append("\(items(plan.unread.count)) couldn’t be opened on this phone, so \(plan.unread.count == 1 ? "it isn’t" : "they aren’t") shown here.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
@@ -311,7 +311,7 @@ public enum TrashWords {
     public static func emptied(_ plan: EmptyTrashPlan, gone: Set<String>) -> String {
         let failed = plan.going.filter { !gone.contains($0.id) }.count
         var left: [String] = []
-        if plan.stays > 0 { left.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "is" : "are") still there.") }
+        if plan.stays > 0 { left.append("\(items(plan.stays)) this device can’t change \(plan.stays == 1 ? "is" : "are") still there.") }
         if let others = othersStay(plan.others) { left.append(others) }
         let unread = plan.unread.count - plan.unreadInside(gone)
         if unread > 0 { left.append("\(items(unread)) this phone couldn’t open \(unread == 1 ? "is" : "are") still there.") }

@@ -101,7 +101,7 @@ object ImageClean {
         "“$name” was cleaned but not shared: HushOS couldn’t tell which version is new. Check Versions, then try again."
     fun animatedWords(name: String) = "“$name” is animated, so it can’t be cleaned. Nothing was shared."
 
-    fun staleWords(name: String) = "“$name” changed since you opened it, so nothing was replaced or shared. Try again."
+    fun staleWords(name: String) = "“$name” changed, so nothing was shared. Try again."
     /*
      * Whether this person may replace a file and delete the original: only when every version it has, the current one
      * included, is theirs to delete. Otherwise the original would stay in the file's history after they were told it goes.
@@ -413,7 +413,7 @@ object ImageClean {
         // opened, of a kind this cleans the same way, within the size; else nothing is read.
         if (file.node.currentVersion?.id != startedFrom || plan(file) != plan) throw ImageConvertRefused(staleWords(item.name))
         if ((file.size ?: 0L).toULong() > imageConvertLimits(0uL).maxBytes)
-            throw ImageConvertRefused("“${item.name}” is larger than 64 MB, too large to clean here.")
+            throw ImageConvertRefused("“${item.name}” is over 64 MB, too large to clean.")
         // Before anything is saved: a replacement whose original can't be deleted is never made.
         if (mode == Mode.REPLACE && !mayReplaceOriginal(drive.versions(file))) throw ImageConvertRefused(notYoursToReplaceWords(item.name))
         val sources = drive.sources(file)
