@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_5377aa5f6dc64a 348-349,373-374,428-429,439-441
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_cdf992b10a797b 161
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_aac1fe9985351c 846-848,1032,1040,1321-1323
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/KeptFamilyTest.kt
+  s_4677cab5ae2f49::t_05937455050d1e 190
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeptTest.kt
+  s_4677cab5ae2f49::t_0c5e22fd9e8046 564
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_3c5b30fe38252f 918
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_35d8a8b3ea4ffb 213,217,241,297
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_f7c4f9712bc59a 493-494,509,579-581,589,593,595-596
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_d4df76292303f3 184
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRotationStub.swift
+  s_4677cab5ae2f49::t_f9c3b9b4e98c78 79-81,445-451
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_54dc3e8a2da301 1970-1972
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeptTests.swift
+  s_4677cab5ae2f49::t_c7035649580649 605
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_61455570421436 236
+crates/hushos-core/src/drive/walk_looks.rs
+  s_4677cab5ae2f49::t_20418f4e285cd9 156-157,534-538,649-681,923-958
+docs/drive-design.md
+  s_4677cab5ae2f49::t_7034e0805414f9 1831
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_abb895d096490f 110-111
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_1a3af5cbabd8ce 2307-2308
+packages/drive/src/client.replaced.test.ts
+  s_4677cab5ae2f49::t_788da3d0688857 22,574-593,730-845
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_645ec2021c6d1f 924-937,5388-5389,5479,5627,5993-5995,6071-6073,6143-6147,6221,6291-6302
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_01dc9ea686e997 371,400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "64181be36320be3b0193c9884ce257e2f0c2223e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
