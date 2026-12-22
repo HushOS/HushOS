@@ -338,7 +338,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                             if (manages) Invitations(model, groupId)
                             // Sharing from the family's folders: the setting, and a manager's list of what is shared outside it.
                             SharingSetting(model, groupId, view, manages)
-                            if (manages) SharedOutside(model, groupId, view.rosterDigest)
+                            if (manages) SharedOutside(model, groupId, view)
                             FamilyPlanSection(model, groupId)
                             TechnicalDetailsRow(view)
                             Leaving(model, groupId, me)

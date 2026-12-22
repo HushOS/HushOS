@@ -81,10 +81,12 @@ internal fun SharingSetting(model: DriveViewModel, groupId: String, view: Family
 
 /* A manager's list: each item shared outside the family, who shared it, with whom or by link, and End. */
 @Composable
-internal fun SharedOutside(model: DriveViewModel, groupId: String, rosterDigest: String) {
+internal fun SharedOutside(model: DriveViewModel, groupId: String, view: com.hushos.app.data.families.FamilyView) {
     val alpine = Alpine.colors
     val families = model.families
-    LaunchedEffect(groupId, rosterDigest) {
+    // Read again when a folder's key change ends as well, whichever device finished it: it ends shares and links, and moves no member list.
+    val changing = view.areas.filter { it.rotating }.map { it.workspaceId }.toSet()
+    LaunchedEffect(groupId, view.rosterDigest, changing) {
         val session = families.begin() ?: return@LaunchedEffect
         families.loadOutside(groupId, session)
     }

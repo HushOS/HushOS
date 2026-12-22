@@ -220,6 +220,50 @@ class FamilyWorkScheduleTest {
         until("the model that went still listens") { com.hushos.app.data.families.FamilySharesEnding.listening == before }
     }
 
+    /*
+     * A manager's list of what is shared outside the family, read as a key change starts and again as it ends: the first read is
+     * answered last, still with a share the change ended meanwhile. Fails if it puts that share back on the page, with its End.
+     */
+    @Test
+    fun aReadOfTheSharesThatEndsLateNeverPutsAnEndedOneBack() {
+        family.storePin(family.pin(family.mayaManages()))
+        val app = RuntimeEnvironment.getApplication()
+        val host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        assertTrue(model.manages(family.groupId))
+        val path = "groups/${family.groupId}/shares"
+        val ended = org.json.JSONObject().put("id", "5a5a5a5a-0000-4000-8000-000000000001").put("workspaceId", family.workspaceId)
+            .put("nodeId", family.fileId).put("createdAt", "2026-12-01T10:00:00.000Z").put("role", "viewer")
+            .put("sharedBy", org.json.JSONObject().put("id", family.creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org"))
+            .put("grantee", org.json.JSONObject().put("id", server.grace.id).put("name", "Grace Hopper").put("email", "grace@example.org"))
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val answered = java.util.concurrent.atomic.AtomicInteger()
+        val arrived = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { method, at ->
+            if (method == "GET" && at == path && asked.incrementAndGet() == 1) { arrived.countDown(); release.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        }
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.joinToString("/") == path) {
+                val rows = org.json.JSONArray().apply { if (answered.incrementAndGet() == 2) put(ended) }
+                200 to org.json.JSONObject().put("shares", rows).put("links", org.json.JSONArray())
+            } else served?.invoke(method, segments, query, body)
+        }
+        val first = model.loadOutside(family.groupId)
+        assertTrue(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            runBlocking { model.loadOutside(family.groupId).join() }
+            assertEquals("the later read is shown", emptyList<Any>(), model.sharedOutside[family.groupId])
+        } finally {
+            release.countDown()
+        }
+        runBlocking { first.join() }
+        assertEquals("both reads were answered", 2, answered.get())
+        assertEquals("the earlier read put the ended share back", emptyList<Any>(), model.sharedOutside[family.groupId])
+    }
+
     /* Fails if an unlisted family whose removal got no answer cancels the background check. */
     @Test
     fun theBackgroundCheckStaysWhileARemovalIsUnconfirmed() {

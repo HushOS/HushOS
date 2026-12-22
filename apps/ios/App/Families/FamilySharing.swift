@@ -67,6 +67,8 @@ struct FamilySharingSections: View {
     @State private var listing: FamilySharesListing?
     @State private var names: [String: String] = [:]
     @State private var listError: String?
+    /* Counts the reads of the list: the one asked for last is the one shown. */
+    @State private var reads = 0
     @State private var ending: FamilyShareRow?
     @State private var endingIds: Set<String> = []
 
@@ -122,7 +124,8 @@ struct FamilySharingSections: View {
             } header: {
                 SectionTitle("Shared outside the family")
             }
-            .task(id: "\(summary.id)-\(view.rosterDigest)") { await load() }
+            // Read again when a folder's key change ends as well, whichever device finished it: it ends shares and links, and moves no member list.
+            .task(id: [summary.id, view.rosterDigest] + view.areas.filter(\.rotating).map(\.workspaceId).sorted()) { await load() }
         }
     }
 
@@ -174,14 +177,19 @@ struct FamilySharingSections: View {
     }
 
     private func load() async {
+        reads += 1
+        let mine = reads
         do {
             let read = try await store.familySharesListing(summary.id)
             var found: [String: String] = [:]
             for row in read.rows { if let name = await store.familyItemName(row) { found[row.id] = name } }
+            // An earlier read still naming its items would put back what a key change ended meanwhile.
+            guard mine == reads else { return }
             listing = read
             names = found
             listError = nil
         } catch {
+            guard mine == reads else { return }
             if let words = ErrorWords.say(error, otherwise: "Try again.") { listError = "Couldn’t load what’s shared. " + words }
         }
     }
