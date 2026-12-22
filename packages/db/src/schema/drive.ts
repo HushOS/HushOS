@@ -675,6 +675,67 @@ export const driveLinks = pgTable(
 );
 
 /*
+ * A link that lets whoever has it add files to one folder and see nothing of it
+ * (docs/editable-links-design.md 3 and 17). It holds no key of the folder, so it has a table of
+ * its own: a key change, a released app and a share's record know nothing of it and end none.
+ *
+ * Everything sealed is the maker's device's work. `maker_record` goes to the maker alone. The
+ * server keeps a hash of the token and one of the pass, never either. `generation` counts the
+ * passwords the link has had: a visit opened under an earlier one is over.
+ *
+ * One that ends keeps its ids, its maker and when it ended. The table's trigger clears the rest in
+ * the statement that sets `revoked_at`, so no path that ends one can forget to; and the checks take
+ * neither a live row that lacks something nor an ended one that kept it. `created_at` then says when
+ * it ended too.
+ */
+export const driveAddLinks = pgTable(
+    'drive_add_links',
+    {
+        id: uuid().primaryKey(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        makerUserId: uuid('maker_user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        generation: integer().notNull().default(1),
+        tokenHash: bytea('token_hash').unique(),
+        passHash: bytea('pass_hash'),
+        salt: bytea(),
+        box: bytea(),
+        title: bytea(),
+        makerRecord: bytea('maker_record'),
+        hasPassword: boolean('has_password').notNull().default(false),
+        // The most that what it brought may take up, in bytes; null for no limit of its own.
+        spaceLimit: bigint('space_limit', { mode: 'bigint' }),
+        expiresAt: timestamp('expires_at', { withTimezone: true }),
+        useCount: integer('use_count').notNull().default(0),
+        lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+        createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+        revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    },
+    (table) => [
+        // By item first: deleting a node looks for its links by the node alone.
+        index('drive_add_links_node_idx').on(table.nodeId),
+        index('drive_add_links_workspace_idx').on(table.workspaceId),
+        index('drive_add_links_expiry_idx')
+            .on(table.expiresAt)
+            .where(sql`revoked_at is null`),
+        check(
+            'drive_add_links_live',
+            sql`${table.revokedAt} is not null or (num_nulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.makerRecord}, ${table.expiresAt}) = 0 and octet_length(${table.tokenHash}) = 32 and octet_length(${table.passHash}) = 32 and octet_length(${table.salt}) = 16 and octet_length(${table.box}) = ${bytes(SIZES.addFiles.box)} and octet_length(${table.title}) = ${bytes(SIZES.addFiles.title)} and octet_length(${table.makerRecord}) = ${bytes(SIZES.addFiles.makerRecord)} and ${table.generation} >= 1 and ${table.useCount} >= 0 and (${table.spaceLimit} is null or ${table.spaceLimit} > 0))`,
+        ),
+        check(
+            'drive_add_links_ended_empty',
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.makerRecord}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ${table.generation} = 1)`,
+        ),
+    ],
+);
+
+/*
  * A family folder's item whose share or link ended and that still needs new
  * keys (docs/family-sharing-design.md 4, as built): ending a share there
  * replaces the item's keys, as Stop sharing does in My files. The device that

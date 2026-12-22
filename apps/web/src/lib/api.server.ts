@@ -14,6 +14,7 @@ import { useLogger } from '@/lib/platform/server/logging.server';
 import { authApi } from '@/lib/api/auth.server';
 import { billingApi } from '@/lib/api/billing.server';
 import { driveApi } from '@/lib/api/drive.server';
+import { addLinksApi } from '@/lib/api/add-links.server';
 import { adminApi } from '@/lib/api/admin.server';
 import { groupsApi } from '@/lib/api/groups.server';
 import { notificationsApi } from '@/lib/api/notifications.server';
@@ -38,6 +39,7 @@ export const apiApp = new Elysia({ prefix: '/api' })
     .use(authApi)
     .use(billingApi)
     .use(driveApi)
+    .use(addLinksApi)
     .use(adminApi)
     .use(groupsApi)
     .use(notificationsApi)

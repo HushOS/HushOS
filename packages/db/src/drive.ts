@@ -16,6 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
+import { endAddLinks, endAddLinksInside } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -55,6 +56,7 @@ import {
 } from './signatures';
 import {
     accountIdentities,
+    driveAddLinks,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -109,7 +111,7 @@ class Refusal extends Error {
  * plain return would commit what came before: a storage reservation, a node
  * with no version, the first folders of a batch that "lands whole or not at all".
  */
-async function transactionKeeping<T extends { status: string }>(
+export async function transactionKeeping<T extends { status: string }>(
     keep: readonly T['status'][],
     work: (tx: Tx) => Promise<T>,
 ): Promise<T> {
@@ -740,7 +742,7 @@ async function epochWasAllocated(tx: Tx, workspaceId: string, keyEpoch: number) 
 }
 
 /* Raises the height bound on every ancestor lower than its distance to a new leaf. */
-async function raiseHeightBounds(tx: Tx, ancestors: Ancestor[], leafHeight: number) {
+export async function raiseHeightBounds(tx: Tx, ancestors: Ancestor[], leafHeight: number) {
     // ancestors is root first; the parent is last and one level above the leaf.
     for (let i = 0; i < ancestors.length; i++) {
         const distance = ancestors.length - i + leafHeight;
@@ -1743,7 +1745,8 @@ export async function trashNodes(input: {
 /*
  * An operator's removal on a report: trashed like the owner would, marked so the
  * owner cannot restore it, and every live share and link on the node revoked.
- * Anything shared or linked beneath it is cut by the trashed ancestor.
+ * Anything shared or linked beneath it is cut by the trashed ancestor; links that let people add
+ * files end there too, and are emptied.
  */
 export async function removeNode(input: { workspaceId: string; nodeId: string }) {
     return db.transaction((tx) => removeNodeIn(tx, input));
@@ -1775,7 +1778,8 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, input.nodeId), isNull(driveLinks.revokedAt)))
         .returning({ id: driveLinks.id });
-    return { status: 'ok' as const, shares: shares.length, links: links.length };
+    const added = await endAddLinksInside(tx, input.workspaceId, input.nodeId);
+    return { status: 'ok' as const, shares: shares.length, links: links.length + added };
 }
 
 /* Why a node may not come back from the trash, by its walk; null when it may. */
@@ -4511,6 +4515,7 @@ async function purgeOne(
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, nodeId), isNull(driveLinks.revokedAt)));
+    await endAddLinks(tx, eq(driveAddLinks.nodeId, nodeId));
     await dropKept(tx, workspaceId, [nodeId]);
     await dropReplaced(tx, workspaceId, [nodeId]);
     return true;
@@ -4623,6 +4628,8 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
                                where s.workspace_id = ${workspaceId} and s.revoked_at is null)
                    or b.id in (select l.node_id from drive_links l
                                where l.workspace_id = ${workspaceId} and l.revoked_at is null)
+                   or b.id in (select a.node_id from drive_add_links a
+                               where a.workspace_id = ${workspaceId} and a.revoked_at is null)
                        as touched
             from below b
             left join lateral (
@@ -6075,7 +6082,7 @@ export async function resealShare(input: {
  * area clears the mark. The area's row is locked before the share's, as a
  * departure locks them, so the two cannot wait on each other.
  */
-async function lockForRevocation(tx: Tx, workspaceId: string) {
+export async function lockForRevocation(tx: Tx, workspaceId: string) {
     const [row] = await tx
         .select({ ownerKind: workspaces.ownerKind })
         .from(workspaces)

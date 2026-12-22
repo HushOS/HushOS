@@ -1,4 +1,9 @@
-import { driveRepository, groupsRepository, reportsRepository } from '@hushos/db';
+import {
+    driveRepository,
+    endExpiredAddLinks,
+    groupsRepository,
+    reportsRepository,
+} from '@hushos/db';
 import { TOMBSTONE_DAYS, TRASH_RETENTION_DAYS } from './protocol';
 import type { ObjectStore } from './storage';
 
@@ -132,6 +137,11 @@ export async function purgeDue(options: { passes?: number } = {}) {
     // Deleted family folders go whole after the same retention as the trash (groups design 2.10).
     const areas = await groupsRepository.purgeDeletedAreas(TRASH_RETENTION_DAYS);
     return { trash, descendants, versions, tombstones, areas };
+}
+
+/* Links that let people add files, past their end date: ended, and what they held cleared. */
+export async function endAddLinks() {
+    return { ended: await endExpiredAddLinks() };
 }
 
 /* Accounting drift, for the log. */

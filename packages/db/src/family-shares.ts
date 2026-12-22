@@ -3,10 +3,12 @@ import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
 import { maySharePolicy } from '@hushos/crypto/policies';
 import { parseShareRecord, shareRecordStatement } from '@hushos/crypto/family-shares';
 import { verifyHybrid, digest } from '@hushos/crypto/signatures';
+import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import type { Tx } from './drive';
 import { isFrozen } from './kept';
 import {
+    driveAddLinks,
     driveLinks,
     driveNodes,
     driveShares,
@@ -218,6 +220,11 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
         .from(driveLinks)
         .where(and(inArray(driveLinks.workspaceId, areas), isNull(driveLinks.revokedAt))))
         makers.add(row.sharedBy);
+    for (const row of await tx
+        .select({ maker: driveAddLinks.makerUserId })
+        .from(driveAddLinks)
+        .where(and(inArray(driveAddLinks.workspaceId, areas), isNull(driveAddLinks.revokedAt))))
+        makers.add(row.maker);
     const ended = [...makers].filter(
         (userId) => !maySharePolicy(roster, rosterEntry(roster, userId), { active: false }),
     );
@@ -250,7 +257,12 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
         .returning({ workspaceId: driveLinks.workspaceId, nodeId: driveLinks.nodeId });
     // Each item they opened gets new keys, from the manager's device that changed the setting.
     await rekeyDue(tx, [...shares, ...links]);
-    return shares.length + links.length;
+    // A link that only lets people add files opened nothing, so its item keeps its keys.
+    const added = await endAddLinks(
+        tx,
+        and(inArray(driveAddLinks.workspaceId, areas), inArray(driveAddLinks.makerUserId, ended))!,
+    );
+    return shares.length + links.length + added;
 }
 
 /* Marks items whose family share or link ended as due for new keys (once each). */

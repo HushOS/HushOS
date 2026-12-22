@@ -255,7 +255,7 @@ function signerOf(id: string | null): Signer | null {
     return id ? { id } : null;
 }
 
-function b64(buffer: Buffer | Uint8Array) {
+export function b64(buffer: Buffer | Uint8Array) {
     return Buffer.from(buffer).toString('base64url');
 }
 function versionView(version: VersionRow | null | undefined): VersionView | null {
@@ -429,7 +429,7 @@ const DOCUMENT_KIND = /^[a-z][a-z0-9-]{0,31}$/;
  * client replaying its own seed in its own workspace.
  */
 export const ID_NOT_MADE_HERE = 'This id was not made for this workspace.';
-function requireMadeFor(
+export function requireMadeFor(
     workspaceId: string,
     ids: { kind: IdKind; id: string; seed: string | undefined }[],
 ) {
@@ -439,7 +439,7 @@ function requireMadeFor(
 }
 
 const noWorkspace = () => new DriveError('not-found', 'This workspace does not exist.', 404);
-async function requireMember(userId: string, workspaceId: string) {
+export async function requireMember(userId: string, workspaceId: string) {
     if (!(await driveRepository.isMember(userId, workspaceId))) throw noWorkspace();
 }
 
@@ -525,24 +525,24 @@ const ownerFirst = () =>
         409,
     );
 /* In something set aside as a key change went by, since nothing opened its key (isFrozen in packages/db/src/kept.ts). */
-const frozen = () =>
+export const frozen = () =>
     new DriveError(
         'frozen',
         'Nothing can be changed or added here until its owner or a family manager fixes a problem.',
         409,
     );
 // Clients compare this whole sentence (iPhone's Files): keep it.
-const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
+export const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 const rotating = () =>
     new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
-const familySharing = () =>
+export const familySharing = () =>
     new DriveError(
         'family-sharing',
         'Your family’s managers haven’t turned on sharing for you.',
         409,
     );
-const notYours = () =>
+export const notYours = () =>
     new DriveError(
         'forbidden',
         'Only whoever shared this, or a family manager, can change it.',
@@ -569,7 +569,7 @@ function recordView(
           }
         : null;
 }
-const trashed = () =>
+export const trashed = () =>
     new DriveError('trashed', 'This item is in the trash. Restore it first.', 409);
 const topFolderPurge = () => new DriveError('invalid', 'The top folder cannot be deleted.', 409);
 const notTrashedYet = () => new DriveError('conflict', 'Move this item to the trash first.', 409);
@@ -610,7 +610,7 @@ const uploadExpired = () => new DriveError('expired', 'This upload expired. Star
 /* As the API says AccessEndedError's `held` for Drive: here for an upload that was kept. */
 const paused = () =>
     new DriveError('held', 'A group manager has paused changes to this folder.', 403);
-const tooDeep = () =>
+export const tooDeep = () =>
     new DriveError('too-deep', `Folders cannot be nested more than ${MAX_DEPTH} levels deep.`, 409);
 /* The repository verified the writer's signature against their current signing key and it failed. */
 const badSignature = (data?: unknown) =>
@@ -639,7 +639,7 @@ const moveBusy = () =>
         409,
         { move: 'busy' },
     );
-const stale = (data?: unknown) =>
+export const stale = (data?: unknown) =>
     new DriveError('stale', 'This item changed. Refresh and try again.', 409, data);
 
 /* The personal workspace: its id, the member's grant, and the root if it exists. */
@@ -2699,8 +2699,8 @@ async function presignDownload(workspaceId: string, versionId: string, ttl: numb
 /* Links                                                                      */
 /* ------------------------------------------------------------------------- */
 
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-const hashToken = (token: string) => createHash('sha256').update(token).digest();
+export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const hashToken = (token: string | Buffer) => createHash('sha256').update(token).digest();
 
 function linkView(
     row: Omit<Awaited<ReturnType<typeof driveRepository.listNodeLinks>>[number], 'sharedById'> &
@@ -2797,7 +2797,7 @@ export async function createLink(
 }
 
 /* An expiry, if any, must lie ahead and within a year, so a forgotten link does not outlive it. */
-function linkExpiry(value: string | null | undefined) {
+export function linkExpiry(value: string | null | undefined) {
     if (value === null || value === undefined) return value;
     const expiresAt = new Date(value);
     const max = Date.now() + 366 * 24 * 3600 * 1000;
@@ -2872,7 +2872,7 @@ export async function revokeLink(userId: string, workspaceId: string, linkId: st
     return { revoked: true };
 }
 
-const linkGone = () => new DriveError('not-found', 'This link no longer works.', 404);
+export const linkGone = () => new DriveError('not-found', 'This link no longer works.', 404);
 
 /*
  * The visitor routes once took the token in their path, where reverse proxies
@@ -2888,7 +2888,7 @@ export function linkPathRetired(): never {
  * secret the server ever sees, and a token cannot be guessed at any useful
  * rate under these limits.
  */
-async function limitLink(token: string, address: string) {
+export async function limitLink(token: string, address: string) {
     if (!TOKEN_PATTERN.test(token)) throw linkGone();
     if (!(await authRepository.consumeRateLimit(hashToken(`link:address:${address}`), 300, 60_000)))
         throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);

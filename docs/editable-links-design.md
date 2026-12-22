@@ -1,6 +1,6 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 is built (#705) and nothing else. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first part of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
@@ -552,6 +552,17 @@ Each fails on something a person, an operator or an attacker would notice.
 
 2. **Add files, keys:** the box, the secret, the pass, the maker's record, the title, the drop and the sender's name, in TypeScript and Rust, with fixtures (section 17). It needs the pieces of report suite 3 from the identity work (ML-KEM-1024, `agreeX25519`, `sealBodyKey`), which turn nothing on.
 3. **Add files, server:** the link's kind, tickets, waiting files, space, the reserve and its notices, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
+
+    In four PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), and the notices, reports and what operators do (3d).
+
+    **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until step 4. While it is off its routes aren't there.
+    - The table is `drive_add_links`. A trigger empties a row in the statement that ends it, whatever ends it: box, title, salt, the token's and the pass's hashes, the maker's record, the space, the end date and the counts. What stays is which link it was, where, whose, and when it ended.
+    - **3b must change that trigger.** Files sent before a link ended by its date, or was stopped, are still the maker's to take in, and only the maker's record opens them. So once files can wait, the record and its generation stay until the last one is taken in or deleted. The rest goes at once, as now. Where the maker is gone (left the family, no longer allowed), what waits is deleted and the record goes too.
+    - An end date refuses at once, on the server's clock and in the query itself. The row is emptied later: the worker looks once a minute for links past theirs. While the worker is down such a link is refused all the same, but its row keeps what it held until the worker is back. One past its date can't be given a new one.
+    - A folder in the Trash keeps its links, which open for nobody until it is put back. They end when it is deleted for good. When an operator removes a folder, its links end, and those on everything inside it. The answer for a folder in the Trash is that of a stopped link but takes a little longer, since the server has looked up to the top by then. Only somebody who holds the real address can measure that. Accepted.
+    - Only live links count towards what a folder can have, 100. An amount of space has a least, 100 MB, and no most: one above the storage there is changes nothing, since the reserve comes first.
+    - A visitor's page asks twice: for the box, by the token, then for a ticket, with the pass. Both count towards today's limits, 300 a minute for an address and 120 for a link. A ticket is made and can be read, but nothing takes one before 3b. How a visit longer than 30 minutes goes on is settled there too.
+    - While its maker's account is suspended, a link refuses with the answer a stopped one gives, and a visit already open must be refused too (3b). It isn't ended: it opens again when the suspension is lifted. View links stay as they are, open.
 
     What is there to start from since this note was written:
     - **#788** (uploads in batches) has the shape taking in needs: up to 50 files a request, each in its own transaction and safe to repeat. Sent files still need their own table. They are left out of the 72 hours after which a refused upload is dropped, since the sender is gone and can't send again. The store drops unfinished uploads after 3 days, which is longer than a visit.

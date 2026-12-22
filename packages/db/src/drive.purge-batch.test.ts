@@ -4,6 +4,7 @@ import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+    addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestFamily,
@@ -11,6 +12,7 @@ import {
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
+import { createAddLink } from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import {
@@ -621,6 +623,11 @@ describe('deleting what was made, and nothing else', () => {
         ['a file moved out of it', ({ near }) => ok(move(near, root))],
         ['a share on a file', ({ deep }) => ok(share(deep))],
         ['a link to a folder inside', ({ inner }) => ok(link(inner))],
+        [
+            'a link that lets people add files to a folder inside',
+            ({ inner }) =>
+                ok(createAddLink(addLinkInput({ ...at(inner.id), makerUserId: owner.userId }))),
+        ],
         [
             'one file swapped for another',
             async ({ near, inner }) => {
