@@ -31,6 +31,13 @@ const ML_KEM_768 = {
     secretKey: 2400,
     ciphertext: 1088,
 } as const;
+const ML_KEM_1024 = {
+    seed: 64,
+    wrappedSeed: 64 + TAG,
+    publicKey: 1568,
+    secretKey: 3168,
+    ciphertext: 1568,
+} as const;
 /* FIPS 204, table 2. The private side is kept as its 32-byte seed ξ. */
 const ML_DSA_65 = {
     seed: 32,
@@ -38,6 +45,13 @@ const ML_DSA_65 = {
     publicKey: 1952,
     secretKey: 4032,
     signature: 3309,
+} as const;
+const ML_DSA_87 = {
+    seed: 32,
+    wrappedSeed: 32 + TAG,
+    publicKey: 2592,
+    secretKey: 4896,
+    signature: 4627,
 } as const;
 const ED25519 = { publicKey: 32, signature: 64 } as const;
 
@@ -55,14 +69,23 @@ export const hybridSealLength = (kem: { ciphertext: number }, payload: number, s
 const GROUP_SEED = 32 + ML_DSA_65.seed;
 
 export const SIZES = {
-    mlKem: { 768: ML_KEM_768 },
-    mlDsa: { 65: ML_DSA_65 },
+    mlKem: { 768: ML_KEM_768, 1024: ML_KEM_1024 },
+    mlDsa: { 65: ML_DSA_65, 87: ML_DSA_87 },
     ed25519: ED25519,
-    /* By identity version: a person's hybrid signature, and a succession's consent (the old identity's, then the new one's). */
+    /*
+     * By identity version: a person's hybrid signature, and a succession's consent (the old identity's, then the new one's).
+     * Version 3 (docs/identity-v3-design.md): what a replacement of its keys carries, signed by the old identity and by the
+     * new one, and what an upgrade from version 2 carries, signed by Ed25519, the old ML-DSA key and the new one.
+     */
     identity: {
         2: {
             hybridSignature: hybridSignature(ML_DSA_65),
             successionConsent: 2 * hybridSignature(ML_DSA_65),
+        },
+        3: {
+            hybridSignature: hybridSignature(ML_DSA_87),
+            replacement: 2 * hybridSignature(ML_DSA_87),
+            upgrade: ED25519.signature + ML_DSA_65.signature + ML_DSA_87.signature,
         },
     },
     /* A group key's 64-byte seed, and the seals made for its members, by their version. */

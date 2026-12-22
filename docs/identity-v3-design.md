@@ -1,6 +1,6 @@
 # One identity upgrade: larger keys, signed bytes, large files
 
-Status: proposed 2026-12-22, for the owner. Nothing here is built, apart from a prototype of section 2 on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
+Status: accepted 2026-12-22. Built so far: the keys, the upgrade and the key replacement of sections 1 and 2, in both crypto libraries. Nothing calls them yet. Turning older apps away on a set day (decision 3 of section 12) is still the owner's to decide: where this note speaks of that day, it is a recommendation. A prototype of section 2 is on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
 
 Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures that are hybrid and cover the stored bytes, one upgrade for all apps, and people who compared their twelve words don't do it again. Sign-in (OPAQUE) is not part of it.
 
@@ -22,13 +22,16 @@ Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures 
 | Exchange  | X25519, ML-KEM-768 | X25519, ML-KEM-1024 | 1,184 → 1,568 | 64-byte seed    | ciphertext 1,088 → 1,568   |
 | Signature | Ed25519, ML-DSA-65 | Ed25519, ML-DSA-87  | 1,952 → 2,592 | 32-byte seed    | with Ed25519 3,373 → 4,691 |
 
-The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and the web's library gave the same numbers when run. The Rust one is still to be checked against them. NIST has listed small corrections to FIPS 204 for a later revision; read the list before building.
+The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and both libraries give the same numbers. NIST's lists of corrections to the two (read on 2026-12-22) change no computed byte.
 
 - **The Ed25519 key stays.** It signed every file there is. Replacing it would put "an earlier key" behind all of them.
 - **X25519, ML-KEM and ML-DSA are new**, made from the old ones (section 2), and the key version goes up by one. X25519 must be among them. A client tells a followed change from a swapped key by "new X25519, higher key version"; an upgrade that kept it would read as tampering, and a later key replacement would find the wrong link first and fail.
 - **The old identity goes to the history**, as in any key replacement, so what was sealed to it still opens. The history holds 1,000 (`IDENTITY_HISTORY_LIMIT`), and an account that is full could then never upgrade. So the upgrade may add one more, and the master key change takes 1,001.
-- **The keys statement goes to version 2** and names the parameter sets, so a version can't be passed off as the other.
+- **The keys statement goes to version 2** and names the parameter sets, so a version can't be passed off as the other:
+  `["hushos/identity/keys", 2, "ml-dsa-87", "ml-kem-1024", userId, keyVersion, x25519, ed25519, mlDsa87, sha256(mlKem1024)]`.
 - **A new context string**, `hushos/identity/v3`, for signatures by the new key.
+- **Replacing version 3 keys has one statement, and both identities sign it,** the old one first:
+  `["hushos/identity/replacement", 1, userId, oldKeyVersion, newKeyVersion, …the old X25519, Ed25519 and ML-DSA-87 keys, …the new ones, sha256(newMlKem1024)]`. Version 2 has two, the succession and its consent, because the consent came later. Version 3 of the succession is spoken for (a link for a restart, `groups-design.md`), so this has a name of its own.
 - **The twelve words' formula doesn't change,** and it and the pins hold digests, so larger keys add nothing to the 64 KiB settings document. A pin gains one thing, for key replacements after this one: today it keeps only the Ed25519 key of each identity somebody has replaced. Beside it go the key version and the digest of the ML-DSA key (section 4 needs both).
 
 Sizes come from the tables in `primitives/sizes.ts` and `sizes.rs`: a new suite is a new row in each.
@@ -37,6 +40,7 @@ Sizes come from the tables in `primitives/sizes.ts` and `sizes.rs`: a new suite 
 | --------------------------------------- | ------- | ------- |
 | Share (suite 5), family folder grant    | 4,565 B | 6,363 B |
 | The same, to someone still on version 2 | 4,565 B | 5,883 B |
+| The same, by someone still on version 2 | 4,565 B | 5,045 B |
 | Family key, sealed to a member          | 4,597 B | 6,395 B |
 | Consent to a key replacement            | 6,746 B | 9,382 B |
 | Report key (suite 3)                    | 1,224 B | 1,704 B |
@@ -76,7 +80,7 @@ seed(name, length) = HKDF-SHA-256(
 - **Two links that name the same keys are one link,** whatever their signatures: ML-DSA may sign the same thing differently each time. The server answers a second device "done". Everything that compares links compares the keys, as a family's walk already does (`keysOf` in `succession-path.ts`).
 - **What the new keys rest on:** all four old seeds. They stay secret as long as one of the four was never learned. X25519 alone wouldn't do, since a quantum computer gets its private key from the public one. From a broken Ed25519, ML-KEM-768 or ML-DSA-65 it gets a key that works, but not the seed, which key generation hashes first.
 - **It is not a cure for a stolen identity.** Whoever copied the four old seeds can make the new ones too. Somebody who fears that uses "Replace your keys", which goes on using fresh random ones. The old seeds stay in the account's history as after any replacement, so there is no new place to steal them from.
-- **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way under a salt of its own, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
+- **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way with `hushos/identity/missing-seeds` in place of `hushos/identity/upgrade-seeds` and the names `"ml-kem-768"` and `"ml-dsa-65"`, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
 - **Nothing stored on a device changes.** Every app opens the seeds from the account's own record, and recovery and a master key change wrap the same bytes again.
 
 The key version isn't in there. It is the one input the seeds don't fix, and two accounts never share seeds.
@@ -90,7 +94,13 @@ One fixture for both languages holds old seeds, new seeds and new public keys, f
 3. The link names every new key, all of them. Sam's device compares them with the ones served, and refuses if one differs.
 4. So Sam's device ends up with the keys Maya's device made. That is what comparing the new words would have told him.
 
-This is no weaker than any key replacement people follow today. It isn't stronger either: someone who stole Maya's old keys can sign a link too, exactly as now.
+**Someone who stole Maya's old keys can sign a link too, and gets a little further with it than today.** It takes her old Ed25519 and ML-DSA-65 secrets. The other two seeds aren't needed: the new keys in a forged link can be anybody's. With the same theft today they can sign a key replacement. That one waits until Sam next opens or shares something with her, and is then followed: she stays Verified, and her details say "Maya updated their account on" and the date. An upgrade doesn't wait for him.
+
+- **Whom it hits:** contacts who still have Maya's old keys pinned. Somebody who has followed her real upgrade is past it, because the old keys count for nothing there any more.
+- **Only with the server's help:** it has to show Sam the forged link and keep the real one from him.
+- **Why we accept it:** all four seeds lie in the same sealed place, and the apps open them together. I looked for a place on the web, the phones and the Mac that keeps the two signing seeds without the others, and found none. So whoever has two has four. A proof over all four would stop nobody real.
+- **What shows it:** the contact's details say "Maya updated their account on" and the date, for an upgrade as for a replacement. No warning and no notice.
+- **Why it isn't bounded in time:** upgrades could stop being silent once version 1 signatures are over. That would buy next to nothing, since a replacement is followed at the next open or share anyway, and each device would need a rule about dates.
 
 ### In a test
 
@@ -109,9 +119,9 @@ Taking out any one of the five checks (either old signature, the new one, the ac
 
 Today's rules would still bother people, and four things have to be fixed in the same release:
 
-- **Follow an upgrade silently.** Today any key replacement waits for the person to act, and their shares pause until then. That is right for new keys after a stolen phone. It is wrong for this. A valid upgrade link is followed on sight.
+- **Follow an upgrade silently.** Today any key replacement waits until the person next opens or shares something with her, and what is shared pauses until then. That is right for new keys after a stolen phone. It is wrong for this. A valid upgrade link is followed on sight, and noted with its date in the contact's details, where a replacement is noted today. What a thief of the old keys gains by the silence is under "On paper".
 - **Don't say she replaced her keys.** Contacts would say so today, for everyone, in one week.
-- **A pin from before ML-DSA** must follow the link too. Such a person has a new X25519 key now, and today's code calls that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
+- **A pin from before ML-DSA** must follow the link too, in the PR that brings the upgrade to the apps (`followIdentityLinks` leaves it alone and says so). Such a person has a new X25519 key now, and today's code calls that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
 - **Serve the link beside the identity.** Asking for it separately tells the server whom a device has pinned.
 
 And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends, and says "Maya's app has to finish updating" when only one side has.
@@ -122,15 +132,90 @@ The tests to keep are the prototype's, in Rust and TypeScript over one fixture f
 
 ## 3. Shares, families, reports, links
 
-- **Shares, suite 5:** suite 4's construction, signed with the sender's present key (87), sealed to whatever key the recipient has: ML-KEM-1024 on version 3, ML-KEM-768 on version 2. The suite's bytes say which. The statement and the seal's own authentication also name both people's key versions, which suite 4 doesn't, and the derivation has a name of its own.
+- **Shares, suite 5:** suite 4's construction, signed with the key the sender has and sealed to the key the recipient has. Suite 5 is every pair with at least one of the two on version 3. Between two people on version 2 it stays suite 4. The length says which pair it is, and the statement names both parameter sets.
+- **The sender may be the one on version 2.** They may have unlocked before the switch and not since, or `identity` may be off again while the recipient has upgraded. With suite 5 for senders on version 3 only, they could share nothing with anybody who has upgraded.
+- **What a suite 5 share names:** the statement and the seal's own authentication hold both people's key versions, which suite 4 doesn't, and the derivation has a name of its own.
 - **So someone who hasn't opened HushOS for a year can still be shared with,** for as long as we like, and the person sharing sees nothing. When they come back, their app is a new one (section 8) and reads suite 5, their old key opens the seal, and the sender's next pass makes a new one to their new keys. **Nobody has to keep or make old keys for this:** the only thing that lags is the recipient's key, never their app. The other ways are worse. Sealing in suite 4 means every upgraded person goes on signing with their old key, and every new account is made with two sets. Refusing means "Maya hasn't opened HushOS in a while. Ask her to open it, then share again."
 - **Suite 4 is only read** after the switch. A share made before Maya upgraded is signed by her old key, and today only her present one counts (`trustGranter`), so it would stop opening until her device sealed it again. So a suite 4 seal also holds under the ML-DSA key her upgrade link replaced. That key is no longer in the pin. It counts because the link names it, and the link is signed by both keys that are pinned, which is as true for somebody first pinned after the upgrade. It stops counting when the pin moves on through a real key replacement. Her pass makes them all again long before.
 - **What a lying server can do** is say "she hasn't upgraded". Then a share is sealed with ML-KEM-768, as today. A device that has seen version 3 refuses version 2 (the rollback marks hold both numbers).
 - **Families:** the family key goes to the larger sizes with an ordinary family key replacement, by the first manager on version 3. Members still on version 2 get it sealed to the key they have, as with shares. A person's upgrade changes their entry in the member list and needs their seals made again, by a manager's device. Until one comes online, that member goes on opening everything with their old, kept keys. The family's words come from its first key and don't change.
-- **Member lists** hold digests, so each grows by its signatures only (about 2.6 KB a version). The cap of 10,000 entries stands.
+- **Member lists** hold digests, so each grows by its signatures only (about 2.6 KB a version). The cap of 10,000 entries stands. What an upgrade does to a list is in "Member lists" below.
 - **Children:** child accounts aren't built. Their guardian seals are written in the new sizes from the start.
 - **Reports:** suite 3, with a new operator key. An operator can then check that the bytes are the ones the writer signed, but only if the report keeps the proof: the snapshot in `drive_report_items` takes the statement's fields, `contentRoot`, the lattice half with its path, the writer's public keys, and for a `rekeyed` record the origin and its proof. Today it keeps an origin's signer only, and shows `rekey: null`. These go when the report lets go of the rest.
 - **Links:** view links don't change. Edit links are in section 7.
+
+### Member lists
+
+The list's form doesn't change. An entry names the ML-DSA and ML-KEM keys by digest, and a digest is as long for the larger keys. What changes is what checks a signature: the digest in the entry says which key counts, and that key's length says which parameter set. So nobody can pass one off as the other.
+
+#### An app that doesn't know version 3
+
+Run against 1.16.0 with one manager upgraded: the web's family code, the iPhone's HushOSKit and the Android app, each with a list really signed by the larger key. All three do the first two of these. The third was run on the web's code alone.
+
+- **A list that names her is accepted.** Digests are all it reads.
+- **The first list she signs with her new key is refused, and every list after it,** also by a device that has kept the family up to then. From there on that app is stuck.
+- **It can't take her new keys into the list itself.** It asks for a check of her instead, and a check fails (section 8).
+
+**What the person sees**, on all three: "Couldn't check" and the family's name, "This is not signed by the member it names.", and a Try again that never helps. The sentence is what each app answered; the title and the button are read from the pages. The family's folders close. On the phones they say "Open the family again, then try again.", which doesn't help either.
+
+**What isn't lost,** run on both phones, also after a restart in the middle: the kept member list, the account's own mark of it and the device's guard are the same afterwards, still at the last list the app could check. Files kept for offline still open. Shown a list it can check, the app takes the family up again from what it kept, without starting over. So updating the app is all it takes, as long as the new app reads what the old one kept (tests below).
+
+**So an app this old and an upgraded manager can't be in one family, and there is no way round it family by family:** the same old app raises the false alarm about her outside the family too. Whether older apps are turned away, and when, is decision 3 of section 12. What the code holds whatever the answer: **the lowest versions and the `identity` switch are one switch and not two settings.** A server that takes a version 3 identity refuses older apps in the same answer, and none can be set to do the one without the other.
+
+#### A family half upgraded
+
+Every app in it is new by then, so each can check both kinds of signature. What differs is the keys people have, and what the list says of them.
+
+| Who                                             | Signs with                                                                                    | Waits for                                                               |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Manager on 2                                    | The old key, as today, lists with members on 3 in them too                                    | Nobody                                                                  |
+| Manager on 3, the list still has their old keys | The old key, which stays with the account, for one change: it puts their new keys in the list | Nobody. Their own device does it, before anything else in the family    |
+| Manager on 3, the list has their new keys       | The new key                                                                                   | Nobody                                                                  |
+| Member on 3, the list still has their old keys  | Signs no lists                                                                                | A manager's device, to put the new keys in. **Nothing stops meanwhile** |
+
+- **The member who waits** opens every folder with the old keys, also a new folder key given out meanwhile, because it is sealed to the keys the list has. Sharing and writing go on: what they sign with the new key is followed from the entry through the upgrade link.
+- **Everybody checks everybody.** The entry's keys, the link and the served keys say which key a signature has to hold under. A seal somebody made before upgrading goes on opening after the list has their new keys. Today's walk along replaced keys does that and has to follow upgrade links as well.
+- **What the wait costs.** Until a manager's device has put the new keys in, everything the family seals to that member goes to the old ones: ML-KEM-768 with their old X25519 key. That is the key of every folder given out meanwhile, also the new one after somebody was removed. For a manager whose own device hasn't done it yet, it is the family key too. As far as anyone knows, nobody can open those seals today. What is missing is the larger margin the upgrade is for. It has no end date: if no manager opens HushOS for a year, it lasts a year.
+- **It isn't made good afterwards either.** With the new keys, the member gets the folder keys sealed again to ML-KEM-1024. The seals from before stay on the server for the older identity, and whoever copied the database has them anyway. A folder key that was ever sealed to ML-KEM-768 is as strong as that until the folder's key changes.
+- **No screen may say otherwise.** Today none names a key or a strength. The phones tell the person who waits that a manager's device updates their account the next time it opens the family, and the web says the family still has their old account until then. Both stay true. Where the security page speaks of the larger keys once they are on, it has to name this exception in the same place.
+- **Two managers upgrade at once:** the server takes one list and the other device makes its change again on top.
+- **Many people's keys may change at once.** A call carries at most 128 grants, half of today's, and a family may have 50 folders. So a call takes the new keys of two members, not five.
+- **The family key** goes to ML-DSA-87 with an ordinary family key change, made by the first manager whose new keys are in the list. It waits for nobody: managers on version 2 get it sealed to the key they have. The statement of that change goes to version 2 and names the parameter set of both keys. A family made after the switch starts with the larger key.
+
+#### Seals in a family
+
+- **The same pairs as for shares,** with names of their own: version 2 of `hushos/group/key-seal` and `hushos/group/area-grant`. The signer uses the keys the list has for them. Two people on version 2 keep today's form.
+- **The signer's key version isn't named here.** The seal names a member list, and that names the signer's keys.
+- **An older folder key opens with the older identity.** A grant says which key version it was sealed to, and every earlier identity stays with the account. So a grant from before an upgrade opens with the keys from before it. The reader's present version is never compared with it. The server keeps a grant for each of a person's identities, and goes on serving them. Only leaving or being removed deletes a person's grants, all of them, as today.
+- **The database fixes a grant's length** (`area_grants_valid`), so the new lengths need a migration, in the server's part.
+- **Opening an earlier folder key by the member list alone** (`openEarlierAreaGrant`) stays as it is and takes the new lengths too. It asks for no signature, only whether the key is the one the list names.
+
+#### What was there before the upgrade
+
+- **The rollback marks and the kept list** hold digests of lists and of family keys, and nothing of a person's identity but digests. An upgrade changes none of them. A list from before is still checked under the key it was signed with, which the old entry names by digest.
+- **So the server has to go on serving every ML-DSA-65 key that signed a list,** for as long as the family exists.
+- **The end of version 1 signatures isn't about lists.** What ends then are file and folder signatures by Ed25519 alone. Lists have had ML-DSA-65 beside it from the first one. If they ended too, no new device could check a family from its beginning.
+- **A change that was sent and not answered** is sent again as the very same bytes. It stays right: the list it builds on still has the old keys. It goes first, then one's own new keys, then the rest. If another manager's change came first, it is made again, as today.
+- **Two such changes would be lost today, and mustn't be:**
+    - **Creating a family.** The server asks that the first list names the account's present keys. It has to take the keys the account's upgrade link replaced as well.
+    - **Letting somebody in who upgrades meanwhile.** The device holds the change back once the person's pin has other keys than it was made with. If the pin moved by an upgrade link, and the change has the keys that link replaced, it goes out. The change itself says which keys it has.
+
+#### Somebody invited, or let in, around an upgrade
+
+- **The person invited upgrades before accepting:** nothing to do. An invitation names an address and no keys.
+- **They upgrade between accepting and being let in:** the manager's device reads their keys when it lets them in, and a pin from before follows the link. If the change that lets them in was already under way (above), they come in with the old keys, open everything with those, and get the new ones into the list like any member.
+- **The inviter upgrades before the person is let in.** Today this loses something: an invitation that makes somebody a manager only counts under the key version the list has for the inviter. The person would come in as a plain member, with nothing said. The more people upgrade at once, the more often. So the signature also counts under the keys the inviter's **upgrade link** replaced. Under keys they replaced themselves it goes on counting for nothing.
+- **The inviter upgrades and invites at once:** their device puts its own new keys in the list first, and signs with those.
+- **The manager who lets them in upgrades right after:** the list stays signed by the old key and holds.
+
+#### Tests
+
+- One family in both languages, over shared cases: a list signed before, at and after each manager's upgrade, checked from the beginning and from a kept list, by a reader on 2 and by one on 3.
+- A list signed by the new key while the entry has the old one, and the reverse: both refused. A link by somebody else, or one the server made up, moves nobody's entry.
+- Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone. The folder key through a whole session, with the reader's identity upgraded in between: no test does that today.
+- A list, a mark and a guard kept by 1.16.0 that stopped at an upgraded manager's list: the new app goes on from them to the newest list.
+- The two pending changes and the invitation above. An invitation by a key the inviter replaced on purpose gives nothing.
+- A key change with 50 folders and eight members who all upgraded fits its calls.
 
 ## 4. File and folder signatures
 
@@ -233,6 +318,10 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 - **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
 - **`unread` is refused on suite 4,** and on any object uploaded after the switch. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
 - **Version 2 says hybrid.** A record with version 2 and one half is not valid. An app can't be talked into the older form: once a record is version 2, or its file is suite 4, version 1 is refused for it.
+- **A device may remember that a writer has signed in the new form, and take no older one from them afterwards.** That goes further than the rule before it: it covers a change to an item whose record is still version 1, and it shows up a server that tells one person `files` is off to keep them on the old form. For the PR that reads suite 4 to settle:
+    - It can only be about what is new. Files from before keep their version 1 record until their writer has signed them again, and no record has a date to trust. So it covers a change to an item the device already has, never an item it sees for the first time.
+    - `files` may really go off again (section 8), and then honest writers go back to version 1. So such a record reads "couldn't confirm" only while the reader's own server says `files` is on. A server that wants to hold one writer on the old form then has to say "off" to every reader of theirs as well.
+    - It is kept in the sealed settings, so a new device of the same person gets it with them. Until the settings are there, the device can't tell and says nothing. A new account, or a contact seen for the first time, starts with nothing remembered, and the server can hide the first record in the new form.
 - **All three kinds are leaves of the same tree.** A key change of 200 files with history is 600 records and 3 lattice signatures.
 
 One fixture file holds these arrays for both languages, with every form and both kinds of writer. #686 and #688 point here and don't define their own.
@@ -502,6 +591,9 @@ If we find a mistake in the writing after the release, the version number and th
 ### Going back, and letting go
 
 - **After the first upgrade the server can't go back past the release of step 1**, which reads everything. Going back to that one is safe.
+- **`files` may go off again until version 1 signatures are over, for writing only.** An app that can read suite 4 goes on reading it, whatever the switch says, and once version 1 is over the app no longer asks: it writes the new form.
+    - **What a server that lies gains by it:** it can keep a person writing suite 3 with version 1 signatures, as if the switch had never come on. For what is written in that time, somebody who has the file's key can still change the contents with the server's help, and only Ed25519 stands behind the name. It gains nothing on what is already in the new form, and nothing it couldn't have by never turning the switch on.
+- **`identity` doesn't go back** for an account that has upgraded. Off again, it only stops further accounts.
 - **A sleeping account** stays on version 2 until it signs in, however long that is, and can be shared with all the while (section 3). Reading version 2 stays for that. If it comes back after version 1 signatures are over, its old files open but read "couldn't confirm who wrote this" (section 4).
 - **Version 1 signatures** stop counting in a release of their own, after the counts show the pass is through and the owners' devices have signed for whoever is away (section 4). It has to be well before Ed25519 is weak: after that, an old record can't be told from a forged one. Carried and frozen parts keep theirs and read as Unverified.
 
@@ -529,7 +621,7 @@ If we find a mistake in the writing after the release, the version number and th
 ## 10. Tests
 
 - **The prototype's twenty**, in both languages, over one fixture, and with keys made from the seeds: the same in both languages, from two devices, and from a device shown the old identity. Changing any one of the four old seeds changes all three new ones. Two links with different signatures over the same keys are no fork.
-- **The standard's own vectors** (ACVP) for ML-KEM-1024 and ML-DSA-87, on both libraries. They hold 768 and 65 now.
+- **The standard's own vectors** (NIST's ACVP) for ML-KEM-1024 and ML-DSA-87, on both libraries. The core keeps a part of them in `fixtures/ml-kem-acvp.json` and `ml-dsa-87-acvp.json`. ML-KEM-768 had none until now and is in the first file too.
 - **Statements:** changing any one field, form or writer kind breaks both halves; a link's signature never holds as an account's, with the very same keys; an unknown kind names nobody.
 - **The tree:** a record in the wrong place, a path too long or too short, a node passed off as a leaf, a changed count, another writer, a batch of 1, 2, 3, 255, 256, 257.
 - **Bytes:** one bit flipped in each of a chunk, padding, thumbnail and list, in the middle and at the end; a chunk moved; an object cut; files of 0, 1, 8 MiB - 1, 8 MiB, 8 MiB + 1 bytes, with and without a thumbnail.
@@ -538,7 +630,7 @@ If we find a mistake in the writing after the release, the version number and th
 - **Resuming against a lying server** that says no part has a hash, after the file has changed: the second chunk is never sent under the first one's nonce. The same with the journal deleted, and with one from before the last parts were sent.
 - **Vouching:** an editor who never comes back reads as theirs after version 1 is over, and never better than "seen"; a record under a key the server made up for him, or one he has replaced, isn't vouched for; a device that starts after the end signs nothing but `resealed`, also when the server shows it a version 2 identity.
 - **Large files:** the server's arithmetic at 64 GiB, one byte under and over, with and without a thumbnail, and at 1 and 10 TiB, all without the bytes; deleting, copying to the replica, reporting and restoring a file of three objects, with a small piece size in the test; and one real file of 100 GiB on R2 and on Garage by hand.
-- **Shares:** from version 3 to version 2 and to version 3; a suite 4 share by someone who has upgraded since; one signed by an old key that no followed link names.
+- **Shares:** from version 3 to version 2 and to version 3, and from version 2 to version 3; a suite 4 share by someone who has upgraded since; one signed by an old key that no followed link names.
 - **Copies:** a copy inside a drive moves no bytes and keeps the root.
 - **Database:** #679's carry, freeze and put-back with version 2 records, both halves present after each.
 - **Old and new together:** the last released app against the new server gets 426 on every route, sign-in and contacts included.
@@ -568,17 +660,18 @@ Web, Rust, iOS and Android go together in each, unless it says otherwise. #679 g
 
 1. **Sizes from one table** (#691). No change in any byte.
 2. **Larger keys in the core and the web's crypto**, with the ACVP vectors. Unused. And try a part's hash against a real R2 bucket.
-3. **The upgrade:** the link, following it silently, the compare screen, making it on unlock. The prototype's tests.
-4. **Suite 5, family seals, reports' keys:** reading, sealing, the passes, people listed once, the request limits.
-5. **Statements version 2:** the one form for names, versions and history, writer kinds, `rekeyed` in personal drives, the tree, the second table and its route, the digests in #688's ring, the columns on #679's rows, report snapshots, own records signed again and the owner's pass for those who are away.
-6. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system.
-7. **Suite 4, writing:** addresses made for a hash, opening again before sending, signing with the last chunk, the journal of sealed hashes, the server's check of the root.
-8. **Files in pieces:** the server's side, addresses for reading, the upload window, the replica job.
-9. **The lowest version:** in the code, on every route, sign-in and contacts included. Off with the switch.
-10. **The release.** Everything is in it.
-11. **The day:** the lowest version and the `identity` switch. Some days later `files`, and then the size limit goes.
-12. **Later:** the owner's pass for whoever is away, then the release in which version 1 stops counting.
+3. **The upgrade:** the link, following it silently with a dated line in the contact's details, pins from before ML-DSA, the compare screen, making it on unlock. The prototype's tests.
+4. **Suite 5 and reports' keys:** reading, sealing, the passes, people listed once, the request limits.
+5. **Member lists with version 3 members** (section 3), with the family key and folder grant seals. In both crypto libraries before anything calls it, and in every app before `identity` can be switched on.
+6. **Statements version 2:** the one form for names, versions and history, writer kinds, `rekeyed` in personal drives, the tree, the second table and its route, the digests in #688's ring, the columns on #679's rows, report snapshots, own records signed again and the owner's pass for those who are away.
+7. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system, and whether a device remembers who writes in the new form (section 4).
+8. **Suite 4, writing:** addresses made for a hash, opening again before sending, signing with the last chunk, the journal of sealed hashes, the server's check of the root.
+9. **Files in pieces:** the server's side, addresses for reading, the upload window, the replica job.
+10. **The lowest version:** in the code, on every route, sign-in and contacts included. Off with the switch.
+11. **The release.** Everything is in it.
+12. **The day:** the lowest version and the `identity` switch. Some days later `files`, and then the size limit goes.
+13. **Later:** the owner's pass for whoever is away, then the release in which version 1 stops counting.
 
-Edit links (#686) can be built on 5 and ship once `files` is on. "Can add files" needs nothing here but the place in its box.
+Edit links (#686) can be built on 6 and ship once `files` is on. "Can add files" needs nothing here but the place in its box.
 
 The security page, `docs/drive-design.md`, `docs/integrity-design.md` and `docs/identity-pq-design.md` change with the PRs that make them true, and not before.

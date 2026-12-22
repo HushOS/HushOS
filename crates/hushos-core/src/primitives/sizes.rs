@@ -35,8 +35,10 @@ pub(crate) struct Ed25519 {
 
 /// FIPS 203, table 3.
 pub(crate) const ML_KEM_768: MlKem = MlKem { seed: 64, public_key: 1184, ciphertext: 1088 };
+pub(crate) const ML_KEM_1024: MlKem = MlKem { seed: 64, public_key: 1568, ciphertext: 1568 };
 /// FIPS 204, table 2.
 pub(crate) const ML_DSA_65: MlDsa = MlDsa { seed: 32, public_key: 1952, signature: 3309 };
+pub(crate) const ML_DSA_87: MlDsa = MlDsa { seed: 32, public_key: 2592, signature: 4627 };
 pub(crate) const ED25519: Ed25519 = Ed25519 { public_key: 32, signature: 64 };
 
 /// Ed25519 then ML-DSA over the same statement.
@@ -59,6 +61,13 @@ const fn hybrid_seal(kem: &MlKem, payload: usize, signature: usize) -> usize {
 pub(crate) const IDENTITY_2_SIGNATURE: usize = hybrid_signature(&ML_DSA_65);
 /// A succession's consent: the old identity's signature, then the new one's.
 pub(crate) const IDENTITY_2_SUCCESSION_CONSENT: usize = 2 * IDENTITY_2_SIGNATURE;
+
+/// A person's hybrid signature under identity version 3 (docs/identity-v3-design.md).
+pub(crate) const IDENTITY_3_SIGNATURE: usize = hybrid_signature(&ML_DSA_87);
+/// A replacement of version 3 keys: the old identity's signature, then the new one's.
+pub(crate) const IDENTITY_3_REPLACEMENT: usize = 2 * IDENTITY_3_SIGNATURE;
+/// An upgrade from version 2: Ed25519, the old ML-DSA key's signature, then the new one's.
+pub(crate) const IDENTITY_3_UPGRADE: usize = ED25519.signature + ML_DSA_65.signature + ML_DSA_87.signature;
 
 /// A group key's private side: its Ed25519 seed, then its ML-DSA seed.
 pub(crate) const GROUP_1_SEED: usize = 32 + ML_DSA_65.seed;
@@ -94,28 +103,42 @@ mod tests {
     #[test]
     fn the_table_is_the_web_s() {
         let shared: Value = serde_json::from_str(include_str!("../../fixtures/sizes.json")).unwrap();
+        // The core keeps a secret key as its seed, so the expanded sizes are named here alone.
+        let kem = |kem: &MlKem, secret_key: usize| {
+            json!({
+                "seed": kem.seed,
+                "wrappedSeed": kem.seed + TAG_BYTES,
+                "publicKey": kem.public_key,
+                "secretKey": secret_key,
+                "ciphertext": kem.ciphertext,
+            })
+        };
+        let dsa = |dsa: &MlDsa, secret_key: usize| {
+            json!({
+                "seed": dsa.seed,
+                "wrappedSeed": dsa.seed + TAG_BYTES,
+                "publicKey": dsa.public_key,
+                "secretKey": secret_key,
+                "signature": dsa.signature,
+            })
+        };
         let signed_seal = hybrid_seal(&ML_KEM_768, KEY_BYTES, ED25519.signature);
         assert_eq!(
             json!({
-                "mlKem": { "768": {
-                    "seed": ML_KEM_768.seed,
-                    "wrappedSeed": ML_KEM_768.seed + TAG_BYTES,
-                    "publicKey": ML_KEM_768.public_key,
-                    "secretKey": 2400,
-                    "ciphertext": ML_KEM_768.ciphertext,
-                } },
-                "mlDsa": { "65": {
-                    "seed": ML_DSA_65.seed,
-                    "wrappedSeed": ML_DSA_65.seed + TAG_BYTES,
-                    "publicKey": ML_DSA_65.public_key,
-                    "secretKey": 4032,
-                    "signature": ML_DSA_65.signature,
-                } },
+                "mlKem": { "768": kem(&ML_KEM_768, 2400), "1024": kem(&ML_KEM_1024, 3168) },
+                "mlDsa": { "65": dsa(&ML_DSA_65, 4032), "87": dsa(&ML_DSA_87, 4896) },
                 "ed25519": { "publicKey": ED25519.public_key, "signature": ED25519.signature },
-                "identity": { "2": {
-                    "hybridSignature": IDENTITY_2_SIGNATURE,
-                    "successionConsent": IDENTITY_2_SUCCESSION_CONSENT,
-                } },
+                "identity": {
+                    "2": {
+                        "hybridSignature": IDENTITY_2_SIGNATURE,
+                        "successionConsent": IDENTITY_2_SUCCESSION_CONSENT,
+                    },
+                    "3": {
+                        "hybridSignature": IDENTITY_3_SIGNATURE,
+                        "replacement": IDENTITY_3_REPLACEMENT,
+                        "upgrade": IDENTITY_3_UPGRADE,
+                    },
+                },
                 "group": { "1": {
                     "seed": GROUP_1_SEED,
                     "keySeal": hybrid_seal_65(GROUP_1_SEED),

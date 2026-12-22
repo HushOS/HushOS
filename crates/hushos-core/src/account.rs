@@ -9,6 +9,7 @@ pub(crate) mod device_record;
 pub(crate) mod devices;
 pub(crate) mod drafts;
 pub(crate) mod identity;
+pub(crate) mod identity_v3;
 pub(crate) mod notifications;
 pub(crate) mod opaque;
 pub(crate) mod recovery;

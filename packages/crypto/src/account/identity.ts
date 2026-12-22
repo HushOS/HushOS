@@ -11,6 +11,7 @@ import {
     mlDsaKeypair,
 } from '../primitives/pq';
 import { SIZES } from '../primitives/sizes';
+import { identityContext, identityWrappingKey } from './identity-wrap';
 import {
     HYBRID_SIGNATURE_BYTES,
     keysStatement,
@@ -187,41 +188,6 @@ async function mintMlDsa(
     return minted;
 }
 
-async function identityWrappingKey(
-    root: Uint8Array<ArrayBuffer>,
-    salt: Uint8Array<ArrayBuffer>,
-    purpose: string,
-) {
-    // The account root is 32 bytes, as the Rust core requires: an identity wrapped under any other
-    // length would open on the web and nowhere else.
-    if (!(root instanceof Uint8Array) || root.length !== 32)
-        throw new CryptoError('Invalid account key.');
-    const key = await crypto.subtle.importKey('raw', root, 'HKDF', false, ['deriveBits']);
-    return new Uint8Array(
-        await crypto.subtle.deriveBits(
-            {
-                name: 'HKDF',
-                hash: 'SHA-256',
-                salt,
-                info: new TextEncoder().encode(`hushos/identity/${purpose}/v1`),
-            },
-            key,
-            256,
-        ),
-    );
-}
-function identityContext(userId: string, keyVersion: number, purpose: string, publicKey: string) {
-    return new TextEncoder().encode(
-        JSON.stringify([
-            'hushos/identity',
-            1,
-            userId.toLowerCase(),
-            keyVersion,
-            purpose,
-            publicKey,
-        ]),
-    );
-}
 /* The keys statement over a version 2 envelope's public keys, signed or checked. */
 function keysOf(userId: string, envelope: Omit<IdentityEnvelopeV2, 'keysSignature'>) {
     return keysStatement({
