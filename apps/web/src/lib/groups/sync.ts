@@ -19,6 +19,7 @@ import {
     GuardUnreadableError,
     GuardUnsavedError,
 } from '@/lib/trust/contact-guard';
+import { guardTurn } from '@/lib/trust/guard-turn';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import { flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
@@ -324,8 +325,11 @@ async function acceptOnce(
     await ctx.settings.read();
     const began = ctx.session?.();
     const row = await ctx.store.chain(ctx.userId, groupId);
+    let kept: (() => void) | undefined;
     const accept = async (after: number, withoutCache: boolean, retried: boolean) => {
         const { served } = await fetchServed(ctx, groupId, after);
+        // Writes into the family wait from here until its guard is stored, or was not.
+        kept ??= guardTurn();
         const result = await ctx.rpc('groupAccept', {
             userId: ctx.userId,
             groupId,
@@ -353,19 +357,24 @@ async function acceptOnce(
     // cache but with the record's pin as a mark, never below the record's version and digest, so
     // a server that gets the cache refused and serves older settings rolls nothing back. The
     // route's answer is the route's, and a lost race is the caller's to read again.
-    const result = await acceptFromRecord(
-        row ? (row.rosterVersion ?? 0) : null,
-        accept,
-        // The route's own answers, and a session or account that changed meanwhile.
-        (error) => error instanceof GroupApiError || accountError(error),
-    );
-    if (result.status === 'record-unreadable') {
-        await ctx.store.deleteChain(ctx.userId, groupId);
-        return result;
+    let result: Awaited<ReturnType<typeof accept>>;
+    try {
+        result = await acceptFromRecord(
+            row ? (row.rosterVersion ?? 0) : null,
+            accept,
+            // The route's own answers, and a session or account that changed meanwhile.
+            (error) => error instanceof GroupApiError || accountError(error),
+        );
+        if (result.status === 'record-unreadable') {
+            await ctx.store.deleteChain(ctx.userId, groupId);
+            return result;
+        }
+        // The guard first (2.8): a crash after it leaves the guard at or above the record, never below,
+        // and nothing is written under this acceptance until it is stored.
+        if (result.status === 'accepted') await keepGuard(ctx, groupId, result.guard, began);
+    } finally {
+        kept?.();
     }
-    // The guard first (2.8): a crash after it leaves the guard at or above the record, never below,
-    // and nothing is written under this acceptance until it is stored.
-    if (result.status === 'accepted') await keepGuard(ctx, groupId, result.guard, began);
     if (result.status === 'accepted' && result.record) {
         // Records reach disk in commit order: putChain never writes over a record at a later
         // roster version (a background acceptance finishing after the foreground's), and the
