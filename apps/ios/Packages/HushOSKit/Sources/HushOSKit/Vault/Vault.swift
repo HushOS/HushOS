@@ -348,6 +348,8 @@ public actor Vault {
     /* One settings read for the readers that only look (`settingsToLook`, Settings.swift), and what drops it. */
     var settingsCopy: SettingsCopy?
     var settingsWrites: UInt64 = 0
+    /* The latest settings this vault read or saved, however long ago: what a read whose answer came after them goes on with. */
+    var latestSettings: Settings?
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */

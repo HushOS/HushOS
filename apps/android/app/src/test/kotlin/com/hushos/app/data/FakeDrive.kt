@@ -133,6 +133,11 @@ class FakeDrive : AutoCloseable {
     fun another(email: String, name: String): Person = person(UUID.randomUUID().toString(), randomBytes(32u)).also { others[email.lowercase()] = it to name }
     /* Runs once, as the next settings read is answered (another process acting right after it). */
     var onNextSettingsGet: (() -> Unit)? = null
+    /*
+     * Runs once, between the next settings read being answered and that answer leaving: what it reads and saves here
+     * overtakes it.
+     */
+    @Volatile var settingsOvertaken: (() -> Unit)? = null
     /* Rotation batches are refused with a 500, as a dropped send would leave them (nothing applied). */
     var failRotationSend = false
     /* At most this many nodes per batch of rotation work (null: all at once), as the server sizes them. */
@@ -334,7 +339,13 @@ class FakeDrive : AutoCloseable {
         server.createContext("/") { exchange ->
             try {
                 beforeAnswer?.invoke(exchange.requestMethod, exchange.requestURI.path.removePrefix("/api/"))
-                synchronized(lock) { answer(exchange) }
+                val overtake = settingsOvertaken?.takeIf { exchange.requestMethod == "GET" && exchange.requestURI.path == "/api/auth/settings" }
+                if (overtake == null) synchronized(lock) { answer(exchange) } else {
+                    settingsOvertaken = null
+                    val late = synchronized(lock) { settingsGets.incrementAndGet(); settingsJson() }
+                    overtake()
+                    send(exchange, 200, late)
+                }
             } catch (error: Throwable) {
                 // The connection dropped unanswered, as a hook throwing has always done (a test's way to lose an answer:
                 // an IOException, which is no failure); anything else thrown is one.

@@ -1,6 +1,7 @@
 package com.hushos.app.data.trust
 
 import com.hushos.app.data.account.SettingsMark
+import com.hushos.app.data.account.SettingsRolledBack
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Refused
@@ -13,6 +14,7 @@ import com.hushos.core.PinKeys
 import com.hushos.core.PinTrust
 import com.hushos.core.PinnedKeys
 import com.hushos.core.PublicIdentity
+import com.hushos.core.RollbackMarks
 import com.hushos.core.ServedContactKeys
 import com.hushos.core.ServedKeys
 import com.hushos.core.SettingsEnvelope
@@ -521,23 +523,35 @@ class Settings(val json: JSONObject, val version: ULong) {
  * so the next save (always version 2) goes over it and starts afresh.
  */
 /*
- * The settings as served, held to this device's marks (SettingsMark.checkSettings) and opened. No document is empty
+ * The settings as served, opened, and the highest version this phone had marked by then.
+ *
+ * They are held to `asked`, this device's marks as the question left: anything below those is the server going back,
+ * and is refused. Settings at or above them but below what another read or save on this phone has marked since are only
+ * late (many uploads into one family each read them): what the account held as this question was asked, and no more out
+ * of date than if the answer had come at once. A reader that only looks goes on with them; one that acts reads again
+ * (Vault.settingsServed). No document once this phone has seen one is refused whenever that was: it would drop every pin.
+ *
+ * No document is empty
  * settings at the stored sequence (0 for no row, above 0 for a version 1 row served as none), so the next save names
  * that sequence as expectedVersion and seals at one above it, the version the server stores it at. A document's own
  * sequence (bound into its seal) is what counts when there is one.
  */
-fun readServedSettings(userId: String, envelope: SettingsEnvelope?, sequence: ULong, mark: SettingsMark, settingsKey: () -> ByteArray): Settings {
+fun readServedSettings(
+    userId: String, envelope: SettingsEnvelope?, sequence: ULong, asked: RollbackMarks, mark: SettingsMark, settingsKey: () -> ByteArray,
+): ServedSettings {
     if (envelope == null) {
-        mark.checkSettings(userId, sequence, present = false)
-        // Checked again against what the write found: a newer mark kept meanwhile counts.
-        if (sequence > 0uL) mark.checkSettings(mark.recordSettings(userId, sequence, sealedV2 = false), sequence, present = false)
-        return Settings.empty(sequence)
+        mark.checkSettings(asked, sequence, present = false)
+        val seen = if (sequence > 0uL) mark.recordSettings(userId, sequence, sealedV2 = false) else mark.read(userId)
+        if (seen.settingsDocument) throw SettingsRolledBack()
+        return ServedSettings(Settings.empty(sequence), seen.settings)
     }
-    mark.checkSettings(userId, envelope.settingsVersion, present = true)
+    mark.checkSettings(asked, envelope.settingsVersion, present = true)
     val settings = openSettingsText(userId, if (envelope.version == 2u) settingsKey() else null, envelope)
-    mark.checkSettings(mark.recordSettings(userId, envelope.settingsVersion, sealedV2 = envelope.version == 2u), envelope.settingsVersion, present = true)
-    return settings
+    val seen = mark.recordSettings(userId, envelope.settingsVersion, sealedV2 = envelope.version == 2u)
+    return ServedSettings(settings, seen.settings)
 }
+
+class ServedSettings(val settings: Settings, val seen: ULong)
 
 fun openSettingsText(userId: String, settingsKey: ByteArray?, envelope: SettingsEnvelope): Settings =
     settingsOpen(userId, settingsKey, envelope)?.let { Settings.parse(it, envelope.settingsVersion) } ?: Settings.empty(envelope.settingsVersion)

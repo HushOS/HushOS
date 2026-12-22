@@ -5,6 +5,7 @@ import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.Settings
 import com.hushos.app.data.trust.openSettingsText
 import com.hushos.app.data.trust.readServedSettings
+import com.hushos.core.RollbackMarks
 import com.hushos.core.SettingsEnvelope
 import com.hushos.core.SettingsKeyEnvelope
 import com.hushos.core.base64urlDecode
@@ -65,14 +66,14 @@ class SettingsKeyTest {
         val mark = SettingsMark(folder.root.resolve("marks"), SettingsMarkTest.keys(7))
         // An earlier session saw the version 1 document at sequence 7; the server serves it as none, with sequence 7.
         mark.recordSettings(userId, 7uL, sealedV2 = false)
-        val read = readServedSettings(userId, null, 7uL, mark) { rawKey }
+        val read = readServedSettings(userId, null, 7uL, mark.read(userId), mark) { rawKey }.settings
         assertTrue(read.contacts.isEmpty())
         // The save names 7 and seals at 8, the version the server stores it at: read back at 8, it opens.
         assertEquals(7uL, read.version)
         read.pin(ContactPin("u-1", "ada@example.org", "Ada", "enc", "sig", "f", "2026-10-01T00:00:00Z", null, null))
         val saved = settingsSeal(userId, rawKey, read.version + 1uL, read.text())
         mark.recordSettings(userId, saved.settingsVersion, sealedV2 = true)
-        val again = readServedSettings(userId, saved, 8uL, mark) { rawKey }
+        val again = readServedSettings(userId, saved, 8uL, mark.read(userId), mark) { rawKey }.settings
         assertEquals(8uL, again.version)
         assertTrue(again.contacts.containsKey("u-1"))
         // A document sealed at the old rule's 1 does not open where the server stores it.
@@ -84,9 +85,11 @@ class SettingsKeyTest {
     fun noneBelowTheMarkOrAfterAVersionTwoDocumentIsARollback() {
         val mark = SettingsMark(folder.root.resolve("marks"), SettingsMarkTest.keys(7))
         mark.recordSettings(userId, 7uL, sealedV2 = false)
-        assertThrows(SettingsRolledBack::class.java) { readServedSettings(userId, null, 5uL, mark) { rawKey } }
+        assertThrows(SettingsRolledBack::class.java) { readServedSettings(userId, null, 5uL, mark.read(userId), mark) { rawKey } }
         mark.recordSettings(userId, 8uL, sealedV2 = true)
-        assertThrows(SettingsRolledBack::class.java) { readServedSettings(userId, null, 8uL, mark) { rawKey } }
+        assertThrows(SettingsRolledBack::class.java) { readServedSettings(userId, null, 8uL, mark.read(userId), mark) { rawKey } }
+        // Nor when the document was seen only after the question left: none would drop every pin.
+        assertThrows(SettingsRolledBack::class.java) { readServedSettings(userId, null, 8uL, RollbackMarks(7uL, false, 0uL, 0uL), mark) { rawKey } }
     }
 
     @Test
