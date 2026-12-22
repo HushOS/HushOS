@@ -2611,7 +2611,8 @@ To roll back to the previous release:
 #### Which link a file came through (`20261222203957_taken_in`)
 
 - Adds the column `writer_link` to `file_versions`, empty for every version there is, with an index of those that have one, and an index on `drive_add_links`. Nothing writes to the column unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app takes in what is sent yet.
-- Reads and writes of files wait until the migration commits: it reads `file_versions` once for the index, a fraction of a second for 100,000 versions, and rewrites nothing. It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- **Nothing can list, open or save a file until the run commits**, the whole build of the index included. Drizzle applies all pending migrations in one transaction, where an index can't be built while the table is in use. That reads `file_versions` once and rewrites nothing. A million versions (a table of 313 MB, in memory) took 0.17 seconds at most, in five runs on an Apple laptop. A table that isn't in memory takes as long as your disk needs to read it: `SELECT pg_size_pretty(pg_table_size('file_versions'));` says how much that is.
+- It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - Rolling back can leave the column: the previous release doesn't read it.
 
 #### Files sent through links that aren't offered yet (`20261222194603_sent_files`)

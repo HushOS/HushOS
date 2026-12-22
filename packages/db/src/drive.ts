@@ -51,6 +51,7 @@ import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
 import {
     metadataSigned as metadataSignedStatement,
+    signedForm,
     verifySigned,
     versionSigned as versionSignedStatement,
     type SignedStatement,
@@ -1026,6 +1027,105 @@ export async function currentSigningKey(tx: Tx, userId: string) {
     if (identity.version !== 2) throw new OutdatedIdentityError();
     return identity.signingPublicKey;
 }
+/*
+ * Whether `userId` signed `sent`, made from what `from` names, as their own writing although the
+ * record there is nobody's: one saved from a link or sent through one, or locked again by someone
+ * who couldn't check it (docs/integrity-design.md, "What the server enforces"). Every app signs what
+ * it makes of such a record as saved or re-sealed, a new name given to it included. One that didn't
+ * would have a stranger's file read as written by whoever copied, moved or renamed it.
+ *
+ * Only what can be told is refused: a record with no signature, or under a key since replaced, says
+ * nothing here. A version that came through a link is nobody's whatever its signature says.
+ */
+async function overclaims(
+    tx: Tx,
+    userId: string,
+    sent: { name?: SignedStatement; version?: SignedStatement },
+    /* `metadataVersion`: the name's as the app saw it. Another one is there now, and the write is stale. */
+    from: { nodeId: string; metadataVersion?: number; versionId?: string },
+) {
+    const key = await currentSigningKey(tx, userId);
+    const theirs = (signed?: SignedStatement) =>
+        !!key && !!signed && signedForm(key, signed) === 'ordinary';
+    return (
+        (theirs(sent.name) && !(await nameVouchedFor(tx, from.nodeId, from.metadataVersion))) ||
+        (theirs(sent.version) && !!from.versionId && !(await versionVouchedFor(tx, from.versionId)))
+    );
+}
+type Vouched = { signerId: string | null; envelope: Buffer | null; signature: Buffer | null };
+/* Whether its signer wrote it, for all the server can tell: by the record a key change kept of the writer's, if one did. */
+export async function vouchedFor(
+    tx: Tx,
+    record: Vouched,
+    kept: Vouched,
+    signed: (envelope: Buffer, signature: Buffer) => SignedStatement,
+) {
+    const { signerId, envelope, signature } = kept.signature ? kept : record;
+    if (!signerId || !envelope || !signature) return true;
+    const [signer] = await tx
+        .select({ key: accountIdentities.signingPublicKey })
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, signerId));
+    const form = signer ? signedForm(signer.key, signed(envelope, signature)) : null;
+    return form === null || form === 'ordinary';
+}
+async function nameVouchedFor(tx: Tx, nodeId: string, seen?: number) {
+    const [node] = await tx.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+    if (!node || (seen !== undefined && seen !== node.metadataVersion)) return true;
+    return vouchedFor(
+        tx,
+        {
+            signerId: node.metadataSignerId,
+            envelope: node.metadataEnvelope,
+            signature: node.metadataSignature,
+        },
+        {
+            signerId: node.metadataOriginSignerId,
+            envelope: node.metadataOriginEnvelope,
+            signature: node.metadataOriginSignature,
+        },
+        (metadataEnvelope, metadataSignature) =>
+            metadataSigned(node.workspaceId, nodeId, node.kind, node.metadataVersion, {
+                metadataEnvelope,
+                metadataSignature,
+            }),
+    );
+}
+async function versionVouchedFor(tx: Tx, versionId: string) {
+    const [row] = await tx
+        .select({ version: fileVersions, contentSuite: driveObjects.contentSuite })
+        .from(fileVersions)
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(eq(fileVersions.id, versionId));
+    if (!row) return true;
+    const { version, contentSuite } = row;
+    if (version.writerLink !== null) return false;
+    const { workspaceId, nodeId } = version;
+    return vouchedFor(
+        tx,
+        {
+            signerId: version.signerId,
+            envelope: version.contentKeyEnvelope,
+            signature: version.signature,
+        },
+        {
+            signerId: version.originSignerId,
+            envelope: version.originEnvelope,
+            signature: version.originSignature,
+        },
+        (contentKeyEnvelope, signature) =>
+            versionSigned({
+                workspaceId,
+                nodeId,
+                versionId,
+                objectId: version.objectId!,
+                contentSuite,
+                contentKeyEnvelope,
+                signature,
+            }),
+    );
+}
+
 /* The metadata statement for a node's envelope as it is about to be stored. */
 function metadataSigned(
     workspaceId: string,
@@ -1347,23 +1447,22 @@ export async function renameNode(input: {
         // what is inside, never the folder itself.
         if (chain.depth === 0 && !(await mayNameTop(tx, input.workspaceId, input.userId)))
             return { status: 'not-manager' as const };
-        if (
-            !(await signedBy(tx, input.userId, [
-                metadataSigned(
-                    input.workspaceId,
-                    input.nodeId,
-                    chain.node.kind,
-                    input.metadataVersion + 1,
-                    input,
-                ),
-            ]))
-        )
+        const name = metadataSigned(
+            input.workspaceId,
+            input.nodeId,
+            chain.node.kind,
+            input.metadataVersion + 1,
+            input,
+        );
+        if (!(await signedBy(tx, input.userId, [name])))
             return { status: 'bad-signature' as const };
         if (!asSeen(chain, input.changeSeq)) {
             const [current] = await selectNodes(tx, [input.nodeId]);
             return { status: 'stale' as const, node: current! };
         }
         if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
+        if (await overclaims(tx, input.userId, { name }, input))
+            return { status: 'bad-signature' as const };
         const { workspaceId, nodeId, userId: writer } = input;
         if (
             !(await keepName(tx, {
@@ -2513,6 +2612,9 @@ async function beginUploadOnce(input: UploadBegin) {
         if (input.moveOf) {
             const source = await moveSourceAtBegin(tx, { ...input, moveOf: input.moveOf });
             if ('status' in source) return { status: source.status };
+            const [version, name] = statements;
+            if (await overclaims(tx, input.userId, { name, version }, source))
+                return { status: 'bad-signature' as const };
             move = source;
         }
         const storage = await freeBytes(tx, input.workspaceId);
@@ -2793,14 +2895,21 @@ export async function startCompleting(
         if (upload.status === 'open') {
             if (name) {
                 const by = await uploaderOf(tx, upload.versionId);
-                const statement = metadataSigned(
+                const { nodeId } = upload;
+                const { metadataVersion } = name;
+                const signed = metadataSigned(
                     workspaceId,
-                    upload.nodeId,
+                    nodeId,
                     'file',
-                    name.metadataVersion + 1,
+                    metadataVersion + 1,
                     name,
                 );
-                if (!by || by !== writer || !(await signedBy(tx, by, [statement])))
+                if (
+                    !by ||
+                    by !== writer ||
+                    !(await signedBy(tx, by, [signed])) ||
+                    (await overclaims(tx, by, { name: signed }, { nodeId, metadataVersion }))
+                )
                     return { status: 'bad-signature' as const };
             }
             await tx
@@ -3580,7 +3689,11 @@ async function attachUploadOnce(
         ];
         if (input.mode === 'sibling')
             statements.push(metadataSigned(workspaceId, nodeId, 'file', 1, input.node));
-        if (!(await signedBy(tx, input.userId, statements)))
+        const [version, name] = statements;
+        if (
+            !(await signedBy(tx, input.userId, statements)) ||
+            (move && (await overclaims(tx, input.userId, { name, version }, move)))
+        )
             return { status: 'bad-signature' as const };
         const signed = {
             signerId: input.userId,
@@ -4150,16 +4263,15 @@ export async function placeForFile(tx: Tx, { workspaceId, node }: NewFile) {
     return { status: 'ok' as const, parent };
 }
 
-/* Whether both its records are signed by `userId`'s key, over this object. */
-export function fileSigned(
-    tx: Tx,
-    { workspaceId, userId, node, version }: NewFile,
+/* What its two records are signed over, for this object. */
+function fileStatements(
+    { workspaceId, node, version }: NewFile,
     objectId: string,
     contentSuite: number,
 ) {
-    return signedBy(tx, userId, [
-        metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
-        versionSigned({
+    return {
+        name: metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
+        version: versionSigned({
             workspaceId,
             nodeId: node.id,
             versionId: version.id,
@@ -4168,7 +4280,18 @@ export function fileSigned(
             contentKeyEnvelope: version.contentKeyEnvelope,
             signature: version.signature,
         }),
-    ]);
+    };
+}
+/* Whether `userId` signed both as taken from a link, and neither as their own writing. */
+export async function signedAsSaved(
+    tx: Tx,
+    input: NewFile,
+    objectId: string,
+    contentSuite: number,
+) {
+    const key = await currentSigningKey(tx, input.userId);
+    const { name, version } = fileStatements(input, objectId, contentSuite);
+    return !!key && [name, version].every((signed) => signedForm(key, signed) === 'saved');
 }
 
 /* Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count. */
@@ -4269,7 +4392,12 @@ async function copyFileOnce(input: CopyFile) {
         if (place.status !== 'ok') return place;
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(version.contentSuite))
             return { status: 'invalid' as const };
-        if (!(await fileSigned(tx, input, version.objectId, version.contentSuite)))
+        const statements = fileStatements(input, version.objectId, version.contentSuite);
+        const from = { nodeId: input.sourceNodeId, versionId: version.id };
+        if (
+            !(await signedBy(tx, input.userId, [statements.name, statements.version])) ||
+            (await overclaims(tx, input.userId, statements, from))
+        )
             return { status: 'bad-signature' as const };
         const cost = version.ciphertextSize;
         const storage = await freeBytes(tx, input.workspaceId);

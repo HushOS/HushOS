@@ -22,6 +22,7 @@ import {
     driveSentFiles,
     fileVersions,
 } from './schema';
+import * as rotations from './rotations';
 import * as sent from './sent-files';
 import * as taking from './take-in';
 
@@ -262,6 +263,165 @@ describe('taking in', () => {
     });
 });
 
+/*
+ * A stranger wrote it: everybody who can open the folder reads that from the two signatures, which an
+ * app that was changed would make its owner's own (docs/integrity-design.md, "What the server enforces").
+ */
+describe('is never signed as its maker’s own writing', () => {
+    const { SAVED } = signed;
+    const refused = { status: 'bad-signature' };
+    /* Each record as one's own, the other as it should be, then both rightly. */
+    const own = [
+        { ...SAVED, name: 'ordinary' },
+        { ...SAVED, version: 'ordinary' },
+    ] satisfies signed.Forms[];
+    type Made = { id: string; currentVersionId: string | null };
+    const row = async (id: string) =>
+        (await db.select().from(driveNodes).where(eq(driveNodes.id, id)))[0]!;
+    const copy = async (of: Made, forms?: signed.Forms) =>
+        signed.copyFile(
+            {
+                workspaceId: owner.workspaceId,
+                userId: owner.userId,
+                sourceNodeId: of.id,
+                sourceVersionId: of.currentVersionId!,
+                node: {
+                    id: randomUUID(),
+                    parentId: inbox.id,
+                    envelopes: envelopes(await epoch(), inbox.keyEpoch),
+                },
+                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+            },
+            forms,
+        );
+    const rename = (of: { id: string }, metadataVersion: number, forms?: signed.Forms) =>
+        row(of.id).then(({ keyEpoch }) =>
+            signed.renameNode(
+                {
+                    ...at(of.id),
+                    userId: owner.userId,
+                    metadataVersion,
+                    keyEpoch: keyEpoch!,
+                    metadataEnvelope: randomBytes(100),
+                },
+                forms,
+            ),
+        );
+    /* New keys for one file, its name as `name` says. */
+    async function rekeyed(of: Made, forms: signed.Forms, metadataFromKept?: number) {
+        const ws = { workspaceId: owner.workspaceId, nodeId: of.id };
+        const active = await rotations.startRotation({ ...ws, startedBy: owner.userId });
+        if (!('rotation' in active) || !active.rotation) throw new Error(active.status);
+        const [result] = await signed.rotateNodes(
+            {
+                workspaceId: owner.workspaceId,
+                rootId: of.id,
+                userId: owner.userId,
+                targetEpoch: active.rotation.targetEpoch,
+                nodes: [
+                    {
+                        id: of.id,
+                        changeSeq: (await row(of.id)).changeSeq!,
+                        parentKeyEpoch: inbox.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        rotated: {
+                            metadataEnvelope: randomBytes(100),
+                            ...(metadataFromKept && { metadataFromKept }),
+                            versions: [
+                                {
+                                    id: of.currentVersionId!,
+                                    contentKeyEnvelope: randomBytes(84),
+                                },
+                            ],
+                            shares: [],
+                            links: [],
+                            unsealableLinks: [],
+                        },
+                    },
+                ],
+            },
+            forms,
+        );
+        return result!.status;
+    }
+
+    test('when it is taken in, which nothing but the saved form will do', async () => {
+        const file = await waiting(await link());
+        const input = await asked(file);
+        for (const forms of [...own, { ...SAVED, version: 'resealed' } as const])
+            expect(await signed.takeIn(input, forms)).toEqual(refused);
+        expect(await stillWaits()).toEqual([file.id]);
+        expect((await signed.takeIn(input)).status).toBe('ok');
+    });
+
+    test('by a copy, or a copy of that one', async () => {
+        const file = await takenIn(await waiting(await link()));
+        for (const forms of own) expect(await copy(file, forms)).toEqual(refused);
+        const first = await copy(file, SAVED);
+        if (first.status !== 'ok') throw new Error(first.status);
+        for (const forms of own) expect(await copy(first.node, forms)).toEqual(refused);
+        // One that an app couldn't check goes along as nobody's too, and stays it.
+        const second = await copy(first.node, { name: 'resealed', version: 'resealed' });
+        if (second.status !== 'ok') throw new Error(second.status);
+        for (const forms of own) expect(await copy(second.node, forms)).toEqual(refused);
+    });
+
+    test('by a new name, on its own or with a new version', async () => {
+        const file = await takenIn(await waiting(await link()));
+        expect(await rename(file, 1)).toEqual(refused);
+        expect((await rename(file, 1, SAVED)).status).toBe('ok');
+        const { object, multipartId, expiresAt } = sentFileInput(await link());
+        // What is in the new version is the maker's own; the name is still the one it came with.
+        const begun = await signed.beginUpload({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            node: {
+                existing: true,
+                id: file.id,
+                keyEpoch: file.keyEpoch,
+                expectedVersionId: file.currentVersion!.id,
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+            object,
+            multipartId,
+            expiresAt,
+        });
+        if (begun.status !== 'ok') throw new Error(begun.status);
+        const name = {
+            metadataVersion: 2,
+            keyEpoch: file.keyEpoch,
+            metadataEnvelope: randomBytes(100),
+        };
+        const complete = async (form: 'ordinary' | 'saved') =>
+            drive.startCompleting(
+                owner.workspaceId,
+                begun.uploadId,
+                owner.userId,
+                await signed.completedName(owner.userId, begun.uploadId, name, form),
+            );
+        expect(await complete('ordinary')).toEqual(refused);
+        expect((await complete('saved')).status).toBe('ok');
+    });
+
+    test('by a key change, nor by the older name one puts back', async () => {
+        const file = await takenIn(await waiting(await link()));
+        for (const forms of own) expect(await rekeyed(file, forms)).toBe('unsupported');
+        expect((await rename(file, 1, SAVED)).status).toBe('ok');
+        expect(await rekeyed(file, own[0]!, 1)).toBe('unsupported');
+        expect(await rekeyed(file, SAVED, 1)).toBe('ok');
+    });
+
+    test('once the signature on it says nothing any more: the version still came through a link', async () => {
+        const file = await takenIn(await waiting(await link()));
+        await db
+            .update(fileVersions)
+            .set({ signature: randomBytes(64) })
+            .where(eq(fileVersions.id, file.currentVersion!.id));
+        expect(await copy(file, own[1])).toEqual(refused);
+        expect(await rekeyed(file, own[1]!)).toBe('unsupported');
+    });
+});
+
 test('deleted instead: its bytes come back and the store is told, and the next one still waits', async () => {
     const on = await link();
     const [file, kept] = [await waiting(on), await waiting(on)];
@@ -325,18 +485,21 @@ describe('what a link brought', () => {
         expect(listed!.maker).toMatchObject({ waiting: 0, files: 2, bytes: String(8n * MB) });
 
         // A copy is the owner's, and so is what they save on top; what lies beneath is still the link's.
-        const copied = await signed.copyFile({
-            workspaceId: owner.workspaceId,
-            userId: owner.userId,
-            sourceNodeId: two.id,
-            sourceVersionId: two.currentVersion!.id,
-            node: {
-                id: randomUUID(),
-                parentId: inbox.id,
-                envelopes: envelopes(await epoch(), inbox.keyEpoch),
+        const copied = await signed.copyFile(
+            {
+                workspaceId: owner.workspaceId,
+                userId: owner.userId,
+                sourceNodeId: two.id,
+                sourceVersionId: two.currentVersion!.id,
+                node: {
+                    id: randomUUID(),
+                    parentId: inbox.id,
+                    envelopes: envelopes(await epoch(), inbox.keyEpoch),
+                },
+                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
             },
-            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
-        });
+            signed.SAVED,
+        );
         expect(copied.status).toBe('ok');
         const { object, multipartId, expiresAt } = sentFileInput(on, { size: 4n * MB });
         const saved = await signed.beginUpload({

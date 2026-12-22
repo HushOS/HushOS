@@ -26,6 +26,7 @@ import {
     type SignedStatement,
     type Tx,
     type VersionRow,
+    vouchedFor,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
 import {
@@ -746,13 +747,17 @@ export type SignedRecord = {
  *   re-sealed, and only for a record there is no writer's signature to keep.
  * Outside the re-keyed scope (`inScope` false: rekeyedFor, personal
  * workspaces until native clients read origins) a re-key is refused and the
- * legacy form is taken exactly as before, writing no origin.
+ * legacy form is taken, writing no origin: in any form but the ordinary one over
+ * a record the rotating account itself saved from a link or re-sealed, or one
+ * that came through a link (`fromLink`), which would make it its own writing.
  */
 export function checkRotatedRecord(input: {
     stored: StoredRecord;
     sent: RotatedRecordSignatures;
     key: Uint8Array;
     rotator: string;
+    /* A version somebody sent through a link (file_versions, `writer_link`). */
+    fromLink?: boolean;
     inScope: boolean;
     group: boolean;
     /* The writer statements over an envelope, in the three forms (metadataSigned, versionSigned). */
@@ -770,6 +775,13 @@ export function checkRotatedRecord(input: {
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
         if (!sent.signature || legacyForm === null) return 'bad-signature';
+        const own = stored.signerId?.toLowerCase() === rotator.toLowerCase();
+        const was =
+            own && stored.envelope && stored.signature
+                ? signedForm(key, input.legacy(stored.envelope, stored.signature))
+                : null;
+        if (legacyForm === 'ordinary' && (input.fromLink || (was !== null && was !== 'ordinary')))
+            return 'unsupported';
         return { signature: sent.signature, origin: null, dropped: null };
     }
     const kept =
@@ -1010,6 +1022,7 @@ export async function rotateNodeIn(
             unopened: fileVersions.unopened,
             droppedSignerId: fileVersions.droppedSignerId,
             originDroppedBy: fileVersions.originDroppedBy,
+            writerLink: fileVersions.writerLink,
         })
         .from(fileVersions)
         .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
@@ -1069,7 +1082,15 @@ export async function rotateNodeIn(
         // As renameNode takes a name, at the next version and in the sender's own words.
         const [from] = rotated.metadataFromKept
             ? await tx
-                  .select({ version: driveKeptNames.metadataVersion })
+                  .select({
+                      metadataVersion: driveKeptNames.metadataVersion,
+                      envelope: driveKeptNames.metadataEnvelope,
+                      signerId: driveKeptNames.metadataSignerId,
+                      signature: driveKeptNames.metadataSignature,
+                      originEnvelope: driveKeptNames.metadataOriginEnvelope,
+                      originSignerId: driveKeptNames.metadataOriginSignerId,
+                      originSignature: driveKeptNames.metadataOriginSignature,
+                  })
                   .from(driveKeptNames)
                   .where(
                       and(
@@ -1083,8 +1104,29 @@ export async function rotateNodeIn(
         if (!from) return 'stale';
         const { metadataSignature: signature } = rotated;
         const fields = { ...metadataFields, metadataVersion: node.metadataVersion + 1 };
-        if (!signature || signedForm(key, metadataSigned(fields, signature)) === null)
-            return 'bad-signature';
+        const form = signature && signedForm(key, metadataSigned(fields, signature));
+        if (!form) return 'bad-signature';
+        // Nor theirs to have written, if the name put back is nobody's (drive.ts, overclaims).
+        const vouched = () =>
+            vouchedFor(
+                tx,
+                from,
+                {
+                    signerId: from.originSignerId,
+                    envelope: from.originEnvelope,
+                    signature: from.originSignature,
+                },
+                (metadataEnvelope, signed) =>
+                    metadataSigned(
+                        {
+                            ...metadataFields,
+                            metadataVersion: from.metadataVersion!,
+                            metadataEnvelope,
+                        },
+                        signed,
+                    ),
+            );
+        if (form === 'ordinary' && !(await vouched())) return 'unsupported';
         metadata = { signature, origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
@@ -1169,6 +1211,7 @@ export async function rotateNodeIn(
             sent: version,
             key,
             rotator: input.userId,
+            fromLink: row.writerLink !== null,
             inScope,
             group,
             legacy: (envelope, signature) =>

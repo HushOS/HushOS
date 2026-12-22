@@ -5,13 +5,13 @@ import {
     audienceAt,
     audienceDigest,
     envelopeLengthFor,
-    fileSigned,
     lockWorkspace,
     nextChangeSeq,
     pathOf,
     placeForFile,
     publishNewFile,
     selectNodes,
+    signedAsSaved,
     transactionKeeping,
     type NewFile,
     type Tx,
@@ -126,7 +126,8 @@ export async function takeInSentFile(
             return { status: 'audience-changed' as const, audience };
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(file.contentSuite))
             return { status: 'invalid' as const };
-        if (!(await fileSigned(tx, input, file.objectId, file.contentSuite)))
+        // Never as the maker's own writing: a stranger wrote it, and everyone in the folder reads who did.
+        if (!(await signedAsSaved(tx, input, file.objectId, file.contentSuite)))
             return { status: 'bad-signature' as const };
         const node = await publishNewFile(tx, input, {
             objectId: file.objectId,
