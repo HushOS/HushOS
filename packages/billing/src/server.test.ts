@@ -2680,6 +2680,18 @@ describe('affiliates', () => {
         });
     });
 
+    test('the name of a creator’s page, typed as the code at sign-up, credits the creator', async () => {
+        const affiliate = await creator();
+        const invite = await growth.getSignupInvite('Creator', '192.0.2.1');
+        expect(invite).toMatchObject({ kind: 'offer', name: 'Creator', code: 'CREATOR25' });
+        const joiner = await createTestAccount();
+        await growth.attributeNewAccount(joiner.userId, (invite as { code: string }).code);
+        const { rows } = await rawSql(
+            `select affiliate_id from referrals where referred_user_id = '${joiner.userId}'`,
+        );
+        expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
+    });
+
     test('a handle another affiliate already uses, as slug or code, is refused', async () => {
         await creator();
         const other = await growth.createAffiliate({
@@ -3706,6 +3718,29 @@ describe('referrals', () => {
         ).rows as { user_id: string | null; commission_amount: number }[];
         expect(earning).toEqual({ user_id: null, commission_amount: 400 });
         expect((await growth.getReferralSummary(inviterB.userId)).paid).toMatchObject({ count: 0 });
+    });
+
+    test('sign-up says “both” exactly while the inviter gets the bonus too', async () => {
+        const quotaOf = async (userId: string) =>
+            BigInt((await authRepository.getStorageAllowance(userId))!.quotaBytes);
+        const inviter = await createTestAccount();
+        const { code } = await growth.getReferralSummary(inviter.userId);
+        const said: boolean[] = [];
+        // 5 GB is the most sign-ups earn, a GB each: the sixth friend is the first past it.
+        for (let friend = 0; friend < 6; friend++) {
+            const invite = await growth.getSignupInvite(code, '192.0.2.1');
+            if (typeof invite === 'string' || invite.kind !== 'friend')
+                throw new Error('No invite.');
+            const joiner = await createTestAccount();
+            const before = await quotaOf(inviter.userId);
+            const own = await quotaOf(joiner.userId);
+            await growth.attributeNewAccount(joiner.userId, code);
+            const bonus = BigInt(invite.bonusBytes);
+            expect(await quotaOf(joiner.userId)).toBe(own + bonus);
+            expect(await quotaOf(inviter.userId)).toBe(before + (invite.both ? bonus : 0n));
+            said.push(invite.both);
+        }
+        expect(said).toEqual([true, true, true, true, true, false]);
     });
 
     test('an invite gives both people storage, and a code that resolves to nobody gives nothing', async () => {

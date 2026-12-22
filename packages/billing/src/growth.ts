@@ -46,12 +46,11 @@ export async function attributeNewAccount(userId: string, code: string | undefin
     if (!code) return;
     const referral = await growthRepository.attributeSignup({ userId, code });
     if (!referral || referral.kind !== 'user') return;
-    const settings = referralSettings();
-    if (settings.bonusBytes <= 0n) return;
+    const { bonusBytes, signupCapBytes } = referralSettings();
     await growthRepository.grantReferralRewards({
         referralId: referral.id,
-        bonusBytes: settings.bonusBytes,
-        signupCapBytes: settings.signupCapBytes,
+        bonusBytes,
+        signupCapBytes,
     });
 }
 
@@ -148,7 +147,7 @@ export async function getAffiliateOffer(
     slug: string,
 ): Promise<Pick<OfferLanding, 'name' | 'code' | 'terms'> | null> {
     if (!OFFER.test(slug)) return null;
-    const bySlug = SLUG.test(slug) ? await growthRepository.getAffiliateBySlug(slug) : null;
+    const bySlug = await growthRepository.getAffiliateBySlug(slug);
     const resolved = bySlug ? null : await growthRepository.resolveCode(slug);
     const affiliate = bySlug ?? (resolved?.kind === 'affiliate' ? resolved.affiliate : null);
     if (!affiliate?.active) return null;
@@ -177,7 +176,7 @@ async function findOffer(
     caller: string,
 ): Promise<Omit<OfferLanding, 'catalogue'> | null> {
     if (!OFFER.test(slug)) return null;
-    const bySlug = SLUG.test(slug) ? await growthRepository.getAffiliateBySlug(slug) : null;
+    const bySlug = await growthRepository.getAffiliateBySlug(slug);
     const resolved = bySlug ? null : await growthRepository.resolveCode(slug);
     const affiliate = bySlug ?? (resolved?.kind === 'affiliate' ? resolved.affiliate : null);
     if (affiliate && affiliate.active)
@@ -222,14 +221,14 @@ export async function getOfferLanding(slug: string, caller: string): Promise<Off
 export async function getSignupInvite(code: string, caller: string): Promise<SignupInviteAnswer> {
     const resolved = await growthRepository.resolveCode(code);
     if (resolved?.kind === 'user') {
-        const { bonusBytes, signupCapBytes } = referralSettings();
-        const { signup } = await growthRepository.getReferralSummary(resolved.userId);
+        // The rule that grants it, asked now: what the line promises is what signing up gives.
+        const gives = await growthRepository.signupRewardsOf(resolved.userId, referralSettings());
         return {
             kind: 'friend',
             code: resolved.code,
             inviter: resolved.name,
-            bonusBytes: bonusBytes.toString(),
-            both: signup.bytes + bonusBytes <= signupCapBytes,
+            bonusBytes: gives.referred.toString(),
+            both: gives.referrer > 0n,
         };
     }
     try {
