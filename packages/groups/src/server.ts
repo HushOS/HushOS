@@ -2713,14 +2713,24 @@ export async function putPreviousRoot(
  * rotations a family removal carries), in the shape of Drive's rotation work:
  * the node, its versions, its live shares with their grantees' identities and
  * its live links, leaving out what a departed member granted, as the walk
- * does. Only `members` holders rotate, so only they read it, and only while
+ * does, and any link of a kind the device doesn't name. Only `members` holders rotate, so only they read it, and only while
  * they hold the area's current key (a grant at it from a granter still active,
  * or their own wrap of it): without it they could not open the root to re-key
  * it. A hold does not stop a roster's rotation, so it does not stop this read.
  */
-export async function areaRoot(userId: string, groupId: string, workspaceId: string) {
+export async function areaRoot(
+    userId: string,
+    groupId: string,
+    workspaceId: string,
+    linkRoles?: readonly string[],
+) {
     await membershipOf(groupId, userId, 'members');
-    const result = await groupsRepository.areaRootWork({ groupId, workspaceId, userId });
+    const result = await groupsRepository.areaRootWork({
+        groupId,
+        workspaceId,
+        userId,
+        linkRoles,
+    });
     switch (result.status) {
         case 'ok':
             return rotationWorkView(result.root);

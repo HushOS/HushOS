@@ -33,6 +33,7 @@ import {
     requestAddress,
     requestIp,
     requireClient,
+    linkRolesQuery,
     rotatedNodeSchema,
     shareEnvelopeSchema,
     shareRecordSchema,
@@ -993,11 +994,18 @@ export const driveApi = new Elysia()
                     query: t.Object({
                         workspaceId: uuidSchema,
                         after: t.Optional(t.String({ minLength: 38, maxLength: 40 })),
+                        linkRoles: linkRolesQuery,
                     }),
                     response: { 200: rotationWorkResponse },
                 },
                 async ({ user, params, query }) =>
-                    drive.rotationWork(user.id, query.workspaceId, params.id, query.after ?? null),
+                    drive.rotationWork(
+                        user.id,
+                        query.workspaceId,
+                        params.id,
+                        query.after ?? null,
+                        query.linkRoles?.split(','),
+                    ),
             )
             .post(
                 '/drive/nodes/:id/rotation/nodes',

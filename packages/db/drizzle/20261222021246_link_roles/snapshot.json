@@ -1,0 +1,58 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "a6cf773d-ff4f-4ead-8d18-b4a49c8c9c4c",
+    "prevIds": ["6e20dfce-7067-4a2f-9783-1732cd93d1dc"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "role"],
+            "writes": [
+                "s|col|public.drive_links.role",
+                "n|col|public.drive_links.role",
+                "e|col|public.drive_links.role"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|ck|public.drive_links.drive_links_role_valid",
+                "n|ck|public.drive_links.drive_links_role_valid",
+                "e|ck|public.drive_links.drive_links_role_valid",
+                "n|con|public.drive_links.drive_links_role_valid"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public", "n|col|public.drive_links.role"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "role",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "'viewer'",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_role_valid",
+                "value": "\"role\" in ('viewer', 'editor')",
+                "entityType": "checks"
+            }
+        }
+    ]
+}
