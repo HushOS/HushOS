@@ -740,13 +740,20 @@ extension OnFakeDrive {
 
     /*
      * A refused pull takes the catalogue away. Each write after it says the server's refusal, and goes once the server serves
-     * this account again, with no build in between. Fails if the first refusal leaves every later write "catching up".
+     * this account again, with no build in between. Fails if the first refusal leaves every later write "catching up", or if a
+     * write goes out on the rows from before the refusal, which no feed has brought up to date, or leaves a file deleted
+     * meanwhile open.
      */
     @Test func aWriteAfterARefusalSaysItAndGoesOnceServedAgain() async throws {
-        let feed = try FeedServer()
-        let server = feed.drive
-        let vault = try await behind(feed)
-        feed.refusal = 403
+        // Served with the grant that opens it: the refusal takes the drive's key from memory too.
+        let drives = CatalogueFeedTests()
+        let drive = try await drives.openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        drives.answers(drive, refusedBy: nil)
+        let vault = try await drives.launched(drive)
+        #expect(await vault.buildCatalogue())
+        try await fallBehind(vault, feed)
+        feed.refusal = 404
         await #expect(throws: (any Error).self) { try await vault.sync() }
         do {
             _ = try await vault.move(server.f, to: server.b)
@@ -754,8 +761,12 @@ extension OnFakeDrive {
         } catch {
             #expect(!(error is CatchingUp), "a refusal said as catching up")
         }
+        #expect(await vault.openedItem(server.g) != nil)
+        feed.bury(server.g, at: 9)
         feed.refusal = nil
         #expect(try await vault.move(server.f, to: server.b).node.parentId == server.b)
+        #expect(await vault.openedItem(server.g) == nil, "a deleted file is still open")
+        #expect(await vault.buildCatalogue())
     }
 
     /*

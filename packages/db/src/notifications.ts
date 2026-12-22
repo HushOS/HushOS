@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
+import type { Tx } from './drive';
 import {
     accountDevices,
     folderRegistrations,
@@ -107,8 +108,8 @@ export async function deleteRegistration(userId: string, deviceId: string) {
     return removed.length > 0;
 }
 
-export async function getSettings(userId: string) {
-    const [row] = await db
+export async function getSettings(userId: string, on: Tx | typeof db = db) {
+    const [row] = await on
         .select({ shared: notificationSettings.shared, family: notificationSettings.family })
         .from(notificationSettings)
         .where(eq(notificationSettings.userId, userId));
@@ -131,11 +132,24 @@ export async function putSettings(
     return row!;
 }
 
-/* The setting that turns a kind off, or none for a security notice. */
-function settingOf(kind: NotificationKind): 'shared' | 'family' | null {
-    if (NOTIFICATION_KINDS[kind] === 'security') return null;
-    return kind === 'shared' ? 'shared' : 'family';
-}
+/* The setting that turns a kind off; one that isn't here can't be. */
+const SETTING_OF: Partial<Record<NotificationKind, 'shared' | 'family'>> = {
+    shared: 'shared',
+    'link-files': 'shared',
+    'family-invitation': 'family',
+    'family-waiting': 'family',
+};
+
+/*
+ * Pushed to a browser however shortly after another. A browser shows the event a push names and asks
+ * for no others, so one held back would never be shown, and these are not said again.
+ */
+const PUSHED_TO_BROWSERS_ALWAYS: ReadonlySet<NotificationKind> = new Set([
+    'link-files',
+    'link-quarter',
+    'link-half',
+    'link-full',
+]);
 
 /* The events a device may be handed: the account's, and the ones that are its alone. */
 const forDevice = (deviceId: string) =>
@@ -174,24 +188,29 @@ function targets(
  * Records an event for an account and says which handles to ping, or that the person turned this
  * kind off (nothing recorded). Security notices always go to every live registered device. An
  * `other` event skips a device that still has an unfetched `other` ping from the last minute: it
- * will fetch this one with the rest when it wakes. Those it pings are marked pinged in the same
- * transaction, so two events at once cannot both ping a device.
+ * will fetch this one with the rest when it wakes (but for a browser and some kinds,
+ * PUSHED_TO_BROWSERS_ALWAYS). Those it pings are marked pinged in the same transaction, so two
+ * events at once cannot both ping a device.
  *
  * `onlyDeviceId`: the event is that one device's. No other device is pinged for it, and no
- * other is handed it by `listPending` or `getEvent`.
+ * other is handed it by `listPending` or `getEvent`. `on`: the transaction it belongs in, if any.
  */
-export async function recordEvent(input: {
-    userId: string;
-    kind: NotificationKind;
-    data?: Record<string, unknown>;
-    onlyDeviceId?: string | null;
-    now?: Date;
-}): Promise<{
+export type RecordedEvent = {
     id: string;
     class: NotificationClass;
     handles: string[];
     webPush: WebPushTarget[];
-} | null> {
+};
+export async function recordEvent(
+    input: {
+        userId: string;
+        kind: NotificationKind;
+        data?: Record<string, unknown>;
+        onlyDeviceId?: string | null;
+        now?: Date;
+    },
+    on: Tx | typeof db = db,
+): Promise<RecordedEvent | null> {
     const eventClass = NOTIFICATION_KINDS[input.kind];
     // Refused before anything is stored: an event no device can read is worse than none, since
     // every device of the account would be pinged for it and then shown nothing.
@@ -199,10 +218,10 @@ export async function recordEvent(input: {
         throw new Error(
             `A ${String(input.kind)} notification was refused: its data is not that kind's.`,
         );
-    const setting = settingOf(input.kind);
-    if (setting && !(await getSettings(input.userId))[setting]) return null;
+    const setting = SETTING_OF[input.kind];
+    if (setting && !(await getSettings(input.userId, on))[setting]) return null;
     const now = input.now ?? new Date();
-    return db.transaction(async (tx) => {
+    return on.transaction(async (tx) => {
         const [event] = await tx
             .insert(notificationEvents)
             .values({
@@ -239,6 +258,7 @@ export async function recordEvent(input: {
         const coalesceFrom = now.getTime() - OTHER_PING_COALESCE_MS;
         const due = registered.filter(
             (r) =>
+                (r.webEndpoint && PUSHED_TO_BROWSERS_ALWAYS.has(input.kind)) ||
                 !(r.otherPingOpen && r.otherPingedAt && r.otherPingedAt.getTime() > coalesceFrom),
         );
         if (due.length)
@@ -359,8 +379,8 @@ export async function accountIdByEmail(normalizedEmail: string) {
 }
 
 /* Who is told that someone waits to be let into a family: its active members who hold `members`. */
-export async function memberHoldersOf(groupId: string) {
-    const rows = await db
+export async function memberHoldersOf(groupId: string, on: Tx | typeof db = db) {
+    const rows = await on
         .select({ userId: groupMemberships.userId })
         .from(groupMemberships)
         .where(

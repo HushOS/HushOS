@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import { isLeaving } from '@/lib/auth/auth-view';
 import { driveClient, driveKeys, sharedQueryOptions } from '@/lib/drive/drive';
 import { forgetUnshared } from '@/lib/drive/share-ended';
+import { payOwedPhotos } from '@/lib/drive/owed-photos';
 import { restoredSeen } from '@/lib/drive/restored';
 
 /*
@@ -74,6 +75,7 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
             if (document.visibilityState === 'visible' && !isLeaving()) {
                 await pollOwn();
                 await pollShares();
+                void payOwedPhotos();
             }
             if (!stopped) timer = window.setTimeout(() => void tick(), FEED_INTERVAL_MS);
         }

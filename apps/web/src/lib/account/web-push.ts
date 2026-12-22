@@ -330,6 +330,19 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 body: 'Someone is waiting to join your family.',
                 url: familyWaitingUrl(notification.data.groupId, notification.data.waitingUserId),
             };
+        // Links that let people add files. Opening the folder comes with the page that makes them.
+        case 'link-files':
+            return { title: 'New files', body: 'New files came through a link.', url: '/app' };
+        case 'link-quarter':
+            return {
+                title: 'Storage',
+                body: 'A link has used a quarter of the storage.',
+                url: '/app',
+            };
+        case 'link-half':
+            return { title: 'Storage', body: 'A link has used half of the storage.', url: '/app' };
+        case 'link-full':
+            return { title: 'Storage', body: 'A link had no room for a file.', url: '/app' };
     }
 }
 

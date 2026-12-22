@@ -3646,15 +3646,17 @@ describe('group verdicts', () => {
     test('verified through the family, through one’s own check, a key conflict, and a bad signature only when the links loaded', async () => {
         const f = await family();
         const folderOf = await bobsFolder(f);
-        const verify = async (who: GroupWriter, node = folderOf.signed) =>
-            (
-                await f.alice.call('groupVerify', {
-                    groupId: f.groupId,
-                    workspaceId: f.ws,
-                    writers: [who],
-                    nodes: [node],
-                })
-            ).nodes[0]!;
+        const answer = (who: GroupWriter, node = folderOf.signed) =>
+            f.alice.call('groupVerify', {
+                groupId: f.groupId,
+                workspaceId: f.ws,
+                writers: [who],
+                nodes: [node],
+            });
+        const verify = async (...asked: Parameters<typeof answer>) =>
+            (await answer(...asked)).nodes[0]!;
+        const loaded = async () =>
+            (await answer(writer({ served: null, links: null }, f.bob.served))).loaded;
         await expect(verify(writer({}, f.bob.served))).resolves.toMatchObject({
             metadata: 'verified',
             via: f.groupId,
@@ -3691,6 +3693,7 @@ describe('group verdicts', () => {
         await expect(
             verify(writer({ served: null, links: null }, f.bob.served), tampered),
         ).resolves.toMatchObject({ metadata: 'unchecked' });
+        await expect(loaded()).resolves.toBe(true);
         // A member list that did not verify vouches for nobody.
         await expect(
             f.alice.call('groupAccept', {
@@ -3707,6 +3710,8 @@ describe('group verdicts', () => {
         await expect(verify(writer({}, f.bob.served))).resolves.toMatchObject({
             metadata: 'unchecked',
         });
+        // Said apart from an “unchecked” that a loaded list gives: only the first is over once it loads.
+        await expect(loaded()).resolves.toBe(false);
         // But a stripped signature is unsigned whatever did not load: never hidden as unchecked.
         await expect(
             verify(writer({}, f.bob.served), { ...folderOf.signed, metadataSignature: '' }),
