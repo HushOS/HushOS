@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import recorded from './ci-runs.fixtures.json';
 import {
     afterMacs,
+    LABELS_STEP,
     lastTested,
     MAC_TRIES,
     seesLabel,
@@ -175,10 +176,11 @@ describe('what a suite has seen of main', () => {
         jobs: [job({ name: 'Android', conclusion })],
     });
 
-    test('is where it last ran to an end, passed or failed', () => {
+    test('is where it last passed: after a failure the next push tries again', () => {
         const passed = tried('a', 'success');
         expect(lastTested([tried('b', 'success'), passed], 'Android').tested).toBe('b');
-        expect(lastTested([tried('b', 'failure'), passed], 'Android').tested).toBe('b');
+        const failed = [tried('b', 'failure'), passed];
+        expect(lastTested(failed, 'Android')).toEqual({ tested: 'a', waiting: undefined });
     });
 
     // a changed the app and was stopped, b changed a guide: the next must still test a's change.
@@ -198,11 +200,18 @@ describe('what a suite has seen of main', () => {
         expect(lastTested(noMac, 'Android')).toEqual({ tested: 'a', waiting: 'b' });
     });
 
-    test('one whose suite is not there yet counts for nothing', () => {
-        const before = [{ sha: 'b', stopped: false, jobs: [] }, tried('a', 'success')];
+    // Such a run may yet stop the waiting one, and test other code than it would have.
+    test('nothing waits while a run is still finding out whether it needs the suite', () => {
+        const undecided = { sha: 'c', stopped: false, jobs: [job({ name: 'Changed paths' })] };
+        const before = [undecided, tried('b', null), tried('a', 'success')];
         expect(lastTested(before, 'Android')).toEqual({ tested: 'a', waiting: undefined });
         expect(lastTested([], 'Android')).toEqual({ tested: undefined, waiting: undefined });
     });
+});
+
+test('CI has the step that reads the labels, by the name again.yml looks for', async () => {
+    const text = await Bun.file(new URL('../.github/workflows/ci.yml', import.meta.url)).text();
+    expect(text).toContain(`- name: ${LABELS_STEP}\n`);
 });
 
 describe('HushOSKit on main', () => {

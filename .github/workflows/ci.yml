@@ -86,13 +86,13 @@ jobs:
                   fi
                   full=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels?per_page=100" --jq 'any(.[]; .name == "full-ci")') || full=true
                   echo "full=$full" | tee -a "$GITHUB_OUTPUT"
-            # Not the parent: its run may have been stopped before its Android tests ended.
+            # Not the parent: its run may have been stopped before its Android tests ended, or they failed.
             - uses: oven-sh/setup-bun@v2
               if: github.event_name == 'push'
               continue-on-error: true
               with:
                   bun-version: 1.4.5
-            - name: Last commit whose Android tests ran to an end
+            - name: Last commit whose Android tests passed
               id: tested
               if: github.event_name == 'push'
               continue-on-error: true
@@ -108,7 +108,7 @@ jobs:
                   TESTED: ${{ steps.tested.outputs.tested }}
               run: |
                   # What the change is compared with: the parent, or on main the last commit whose Android
-                  # tests ran to an end. Empty when that is not known.
+                  # tests passed. Empty when that is not known.
                   base=HEAD^1
                   if [ "$EVENT" = push ]; then
                       base=$TESTED

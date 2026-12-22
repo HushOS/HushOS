@@ -99,8 +99,9 @@ jobs:
                       files=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD) || return 0
                       [ -z "$files" ] || touches_kit <<< "$files"
                   }
-                  # Compared with the last commit tested, and not with one whose run was stopped or gave up
-                  # on a Mac. A newer one that is being tested, or waits for its Mac, will do as well.
+                  # Compared with the last commit it passed on, and not with one whose run failed, was
+                  # stopped or gave up on a Mac. A newer one that is being tested, or waits for its Mac,
+                  # will do as well.
                   kit=true
                   if ! since "$TESTED" || { [ -n "$WAITING" ] && ! since "$WAITING"; }; then
                       kit=false

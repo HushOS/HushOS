@@ -27,6 +27,8 @@ export type Run = {
     head_sha: string;
     head_branch: string;
     head_repository: { full_name: string } | null;
+    /* Empty for a fork's. */
+    pull_requests?: { number: number }[];
     created_at: string;
     html_url: string;
 };
@@ -38,7 +40,7 @@ export type Job = {
     conclusion: string | null;
     started_at: string | null;
     runner_name: string | null;
-    steps?: unknown[];
+    steps?: { name: string }[];
 };
 
 const at = (time: string) => new Date(time).getTime();
@@ -71,8 +73,9 @@ export function afterMacs(
     return attempt < MAC_TRIES ? 'again' : 'stop';
 }
 
-/* CI's first job reads the labels no sooner than 20 seconds after the pull request was opened
-   (ci.yml, "Labels as they are now"). Fifteen here, for clocks that differ. */
+/* The step in which CI's first job reads the labels (ci.yml), no sooner than 20 seconds after the
+   pull request was opened. Fifteen here, for clocks that differ. */
+export const LABELS_STEP = 'Labels as they are now';
 export const LABELS_READ_AFTER = 15_000;
 
 /* Whether a CI run read the pull request's labels, or will, after the label was there. */
@@ -116,20 +119,23 @@ export function superseded(older: Landing[]) {
 
 export type Tried = { sha: string; jobs: Job[]; stopped: boolean };
 
-/* What a suite has seen of main before this push, newest run first. `tested`: the last commit whose
-   suite ran to an end, passed or failed. A run that skipped the suite says nothing, nor does a
-   stopped one: what they left is still to test. `waiting`: a newer commit whose suite is running,
-   or waits for a machine. */
+/* What a suite has seen of main before this push, newest run first. `tested`: the last commit it
+   passed on. A run that skipped, failed or stopped it leaves its changes still to test. `waiting`:
+   a newer commit whose suite is running, or waits for a machine; none while a run is still finding
+   out whether it needs the suite, since it may take that one's place. */
 export function lastTested(before: Tried[], suite: string) {
     let waiting: string | undefined;
+    let undecided = false;
     for (const { sha, jobs, stopped } of before) {
         const job = jobs.find(({ name }) => name === suite);
-        if (job?.conclusion === 'success' || job?.conclusion === 'failure') {
-            return { tested: sha, waiting };
+        if (job?.conclusion === 'success') {
+            return { tested: sha, waiting: undecided ? undefined : waiting };
         }
-        if (job && !stopped && job.conclusion !== 'skipped') waiting ??= sha;
+        if (stopped) continue;
+        if (!job) undecided = true;
+        else if (!['skipped', 'failure'].includes(job.conclusion ?? '')) waiting ??= sha;
     }
-    return { tested: undefined, waiting };
+    return { tested: undefined, waiting: undecided ? undefined : waiting };
 }
 
 const KIT = 'HushOSKit on macOS';
@@ -306,14 +312,23 @@ async function startFullCi(pull: Pull) {
     for (let waited = 0; !run && waited <= 60; waited += 10) {
         if (waited > 0) await Bun.sleep(10_000);
         run = (await runsOf('ci.yml', query)).find(
-            ({ head_repository }) => head_repository?.full_name === pull.head.repo?.full_name,
+            ({ head_repository, pull_requests = [] }) =>
+                head_repository?.full_name === pull.head.repo?.full_name &&
+                (pull_requests.length === 0 ||
+                    pull_requests.some(({ number }) => number === pull.number)),
         );
     }
     if (!run) throw new Error(`CI has no run for ${pull.head.sha}`);
     const labelled = (await labelledAt(pull)) ?? new Date().toISOString();
-    if (seesLabel(run, await jobsOf(run), pull.created_at, labelled)) {
+    const jobs = await jobsOf(run);
+    if (seesLabel(run, jobs, pull.created_at, labelled)) {
         console.log(`${run.html_url} sees the label itself.`);
         return;
+    }
+    // A run from before CI read the labels itself would read the old ones again.
+    const [first] = jobs.filter(({ name }) => name === 'Changed paths');
+    if (first?.steps?.length && !first.steps.some(({ name }) => name === LABELS_STEP)) {
+        throw new Error(`${run.html_url} can't read the label`);
     }
     if (run.status !== 'completed') {
         await stop(run.id);
@@ -349,7 +364,7 @@ async function fullCi() {
                 output: {
                     title: 'Labelled full-ci, but not every suite has run',
                     summary:
-                        'The CI run from before the label could not be started again (GitHub allows it for 30 days). Push a commit, or update the branch.',
+                        'The CI run from before the label could not be started again (GitHub allows it for 30 days, and it must be one that reads the labels). Push a commit, or update the branch.',
                 },
             });
             console.log(`::warning title=CI not started again::#${pull.number}: ${String(error)}`);
