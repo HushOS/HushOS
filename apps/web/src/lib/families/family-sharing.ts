@@ -413,7 +413,7 @@ export function endingWords(folder: string | null, names: readonly (string | nul
     if (names.length === 0) return null;
     const where = folder ? ` in “${folder}”` : '';
     const known = [...new Set(names.filter((name): name is string => name !== null))];
-    const again = 'Check who still has access.';
+    const again = 'If someone loses access, share with them again.';
     if (known.length === 0 || names.includes(null) || known.length > 3)
         return `Some shares${where} will end. ${again}`;
     const listed =

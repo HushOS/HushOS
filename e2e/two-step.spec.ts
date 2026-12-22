@@ -604,7 +604,7 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
     await expect(page.getByRole('heading', { name: 'Save your new recovery phrase' })).toBeVisible({
         timeout: 120_000,
     });
-    await expect(page.getByText('your old phrase no longer works')).toBeVisible();
+    await expect(page.getByText('your old phrase no longer resets it')).toBeVisible();
     const fresh = await wordsOn(page);
     expect(fresh.split(' ')).toHaveLength(24);
     expect(fresh).not.toBe(phrase);
@@ -724,7 +724,7 @@ test('a new recovery phrase is shown at once wherever the person lands, and is g
     await expect(gate.getByRole('heading', { name: 'Save your new recovery phrase' })).toBeVisible({
         timeout: 120_000,
     });
-    await expect(gate.getByText('Your old phrase no longer works.')).toBeVisible();
+    await expect(gate.getByText('Your old phrase no longer resets your password.')).toBeVisible();
     const fresh = (await gate.getByRole('listitem').allInnerTexts())
         .map((item) => item.trim().split(/\s+/).at(-1))
         .join(' ');

@@ -65,7 +65,7 @@ describe('the new recovery phrase, shown wherever the person is', () => {
         expect(
             screen.getByRole('heading', { name: 'Save your new recovery phrase' }),
         ).toBeVisible();
-        expect(screen.getByText(/Your old phrase no longer works/)).toBeVisible();
+        expect(screen.getByText(/Your old phrase no longer resets your password/)).toBeVisible();
     });
 
     test('acknowledged, the words are forgotten: nothing shows them again, in this gate or a new one', async () => {
@@ -145,10 +145,10 @@ describe('the new recovery phrase, shown wherever the person is', () => {
             await screen.findByText(
                 'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
             );
-            expect(screen.queryByText(/no longer works/)).toBeNull();
+            expect(screen.queryByText(/no longer resets|destroy/)).toBeNull();
             expect(screen.queryByText(/Your password is changed/)).toBeNull();
             act(() => keepNewPhrase({ ...made, applied: true, from }, authStore()));
-            await screen.findByText(/your old phrase no longer works/i);
+            await screen.findByText(/your old phrase no longer resets/i);
             expect(screen.queryByText(/Keep both/)).toBeNull();
         }
     });

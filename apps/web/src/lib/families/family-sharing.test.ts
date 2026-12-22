@@ -414,17 +414,17 @@ describe('what a repair of the list tells the manager whose device made it', () 
     test('names the items whose shares will end, and nothing when none will', () => {
         expect(endingWords('Family', [])).toBeNull();
         expect(endingWords('Family', ['Beach'])).toBe(
-            'Some shares of “Beach” in “Family” will end. Check who still has access.',
+            'Some shares of “Beach” in “Family” will end. If someone loses access, share with them again.',
         );
         expect(endingWords('Family', ['Beach', 'Tax', 'Beach'])).toBe(
-            'Some shares of “Beach” and “Tax” in “Family” will end. Check who still has access.',
+            'Some shares of “Beach” and “Tax” in “Family” will end. If someone loses access, share with them again.',
         );
         // One this device can't name, or too many to list: said without names.
         expect(endingWords('Family', ['Beach', null])).toBe(
-            'Some shares in “Family” will end. Check who still has access.',
+            'Some shares in “Family” will end. If someone loses access, share with them again.',
         );
         expect(endingWords(null, ['A', 'B', 'C', 'D'])).toBe(
-            'Some shares will end. Check who still has access.',
+            'Some shares will end. If someone loses access, share with them again.',
         );
     });
 });

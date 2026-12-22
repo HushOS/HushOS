@@ -991,7 +991,8 @@ function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClo
                 />
                 {removed === null ? (
                     <Problem>
-                        Your other devices are still signed in. Remove them under Devices.
+                        We couldn’t check whether your other devices were removed. Look under
+                        Devices.
                     </Problem>
                 ) : (
                     removed > 0 && (

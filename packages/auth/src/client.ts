@@ -347,11 +347,9 @@ export function answeredRefusal(error: unknown) {
 }
 /* What a person is told when the server refused a change that would have replaced something. */
 const NOT_DONE: Record<SecurityAction, string> = {
-    password:
-        'Your password wasn’t changed, and your recovery phrase is still the same. Try again.',
-    'master-key': 'Nothing changed. Your recovery phrase is still the same. Try again.',
-    'recovery-key':
-        'Your recovery phrase wasn’t replaced. The one you have still works. Try again.',
+    password: 'Your password and recovery phrase weren’t changed. Try again.',
+    'master-key': 'Your account key and recovery phrase weren’t changed. Try again.',
+    'recovery-key': 'Your recovery phrase wasn’t replaced. Try again.',
 };
 /*
  * The server's reason, when it gave one of its own, then what that means for the account. Its
@@ -905,7 +903,9 @@ export function createAuthClient(
         try {
             await own('unlock', { userId: result.user.id, envelope: result.envelope });
         } catch {
-            throw new Error('Your account couldn’t be unlocked. Sign in again.');
+            throw new Error(
+                'You’re signed in, but your account couldn’t be unlocked. Sign in again.',
+            );
         }
         if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
         // The account is open in the worker: nothing is held that another operation could
