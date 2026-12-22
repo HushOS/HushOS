@@ -5,9 +5,8 @@
  * list still holds. Kept apart from family-sharing.ts so Drive's share sheet
  * doesn't load the families layer for two sentences.
  */
-export const NOT_LISTED =
-    'Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it.';
+export const NOT_LISTED = 'Shared, but it may end by itself later. Share it again to fix that.';
 /* The server's words for a share the family's setting doesn't allow (packages/drive server `family-sharing`). */
 export const MAY_NOT_SHARE = 'Your family’s managers haven’t turned on sharing for you.';
 export const NOT_UNLISTED =
-    'Ended, but your family’s list of shares didn’t update yet. HushOS tries again the next time it checks your family.';
+    'Ended, but your family’s list still shows it. HushOS tries again by itself.';

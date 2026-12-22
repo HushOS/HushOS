@@ -13,9 +13,7 @@ describe('a write the worker holds back for a key change', () => {
         ['the families pages', errorCopy],
     ])('reads as a short wait with a next step in %s', (_, words) => {
         const line = words(new Error(KEY_CHANGE_PENDING));
-        expect(line).toBe(
-            'HushOS is finishing a key change for this folder. Try again in a moment.',
-        );
+        expect(line).toBe('This folder is being updated. Try again in a moment.');
         expect(line).not.toContain(KEY_CHANGE_PENDING);
     });
 

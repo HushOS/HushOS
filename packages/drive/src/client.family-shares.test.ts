@@ -12,7 +12,7 @@ import {
     RotationWaitsError,
     createDriveClient,
     mergeFamilyEntries,
-    type FamilyCarried,
+    type FamilyKeyChange,
     type FamilySharing,
     type Rpc,
 } from './client';
@@ -367,7 +367,7 @@ describe('a family folder’s walk and its list', () => {
         const marks: unknown[] = [];
         const sent: Record<string, unknown>[] = [];
         const puts: { version: number; envelope: string; keyVersion?: number }[] = [];
-        const reports: FamilyCarried[] = [];
+        const changes: FamilyKeyChange[] = [];
         let worked = false;
         const rpc = (async (operation: string, input: Record<string, unknown>) => {
             switch (operation) {
@@ -390,7 +390,7 @@ describe('a family folder’s walk and its list', () => {
                             shares: [],
                             links: [],
                         })),
-                        familyShares: { carried: 0, ended: [], fromRemoved: 0, ...options.handed },
+                        familyShares: { carried: 0, ended: [], fromRemoved: {}, ...options.handed },
                     };
                 case 'driveSealDocument':
                     return {
@@ -458,10 +458,10 @@ describe('a family folder’s walk and its list', () => {
                 rosters: async () => [],
                 readMark: () => ({ seen: [[1, 1, 'old', []]] }),
                 writeMark: (_ws, mark) => marks.push(mark),
-                onCarried: (report) => reports.push(report),
+                onCarried: (change) => changes.push(change),
             },
         });
-        return { client, marks, sent, puts, reports };
+        return { client, marks, sent, puts, changes };
     }
     const node = { id: 'n1', workspaceId: WS, keyEpoch: 1, kind: 'file', parentId: null };
     const read = { seen: [[2, 3, 'read', []]] };
@@ -495,7 +495,12 @@ describe('a family folder’s walk and its list', () => {
         ]);
         expect(h.marks).toEqual([fresh]);
         // The manager who ran it is told why the link ended, not just that it did.
-        expect(h.reports).toEqual([{ carried: 0, ended: 1, fromRemoved: 0, listUnchecked: true }]);
+        expect(h.changes[0]!.items.get('n1')).toEqual({
+            carried: 0,
+            ended: 1,
+            fromRemoved: 0,
+            listUnchecked: true,
+        });
         // Another member wrote meanwhile: theirs stands, and no mark of the one not stored is kept.
         const lost = walk({ opens: false, takes: true, handed, putFails: true });
         await lost.client.rotate(node as never);
@@ -509,7 +514,15 @@ describe('a family folder’s walk and its list', () => {
             handed: { ended: [{ id: 'l1', reason: 'not-listed' }], mark: read },
         });
         await h.client.rotate(node as never);
-        expect(h.reports).toEqual([{ carried: 0, ended: 1, fromRemoved: 0 }]);
+        // One file's new keys, not its folder's: what the rest of the folder kept still stands.
+        expect(h.changes).toEqual([
+            {
+                workspaceId: WS,
+                epoch: 9,
+                whole: false,
+                items: new Map([['n1', { carried: 0, ended: 1, fromRemoved: 0 }]]),
+            },
+        ]);
     });
 });
 
@@ -541,6 +554,7 @@ describe('a walk of several batches', () => {
         const checked: { version: number; mark: unknown }[] = [];
         const puts: number[] = [];
         const order: string[] = [];
+        const changes: FamilyKeyChange[] = [];
         const rpc = (async (operation: string, input: Record<string, unknown>) => {
             switch (operation) {
                 case 'driveOpenDocument':
@@ -573,7 +587,7 @@ describe('a walk of several batches', () => {
                         familyShares: {
                             carried: 0,
                             ended: [],
-                            fromRemoved: 0,
+                            fromRemoved: {},
                             ...options.batch(judged.length),
                         },
                     };
@@ -646,6 +660,7 @@ describe('a walk of several batches', () => {
                 rosters: async () => [],
                 readMark: () => stored,
                 writeMark: (_ws, mark) => void (stored = mark),
+                onCarried: (change) => void changes.push(change),
             },
         });
         const run = () =>
@@ -656,7 +671,7 @@ describe('a walk of several batches', () => {
                 kind: 'file',
                 parentId: null,
             } as never);
-        return { run, judged, checked, puts, order, sent, stored: () => stored };
+        return { run, judged, checked, puts, order, sent, changes, stored: () => stored };
     }
 
     test('judges every batch by the mark the walk began with, however far it has moved since', async () => {
@@ -681,6 +696,27 @@ describe('a walk of several batches', () => {
         // The worker numbers the empty list after the mark it is handed: after v10's it could be
         // one this device has passed, and refuse as older.
         expect(h.judged).toEqual([at(10), at(12)]);
+    });
+
+    test('tells what became of the shares it reached when it stops part way: the walk that goes on never sees them', async () => {
+        const h = walk({
+            pages: 3,
+            version: () => 11,
+            batch: (n) => {
+                if (n === 2) throw new Error('offline');
+                return { ended: [{ id: 's1', reason: 'not-listed' }] };
+            },
+            shared: [1, 2],
+        });
+        await expect(h.run()).rejects.toThrow('offline');
+        expect(h.changes).toEqual([
+            {
+                workspaceId: WS,
+                epoch: 9,
+                whole: false,
+                items: new Map([['n1', { carried: 0, ended: 1, fromRemoved: 0 }]]),
+            },
+        ]);
     });
 
     test('stops, with nothing ended, at a list older than an earlier batch read', async () => {

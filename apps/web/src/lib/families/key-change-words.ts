@@ -9,8 +9,7 @@ import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
  * Kept free of the drive client so the families pages and the join page can
  * use it too.
  */
-export const KEY_CHANGE_WAIT =
-    'HushOS is finishing a key change for this folder. Try again in a moment.';
+export const KEY_CHANGE_WAIT = 'This folder is being updated. Try again in a moment.';
 
 /* A worker's sentence as the person reads it: only the exact key-change refusal is reworded. */
 export function keyChangeWords(message: string) {

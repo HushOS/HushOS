@@ -47,8 +47,8 @@ export function ForkAlert({
             <AlertTitle>{family} looks different on this device</AlertTitle>
             <AlertDescription>
                 <p>
-                    HushOS has paused changes to the family here. Let {organizer ?? 'the others'}{' '}
-                    know, and check each other from the family page.
+                    Changes are paused here. Tell {organizer ?? 'the others'}, and check each other
+                    from People.
                 </p>
                 <details className="group mt-2">
                     <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-[13px] font-semibold text-foreground [&::-webkit-details-marker]:hidden">

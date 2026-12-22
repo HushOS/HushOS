@@ -80,9 +80,12 @@ beforeEach(() => {
 
 describe('who can share', () => {
     test('a member sees the setting and cannot change it, nor list the family’s shares', () => {
-        show({ manager: false });
-        expect(screen.getByText('Everyone')).toBeTruthy();
-        expect(screen.queryByRole('combobox', { name: 'Who can share' })).toBeNull();
+        show({ manager: false, sharing: 'off' });
+        expect(screen.getByText('Who can share outside the family')).toBeTruthy();
+        expect(screen.getByText('No one')).toBeTruthy();
+        expect(
+            screen.queryByRole('combobox', { name: 'Who can share outside the family' }),
+        ).toBeNull();
         expect(screen.queryByText('Shared outside the family')).toBeNull();
         expect(familyShares).not.toHaveBeenCalled();
     });
@@ -90,8 +93,10 @@ describe('who can share', () => {
     test('a manager’s change is staged as the family’s policy; narrowing asks first', async () => {
         show({ manager: true, sharing: 'managers' });
         const user = userEvent.setup();
-        await user.click(screen.getByRole('combobox', { name: 'Who can share' }));
-        await user.click(await screen.findByRole('option', { name: 'Off' }));
+        await user.click(
+            screen.getByRole('combobox', { name: 'Who can share outside the family' }),
+        );
+        await user.click(await screen.findByRole('option', { name: 'No one' }));
         // Nothing is staged until they confirm.
         expect(stageChange).not.toHaveBeenCalled();
         expect(screen.getByText('Change who can share?')).toBeTruthy();
@@ -108,7 +113,7 @@ describe('who can share', () => {
         expect(screen.getByText('Update HushOS to change these settings.')).toBeTruthy();
     });
 
-    test('narrowing is any move down from Everyone to Managers to Off', () => {
+    test('narrowing is any move down from Everyone to Managers to No one', () => {
         expect(narrows('everyone', 'managers')).toBe(true);
         expect(narrows('managers', 'off')).toBe(true);
         expect(narrows('off', 'everyone')).toBe(false);

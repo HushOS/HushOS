@@ -1,4 +1,4 @@
-import { FINISHING_KEY_CHANGE, type FamilyArea } from '@/components/drive/family-area';
+import type { FamilyArea } from '@/components/drive/family-area';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 
@@ -15,11 +15,8 @@ export function AreaNotice({ area, waiting }: { area: FamilyArea; waiting: boole
         return (
             <div className="mx-5 mb-3 sm:mx-8" data-area-state="read-only">
                 <Alert variant="warning">
-                    <AlertTitle>You can open this folder but not add to it</AlertTitle>
-                    <AlertDescription>
-                        HushOS couldn’t check this folder’s keys on this device, so nothing is added
-                        or changed here.
-                    </AlertDescription>
+                    <AlertTitle>You can’t change this folder now</AlertTitle>
+                    <AlertDescription>You can still open what’s in it.</AlertDescription>
                 </Alert>
             </div>
         );
@@ -27,11 +24,8 @@ export function AreaNotice({ area, waiting }: { area: FamilyArea; waiting: boole
         return (
             <div className="mx-5 mb-3 sm:mx-8" data-area-state="keys-changed">
                 <Alert variant="warning">
-                    <AlertTitle>This folder’s keys changed</AlertTitle>
-                    <AlertDescription>
-                        HushOS checks {area.family} again before anything is added or changed here.
-                        You can still open what’s in it.
-                    </AlertDescription>
+                    <AlertTitle>This folder needs checking again</AlertTitle>
+                    <AlertDescription>You can still open what’s in it.</AlertDescription>
                     <AlertAction>
                         <Button variant="outline" onClick={area.recheck}>
                             Check again
@@ -44,11 +38,10 @@ export function AreaNotice({ area, waiting }: { area: FamilyArea; waiting: boole
         return (
             <div className="mx-5 mb-3 sm:mx-8" data-area-state="key-change">
                 <Alert variant="info">
-                    <AlertTitle>{FINISHING_KEY_CHANGE}</AlertTitle>
+                    <AlertTitle>Updating this folder</AlertTitle>
                     <AlertDescription>
-                        Uploads to this folder wait until the family’s new keys reach it, then go on
-                        their own while this tab stays open; new folders and moves can be made once
-                        it’s done. You can still open what’s in it.
+                        You can still open what’s in it. Uploads go on by themselves if this tab
+                        stays open.
                     </AlertDescription>
                 </Alert>
             </div>

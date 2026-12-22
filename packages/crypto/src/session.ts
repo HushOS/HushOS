@@ -1098,7 +1098,8 @@ type BaseResults = {
         familyShares?: {
             carried: number;
             ended: { id: string; reason: CarryReason }[];
-            fromRemoved: number;
+            /* Of an item's carried ones, those made by people now removed (CarryReport `fromRemoved`); by item, none left out. */
+            fromRemoved: Record<string, number>;
             /*
              * This device's mark once it has read the list this batch judged by
              * (the batch judged with the mark it was given): kept only after the
@@ -3064,7 +3065,7 @@ export function createCryptoSession() {
                 const report: NonNullable<CryptoResults['driveRotateNodes']['familyShares']> = {
                     carried: 0,
                     ended: [],
-                    fromRemoved: 0,
+                    fromRemoved: {},
                 };
                 if (family?.list === 'unreadable') {
                     // Written again, empty, by this account: the batch carries nothing meanwhile.
@@ -3114,7 +3115,8 @@ export function createCryptoSession() {
                             };
                             report.carried += carry.carried.size;
                             report.ended.push(...carry.ended);
-                            report.fromRemoved += carry.fromRemoved;
+                            if (carry.fromRemoved > 0)
+                                report.fromRemoved[node.id] = carry.fromRemoved;
                         }
                         out.push(
                             await rotateOne(

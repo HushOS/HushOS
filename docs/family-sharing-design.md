@@ -41,7 +41,7 @@ policies = [[name,value],...]   sorted by name, each name once
     - It refuses to change policies at all, and says "Update HushOS to change these settings".
     - What the unknown policy governs is enforced by the server and by newer clients.
 - **For companies:** they add policies to the registry: link expiry limits, downloads, outside sharing by role, and the child policies already proposed (`publicLinks`, `sharesOutsideFamily`, §3.6 of the groups design). None needs a new roster format. Later, per-member policies can be a policy whose value names members.
-- **In the apps:** family settings show the family's policies as plain settings ("Sharing: Off / Managers / Everyone"). A company's admin pages would list more.
+- **In the apps:** family settings show the family's policies as plain settings ("Who can share outside the family: No one / Managers / Everyone"). A company's admin pages would list more.
 
 ### 2. Each share carries a record signed by whoever made it
 

@@ -67,7 +67,7 @@ async function share(who: Person, file: string, to: Person) {
     if (await go.isVisible()) await go.click();
     await expect(shared).toBeVisible({ timeout: 90_000 });
     // Listed: a share the list didn't take says so.
-    await expect(who.page.getByText(/list of shares didn’t update/)).toHaveCount(0);
+    await expect(who.page.getByText(/may end by itself later/)).toHaveCount(0);
     await who.page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
 }
@@ -107,7 +107,9 @@ test.describe.serial('a family folder’s list of shares written while the manag
         const create = maya.page.getByRole('dialog', { name: 'Create a family' });
         await create.getByLabel('Name').fill(family);
         await create.getByRole('button', { name: 'Create family' }).click();
-        await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
         await maya.page.getByRole('button', { name: 'Invite someone' }).click();
@@ -128,12 +130,14 @@ test.describe.serial('a family folder’s list of shares written while the manag
             .getByRole('button', { name: 'Let them in' });
         await expect(confirm).toBeEnabled({ timeout: 30_000 });
         await confirm.click();
-        await expect(sam.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            sam.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 120_000,
         });
         // Everyone may share.
-        await maya.page.goto('/app/family');
-        await maya.page.getByRole('combobox', { name: 'Who can share' }).click();
+        await maya.page.goto('/app/family/sharing');
+        await maya.page.getByRole('combobox', { name: 'Who can share outside the family' }).click();
         await maya.page.getByRole('option', { name: 'Everyone' }).click();
         await expect(maya.page.locator('[data-family-sharing]')).toHaveAttribute(
             'data-family-sharing',
@@ -161,7 +165,7 @@ test.describe.serial('a family folder’s list of shares written while the manag
         const carried = await shareTo(db, ana.email);
         // Maya's browser is closed while Sam shares both, each a version of the list it never sees.
         await maya.page.goto('about:blank');
-        await sam.page.goto('/app/family');
+        await sam.page.goto('/app/family/sharing');
         await expect(sam.page.locator('[data-family-sharing]')).toHaveAttribute(
             'data-family-sharing',
             'everyone',
@@ -171,10 +175,8 @@ test.describe.serial('a family folder’s list of shares written while the manag
         await share(sam, 'trip.txt', lee);
         // And he leaves.
         await sam.page.goto('/app/family');
-        const toggle = sam.page.getByRole('button', { name: 'Technical details and leaving' });
-        await expect(toggle).toBeVisible({ timeout: 60_000 });
-        if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
-        await sam.page.getByRole('button', { name: 'Leave family' }).click();
+        await sam.page.getByRole('button', { name: 'Family menu' }).click({ timeout: 60_000 });
+        await sam.page.getByRole('menuitem', { name: 'Leave family' }).click();
         await sam.page
             .getByRole('alertdialog', { name: `Leave ${family}?` })
             .getByRole('button', { name: 'Leave family' })

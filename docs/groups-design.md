@@ -1583,7 +1583,7 @@ Leaving a space wipes its local state on every device.
 
 #### Shares inside family folders
 
-Built as `docs/family-sharing-design.md` describes (agreed 2026-12-01): the family's managers choose who may share (Off, Managers, Everyone) as a group policy on roster format 3; each share and link carries a record its maker signed; each family folder keeps a signed, sealed list of its live records (`family-shares`); and a key change carries a share or link only when its record verifies and its digest is on that list. The server refuses a share or link the family's latest member list does not allow (409 `family-sharing`) and ends, in the roster's transaction, every one a new member list no longer allows.
+Built as `docs/family-sharing-design.md` describes (agreed 2026-12-01): the family's managers choose who may share (No one, Managers, Everyone) as a group policy on roster format 3; each share and link carries a record its maker signed; each family folder keeps a signed, sealed list of its live records (`family-shares`); and a key change carries a share or link only when its record verifies and its digest is on that list. The server refuses a share or link the family's latest member list does not allow (409 `family-sharing`) and ends, in the roster's transaction, every one a new member list no longer allows.
 
 ### 3.5 Storage and the payer
 

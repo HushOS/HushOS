@@ -283,8 +283,7 @@ function Outcome({
         case 'removed':
             return (
                 <p className="text-sm" data-outcome="removed">
-                    {who} is no longer in {family}. HushOS is replacing the family folders’ keys in
-                    the background; you can close this.
+                    {who} is no longer in {family}. You can close this.
                 </p>
             );
         case 'held': {
@@ -295,16 +294,15 @@ function Outcome({
                 return (
                     <p className="text-sm" data-outcome="held">
                         {holder
-                            ? `${holder} paused your changes in ${family} for now, so ${who} wasn’t removed. Try again later, or ask ${holder}.`
-                            : `Your changes in ${family} are paused for now, so ${who} wasn’t removed. Try again later, or ask the family’s other managers.`}
+                            ? `${holder} paused your changes in ${family}, so ${who} wasn’t removed. Ask ${holder}, or try later.`
+                            : `Your changes in ${family} are paused, so ${who} wasn’t removed. Ask another manager, or try later.`}
                     </p>
                 );
             return (
                 <div className="flex flex-col gap-3 text-sm" data-outcome="held">
                     <p>
-                        {who} manages {family} too and paused your changes, so you can’t remove them
-                        yet. Stop them managing the family first: that ends their pause, then HushOS
-                        removes them.
+                        {who} also manages {family} and paused your changes. Stop them managing it
+                        first; then HushOS removes them.
                     </p>
                     <div>
                         <Button variant="destructive-outline" onClick={onDemote}>
@@ -317,7 +315,7 @@ function Outcome({
         case 'changed':
             return (
                 <p className="text-sm" data-outcome="changed">
-                    {who} isn’t in {family} any more, so there was nothing to remove.
+                    {who} isn’t in {family} any more.
                 </p>
             );
         case 'moved':
