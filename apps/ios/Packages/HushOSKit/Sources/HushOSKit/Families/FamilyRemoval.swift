@@ -64,6 +64,8 @@ public struct KeptRemoval: Codable, Sendable, Equatable {
     var demoted: Membership?
     /* The call it staged last, noted before that call is kept. */
     var outboxId: String?
+    /* When the manager confirmed it (seconds), or when one kept without a time was first seen. */
+    var at: UInt64?
 
     init(_ member: FamilyMember, first: String, endsLapsed: [String], demote: Bool) {
         (userId, self.first, self.endsLapsed, self.demote) = (member.userId.lowercased(), first, endsLapsed, demote)
@@ -135,6 +137,10 @@ public enum RemovalWords {
     static func keptForLater(_ family: String) -> String {
         "This isn’t finished. HushOS carries on the next time you open \(family)."
     }
+    /* Said once of a removal let go of before it was made; `again` where the manager can still ask for it. */
+    static func notRemoved(_ who: String, from family: String, again: Bool) -> String {
+        "\(who) wasn’t removed from \(family)." + (again ? " Remove them again if you still want to." : "")
+    }
     static func looksDifferent(_ family: String) -> String { "\(family) looks different on this device." }
     static func keptChanging(_ family: String) -> String { "\(family) kept changing. Try again in a moment." }
 
@@ -191,7 +197,9 @@ private final class RemovalTurn {
     var finishing = false
     /* It failed with nothing said for good: the family couldn't be checked, or kept changing. */
     var undecided = false
-    init(_ removal: KeptRemoval) { self.removal = removal }
+    /* Asked for just now, not one going on by itself. */
+    let pressed: Bool
+    init(_ removal: KeptRemoval, pressed: Bool) { (self.removal, self.pressed) = (removal, pressed) }
 
     func unsure(_ words: String) -> RemovalEnd {
         undecided = true
@@ -204,6 +212,8 @@ extension FamilySync {
     /* How often the lists of shares are read again under a new pause, and how long one is counted on: the server's 15 minutes, less a margin. */
     static let removalLooks = 3
     static let holdLasts: TimeInterval = 10 * 60
+    /* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */
+    static let goesOn: UInt64 = 3 * 24 * 60 * 60
 
     /*
      * `confirmed`: their entry as the page showed it. `carried`: the removal `endsLapsed` handed back, which goes on as it was
@@ -255,12 +265,15 @@ extension FamilySync {
      * One removal, kept from before its first question until it ended for good. It stays only where there was no answer, or
      * while a call of it is unresolved, and is then `pending`, which the sheet says. Any other end lets go of it: after a
      * "Try again" only a new press removes anyone (`pressed`). One that went on by itself was said to be kept, so a family
-     * that can't be checked, or a session that ended, leaves it for the next opening.
+     * that can't be checked, or a session that ended, leaves it for the next opening, but never for ever (`lapsed`).
      */
     private func removeKept(_ summary: GroupSummary, _ asked: KeptRemoval, pressed: Bool, saying: (RemovalEnd) -> String? = { _ in nil },
                             onStep: (RemovalStep) -> Void = { _ in }) async throws -> RemovalEnd {
         let groupId = summary.id
-        let turn = RemovalTurn(asked)
+        let turn = RemovalTurn(asked, pressed: pressed)
+        // Counted from the press; one kept without a time from now, as one a clock set back since put ahead.
+        let now = Self.nowSeconds
+        turn.removal.at = pressed ? now : min(asked.at ?? now, now)
         // Pressed again: the call kept for the earlier press is still this removal's, and so is what its first step was to leave.
         if asked.outboxId == nil, let before = try records.removals(userId: userId, groupId: groupId).first(where: { $0.userId == asked.userId }) {
             turn.removal.outboxId = before.outboxId
@@ -294,6 +307,37 @@ extension FamilySync {
         try records.dropRemoval(userId: userId, groupId: groupId, of: asked.userId)
         if case .endsLapsed(let plans, _) = end { return .endsLapsed(plans, turn.removal) }
         return end
+    }
+
+    /*
+     * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't manage the family
+     * any more, or confirmed it too long ago. Nil while it may.
+     */
+    private func lapsed(_ removal: KeptRemoval, _ view: FamilyView, family: String) -> String? {
+        guard manages(view) else { return RemovalWords.notRemoved(removal.first, from: family, again: false) }
+        let now = Self.nowSeconds
+        guard now > (removal.at ?? now) + Self.goesOn else { return nil }
+        return RemovalWords.notRemoved(removal.first, from: family, again: true)
+    }
+
+    /*
+     * The family's page on a phone whose account doesn't manage it now: removals confirmed before that are let go of, or they
+     * would go on if it ever did again, and each is kept to be said once. One whose signed call may still land stays.
+     */
+    public func letGoOfRemovals(_ summary: GroupSummary) async throws {
+        let groupId = summary.id
+        guard try !records.removals(userId: userId, groupId: groupId).isEmpty else { return }
+        try await exclusive(groupId) { try await self.letGoInTurn(summary) }
+    }
+    private func letGoInTurn(_ summary: GroupSummary) async throws {
+        let groupId = summary.id
+        guard case .accepted(let view) = await revisedInTurn(summary).state, !manages(view) else { return }
+        for removal in try records.removals(userId: userId, groupId: groupId) where try !unresolved(groupId, removal) {
+            if view.members.contains(where: { $0.userId.lowercased() == removal.userId }), let words = lapsed(removal, view, family: summary.name) {
+                try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: UUID().uuidString, said: words))
+            }
+            try records.dropRemoval(userId: userId, groupId: groupId, of: removal.userId)
+        }
     }
 
     /* Whether a call of this removal is still kept on this phone: it may have landed, and is sent again. */
@@ -463,6 +507,8 @@ extension FamilySync {
         case .accepted(let view):
             turn.view = view
             guard view.members.contains(where: { $0.userId.lowercased() == turn.removal.userId }) else { return .changed }
+            // Going on by itself begins only once no call is left unresolved (`resumeOutbox`): nothing of it may still land.
+            if !turn.pressed, let words = lapsed(turn.removal, view, family: summary.name) { return .failed(words) }
             try confirmed(turn, view)
             return nil
         case .wiped: return .wiped

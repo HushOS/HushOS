@@ -33,7 +33,13 @@ import {
     type FamilyMember,
 } from '@/lib/families/families';
 import { errorCopy } from '@/lib/groups/copy';
-import { removeMember, type RemovalOutcome, type RemovalStep } from '@/lib/groups/removal';
+import { removedWords, type FamilyEntry, type KeptRemoval } from '@/lib/groups/kept-removals';
+import {
+    heldWords,
+    removeMember,
+    type RemovalOutcome,
+    type RemovalStep,
+} from '@/lib/groups/removal';
 // Loads the family folders' clients, which build a removal's rotations and walk them.
 import '@/lib/families/spaces';
 
@@ -51,7 +57,7 @@ import '@/lib/families/spaces';
 type Phase =
     | { kind: 'confirm' }
     /* The server named a lapsed plan they pay for: it ends with the removal, asked first. */
-    | { kind: 'confirm-plan'; line: string; ids: string[]; demote: boolean }
+    | { kind: 'confirm-plan'; line: string; ids: string[]; carried: KeptRemoval }
     | { kind: 'running'; step: RemovalStep; demote: boolean; finished: boolean }
     | { kind: 'done'; outcome: RemovalOutcome; demoted: boolean; finished: boolean }
     | { kind: 'error'; message: string };
@@ -68,6 +74,8 @@ export function RemoveDialog({
     groupId,
     family,
     member,
+    entry,
+    entryNow,
     names = {},
     onClose,
 }: {
@@ -75,6 +83,10 @@ export function RemoveDialog({
     groupId: string;
     family: string;
     member: FamilyMember;
+    /* Their entry on the member list as the page showed it: all the removal is held to. */
+    entry: FamilyEntry;
+    /* Their entry as the page shows it now, for a try after one that failed: asked again over it. */
+    entryNow: () => FamilyEntry | undefined;
     /* First names by user id, as route 3 gives them: who paused this manager, when it says. */
     names?: Record<string, string>;
     onClose: () => void;
@@ -87,19 +99,27 @@ export function RemoveDialog({
         ? lapsedEndsWords(family, [planShown], { you: false, name: who })
         : null;
     const [phase, setPhase] = useState<Phase>({ kind: 'confirm' });
+    const [confirmed, setConfirmed] = useState(entry);
     const busy = phase.kind === 'running';
 
     // `endsLapsed`: the plans (ids) the person has read end: the line shown, or the plans the
     // server named when it asked first.
-    async function run(demote: boolean, endsLapsed: string[] = planShown?.ids ?? []) {
+    async function run(
+        demote: boolean,
+        endsLapsed: string[] = planShown?.ids ?? [],
+        carried?: KeptRemoval,
+    ) {
         // Whether an earlier key change was running and had to be finished: its step shows then.
         let finished = false;
         setPhase({ kind: 'running', step: demote ? 'demote' : 'hold', demote, finished });
         try {
-            const outcome = await removeMember(familyContext(userId), groupId, member.userId, {
+            const outcome = await removeMember(familyContext(userId), groupId, {
+                confirmed,
+                first: who,
                 family,
                 demoteFirst: demote,
                 endsLapsed,
+                carried,
                 onStep: (step) => {
                     if (step === 'finish') finished = true;
                     setPhase({ kind: 'running', step, demote, finished });
@@ -110,7 +130,7 @@ export function RemoveDialog({
                     kind: 'confirm-plan',
                     line: lapsedEndsWords(family, outcome.plans, { you: false, name: who }),
                     ids: outcome.plans.map((plan) => plan.id),
-                    demote,
+                    carried: outcome.carried,
                 });
                 return;
             }
@@ -165,7 +185,7 @@ export function RemoveDialog({
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <Button
                             variant="destructive"
-                            onClick={() => void run(phase.demote, phase.ids)}
+                            onClick={() => void run(phase.carried.demote, phase.ids, phase.carried)}
                         >
                             Remove and end the plan
                         </Button>
@@ -188,9 +208,11 @@ export function RemoveDialog({
             <DialogContent className="sm:max-w-[480px]" data-removal={phase.kind}>
                 <DialogHeader>
                     <DialogTitle>Remove {who}</DialogTitle>
-                    <DialogDescription>
-                        {who} loses the family folders straight away.
-                    </DialogDescription>
+                    {(busy || removed) && (
+                        <DialogDescription>
+                            {who} loses the family folders straight away.
+                        </DialogDescription>
+                    )}
                 </DialogHeader>
                 <ol className="flex flex-col gap-2 text-[15px]" aria-label="Progress">
                     {steps.map((entry, index) => {
@@ -238,7 +260,14 @@ export function RemoveDialog({
                 )}
                 <DialogFooter>
                     {phase.kind === 'error' && (
-                        <Button variant="outline" onClick={() => void run(false)}>
+                        <Button
+                            variant="outline"
+                            onClick={() => {
+                                // Part of it may have been done: confirmed again, over the family as it is now.
+                                setConfirmed(entryNow() ?? confirmed);
+                                setPhase({ kind: 'confirm' });
+                            }}
+                        >
                             Try again
                         </Button>
                     )}
@@ -283,7 +312,7 @@ function Outcome({
         case 'removed':
             return (
                 <p className="text-sm" data-outcome="removed">
-                    {who} is no longer in {family}.
+                    {removedWords(who, family)}
                 </p>
             );
         case 'held': {
@@ -293,9 +322,7 @@ function Outcome({
             if (by !== targetId || !outcome.targetManages)
                 return (
                     <p className="text-sm" data-outcome="held">
-                        {holder
-                            ? `${holder} paused your changes in ${family}, so ${who} wasn’t removed. Ask ${holder}, or try later.`
-                            : `Your changes in ${family} are paused, so ${who} wasn’t removed. Ask another manager, or try later.`}
+                        {heldWords(who, family, holder)}
                     </p>
                 );
             return (

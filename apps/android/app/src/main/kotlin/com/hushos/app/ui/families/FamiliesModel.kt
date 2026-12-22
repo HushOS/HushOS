@@ -8,6 +8,7 @@ import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
+import com.hushos.app.data.families.letGoOfRemovals
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
 import com.hushos.app.data.families.FamilyState
@@ -395,7 +396,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      * gone already (done before a process was killed, or by someone else).
      */
     private fun removalNotice(end: com.hushos.app.data.families.RemovalEnd, who: String, family: String, targetId: String): String? = when (end) {
-        com.hushos.app.data.families.RemovalEnd.Removed -> "$who is no longer in $family."
+        com.hushos.app.data.families.RemovalEnd.Removed -> com.hushos.app.data.families.removedWords(who, family)
         is com.hushos.app.data.families.RemovalEnd.Failed -> end.words
         is com.hushos.app.data.families.RemovalEnd.Held -> end.heldBy?.takeIf { !it.equals(targetId, ignoreCase = true) }?.let(::memberName)
             ?.let { "$it paused your changes in $family, so $who wasn’t removed. Ask $it, or try later." }
@@ -431,8 +432,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* The kept ends said in this session (family, outbox id): each is said once until its notice is closed and dropped. */
     private val saidEnds = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
 
-    /* What the outbox kept to say, said on any family page: a manager demoted since still hears what their calls came to. */
-    fun sayKept(s: FamilySession) = sayCleared(s)
+    /*
+     * The page of a family this account doesn't manage: removals it kept as a manager are let go of (letGoOfRemovals), and
+     * what the outbox kept to say is said. A manager demoted since still hears what their calls came to.
+     */
+    suspend fun letGoOfRemovals(groupId: String, s: FamilySession) {
+        val summary = list?.firstOrNull { it.id == groupId }
+        if (summary != null && gate.run(s) { s.owner.families.letGoOfRemovals(summary) } == null) return
+        sayCleared(s)
+    }
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
     val dueRunning = mutableStateMapOf<String, Boolean>()
@@ -694,6 +702,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun askRemove(groupId: String, member: com.hushos.app.data.families.FamilyMemberRef, confirmed: com.hushos.app.data.families.FamilyMember) {
         if (removal?.phase is RemovalPhase.Running) return
         removal = RemovalSheet(groupId, member, confirmed, RemovalPhase.Confirm)
+    }
+
+    /* Try again after one that failed: part of it may have been made, so it's confirmed once more, over their entry as it is now. */
+    fun askRemoveAgain() {
+        val sheet = removal ?: return
+        val now = viewOf(sheet.groupId)?.members?.firstOrNull { it.userId.equals(sheet.member.userId, ignoreCase = true) }
+        askRemove(sheet.groupId, sheet.member, now ?: sheet.confirmed)
     }
 
     /* Closed, never while the removal runs (it goes on in the families' scope regardless). */

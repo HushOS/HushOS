@@ -63,6 +63,7 @@ import {
 import { cue } from '@/lib/platform/sounds';
 import { SeatHelp, SeatNote } from './family-billing';
 import { FamilyCheckDialog, type FamilyMemberRef } from './family-check';
+import { activeEntry, type FamilyEntry } from '@/lib/groups/kept-removals';
 import { RemoveDialog } from './remove-dialog';
 
 /*
@@ -837,7 +838,10 @@ export function MemberList({
 }) {
     const queryClient = useQueryClient();
     const [confirming, setConfirming] = useState<RoleChange | null>(null);
-    const [removing, setRemoving] = useState<FamilyMember | null>(null);
+    const [removing, setRemoving] = useState<{
+        member: FamilyMember;
+        entry: FamilyEntry;
+    } | null>(null);
     const [busy, setBusy] = useState(false);
     const [checkingWith, setCheckingWith] = useState<FamilyMember | null>(null);
     // Their own twelve words (6.10).
@@ -864,6 +868,7 @@ export function MemberList({
     const withRoles = active.map((member) => ({ ...member, roles: rolesOf(member) }));
     const removeBlocked = (member: FamilyMember) =>
         removeBlocker(member.userId, firstName(member.name), withRoles);
+    const entryOf = (id: string) => (view ? activeEntry(view, id) : undefined);
     const standingOf = (member: FamilyMember) => standings.data?.get(member.userId);
     const changed = (member: FamilyMember) =>
         needsCheck.includes(member.userId) || standingOf(member) === 'changed';
@@ -1096,7 +1101,13 @@ export function MemberList({
                                                     ) : (
                                                         <DropdownMenuItem
                                                             variant="destructive"
-                                                            onClick={() => setRemoving(member)}
+                                                            disabled={!entryOf(member.userId)}
+                                                            onClick={() =>
+                                                                setRemoving({
+                                                                    member,
+                                                                    entry: entryOf(member.userId)!,
+                                                                })
+                                                            }
                                                         >
                                                             Remove from family
                                                         </DropdownMenuItem>
@@ -1171,7 +1182,9 @@ export function MemberList({
                     userId={userId}
                     groupId={groupId}
                     family={family}
-                    member={removing}
+                    member={removing.member}
+                    entry={removing.entry}
+                    entryNow={() => entryOf(removing.member.userId)}
                     names={names}
                     onClose={() => setRemoving(null)}
                 />

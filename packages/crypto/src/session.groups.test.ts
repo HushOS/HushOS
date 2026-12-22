@@ -4777,6 +4777,20 @@ describe('the device store and the lock', () => {
         await expect(
             alice.call('groupStoreOpen', { userId: ALICE, groupId, store: 'outbox', envelope }),
         ).resolves.toEqual({ value: { id: 'x', body: { roster: 1 } } });
+        // A removal kept beside the calls is its own store's: neither opens as the other.
+        const removal = await alice.call('groupStoreSeal', {
+            userId: ALICE,
+            groupId,
+            store: 'removals',
+            value: { v: 1 },
+        });
+        for (const [store, sealed] of [
+            ['outbox', removal.envelope],
+            ['removals', envelope],
+        ] as const)
+            await expect(
+                alice.call('groupStoreOpen', { userId: ALICE, groupId, store, envelope: sealed }),
+            ).resolves.toEqual({ unreadable: true });
         const otherGroup = f.created.body.area.workspaceId; // any other uuid
         await expect(
             alice.call('groupStoreOpen', {

@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -240,11 +241,11 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     val manages = families.manages(groupId)
     LaunchedEffect(groupId, manages, view?.rosterDigest) {
         val session = families.begin() ?: return@LaunchedEffect
-        // Anyone else's: only what the outbox kept to say (a manager demoted since a call of theirs ended). A tapped notice's
+        // Anyone else's: what a manager demoted since kept is let go of or said. A tapped notice's
         // Let them in for a family this account doesn't manage (as route 2 lists it) is let go of.
         if (!manages) {
             if (families.list != null) families.dropOpening(groupId)
-            return@LaunchedEffect families.sayKept(session)
+            return@LaunchedEffect families.letGoOfRemovals(groupId, session)
         }
         families.loadManaged(groupId, session)
     }
@@ -878,7 +879,8 @@ private fun RemoveDialog(model: DriveViewModel, sheet: RemovalSheet, family: Str
         text = {
             if (asking) Text(plan?.line ?: about)
             else Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                Text(about)
+                // One that stopped part way took nothing away yet.
+                if (running || removed) Text(about)
                 Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                     steps.forEachIndexed { index, (_, label) ->
                         val done = removed || (at >= 0 && index < at)
@@ -904,14 +906,14 @@ private fun RemoveDialog(model: DriveViewModel, sheet: RemovalSheet, family: Str
         },
         confirmButton = {
             when {
-                plan != null -> TextButton(onClick = { families.runRemove(plan.demote, plan.ids, plan.carried) }) { Text("Remove and end the plan", color = alpine.danger) }
-                asking -> TextButton(onClick = { families.runRemove(demote = false) }) { Text("Remove from family", color = alpine.danger) }
+                plan != null -> TextButton(onClick = { families.runRemove(plan.demote, plan.ids, plan.carried) }) { Text("Remove and end the plan", color = alpine.danger, textAlign = TextAlign.Center) }
+                asking -> TextButton(onClick = { families.runRemove(demote = false) }) { Text("Remove from family", color = alpine.danger, textAlign = TextAlign.Center) }
                 else -> TextButton(onClick = { families.dismissRemove() }, enabled = !running) { Text(if (removed) "Done" else "Close") }
             }
         },
         dismissButton = when {
             asking -> ({ TextButton(onClick = { families.dismissRemove() }) { Text("Cancel") } })
-            phase is RemovalPhase.Error -> ({ TextButton(onClick = { families.runRemove(demote = false) }) { Text("Try again") } })
+            phase is RemovalPhase.Error -> ({ TextButton(onClick = { families.askRemoveAgain() }) { Text("Try again") } })
             else -> null
         },
     )
@@ -923,7 +925,7 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
     val alpine = Alpine.colors
     when (end) {
         is com.hushos.app.data.families.RemovalEnd.Removed ->
-            Text("$who is no longer in $family.")
+            Text(com.hushos.app.data.families.removedWords(who, family))
         is com.hushos.app.data.families.RemovalEnd.Held -> {
             val by = end.heldBy
             // Named only as route 3 names them; nobody is blamed on a guess.
@@ -933,7 +935,7 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
                     ?: "Your changes in $family are paused, so $who wasn’t removed. Ask another manager, or try later.")
             else Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 Text("$who also manages $family and paused your changes. Stop them managing it first; then HushOS removes them.")
-                TextButton(onClick = demoteThenRemove) { Text("Stop managing, then remove", color = alpine.danger) }
+                TextButton(onClick = demoteThenRemove) { Text("Stop managing, then remove", color = alpine.danger, textAlign = TextAlign.Center) }
             }
         }
         com.hushos.app.data.families.RemovalEnd.Changed -> Text("$who isn’t in $family any more.")

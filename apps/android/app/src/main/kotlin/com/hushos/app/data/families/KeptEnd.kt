@@ -5,14 +5,14 @@ import org.json.JSONObject
 
 /*
  * What a kept call came to, when it has words for the person: a refusal (all that's left of its call), or a call another
- * manager's change overtook, so nothing of it was made and the person makes it again. Kept on disk while still to be said
- * (FamilyOutbox.keepEnd); the live outbox resume says it the same way (FamiliesModel.sayEnd). iOS's
+ * manager's change overtook, so nothing of it was made and the person makes it again, or how a removal ended.
+ * Kept on disk while still to be said (FamilyOutbox.keepEnd); the live outbox resume says it the same way (FamiliesModel.sayEnd). iOS's
  * FamilyRecords.UnsaidEnd.
  */
 data class KeptEnd(val outboxId: String, val kind: String, val words: String? = null, val userId: String? = null) {
     /* Its notice, or none for a kind this build doesn't know. `name` gives a person's first name. */
     fun notice(family: String, name: (String) -> String?): String? = when (kind) {
-        REFUSED -> words
+        REFUSED, SAID -> words
         ADMIT -> "${userId?.let(name) ?: "Someone waiting to join"} wasn’t let in earlier. Let them in again."
         // A role change, removal or folder deletion: nothing of it was made. (Due work, marking someone left or a folder's
         // new keys, is worked out again from route 3 and needs no word.)
@@ -22,7 +22,11 @@ data class KeptEnd(val outboxId: String, val kind: String, val words: String? = 
     }
 
     /* The end it was kept from, as `sendKept` finishes an entry with it: a refusal, or a call another change overtook. */
-    fun end(): CallEnd = if (kind == REFUSED) CallEnd.Refused(words.orEmpty()) else CallEnd.Stale
+    fun end(): CallEnd = when (kind) {
+        REFUSED -> CallEnd.Refused(words.orEmpty())
+        SAID -> CallEnd.Landed
+        else -> CallEnd.Stale
+    }
 
     fun json(): JSONObject = JSONObject().put("outboxId", outboxId).put("kind", kind).also { json ->
         words?.let { json.put("words", it) }
@@ -31,6 +35,8 @@ data class KeptEnd(val outboxId: String, val kind: String, val words: String? = 
 
     companion object {
         const val REFUSED = "refused"
+        /* A removal's end, in the words to say: it went through later (sendKept), or was let go of (letGoOfRemovals). */
+        const val SAID = "said"
         const val ADMIT = "admit"
         const val CHANGED = "changed"
         const val AREAS = "areas"
