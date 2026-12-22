@@ -3292,7 +3292,8 @@ async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null) {
 /*
  * The publish step shared by complete and attach, under the workspace lock the
  * caller took: bytes move from reserved to used, the version becomes current, the
- * displaced version is superseded, and the one it had superseded is purged.
+ * displaced version is superseded, and the ones before it are purged, but one whose
+ * record a manager's device has yet to compare.
  */
 async function publishUpload(
     tx: Tx,
@@ -3344,6 +3345,8 @@ async function publishUpload(
                     eq(fileVersions.status, 'ready'),
                     ne(fileVersions.id, displacedId),
                     ne(fileVersions.id, row.versionId),
+                    // Its record waits for a manager's device: the clean-up takes it once confirmed.
+                    sql`not ${toCompare(sql`${fileVersions}`)}`,
                 ),
             );
         for (const version of older) {
@@ -4983,7 +4986,7 @@ export async function discardSupersededVersions(workspaceId: string, deleter: st
     return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
 }
 
-/* Whether a version's record is among what keepReplaced kept: the clean-up passes it over as purgeExpiredTrash does. */
+/* Whether a version's record is among what keepReplaced kept: the clean-up and a new version's (publishUpload) pass it over, as purgeExpiredTrash does. */
 const toCompare = (version: SQL) => sql`exists (
     select 1 from drive_replaced_parts p
     where p.node_id = ${version}.node_id and p.version_id = ${version}.id)`;

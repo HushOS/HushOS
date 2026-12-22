@@ -714,6 +714,37 @@ describe('until it is compared', () => {
         );
     });
 
+    test('is not lost to the versions saved since, and goes with the next one once confirmed', async () => {
+        const file = await family.file(top, 'Will');
+        const [first] = await db
+            .select()
+            .from(fileVersions)
+            .where(eq(fileVersions.nodeId, file.id));
+        const { item } = await throughAll(file, carol.userId, 'sendUnreadable');
+        const save = async () => (await family.upload({ onto: item }, carol.userId)).finish();
+        const ready = async () => {
+            const versions = await db
+                .select()
+                .from(fileVersions)
+                .where(eq(fileVersions.nodeId, file.id));
+            return versions.filter(({ status }) => status === 'ready').map(({ id }) => id);
+        };
+        await save();
+        await save();
+        // The second one's displaced version stays as ever; the first of all because it waits.
+        expect(await ready()).toHaveLength(3);
+        expect(await ready()).toContain(first!.id);
+        const parts = async () => (await family.replaced([file.id])).items[0]!.replaced.parts;
+        expect((await family.openPart(file.id, (await parts()).at(-1)!))!.record).toBeTruthy();
+        // One that has nothing kept goes as before.
+        await save();
+        expect(await ready()).toHaveLength(3);
+        expect(await confirm(file.id)).toBe('confirmed');
+        await save();
+        expect(await ready()).toHaveLength(2);
+        expect(await ready()).not.toContain(first!.id);
+    });
+
     test('the clean-ups pass it over; somebody who may delete it still can, and nothing stays', async () => {
         const folder = await family.folder(top, 'Papers');
         const file = await family.file(folder, 'Will');
