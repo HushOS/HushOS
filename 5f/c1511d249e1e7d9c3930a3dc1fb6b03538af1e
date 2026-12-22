@@ -1,0 +1,21 @@
+.github/workflows/try.yml
+  s_4677cab5ae2f49::t_0e78d0297e6cf4 23-24,36,44-45,57-64,85-89
+apps/android/app/build.gradle.kts
+  s_4677cab5ae2f49::t_60c6e6f15fe978 285-287
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5fc1511d249e1e7d9c3930a3dc1fb6b03538af1e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
