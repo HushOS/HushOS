@@ -445,6 +445,9 @@ function apply(
 /*
  * The record with these changes made on it. When the server answers `stale`, the same changes are made on
  * the row it has now, read anew.
+ *
+ * The write's `mark` is kept only once the server took the write. Kept after a `stale` one, it would say
+ * that the person has agreed to a record this device never wrote.
  */
 export function changeBackupRecord(
     reading: BackupReading,

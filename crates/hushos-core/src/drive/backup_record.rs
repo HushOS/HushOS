@@ -537,6 +537,10 @@ impl BackupReading {
 
     /// The record with these changes made on it. When the server answers
     /// `stale`, the same changes are made on the row it has now, read anew.
+    ///
+    /// The write's `mark` is kept only once the server took the write. Kept
+    /// after a `stale` one, it would say that the person has agreed to a record
+    /// this device never wrote.
     pub fn change(&self, changes: Vec<BackupChange>) -> CoreResult<BackupWrite> {
         require_ids([&self.me])?;
         let over = self.version;

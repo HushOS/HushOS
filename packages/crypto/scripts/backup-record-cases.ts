@@ -738,6 +738,15 @@ changed(
     sharing(TABLET, SHARE, SHARE_2),
 );
 changed(
+    'the share wasn’t made after all: the ones before still count',
+    sharing(PHONE, SHARE),
+    [filled()],
+    samSeen(SHARE),
+);
+changed('nothing is given up for another device', sharing(TABLET, SHARE), [filled()], null, [
+    false,
+]);
+changed(
     'asked instead, the person says yes: the share is named, whoever made it',
     sharing(TABLET),
     [sayYes(SAM, 0, SHARE)],
