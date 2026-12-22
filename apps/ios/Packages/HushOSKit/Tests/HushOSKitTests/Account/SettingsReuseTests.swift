@@ -158,6 +158,8 @@ extension OnFakeDrive {
             let (_, server, phone, _) = try await setUp()
             defer { phone.done() }
             let vault = phone.vault
+            // The marks are on the phone already: their first record reads the settings itself, for its key.
+            _ = try await vault.markerNow()
             server.lock.withLock { server.holdsReply = { $0.httpMethod == "GET" && $0.url?.path == "/api/auth/settings" } }
             let slow = Task { try await vault.markerNow() }
             #expect(await server.arrived())
@@ -181,6 +183,8 @@ extension OnFakeDrive {
             let vault = phone.vault
             let older = server.settingsSnapshot()
             let other = try await family.phone(server, guards: phone.guards)
+            // The marks are on the phone already, as above; `vault` itself has read nothing yet.
+            _ = try await other.vault.markerNow()
             func overtaken(_ name: String, _ read: @escaping @Sendable () async throws -> String?) async throws -> String? {
                 server.lock.withLock { server.holdsReply = { $0.httpMethod == "GET" && $0.url?.path == "/api/auth/settings" } }
                 let slow = Task { try await read() }

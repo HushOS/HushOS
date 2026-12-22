@@ -51,6 +51,9 @@ class SettingsReuseTest {
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
 
+    /* The marks are on the phone already: their first record reads the settings itself, for its key. */
+    private fun usedBefore() { another().loadSettings() }
+    private fun another() = Vault(context, DriveApi(Shared.session(context)!!))
     private fun marker(settings: Settings) = settings.json.optString("marker")
     private fun look() = vault.settingsToLook().first
 
@@ -116,6 +119,7 @@ class SettingsReuseTest {
      */
     @Test
     fun anAnswerOvertakenByALaterReadGoesOnWithTheLaterOnes() {
+        usedBefore()
         server.settingsOvertaken = {
             server.editSettings { it.json.put("marker", "read meanwhile") }
             vault.loadSettings()
@@ -133,11 +137,12 @@ class SettingsReuseTest {
      */
     @Test
     fun anAnswerOvertakenInAnotherVaultServesAReaderThatLooksAndNeverOneThatActs() {
+        usedBefore()
         val older = server.settingsSnapshot()
         val overtake = { name: String ->
             server.settingsOvertaken = {
                 server.editSettings { it.json.put("marker", name) }
-                Vault(context, DriveApi(Shared.session(context)!!)).loadSettings()
+                another().loadSettings()
             }
         }
         overtake("read elsewhere")
