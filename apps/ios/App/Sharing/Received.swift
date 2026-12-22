@@ -212,7 +212,7 @@ struct SharedView: View {
                     if root.isFolder && can.item.keepOffline {
                         if Offline.isFolderKept(store.keptID(root)) {
                             Button("Remove from this phone", systemImage: "iphone.slash") {
-                                store.removeKeptFolder(store.keptID(root), name: root.name)
+                                store.removeKeptFolder(store.keptID(root))
                             }
                         } else {
                             Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }

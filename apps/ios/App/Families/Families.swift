@@ -1485,7 +1485,7 @@ struct FamilyPage: View {
                 Button("Keeping on this phone…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
             case .kept:
                 Button("Remove from this phone", systemImage: "iphone.slash") {
-                    store.removeKeptFolder(at, name: area.name ?? "Family folder")
+                    store.removeKeptFolder(at)
                 }
             }
         }

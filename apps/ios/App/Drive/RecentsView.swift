@@ -955,7 +955,7 @@ struct OnThisPhoneView: View {
     }
 
     private func removeFolder(_ folder: Offline.KeptFolder) {
-        store.removeKeptFolder(folder.keptID, name: folder.name)
+        store.removeKeptFolder(folder.keptID)
     }
 
     private func remove(_ entry: Offline.Entry) {

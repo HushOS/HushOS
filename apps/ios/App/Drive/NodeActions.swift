@@ -193,7 +193,7 @@ struct NodeMenu: View {
                         Button("Keeping on this phone…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
                     case .kept:
                         Button("Remove from this phone", systemImage: "iphone.slash") {
-                            store.removeKeptFolder(store.keptID(item), name: item.name)
+                            store.removeKeptFolder(store.keptID(item))
                         }
                     }
                 }
@@ -269,7 +269,7 @@ struct NodeMenu: View {
                 Button("Keeping with “\(folder.name)”…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
             }
             Button("Remove “\(folder.name)” from this phone", systemImage: "iphone.slash") {
-                store.removeKeptFolder(folder.keptID, name: folder.name)
+                store.removeKeptFolder(folder.keptID)
             }
         } else {
             switch store.keptState(store.keptID(item)) {

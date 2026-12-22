@@ -2058,7 +2058,7 @@ final class DriveStore {
     }
 
     /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. Said once it is done. */
-    func removeKeptFolder(_ at: Offline.KeptID, name: String) {
+    func removeKeptFolder(_ at: Offline.KeptID) {
         BackgroundTransfers.shared.cancelFolder(at)
         Task {
             let gone = await Offline.apart { Offline.forgetFolder(at) }
