@@ -566,6 +566,9 @@ drive_uploads
   reserved_bytes  bigint            what was added to reserved_bytes
   expires_at      timestamptz
   status          'open' | 'completing' | 'conflicted' | 'completed' | 'aborted'
+  audience        bytea null        32 bytes: who may open the folder, as its uploader agreed (batches)
+  refused_for     text null         'audience' | 'parent-trashed' | 'held' | 'changed': why it is kept
+  refused_at      timestamptz null  its first refusal: kept 72 hours from then
   completing_at   timestamptz null
   created_at timestamptz
 
@@ -1079,7 +1082,7 @@ It then starts a multipart upload at the store, and returns the upload id and pr
 - Without the jitter, every client that lost the same store for a moment retries in the same instant and loses it again.
 - The store returns an ETag per part; the client records it.
 - `GET /api/drive/uploads/:id/parts?from=` returns more presigned URLs.
-- URLs expire after an hour and can always be reissued.
+- URLs expire after an hour and can always be reissued. Those of an upload begun in a batch last 12 hours.
 
 ### 3. Resume
 
@@ -1184,6 +1187,34 @@ An attach that passes does what step three does:
 - bytes move from reserved to used, the node takes the next `change_seq`, and replication is queued.
 
 Either failure leaves the upload `conflicted`, and the client tries again with fresher keys. Expiry aborts a `conflicted` upload like any other.
+
+#### Batches, and who may open the folder
+
+A phone's backup finishes with nobody watching, so it sends its uploads through routes of its own (`docs/photos-design.md` 3.3 and 3.9). No client uses them yet.
+
+- `uploads/begin-batch`, `uploads/complete-batch` and `uploads/attach-batch` take up to 50 files each, for members of the drive only, 60 requests of each a minute. A begin batch is for one folder.
+- **Each file goes through the same code as one alone,** in a transaction of its own, and is answered for itself, in the order asked. One bad file stops none of the others. A batch may be sent again when its answer was lost.
+- **Each names who the person agreed may open the folder** (`audienceDigest` in `packages/db/src/drive.ts`): a SHA-256 over the ids of the people it is shared with, its links and its family, for the folder and every one above it. Shares and links that ended, and links past their end date, don't count. A key change changes none of it.
+- The server works out the same as the upload begins and **again in the transaction that would publish it,** under the workspace's lock. Making a share or a link, moving a folder and moving a link's end date take that lock too, so none slips in between. When the two differ it answers `audience-changed` with who can open the folder now, and publishes nothing. Attach asks too, of the folder the file goes to.
+- A new version is also asked about its file's own shares and links.
+- Single uploads name nobody and are asked nothing. An upload begun with an audience is held to it on the single routes as well, and can't be attached there.
+
+**A refused one is kept, not released,** as `conflicted` with the reason, for whoever began it:
+
+| Refused because                                              | It lands by                               |
+| ------------------------------------------------------------ | ----------------------------------------- |
+| who can open the folder changed (`audience`)                 | completing it again with the new audience |
+| the folder is in the Trash, or a manager paused its uploader | completing it again once that is over     |
+| the file or a key changed (`changed`)                        | attaching it with new keys                |
+
+- Nothing is sent again: the store has the whole object by then.
+- It is kept for 72 hours from its first refusal, and a later refusal doesn't start that again. Its bytes stay reserved.
+- One account may have 10 GiB waiting so, over every drive. Past that the oldest are let go. The newest stays, however large.
+- A folder deleted for good, or access that ended, releases it as before.
+- What waits counts against whoever owns the folder's space, for all that time. So a person a manager has paused still takes up to 10 GiB of a family's storage (or one larger upload) until their time is up.
+- The expiry job leaves one alone until its time is up, also when the job itself was the one that found it refused.
+
+An upload begun in a batch may take 60 hours instead of 24. The store drops unfinished ones after 3 days, and ours must be over before that. One that is never finished holds its reservation for those 60 hours, two and a half times as long as a single one. A server from before these routes answers them with 501.
 
 #### Retries and purge
 
@@ -1902,6 +1933,7 @@ Under `/api/drive/`:
     - `nodes/:id/trash`, `nodes/:id/restore`, `nodes/:id` (purge);
     - `nodes/rotate`.
 - `uploads`, `uploads/:id/parts`, `uploads/:id/complete`, `uploads/:id/attach`, `uploads/:id` (abort)
+- `uploads/begin-batch`, `uploads/complete-batch`, `uploads/attach-batch`: up to 50 at once (section "Batches, and who may open the folder")
 - `versions/:id/url`, `versions/:id` (discard a superseded version)
 - `thumbnails`
 - `shares`, `shares/:id`, `shares/:id/changes`
@@ -2003,7 +2035,7 @@ The store is the only copy of every file, and the ciphertext cannot be regenerat
 
 The worker is the first:
 
-- `drive.expire-uploads` aborts multipart uploads past their 24-hour expiry;
+- `drive.expire-uploads` aborts multipart uploads past their expiry, 24 hours or 60 for a batch's;
 - `drive.purge` removes trash and superseded versions past 30 days;
 - `drive.delete-objects` drains the deletion queue with retries.
 
@@ -2119,7 +2151,7 @@ Its defects are each answered above, and they are the tests to write first:
 | Metadata updates were unauthenticated by node id.                                       | Every route is session-bound, Origin-checked, and scoped to the caller's workspaces.                                      |
 | Client-declared sizes were trusted at commit; a size check existed but never ran.       | Reservation on begin, the store's own size on complete, and `used_bytes` written only there.                              |
 | Quota was a read-then-write check, so concurrent uploads overshot.                      | `reserved_bytes` is added in the begin transaction and visible to the next check.                                         |
-| Cancel updated a status and never aborted the multipart upload; parts accrued silently. | Abort and expiry both call the store's abort; the worker sweeps anything past 24 hours.                                   |
+| Cancel updated a status and never aborted the multipart upload; parts accrued silently. | Abort and expiry both call the store's abort; the worker sweeps anything past its expiry.                                 |
 | Every folder listing minted a 24-hour download URL for every file.                      | A URL is minted per download request, valid for an hour.                                                                  |
 | 64 KiB secretstream chunks, sequential only: no ranged reads, no resume.                | 8 MiB independently authenticated chunks: ranged reads and resumed uploads by arithmetic.                                 |
 | Encryption ran on the main thread despite a worker being present.                       | Encryption and keys stay in the crypto worker; the page forwards bytes and progress.                                      |

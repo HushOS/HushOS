@@ -20,6 +20,7 @@ import {
     MAX_KEPT_CONFIRM,
     MAX_COPIES_CHECK,
     MAX_TRASH_BATCH,
+    MAX_UPLOAD_BATCH,
     checkClient,
     legacyMinimums,
     parseMinimums,
@@ -504,6 +505,68 @@ export const uploadNodeSchema = t.Union([
         // A save from an editing session, and the session's own version it amends (docs/editing-design.md section 6).
         editSessionId: t.Optional(t.Nullable(uuidSchema)),
         amends: t.Optional(t.Nullable(uuidSchema)),
+    }),
+]);
+/* What every begun upload says of its version and its object. */
+export const uploadFieldsSchema = {
+    versionId: uuidSchema,
+    versionIdSeed: idSeedSchema,
+    objectId: uuidSchema,
+    objectIdSeed: idSeedSchema,
+    contentKeyEnvelope: versionEnvelopeSchema,
+    versionSignature: signatureSchema,
+    contentNonce: t.String({
+        minLength: 22,
+        maxLength: 22,
+        pattern: '^[A-Za-z0-9_-]+$',
+    }),
+    contentSuite: t.Integer({ minimum: 1, maximum: 255 }),
+    chunkCount: t.Integer({ minimum: 1, maximum: 10_000 }),
+    ciphertextSize: t.String({ pattern: '^[0-9]{1,16}$' }),
+};
+/* A file of a batch: the folder is the batch's, and nothing of an editor's save is taken. */
+export const batchNodeSchema = t.Union([
+    t.Object({
+        existing: t.Literal(false),
+        id: uuidSchema,
+        idSeed: idSeedSchema,
+        ...nodeEnvelopesSchema,
+    }),
+    t.Object({
+        existing: t.Literal(true),
+        id: uuidSchema,
+        keyEpoch: epochSchema,
+        expectedVersionId: uuidSchema,
+    }),
+]);
+export const uploadBatchSize = { minItems: 1, maxItems: MAX_UPLOAD_BATCH };
+/* Who may open the folder, as a digest (AudienceDigest in packages/drive/src/api.ts). */
+export const audienceSchema = bytesSchema(32);
+/* A file's name record, sealed again as its upload ends (completeUpload). */
+export const completedNameSchema = t.Object({
+    metadataVersion: epochSchema,
+    keyEpoch: epochSchema,
+    metadataEnvelope: metadataEnvelopeSchema,
+    metadataSignature: signatureSchema,
+    changeSeq: t.Optional(t.Integer({ minimum: 1 })),
+});
+export const uploadAttachSchema = t.Union([
+    t.Object({
+        mode: t.Literal('same-node'),
+        keyEpoch: epochSchema,
+        contentKeyEnvelope: versionEnvelopeSchema,
+        versionSignature: signatureSchema,
+    }),
+    t.Object({
+        mode: t.Literal('sibling'),
+        node: t.Object({
+            id: uuidSchema,
+            idSeed: idSeedSchema,
+            parentId: uuidSchema,
+            ...nodeEnvelopesSchema,
+        }),
+        contentKeyEnvelope: versionEnvelopeSchema,
+        versionSignature: signatureSchema,
     }),
 ]);
 export const partSchema = t.Object({

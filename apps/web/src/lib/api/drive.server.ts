@@ -2,7 +2,7 @@ import '@/lib/server-only';
 import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
-import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
+import { LINK_TOKEN_HEADER, MAX_BATCH_PARTS } from '@hushos/drive/protocol';
 import { REPORT_CATEGORIES } from '@hushos/drive/api';
 import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
@@ -17,6 +17,9 @@ import {
     epochSchema,
     guards,
     idSeedSchema,
+    audienceSchema,
+    batchNodeSchema,
+    completedNameSchema,
     copiesCheckSchema,
     keptConfirmationsSchema,
     lookSchema,
@@ -31,6 +34,9 @@ import {
     nodeBatchSchema,
     nodeEnvelopesSchema,
     partSchema,
+    uploadAttachSchema,
+    uploadBatchSize,
+    uploadFieldsSchema,
     reportEnvelopeSchema,
     requestAddress,
     requestIp,
@@ -43,11 +49,12 @@ import {
     trashCursorSchema,
     uploadNodeSchema,
     uuidSchema,
-    versionEnvelopeSchema,
 } from '@/lib/api/shared.server';
 import {
     abortedUploadResponse,
     beginUploadResponse,
+    begunUploadsResponse,
+    landedUploadsResponse,
     capabilitiesResponse,
     changesResponse,
     completedUploadResponse,
@@ -518,20 +525,7 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         node: uploadNodeSchema,
-                        versionId: uuidSchema,
-                        versionIdSeed: idSeedSchema,
-                        objectId: uuidSchema,
-                        objectIdSeed: idSeedSchema,
-                        contentKeyEnvelope: versionEnvelopeSchema,
-                        versionSignature: signatureSchema,
-                        contentNonce: t.String({
-                            minLength: 22,
-                            maxLength: 22,
-                            pattern: '^[A-Za-z0-9_-]+$',
-                        }),
-                        contentSuite: t.Integer({ minimum: 1, maximum: 255 }),
-                        chunkCount: t.Integer({ minimum: 1, maximum: 10_000 }),
-                        ciphertextSize: t.String({ pattern: '^[0-9]{1,16}$' }),
+                        ...uploadFieldsSchema,
                         moveOf: t.Optional(
                             t.Object({
                                 workspaceId: uuidSchema,
@@ -544,6 +538,65 @@ export const driveApi = new Elysia()
                     response: { 200: beginUploadResponse },
                 },
                 async ({ user, body }) => drive.beginUpload(user.id, body.workspaceId, body),
+            )
+            // Up to 50 uploads of a phone's backup at once, each answered for itself.
+            .post(
+                '/drive/uploads/begin-batch',
+                {
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        parentId: uuidSchema,
+                        audience: audienceSchema,
+                        files: t.Array(
+                            t.Object({ node: batchNodeSchema, ...uploadFieldsSchema }),
+                            uploadBatchSize,
+                        ),
+                    }),
+                    response: { 200: begunUploadsResponse },
+                },
+                async ({ user, body }) => drive.beginUploads(user.id, body.workspaceId, body),
+            )
+            .post(
+                '/drive/uploads/complete-batch',
+                {
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        uploads: t.Array(
+                            t.Object({
+                                id: uuidSchema,
+                                audience: audienceSchema,
+                                parts: t.Array(partSchema, {
+                                    minItems: 1,
+                                    maxItems: MAX_BATCH_PARTS,
+                                }),
+                                name: t.Optional(completedNameSchema),
+                            }),
+                            uploadBatchSize,
+                        ),
+                    }),
+                    response: { 200: landedUploadsResponse },
+                },
+                async ({ user, body }) =>
+                    drive.completeUploads(user.id, body.workspaceId, body.uploads),
+            )
+            .post(
+                '/drive/uploads/attach-batch',
+                {
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        uploads: t.Array(
+                            t.Object({
+                                id: uuidSchema,
+                                audience: audienceSchema,
+                                attach: uploadAttachSchema,
+                            }),
+                            uploadBatchSize,
+                        ),
+                    }),
+                    response: { 200: landedUploadsResponse },
+                },
+                async ({ user, body }) =>
+                    drive.attachUploads(user.id, body.workspaceId, body.uploads),
             )
             .get(
                 '/drive/uploads/:id',
@@ -583,15 +636,7 @@ export const driveApi = new Elysia()
                         workspaceId: uuidSchema,
                         parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
                         // The file's name record, sealed again as its upload ends (completeUpload).
-                        name: t.Optional(
-                            t.Object({
-                                metadataVersion: epochSchema,
-                                keyEpoch: epochSchema,
-                                metadataEnvelope: metadataEnvelopeSchema,
-                                metadataSignature: signatureSchema,
-                                changeSeq: t.Optional(t.Integer({ minimum: 1 })),
-                            }),
-                        ),
+                        name: t.Optional(completedNameSchema),
                     }),
                     response: { 200: completedUploadResponse },
                 },
@@ -610,25 +655,7 @@ export const driveApi = new Elysia()
                     params: t.Object({ id: uuidSchema }),
                     body: t.Object({
                         workspaceId: uuidSchema,
-                        attach: t.Union([
-                            t.Object({
-                                mode: t.Literal('same-node'),
-                                keyEpoch: epochSchema,
-                                contentKeyEnvelope: versionEnvelopeSchema,
-                                versionSignature: signatureSchema,
-                            }),
-                            t.Object({
-                                mode: t.Literal('sibling'),
-                                node: t.Object({
-                                    id: uuidSchema,
-                                    idSeed: idSeedSchema,
-                                    parentId: uuidSchema,
-                                    ...nodeEnvelopesSchema,
-                                }),
-                                contentKeyEnvelope: versionEnvelopeSchema,
-                                versionSignature: signatureSchema,
-                            }),
-                        ]),
+                        attach: uploadAttachSchema,
                     }),
                     response: { 200: completedUploadResponse },
                 },

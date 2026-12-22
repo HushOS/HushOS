@@ -64,6 +64,13 @@ export const TOMBSTONE_DAYS = 90;
 export const TRASH_RETENTION_DAYS = 30;
 export const UPLOAD_TTL_HOURS = 24;
 export const PART_URL_TTL_SECONDS = 60 * 60;
+/*
+ * The same for uploads begun in a batch, which a phone's system sends when it likes. The store
+ * drops an unfinished upload 3 days after it began (scripts/garage-init.ts). Ours end
+ * half a day before that, in case it counts a day short: the parts must not go while we call it open.
+ */
+export const QUEUED_UPLOAD_TTL_HOURS = 60;
+export const QUEUED_PART_URL_TTL_SECONDS = 12 * 60 * 60;
 export const DOWNLOAD_URL_TTL_SECONDS = 60 * 60;
 export const SHARE_URL_TTL_SECONDS = 15 * 60;
 export const LISTING_PAGE_SIZE = 500;
@@ -78,6 +85,16 @@ export const MAX_FOLDER_BATCH = 64;
 export const MAX_TRASH_BATCH = 200;
 /* Batch trash and restore requests one account may make a minute, both together. */
 export const TRASH_BATCHES_PER_MINUTE = 60;
+/*
+ * The most uploads one begin, complete or attach batch names, and how many of each an account makes a
+ * minute. `MAX_BATCH_PARTS`: over all of a complete batch, as many as one file may have.
+ * `BATCH_PART_URLS`: how many part addresses begin answers with for each file (32 MiB of it); a longer
+ * one asks for the rest.
+ */
+export const MAX_UPLOAD_BATCH = 50;
+export const UPLOAD_BATCHES_PER_MINUTE = 60;
+export const MAX_BATCH_PARTS = 10_000;
+export const BATCH_PART_URLS = 4;
 /*
  * The most files one copies/check request asks about, and how many of them an account makes a
  * minute: a library of 50,000 photos is 250 requests.
@@ -183,6 +200,11 @@ export type DriveErrorCode =
     | 'family-sharing'
     /* A move out of a company's area its policy doesn't allow (docs/families-shared-pool.md 6.4). */
     | 'policy'
+    /*
+     * More or other people can open the folder than the person said yes to (409): an upload of a batch,
+     * as it begins or as it would be published. `data.audience` is who can, now.
+     */
+    | 'audience-changed'
     /* A new share or link on an item that has as many as it can carry (MAX_SHARES_PER_NODE, MAX_LINKS_PER_NODE). */
     | 'too-many-shares'
     | 'too-many-links'

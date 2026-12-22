@@ -143,6 +143,12 @@ const serverApi: DriveApi = {
         unwrapDrive(api().uploads({ id: uploadId }).attach.post({ workspaceId, attach })),
     abortUpload: (workspaceId, uploadId) =>
         unwrapDrive(api().uploads({ id: uploadId }).abort.post({ workspaceId })),
+    beginUploads: (workspaceId, input) =>
+        unwrapDrive(api().uploads['begin-batch'].post({ workspaceId, ...input })),
+    completeUploads: (workspaceId, uploads) =>
+        unwrapDrive(api().uploads['complete-batch'].post({ workspaceId, uploads })),
+    attachUploads: (workspaceId, uploads) =>
+        unwrapDrive(api().uploads['attach-batch'].post({ workspaceId, uploads })),
     thumbnailUrls: (workspaceId, versionIds) => {
         const token = viaLink(workspaceId);
         if (token) return linkApi.thumbnailUrls(token, versionIds);

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { log, sanitizeFailure } from '@hushos/logging';
 import {
     and,
     asc,
@@ -61,6 +63,7 @@ import {
     workspaces,
     workspaceDocuments,
 } from './schema';
+import type { UploadRefusal } from './schema/drive';
 import { bytes } from './schema/bytes';
 
 /*
@@ -2064,6 +2067,11 @@ async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
     return true;
 }
 
+/* How long a refused upload with an audience waits for its uploader, from its first refusal. */
+export const KEPT_UPLOAD_HOURS = 72;
+/* The most one account may have waiting so, over every drive: past it the oldest go (dropOldestKept). */
+export const MAX_KEPT_UPLOAD_BYTES = 10n * 1024n * 1024n * 1024n;
+
 export type UploadBegin = {
     workspaceId: string;
     userId: string;
@@ -2107,6 +2115,11 @@ export type UploadBegin = {
      * and completion removes it (docs/families-shared-pool.md 3.8).
      */
     moveOf?: MoveOf;
+    /*
+     * Who the person said may open the folder this lands in (audienceDigest), from a member only.
+     * Asked here and again when it is published; an upload with one that is refused is kept.
+     */
+    audience?: Buffer;
 };
 
 /*
@@ -2301,6 +2314,8 @@ async function beginUploadOnce(input: UploadBegin) {
         await lockWorkspace(tx, input.workspaceId);
         let keyEpoch: number;
         let expectedVersionId: string | null = null;
+        /* Where it lands, and the share it is written through (null: a member). */
+        let place: { chain: Walk; shareId: string | null };
         if (input.node.existing) {
             const chain = await walk(tx, input.node.id);
             if (
@@ -2310,8 +2325,9 @@ async function beginUploadOnce(input: UploadBegin) {
                 chain.node.kind !== 'file'
             )
                 return { status: 'not-found' as const };
-            const { refused } = await standing(tx, input.userId, chain);
+            const { refused, shareId } = await standing(tx, input.userId, chain);
             if (refused) return { status: refused };
+            place = { chain, shareId };
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
             // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
             // no current version, as completion does for a file gone from its folder.
@@ -2370,8 +2386,9 @@ async function beginUploadOnce(input: UploadBegin) {
                 parent.node.kind !== 'folder'
             )
                 return { status: 'not-found' as const };
-            const { refused } = await standing(tx, input.userId, parent);
+            const { refused, shareId } = await standing(tx, input.userId, parent);
             if (refused) return { status: refused };
+            place = { chain: parent, shareId };
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
@@ -2382,6 +2399,13 @@ async function beginUploadOnce(input: UploadBegin) {
             if (!(await epochWasAllocated(tx, input.workspaceId, input.node.envelopes.keyEpoch)))
                 return { status: 'stale' as const };
             keyEpoch = input.node.envelopes.keyEpoch;
+        }
+        if (input.audience) {
+            // A share's editor isn't told who else can open the folder, not even by a yes or a no.
+            if (place.shareId !== null) return { status: 'not-found' as const };
+            const audience = await audienceAt(tx, input.workspaceId, pathOf(place.chain));
+            if (!input.audience.equals(audienceDigest(audience)))
+                return { status: 'audience-changed' as const, audience };
         }
         const statements = [
             versionSigned({
@@ -2494,6 +2518,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 reservedBytes: reserve,
                 expiresAt: input.expiresAt,
                 status: 'open',
+                audience: input.audience ?? null,
                 ...(move && {
                     moveWorkspaceId: move.workspaceId,
                     moveNodeId: move.nodeId,
@@ -2520,6 +2545,8 @@ const NO_NAME = {
     nameSignature: null,
     nameChangeSeq: null,
 };
+/* What an upload carried only until it ended. */
+const ENDED = { ...NO_NAME, audience: null, refusedFor: null, refusedAt: null };
 const uploadColumns = {
     id: driveUploads.id,
     workspaceId: driveUploads.workspaceId,
@@ -2544,6 +2571,9 @@ const uploadColumns = {
     nameEnvelope: driveUploads.nameEnvelope,
     nameSignature: driveUploads.nameSignature,
     nameChangeSeq: driveUploads.nameChangeSeq,
+    audience: driveUploads.audience,
+    refusedFor: driveUploads.refusedFor,
+    refusedAt: driveUploads.refusedAt,
     objectKey: driveUploads.objectKey,
     chunkSize: driveObjects.chunkSize,
     chunkCount: driveObjects.chunkCount,
@@ -2560,7 +2590,7 @@ export type UploadRow = Omit<
     | 'editSessionId'
     | 'editedBy'
     | 'amendsVersionId'
-    | keyof typeof NO_NAME
+    | keyof typeof ENDED
 > & {
     expectedVersionId: string | null;
     expectedParentId: string | null;
@@ -2572,6 +2602,9 @@ export type UploadRow = Omit<
     nameEnvelope: Buffer | null;
     nameSignature: Buffer | null;
     nameChangeSeq: number | null;
+    audience: Buffer | null;
+    refusedFor: UploadRefusal | null;
+    refusedAt: Date | null;
     chunkSize: number | null;
     chunkCount: number | null;
     ciphertextSize: bigint | null;
@@ -2584,6 +2617,27 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
         .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
         .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)));
     return (row as UploadRow | undefined) ?? null;
+}
+
+/*
+ * The uploads `userId` began with these versions here, whatever became of them: a batch sent again,
+ * its answer lost, is told of what it began and begins nothing twice.
+ */
+export async function uploadsOfVersions(workspaceId: string, userId: string, versionIds: string[]) {
+    if (!versionIds.length) return [];
+    const rows = await db
+        .select(uploadColumns)
+        .from(driveUploads)
+        .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(
+            and(
+                eq(driveUploads.workspaceId, workspaceId),
+                inArray(driveUploads.versionId, versionIds),
+                eq(fileVersions.writtenBy, userId),
+            ),
+        );
+    return rows as UploadRow[];
 }
 
 /* A file's name record sent with its completion: renameNode's fields. */
@@ -2607,12 +2661,18 @@ export type CompletedName = {
  * began the upload may send one, and only the first request's counts: a repeat's is ignored, as
  * its parts are once the store has them. It is kept with the upload, so that the expiry job
  * publishes it as the route would, and looked at again when it is (nameToPublish).
+ *
+ * `audience`: who may open the folder, as the person has said yes to by now. Only whoever began the
+ * upload may name one, and only of an upload begun with one. It takes the place of begin's, and it is
+ * what starts a refused upload again (kept, in settleCompletion): its object is whole at the store,
+ * so nothing is sent twice. One whose keys changed is refused again: it needs new ones (attachUpload).
  */
 export async function startCompleting(
     workspaceId: string,
     uploadId: string,
     writer?: string,
     name?: CompletedName,
+    audience?: Buffer,
 ) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
@@ -2633,8 +2693,17 @@ export async function startCompleting(
                 shareId: asks?.shareId ?? null,
             };
         if (upload.status === 'aborted') return { status: 'aborted' as const };
-        if (upload.status === 'conflicted') return { status: 'conflicted' as const, upload };
-        if (upload.status === 'open' && upload.expiresAt.getTime() <= Date.now())
+        if (audience) {
+            // A member still, as at begin: a share's editor could try sets until one fits.
+            const own = writer && (await uploaderOf(tx, upload.versionId)) === writer;
+            if (!own || asks?.shareId !== null) return { status: 'not-found' as const };
+            if (!upload.audience) return { status: 'no-audience' as const };
+        }
+        const again =
+            upload.status === 'conflicted' && audience !== undefined && upload.refusedAt !== null;
+        if (upload.status === 'conflicted' && !again)
+            return { status: 'conflicted' as const, upload };
+        if (upload.status !== 'completing' && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
         if (upload.status === 'open') {
             if (name) {
@@ -2664,6 +2733,12 @@ export async function startCompleting(
                 })
                 .where(eq(driveUploads.id, uploadId));
         }
+        // Only once nothing above refused the request: a yes that came with a bad record is none.
+        if (audience)
+            await tx
+                .update(driveUploads)
+                .set({ audience, ...(again && { status: 'completing', completingAt: new Date() }) })
+                .where(eq(driveUploads.id, uploadId));
         // Fail early on a version race; the authoritative check runs again under the lock.
         const [node] = await tx
             .select({
@@ -2733,7 +2808,7 @@ async function releaseUpload(tx: Tx, upload: UploadRow, status: 'aborted' | 'com
         .where(eq(fileVersions.id, upload.versionId));
     await tx
         .update(driveUploads)
-        .set({ status, reservedBytes: 0n, ...NO_NAME })
+        .set({ status, reservedBytes: 0n, ...ENDED })
         .where(eq(driveUploads.id, upload.id));
     if (upload.objectId) await retireObjectIfUnreferenced(tx, upload.objectId);
     if (upload.newNode) await dropUnseenNode(tx, upload.nodeId);
@@ -2967,7 +3042,18 @@ export async function finishCompleting(
     asker?: string,
 ) {
     const move = await moveOfUpload(workspaceId, uploadId);
-    return settlingPool(() => finishCompletingOnce(workspaceId, uploadId, storedSize, move, asker));
+    const { outcome, kept } = await settlingPool(() =>
+        finishCompletingOnce(workspaceId, uploadId, storedSize, move, asker),
+    );
+    // What this one was answered is settled already; a failure here leaves too much until the next.
+    if (kept)
+        await dropOldestKept(uploadId).catch((error: unknown) =>
+            log.warn({
+                message: 'Could not let go of refused uploads',
+                failure: sanitizeFailure(error),
+            }),
+        );
+    return outcome;
 }
 
 async function finishCompletingOnce(
@@ -2985,13 +3071,24 @@ async function finishCompletingOnce(
             .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
-        if (!upload) return { status: 'not-found' as const };
+        if (!upload) return { outcome: { status: 'not-found' as const }, kept: false };
         const row = upload as UploadRow;
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const outcome = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
-        if (asks?.refused) return { status: asks.refused };
-        return 'node' in outcome ? { ...outcome, shareId: asks?.shareId ?? null } : outcome;
+        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
+        const answer = () => {
+            if (asks?.refused)
+                return settled.status === 'held' && asks.refused === 'held'
+                    ? settled
+                    : { status: asks.refused };
+            // Whether others can open the folder is for its members: as begin answers someone who
+            // writes through a share.
+            if (settled.status === 'audience-changed' && asks && asks.shareId !== null)
+                return { status: 'not-found' as const };
+            return 'node' in settled ? { ...settled, shareId: asks?.shareId ?? null } : settled;
+        };
+        // Whether it was kept, whatever the answer says of it: its bytes count (dropOldestKept).
+        return { outcome: answer(), kept: 'keptUntil' in settled };
     });
 }
 
@@ -3009,6 +3106,24 @@ async function settleCompletion(
         await releaseUpload(tx, row, 'aborted');
         return { ...answer, released: true as const };
     };
+    // Kept for its uploader to finish with another yes, once the folder is back, or with new keys: its
+    // bytes stay counted and its object stays at the store. The time runs from the first refusal.
+    const kept = async <T extends { status: string }>(refusedFor: UploadRefusal, answer: T) => {
+        const now = new Date();
+        const keptUntil = row.refusedAt
+            ? row.expiresAt
+            : new Date(now.getTime() + KEPT_UPLOAD_HOURS * 3600 * 1000);
+        await tx
+            .update(driveUploads)
+            .set({
+                status: 'conflicted',
+                refusedFor,
+                refusedAt: row.refusedAt ?? now,
+                expiresAt: keptUntil,
+            })
+            .where(eq(driveUploads.id, uploadId));
+        return { ...answer, keptUntil };
+    };
     if (row.status === 'completed')
         return { status: 'completed' as const, node: await nodeOf(tx, row.nodeId) };
     if (row.status !== 'completing' && row.status !== 'conflicted')
@@ -3025,6 +3140,7 @@ async function settleCompletion(
     if (!chain || chain.purged) return released({ status: 'purged' as const });
     // Begin asked whether the uploader may write here; the object store was waited for since.
     const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);
+    if (refused === 'held' && row.audience) return kept('held', { status: refused });
     if (refused) return released({ status: refused });
     if (move) {
         const held = await moveStanding(tx, row, move, sourceThere);
@@ -3033,6 +3149,9 @@ async function settleCompletion(
     // A new file whose folder (or a folder above it) went to the trash after begin: trashing
     // changes no epoch, so nothing else here would stop it landing in the trash. Released, as
     // begin refuses it (`parent-trashed`): an upload, an editor's copy or a tool's result alike.
+    // One with an audience, which nobody is waiting beside, is kept for when the folder comes back.
+    if (row.audience && chain.trashed)
+        return kept('parent-trashed', { status: 'parent-trashed' as const });
     if (row.newNode && chain.trashed) return released({ status: 'parent-trashed' as const });
     // Frozen since begin: what landed would be under a key that is owed. Its bytes go, and begin
     // refuses another try.
@@ -3068,14 +3187,23 @@ async function settleCompletion(
     const moved =
         row.expectedParentId !== null && (node.parentId !== row.expectedParentId || chain.trashed);
     if (conflicted || moved) {
+        const answer = {
+            status: 'conflicted' as const,
+            currentVersionId: moved ? null : node.currentVersionId,
+        };
+        if (row.audience) return kept('changed', answer);
         await tx
             .update(driveUploads)
             .set({ status: 'conflicted' })
             .where(eq(driveUploads.id, uploadId));
-        return {
-            status: 'conflicted' as const,
-            currentVersionId: moved ? null : node.currentVersionId,
-        };
+        return answer;
+    }
+    // Asked last, in the transaction that would show the file: whatever could let more people open the
+    // folder (a share, a link or its end date, a move of it or of one above) takes the lock held here.
+    if (row.audience) {
+        const audience = await audienceAt(tx, workspaceId, pathOf(chain));
+        if (!row.audience.equals(audienceDigest(audience)))
+            return kept('audience', { status: 'audience-changed' as const, audience });
     }
 
     const name = await nameToPublish(tx, row, chain, node);
@@ -3234,7 +3362,7 @@ async function publishUpload(
     if (row.newNode) await raiseHeightBounds(tx, ancestors, 0);
     await tx
         .update(driveUploads)
-        .set({ status: 'completed', reservedBytes: 0n, ...NO_NAME })
+        .set({ status: 'completed', reservedBytes: 0n, ...ENDED })
         .where(eq(driveUploads.id, row.id));
     const [withVersion] = await selectNodes(tx, [row.nodeId]);
     return {
@@ -3249,6 +3377,8 @@ export type AttachInput = {
     userId: string;
     contentKeyEnvelope: Buffer;
     versionSignature: Buffer;
+    /* Who may open the folder it lands in, as UploadBegin's: needed for an upload begun with one. */
+    audience?: Buffer;
 } & (
     | { mode: 'same-node'; keyEpoch: number }
     | {
@@ -3324,6 +3454,23 @@ async function attachUploadOnce(
             .from(driveObjects)
             .where(eq(driveObjects.id, row.objectId));
         if (!object) return { status: 'not-conflicted' as const, uploadStatus: row.status };
+        if (row.audience && !input.audience) return { status: 'no-audience' as const };
+        if (
+            input.audience &&
+            (shareId !== null || (await uploaderOf(tx, row.versionId)) !== input.userId)
+        )
+            return { status: 'not-found' as const };
+        // Kept, and past its time: the expiry job is about to let it go, as startCompleting says.
+        if (row.refusedAt && row.expiresAt.getTime() <= Date.now())
+            return { status: 'expired' as const };
+        /* Begin's question, asked again of the place it is published in; the upload stays as it is. */
+        const openedUp = async (place: Walk) => {
+            if (!input.audience) return null;
+            const audience = await audienceAt(tx, workspaceId, pathOf(place));
+            return input.audience.equals(audienceDigest(audience))
+                ? null
+                : { status: 'audience-changed' as const, audience };
+        };
         if (move) {
             const held = await moveStanding(tx, row, move, sourceThere);
             if (held !== 'holds') {
@@ -3388,6 +3535,8 @@ async function attachUploadOnce(
                 !(await stillAmendable(tx, row, input.userId))
             )
                 return { status: 'conflicted' as const, currentVersionId: node.currentVersionId };
+            const opened = await openedUp(chain);
+            if (opened) return opened;
             await tx
                 .update(fileVersions)
                 .set({ contentKeyEnvelope: input.contentKeyEnvelope, ...signed })
@@ -3437,6 +3586,8 @@ async function attachUploadOnce(
             return { status: 'stale' as const };
         if (!(await epochWasAllocated(tx, workspaceId, input.node.keyEpoch)))
             return { status: 'stale' as const };
+        const opened = await openedUp(parent);
+        if (opened) return opened;
         const [created] = await tx
             .insert(driveNodes)
             .values({
@@ -3558,6 +3709,42 @@ export async function abortUpload(
         await releaseUpload(tx, row, 'aborted');
         return { status: 'ok' as const, upload: row, alreadyAborted: false };
     });
+}
+
+/*
+ * Lets go of an account's oldest refused uploads once it holds more than MAX_KEPT_UPLOAD_BYTES of
+ * them, wherever they are. The newest stays even when it is larger than that alone, or a long video
+ * could never wait. After the refusal is saved, and each in a transaction of its own: another may be
+ * in another drive, whose lock can't be taken while this one's is held. One that its uploader is
+ * finishing again is left alone (abortUpload).
+ */
+async function dropOldestKept(uploadId: string) {
+    const uploader = db
+        .select({ id: fileVersions.signerId })
+        .from(driveUploads)
+        .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .where(eq(driveUploads.id, uploadId));
+    const rows = await db
+        .select({
+            id: driveUploads.id,
+            workspaceId: driveUploads.workspaceId,
+            bytes: driveUploads.reservedBytes,
+        })
+        .from(driveUploads)
+        .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .where(
+            and(
+                isNotNull(driveUploads.refusedAt),
+                eq(driveUploads.status, 'conflicted'),
+                inArray(fileVersions.signerId, uploader),
+            ),
+        )
+        .orderBy(desc(driveUploads.refusedAt), desc(driveUploads.id));
+    let held = 0n;
+    for (const [at, { id, workspaceId, bytes }] of rows.entries()) {
+        held += bytes;
+        if (at > 0 && held > MAX_KEPT_UPLOAD_BYTES) await abortUpload(workspaceId, id);
+    }
 }
 
 /* Uploads past their expiry, for the worker's sweep. Completing ones older than an hour too. */
@@ -3723,12 +3910,13 @@ export async function checkCopies(input: {
             .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
             .where(and(inArray(driveNodes.id, ids), eq(driveNodes.workspaceId, workspaceId)));
         const byId = new Map(files.map((file) => [file.id, file]));
-        const pathOf = (chain: Walk) => [chain.node.id, ...chain.ancestors.map(({ id }) => id)];
         const above = new Set(
             [...chains.values()].flatMap((chain) => (chain ? pathOf(chain) : [])),
         );
         const setAside = await frozenAmong(tx, [...above]);
-        const open = within === null ? await openItems(tx, [...above]) : new Set<string>();
+        const open = new Set(
+            within === null ? (await openedTo(tx, [...above])).map(({ nodeId }) => nodeId) : [],
+        );
         return items.map(({ id, versionId }): CopyAnswer => {
             const chain = chains.get(id);
             const file = byId.get(id);
@@ -3762,15 +3950,22 @@ async function frozenAmong(tx: Tx, nodeIds: string[]) {
         .where(and(inArray(driveNodes.id, nodeIds), isFrozen('drive_nodes')));
     return new Set(found.map(({ id }) => id));
 }
-/* Which of these items are shared or have a link of their own, by CopyAnswer's rule. */
-async function openItems(tx: Tx, nodeIds: string[]) {
-    if (!nodeIds.length) return new Set<string>();
+/* An item and every folder above it. */
+function pathOf(chain: Walk) {
+    return [chain.node.id, ...chain.ancestors.map(({ id }) => id)];
+}
+/*
+ * Who these items are shared with, and by which links, by CopyAnswer's rule: each until it is ended or
+ * past its end date, whatever its keys. A key change moves nobody in or out.
+ */
+async function openedTo(tx: Tx, nodeIds: string[]) {
+    if (!nodeIds.length) return [];
     const shared = await tx
-        .selectDistinct({ id: driveShares.nodeId })
+        .select({ nodeId: driveShares.nodeId, id: driveShares.granteeUserId })
         .from(driveShares)
         .where(and(inArray(driveShares.nodeId, nodeIds), isNull(driveShares.revokedAt)));
     const linked = await tx
-        .selectDistinct({ id: driveLinks.nodeId })
+        .select({ nodeId: driveLinks.nodeId, id: driveLinks.id })
         .from(driveLinks)
         .where(
             and(
@@ -3779,7 +3974,42 @@ async function openItems(tx: Tx, nodeIds: string[]) {
                 or(isNull(driveLinks.expiresAt), gt(driveLinks.expiresAt, new Date())),
             ),
         );
-    return new Set([...shared, ...linked].map(({ id }) => id));
+    return [
+        ...shared.map(({ nodeId, id }) => ({ nodeId, who: `person:${id}` })),
+        ...linked.map(({ nodeId, id }) => ({ nodeId, who: `link:${id}` })),
+    ];
+}
+
+/*
+ * Everyone besides the uploader who can open what lands on this path (docs/photos-design.md 3.3):
+ * `person:<account id>`, `link:<link id>`, and in a family's folder `family:<group id>`, one entry
+ * however many are in it. Sorted, each once. The owner of a personal drive is not named.
+ */
+async function audienceAt(tx: Tx, workspaceId: string, path: string[]) {
+    const [space] = await tx
+        .select({ groupId: workspaces.groupId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    const who = new Set((await openedTo(tx, path)).map((opened) => opened.who));
+    if (space?.groupId) who.add(`family:${space.groupId}`);
+    return [...who].sort();
+}
+/* The same for a folder, asked before anything is opened at the store; null when it isn't there. */
+export async function audienceOf(workspaceId: string, nodeId: string) {
+    return db.transaction(async (tx) => {
+        const chain = await walk(tx, nodeId);
+        if (!chain || chain.purged || chain.node.workspace_id !== workspaceId) return null;
+        return audienceAt(tx, workspaceId, pathOf(chain));
+    }, FEED_SNAPSHOT);
+}
+/*
+ * What a client sends of it: SHA-256 over the label and the entries, sorted, each on a line of its
+ * own with none after the last. Every client computes the same (drive.audience.test.ts has examples).
+ */
+export function audienceDigest(audience: readonly string[]) {
+    return createHash('sha256')
+        .update(['hushos/upload-audience/v1', ...[...new Set(audience)].sort()].join('\n'))
+        .digest();
 }
 
 function objectKeyFor(workspaceId: string, objectId: string) {

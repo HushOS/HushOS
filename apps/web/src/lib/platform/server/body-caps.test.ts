@@ -1,4 +1,4 @@
-import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
+import { MAX_BATCH_PARTS, MAX_TRASH_BATCH, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import {
     boundBody,
@@ -120,6 +120,67 @@ describe('every other write', () => {
         expect(answer).toBeInstanceOf(Request);
         expect(await (answer as Request).text()).toBe(body);
     });
+
+    test.each(['begin', 'attach', 'complete'])(
+        'the largest %s batch of a phone’s backup fits',
+        async (kind) => {
+            // As drive.server.ts bounds them: every id, seed and envelope at its longest.
+            const of = (length: number) => 'A'.repeat(length);
+            const name = {
+                metadataVersion: 2_147_483_646,
+                keyEpoch: 2_147_483_646,
+                metadataEnvelope: of(5515),
+                metadataSignature: of(86),
+            };
+            const keys = {
+                ...name,
+                parentKeyEpoch: 2_147_483_646,
+                keyEnvelope: of(96),
+                id: ID,
+                idSeed: of(64),
+                parentId: ID,
+            };
+            const version = { contentKeyEnvelope: of(112), versionSignature: of(86) };
+            const file = {
+                begin: {
+                    ...version,
+                    node: { existing: false, ...keys },
+                    versionId: ID,
+                    versionIdSeed: of(64),
+                    objectId: ID,
+                    objectIdSeed: of(64),
+                    contentNonce: of(22),
+                    contentSuite: 3,
+                    chunkCount: 10_000,
+                    ciphertextSize: '9'.repeat(16),
+                },
+                attach: {
+                    id: ID,
+                    audience: of(43),
+                    attach: { ...version, mode: 'sibling', node: keys },
+                },
+                complete: {
+                    id: ID,
+                    audience: of(43),
+                    name: { ...name, changeSeq: Number.MAX_SAFE_INTEGER },
+                    parts: Array.from({ length: MAX_BATCH_PARTS / MAX_UPLOAD_BATCH }, () => ({
+                        partNumber: 10_000,
+                        etag: `"${of(32)}"`,
+                    })),
+                },
+            }[kind];
+            const body = JSON.stringify({
+                workspaceId: ID,
+                parentId: ID,
+                audience: of(43),
+                files: Array.from({ length: MAX_UPLOAD_BATCH }, () => file),
+            });
+            const path = `/api/drive/uploads/${kind}-batch`;
+            expect(await boundBody(send('POST', path, body), signedIn)).toBeInstanceOf(Request);
+            // Not read at all for a stranger.
+            await refused(await boundBody(send('POST', path, body), signedOut), 401);
+        },
+    );
 
     test('a read goes on untouched', async () => {
         const request = new Request(`${ORIGIN}/api/drive/workspace`);

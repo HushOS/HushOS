@@ -7,6 +7,8 @@ import type * as groups from '@hushos/groups/server';
 import {
     abortedUploadResponse,
     beginUploadResponse,
+    begunUploadsResponse,
+    landedUploadsResponse,
     capabilitiesResponse,
     changesResponse,
     completedUploadResponse,
@@ -1222,6 +1224,52 @@ const cases: Record<string, Case> = {
         stray: (v) => [v.node, v.node?.currentVersion].filter(Boolean),
         required: ['published', (v) => delete v.status],
     },
+    'POST /drive/uploads/begin-batch': {
+        schema: begunUploadsResponse,
+        samples: {
+            results: {
+                results: [
+                    { id: versionId, status: 'begun', upload: openUpload, ...partUrls },
+                    {
+                        id: shareId,
+                        status: 'refused',
+                        code: 'over-quota',
+                        message: 'Not enough storage.',
+                        data: { freeBytes: '12' },
+                    },
+                ],
+            } satisfies Reply<typeof drive.beginUploads>,
+        },
+        stray: (v) => [v.results[0], v.results[0].upload, v.results[1], v.results[1].data],
+        required: ['results', (v) => delete v.results[0].upload],
+    },
+    'POST /drive/uploads/{complete,attach}-batch': {
+        schema: landedUploadsResponse,
+        samples: {
+            // What a phone goes by to finish a kept one: who can open it, until when, and how.
+            results: {
+                results: [
+                    { id: versionId, status: 'completed', published: true, node: nodes.file },
+                    {
+                        id: shareId,
+                        status: 'refused',
+                        code: 'audience-changed',
+                        message: 'Who can open this folder has changed.',
+                        data: { audience: [`person:${fileId}`], keptUntil: iso(10) },
+                    },
+                    {
+                        id: folderId,
+                        status: 'refused',
+                        code: 'conflict',
+                        message: 'This file changed while it was uploading.',
+                        data: { conflicted: true, currentVersionId: null, keptUntil: iso(10) },
+                    },
+                ],
+            } satisfies Reply<typeof drive.completeUploads>,
+        },
+        stray: (v) => [v.results[0], v.results[1], v.results[1].data],
+        required: ['results', (v) => delete v.results[1].code],
+    },
     'POST /drive/uploads/:id/abort': {
         schema: abortedUploadResponse,
         samples: { aborted: { aborted: true } satisfies Reply<typeof drive.abortUpload> },
@@ -1582,6 +1630,9 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/uploads/:id/complete': completedUploadResponse,
     'POST /api/drive/uploads/:id/attach': completedUploadResponse,
     'POST /api/drive/uploads/:id/abort': abortedUploadResponse,
+    'POST /api/drive/uploads/begin-batch': begunUploadsResponse,
+    'POST /api/drive/uploads/complete-batch': landedUploadsResponse,
+    'POST /api/drive/uploads/attach-batch': landedUploadsResponse,
     'GET /api/drive/thumbnails': objectUrlsResponse,
     'DELETE /api/drive/nodes/:id': purgedResponse,
     'POST /api/drive/nodes/:id/copy': nodeResponse,
