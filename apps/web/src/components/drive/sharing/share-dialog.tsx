@@ -786,7 +786,9 @@ function ShareForm({
             <>
                 <DialogHeader>
                     <DialogTitle>Turn off this link?</DialogTitle>
-                    <DialogDescription>It stops working for everyone who has it.</DialogDescription>
+                    <DialogDescription>
+                        “{node.name}” stops opening for everyone who has this link.
+                    </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
                     <Button
@@ -846,7 +848,8 @@ function ShareForm({
                         Stop sharing with {firstName(over.share.grantee.name)}?
                     </DialogTitle>
                     <DialogDescription>
-                        They can’t open it any more. Copies they saved stay with them.
+                        {over.share.grantee.name} can’t open “{node.name}” any more. Copies they
+                        saved stay with them.
                     </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -1368,7 +1371,7 @@ function PeopleField({
                                       ? 'They already have this.'
                                       : typed
                                         ? 'Nobody by that name yet. Type their full email.'
-                                        : 'Everyone already has this'}
+                                        : 'Everyone in Contacts already has this'}
                             </p>
                         )}
                     </CommandList>
@@ -1670,7 +1673,7 @@ function LinkCard({
         const value = await clientFor(node.workspaceId).linkUrl(node, link, window.location.origin);
         if (!value)
             throw new Error(
-                'This link is too old to show or change. Turn it off and make a new one.',
+                'This link is too old to show. Turn it off and make a new one to copy it.',
             );
         return value;
     }

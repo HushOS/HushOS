@@ -27,6 +27,16 @@ describe('a request the client gave up on', () => {
     });
 });
 
+describe('a limit the server held', () => {
+    test('is said with the server’s own wait: a day’s limit is never "a minute"', () => {
+        const said = 'That address has had several invitations today. Please try again tomorrow.';
+        expect(errorCopy(new GroupApiError(said, 429, 'rate-limited', null))).toBe(said);
+        expect(errorCopy(new GroupApiError('', 429, 'rate-limited', null))).toBe(
+            'Too many tries. Try again later.',
+        );
+    });
+});
+
 describe('creating a family while waiting to join one', () => {
     test('names the family they wait to join, never as one they’re already in', () => {
         const waiting = new GroupApiError('', 409, 'in-family', {

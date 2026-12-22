@@ -501,7 +501,7 @@ function requireOwnNumber(access: { shareId: string | null }, changeSeq: number 
 const ownerFirst = () =>
     new DriveError(
         'owner-first',
-        'Its owner or a family manager needs to open the latest HushOS before this can move.',
+        'Its owner or a family manager needs to open the latest HushOS before this can move or be renamed.',
         409,
     );
 /* In something set aside as a key change went by, since nothing opened its key (isFrozen in packages/db/src/kept.ts). */
@@ -933,7 +933,11 @@ async function busyAsConflict<T>(pending: Promise<T>) {
         return await pending;
     } catch (error) {
         if (error instanceof driveRepository.BatchBusyError)
-            throw new DriveError('conflict', 'Too many tries. Wait a minute, then try again.', 409);
+            throw new DriveError(
+                'conflict',
+                'Too much is changing here at once. Try again in a moment.',
+                409,
+            );
         throw error;
     }
 }
@@ -1408,7 +1412,7 @@ export async function shareNode(
         case 'shared-by-other':
             throw new DriveError(
                 'conflict',
-                'Someone in your family already shared this with them. Only they or a family manager can change it.',
+                'Someone in your family already shared this with them. Only they can change it. A family manager can end it.',
                 409,
             );
         case 'unsupported':

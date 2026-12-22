@@ -747,6 +747,10 @@ describe('admission with billing on', () => {
             await billing.reconcileGroup(fam.groupId);
             // Nothing live: they may leave, and as its last member, dissolve it, once they
             // confirm the plan ends (asked first, by id).
+            // A plan paused by choice is never called unpaid.
+            await expect(groups.leave(fam.organizer.userId, fam.groupId)).rejects.toThrow(
+                `Your ${status} Family plan for the family ends at once when you leave.`,
+            );
             expect(await refusal(groups.leave(fam.organizer.userId, fam.groupId))).toEqual({
                 code: 'ends-lapsed',
                 status: 409,
@@ -964,7 +968,7 @@ describe('admission with billing on', () => {
         ).rejects.toMatchObject({
             code: 'payer',
             message:
-                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.',
         });
         expect(polar.revokes).toEqual([]);
         expect(await state(fam.groupId, plain.userId)).toBe('active');
@@ -989,7 +993,8 @@ describe('admission with billing on', () => {
             groups.removalPreview(fam.organizer.userId, fam.groupId, plain.userId),
         ).rejects.toMatchObject({
             code: 'payer',
-            message: 'They pay for the family’s plan. They need to cancel it first.',
+            message:
+                'They pay for the family’s plan. They need to cancel it first, or contact support.',
         });
         expect(polar.revokes).toEqual([]);
     });
@@ -1029,7 +1034,7 @@ describe('admission with billing on', () => {
         ).rejects.toMatchObject({
             code: 'payer',
             message:
-                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.',
         });
         expect(polar.revokes).toEqual([]);
         expect(await state(fam.groupId, plain.userId)).toBe('active');

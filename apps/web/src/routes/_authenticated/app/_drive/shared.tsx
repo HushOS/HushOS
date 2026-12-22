@@ -636,9 +636,9 @@ function ByMe() {
                         </AlertDialogTitle>
                         <AlertDialogDescription>
                             {stopping?.kind === 'link'
-                                ? 'It stops working for everyone who has it.'
+                                ? `“${displayName(stopping.link.node)}” stops opening for everyone who has this link.`
                                 : stopping
-                                  ? 'They can’t open it any more. Copies they saved stay with them.'
+                                  ? `${stopping.share.grantee.name} can’t open “${displayName(stopping.share.node)}” any more. Copies they saved stay with them.`
                                   : ''}
                         </AlertDialogDescription>
                     </AlertDialogHeader>

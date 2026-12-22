@@ -1,7 +1,7 @@
 import type { NodeView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
-import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
 import { nodeSize } from '@/lib/drive/drive';
@@ -171,10 +171,12 @@ export async function makeImagesPdf(queryClient: QueryClient, job: ImagesPdfJob)
         if (!saving) throw new Error(TOOL_FAILED);
         await saving;
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.
-        await endRun(save);
+        const retired = await endRun(save);
         row.update({
             phase: 'done',
-            line: `Saved in ${job.folderName}`,
+            line: retired
+                ? `Saved in ${job.folderName}`
+                : `Saved in ${job.folderName}. ${MAY_ASK_AGAIN}`,
             progress: null,
         });
     } catch (error) {

@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
@@ -378,7 +378,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         // Every file read: the line goes on counting what has landed.
         row.update({ phase: 'saving' });
         await Promise.all(saving);
-        await endRun(save!);
+        const retired = await endRun(save!);
         // The new folder in its place in the list.
         void queryClient.invalidateQueries({
             queryKey: folderQueryOptions(job.folder.id, job.folder.workspaceId).queryKey,
@@ -386,7 +386,7 @@ export async function extractArchive(queryClient: QueryClient, job: ExtractJob) 
         const said = [extractWords.done(top), leftWords(manifest!.left)].filter(Boolean).join('. ');
         row.update({
             phase: 'done',
-            line: said,
+            line: retired ? said : `${said}. ${MAY_ASK_AGAIN}`,
             outcome: extractWords.extracted(job.archive.name),
             progress: null,
         });

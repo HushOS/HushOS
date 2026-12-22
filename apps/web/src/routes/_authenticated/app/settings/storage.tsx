@@ -359,6 +359,7 @@ function BillingPage() {
         run('resume', async () => {
             settle(await billingApi.resume());
             cue('success');
+            setNotice({ tone: 'success', text: 'Your plan renews again.' });
         });
 
     // `?plan=` is the plan being considered. A new subscriber goes straight to

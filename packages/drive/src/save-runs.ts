@@ -689,6 +689,9 @@ function ownedParts(bytes: Uint8Array | Uint8Array[], keepCallers = false) {
     });
 }
 
+/* What a save says after its result when endRun answers false: the next open may take it for an interrupted one. */
+export const MAY_ASK_AGAIN = 'HushOS may ask about it again.';
+
 /*
  * Ends a run whose results are in (an editor's save): its record goes, its lock and listener with
  * it. A record this device wouldn't retire is asked again, never the upload; past the tries the run

@@ -584,7 +584,7 @@ export class AnotherChangeWaitsError extends Error {
         readonly other: string,
         readonly who: string,
     ) {
-        super(`${other}’s account changed too. Continue with ${other} first.`);
+        super(`${other}’s account changed too. Reload, then continue with everyone together.`);
     }
 }
 

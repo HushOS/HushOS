@@ -2103,7 +2103,7 @@ async function refuseWhileHoldingGroups(userId: string) {
     // The last member of a family with a plan still paid for: deleting would dissolve it.
     if (blockers.some((blocker) => blocker.reason === 'billed'))
         throw new AuthError(
-            'You pay for a family plan. Cancel it on the family’s page at hushos.com, then delete your account.',
+            'Your family still has a paid plan. Cancel it on the family’s page at hushos.com first, or contact support.',
             409,
         );
     // In DESIGN.md's words: an organizer can't leave, and nor can a family's last manager.

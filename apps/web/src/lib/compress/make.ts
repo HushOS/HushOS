@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
@@ -278,13 +278,15 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
         // Every byte came and the worker checked every file: the upload may complete.
         (feed as UploadFeed | null)?.end();
         await (saving as Promise<unknown>);
-        await endRun(run);
+        const retired = await endRun(run);
         void queryClient.invalidateQueries({
             queryKey: folderQueryOptions(job.folder.id, job.folder.workspaceId).queryKey,
         });
         row.update({
             phase: 'done',
-            line: compressWords.savedIn(job.folderName),
+            line: retired
+                ? compressWords.savedIn(job.folderName)
+                : `${compressWords.savedIn(job.folderName)}. ${MAY_ASK_AGAIN}`,
             progress: null,
         });
     } catch (error) {

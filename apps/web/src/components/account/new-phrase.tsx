@@ -19,7 +19,7 @@ const words = {
         applied:
             'Your password is changed, and your old phrase no longer works. Save these 24 words.',
         unknown:
-            'We couldn’t confirm the change. If your new password works, these words are your phrase; if not, your old ones are. Keep both until you’ve signed in.',
+            'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
     },
     rotation: {
         applied: 'Your old phrase no longer works. Save these 24 words.',

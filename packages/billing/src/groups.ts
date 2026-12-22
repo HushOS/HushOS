@@ -2123,8 +2123,8 @@ export function lapsedPlanStaysRefusal(error: LapsedFamilyPlanError, who: 'payer
         // family page): where to cancel on the web, or support.
         case 'live':
             return self
-                ? 'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first.'
-                : 'They pay for the family’s plan. They need to cancel it first.';
+                ? 'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.'
+                : 'They pay for the family’s plan. They need to cancel it first, or contact support.';
     }
 }
 

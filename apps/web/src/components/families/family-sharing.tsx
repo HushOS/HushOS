@@ -287,6 +287,11 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
             return 'An item';
         }
     };
+    /* Whose access ends, and to what: every share asks with the same title. */
+    const endingWords = (grant: Grant) =>
+        grant.kind === 'link'
+            ? `“${nameOf(grant)}” stops opening for everyone who has this link.`
+            : `${grant.to} can’t open “${nameOf(grant)}” any more. Copies they saved stay with them.`;
     return (
         <SettingsGroup title="Shared outside the family">
             {listed.isError ? (
@@ -328,7 +333,7 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
                     <AlertDialogHeader>
                         <AlertDialogTitle>End this share?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            They can’t open it any more. Copies they saved stay with them.
+                            {ending && endingWords(ending)}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
