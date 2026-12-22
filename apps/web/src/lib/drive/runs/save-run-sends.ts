@@ -96,8 +96,9 @@ export function cleanUpSends(
             }),
         // Delete forever as the Trash page does it (lib/drive/trash-batch.ts purgeBatch): a request the
         // workspace was too busy for is sent again, and items left `busy` too, while that helps.
-        // One no longer what the run made is `changed`, and stays in the Trash; one no longer in it is
-        // `put-back`, and stays where it is.
+        // One no longer what the run made is `changed`, and stays in the Trash; so does one that isn't
+        // only theirs to delete (`forbidden`), which asking again wouldn't change. One no longer in it
+        // is `put-back`, and stays where it is.
         purge: async (workspaceId, ids, made) => {
             const told = new Map<string, ItemFate>();
             const refusedWhole = new Set<string>();
@@ -121,7 +122,10 @@ export function cleanUpSends(
                     try {
                         const answer = await send(ws, nodeIds);
                         for (const item of answer.results)
-                            if (item.status === 'refused' && item.reason === 'changed')
+                            if (
+                                item.status === 'refused' &&
+                                (item.reason === 'changed' || item.reason === 'forbidden')
+                            )
                                 told.set(item.id, 'changed');
                             else if (item.status === 'refused' && item.reason === 'not-trashed')
                                 told.set(item.id, 'put-back');
