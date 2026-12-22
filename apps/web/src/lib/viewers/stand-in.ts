@@ -38,6 +38,13 @@ export function pictureSize(
     return { width: width * scale, height: height * scale, atLeast: true };
 }
 
+/* The picture at `url` where the browser has it already, on show somewhere or not let go of yet; else null. */
+export function atHand(url: string) {
+    const image = new Image();
+    image.src = url;
+    return image.complete && image.naturalWidth > 0 ? image : null;
+}
+
 /*
  * The stand-in for a file about to open; undefined for the moment it takes to decode, null where there is
  * none. Null too while one that came only later decodes: a spinner is up by then, and stays until it can
@@ -60,11 +67,9 @@ export function useStandIn(
     };
     const [atOnce] = useState(url !== null);
     const [seen, setSeen] = useState<{ url: string; standIn: StandIn | null } | null>(() => {
-        if (!url) return null;
-        const image = new Image();
-        image.src = url;
-        // On show in the list already, so the browser has it: the viewer's first frame can have it too.
-        return image.complete && image.naturalWidth > 0 ? standInOf(image) : null;
+        // On show in the list already: the viewer's first frame can have it too.
+        const image = url === null ? null : atHand(url);
+        return image && standInOf(image);
     });
     const known = seen?.url === url;
     useEffect(() => {

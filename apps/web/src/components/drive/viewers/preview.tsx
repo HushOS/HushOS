@@ -93,7 +93,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
-import { type StandIn, useStandIn } from '@/lib/viewers/stand-in';
+import { atHand, type StandIn, useStandIn } from '@/lib/viewers/stand-in';
 import { swipeAllowed } from '@/lib/viewers/swipe';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
 import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
@@ -861,7 +861,8 @@ export function PreviewBody({
         open,
     );
     // Only for the file itself, as listed: an archive's entry has no thumbnail of its own.
-    const standsIn = !open && !held && remembered === null && (kind === 'image' || kind === 'pdf');
+    const standsIn =
+        !open && !held && (kind === 'image' || (kind === 'pdf' && remembered === null));
     const standIn = useStandIn(standsIn ? node : null, kind === 'pdf' ? 'pdf' : 'image');
     // A file of no known kind shown as text from memory: the viewer's own file (not an archive's entry) offers Edit.
     const reportText = useContext(SniffedText);
@@ -893,7 +894,15 @@ export function PreviewBody({
         );
     if (error) return <Failed message={error} onDownload={download} />;
     if (remembered?.kind === 'image')
-        return <ImageFrame url={remembered.url} node={node} large={opened} onDownload={download} />;
+        return (
+            <ImageFrame
+                url={remembered.url}
+                standIn={standIn}
+                node={node}
+                large={opened}
+                onDownload={download}
+            />
+        );
     if (remembered?.kind === 'text')
         return (
             <TextFrame
@@ -1140,7 +1149,7 @@ function ImageFrame({
     standIn?: StandIn | null;
     /* The stand-in's place can't be told in this window: the caller goes back to its spinner. */
     onMisplaced?: () => void;
-    /* What showed before the picture came, where there is no stand-in; none for a remembered one. */
+    /* What showed before the picture came, where there is no stand-in. */
     opening?: ReactNode;
     progress?: ReadProgress | null;
     node: DriveNode;
@@ -1149,7 +1158,8 @@ function ImageFrame({
     onDownload?: () => void;
 }) {
     const [broken, setBroken] = useState(false);
-    const [drawn, setDrawn] = useState(false);
+    // One remembered from before is most times still at hand: nothing need stand in its place.
+    const [drawn, setDrawn] = useState(() => url !== null && atHand(url) !== null);
     if (broken)
         return (
             <Notice
@@ -1166,7 +1176,7 @@ function ImageFrame({
             tabIndex={-1}
             className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 outline-none sm:p-6"
         >
-            {url ? (
+            {url && (
                 <img
                     src={url}
                     alt={node.name}
@@ -1180,14 +1190,14 @@ function ImageFrame({
                     onError={() => setBroken(true)}
                     className="max-h-full max-w-full rounded-sm object-contain"
                 />
-            ) : (
-                <StandInProgress progress={progress} />
             )}
             {standIn ? (
                 <StandInPicture standIn={standIn} gone={drawn} onMisplaced={onMisplaced} />
             ) : (
                 opening && !drawn && <div className="absolute inset-0 flex">{opening}</div>
             )}
+            {/* Over the stand-in, which may fill the window. */}
+            {!url && <StandInProgress progress={progress} />}
         </div>
     );
 }
