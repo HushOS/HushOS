@@ -1,0 +1,14 @@
+packages/crypto/src/__fixtures__/core-files-v4.json
+  h_f7ba60a6997566 1-51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "43a59aef71abca4ce4014047fd8714d9b2772ef7",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
