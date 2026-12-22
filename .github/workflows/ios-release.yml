@@ -8,9 +8,10 @@ name: iOS release
 #   (apps/ios/scripts/release-ipa.sh). It holds no key.
 # - the app-store job archives, signs and uploads the build to App Store Connect, where it lands
 #   in TestFlight (apps/ios/scripts/archive.sh).
-# - the testflight-note job waits until Apple has processed that build and writes its What to Test
-#   (apps/ios/scripts/testflight-note.ts). The release never depends on it: if Apple is slow or
-#   refuses, the job fails, the run still succeeds, and it is run again by hand:
+# - once that build is uploaded, a second run starts at the same tag (action=testflight-note). It
+#   waits until Apple has processed the build and writes its What to Test
+#   (apps/ios/scripts/testflight-note.ts). The release never waits for it or depends on it: if Apple
+#   is slow or refuses, only that run fails, and it is started again by hand:
 #
 #   gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note
 #
@@ -33,7 +34,7 @@ name: iOS release
 # App Store Connect API key with the Admin role (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8: the .p8
 # file's text) and the team (vars.APPLE_TEAM_ID). Xcode signs with it and keeps nothing: Apple
 # manages the distribution certificate. Until the environment holds the key, the App Store jobs
-# say what is missing and succeed without doing anything. See docs/release/apple.md.
+# fail and say what is missing. See docs/release/apple.md.
 on:
     release:
         types: [published]
@@ -71,7 +72,8 @@ on:
 permissions: {}
 
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
+    # The TestFlight note waits for Apple, so it is in a group of its own and holds back nothing.
+    group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.action == 'testflight-note' && '-testflight-note' || '' }}
     cancel-in-progress: false
 
 jobs:
@@ -216,17 +218,35 @@ jobs:
                   unset KEY_P8
                   apps/ios/scripts/archive.sh
 
-    # What to Test on this tag's build in TestFlight. After an upload no job waits for this one and the
-    # run succeeds without it; by hand its failure is the run's. A submit for the same tag starts once
-    # this run is over: it would wait for the same processing.
+    # What to Test, in a run of its own: Apple takes up to an hour to process the build, and this run
+    # holds back every other one for the tag until it ends. A failure here is only a warning.
+    start-testflight-note:
+        name: Start TestFlight What to Test
+        needs: [release, app-store]
+        if: needs.release.outputs.action == 'upload'
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        continue-on-error: true
+        permissions:
+            actions: write
+        steps:
+            - name: Start it at the same tag
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  TAG: ${{ needs.release.outputs.tag }}
+                  WHATS_NEW: ${{ inputs.whats-new }}
+              run: |
+                  gh workflow run ios-release.yml --ref "$TAG" -f action=testflight-note -f whats-new="$WHATS_NEW" || {
+                      echo "::warning title=No What to Test in TestFlight::The build is uploaded, but its note was not started. Run: gh workflow run ios-release.yml --ref $TAG -f action=testflight-note"
+                      exit 1
+                  }
+
+    # What to Test on this tag's build in TestFlight, once Apple has processed it.
     testflight-note:
         name: TestFlight What to Test
-        needs: [release, app-store]
-        if: >-
-            !cancelled() && (needs.release.outputs.action == 'testflight-note' ||
-            needs.release.outputs.action == 'dry-run' ||
-            (needs.release.outputs.action == 'upload' && needs.app-store.result == 'success'))
-        continue-on-error: ${{ needs.release.outputs.action == 'upload' }}
+        needs: release
+        if: needs.release.outputs.action == 'testflight-note' || needs.release.outputs.action == 'dry-run'
         runs-on: ubuntu-latest
         timeout-minutes: 75
         environment: app-store
@@ -249,12 +269,6 @@ jobs:
                   BUILD_OVERRIDE: ${{ inputs.build }}
                   DRY_RUN: ${{ needs.release.outputs.action == 'dry-run' && '1' || '0' }}
               run: apps/ios/scripts/with-store-key.sh testflight-note.ts
-            - name: Say how to run it again
-              if: failure() && needs.release.outputs.action == 'upload'
-              env:
-                  TAG: ${{ needs.release.outputs.tag }}
-              run: |
-                  echo "::warning title=No What to Test in TestFlight::The build is uploaded, but its note was not written. The release goes on; write it with: gh workflow run ios-release.yml --ref $TAG -f action=testflight-note"
 
     # App Review: this tag's build, under the version made or found for it, with What's New.
     # dry-run reads the same things and says what submit would do.

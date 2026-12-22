@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /*
  * Writes a TestFlight build's What to Test, what a tester reads before opening it, through the App
- * Store Connect API. ios-release.yml runs it after each upload and for `action=testflight-note`;
- * it also runs on a Mac:
+ * Store Connect API. ios-release.yml runs it for `action=testflight-note`, which it starts itself
+ * after each upload; it also runs on a Mac:
  *
  *   ASC_KEY_PATH=key.p8 ASC_KEY_ID=… ASC_ISSUER_ID=… VERSION=1.2.3 BUILD=701 \
  *       bun apps/ios/scripts/testflight-note.ts
@@ -88,5 +88,8 @@ for (const locale of locales) {
         });
 }
 
-const detail = (await call('GET', `/v1/builds/${id}/buildBetaDetail`)).data as Resource;
-console.log(`For internal testers it is ${text(detail, 'internalBuildState') || 'in no state'}.`);
+// Said for whoever reads the log; the note is written, whatever comes of this.
+const detail = await call('GET', `/v1/builds/${id}/buildBetaDetail`).catch(() => undefined);
+console.log(
+    `For internal testers it is ${text(detail?.data as Resource | undefined, 'internalBuildState') || '(not known)'}.`,
+);

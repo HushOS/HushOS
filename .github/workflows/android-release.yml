@@ -17,7 +17,7 @@ name: Android release
 # and this workflow takes the tag from that ref. Google is reached through Workload Identity
 # Federation (the environment's PLAY_WIF_PROVIDER and PLAY_SERVICE_ACCOUNT variables): no
 # Google key exists to leak. Until the environment holds those and the upload key, the bundle
-# job says what is missing and the run succeeds without doing anything.
+# job fails and says what is missing.
 # See CONTRIBUTING.md (Releasing) and docs/release/google-play-ci.md.
 on:
     release:

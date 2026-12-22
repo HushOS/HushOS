@@ -144,7 +144,7 @@ Facts: new apps must ship as App Bundles with Play App Signing (https://develope
 3. **Releases** tab > **Create new release**.
 4. **App integrity / Play App Signing:** on the first release Play asks how the app is signed. Choose **Use Google-generated key** (the default). Your upload key is whatever signed this first bundle. Google now also enrolls new apps in "quantum-ready, hybrid signing".
 5. **App bundles:** **Upload** the `.aab`.
-6. **Release name:** `1.0.0 (1)`. **Release notes:** from store-listing.md for the first release, from whats-new.txt after it.
+6. **Release name:** `1.0.0 (1)`. **Release notes:** from store-listing.md for the first release, after it what `scripts/whats-new.sh --max 500 X.Y.Z` prints.
 7. **Next** > review the warnings > **Save and publish** (or **Start rollout to Internal testing**). Errors are not fine. The bundle carries both the R8 mapping and the native debug symbols, so a warning that either is missing means the bundle wasn't built as above (for the symbols: the pinned NDK wasn't installed); rebuild rather than publish it.
 8. **Testers** tab > **Copy link** under "How testers join your test". Each tester opens it on their phone signed in to that Google account, accepts, then installs from Play. Google says a first test link can take a few hours to start working.
 

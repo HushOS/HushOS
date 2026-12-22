@@ -1,6 +1,6 @@
 # Google Play from GitHub Actions
 
-`.github/workflows/android-release.yml` builds the Android app of every release at its tag and puts it on Google Play's internal testing track, then attaches the APK to the GitHub release. Production stays a deliberate step: one command, run after the internal build has been checked on a phone. Until the setup below is done, the workflow logs a notice naming what is missing and succeeds without doing anything; the manual flow (google.md, section 10) keeps working either way.
+`.github/workflows/android-release.yml` builds the Android app of every release at its tag and puts it on Google Play's internal testing track, then attaches the APK to the GitHub release. Production stays a deliberate step: one command, run after the internal build has been checked on a phone. Until the setup below is done, the workflow fails, naming what is missing; the manual flow (google.md, section 10) keeps working either way.
 
 ## What runs, and when
 

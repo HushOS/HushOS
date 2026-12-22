@@ -181,7 +181,7 @@ internal_track() {
     TRACK=$(jq -c --arg name "$NAME" --arg code "$CODE" --arg notes "$notes" '{
         track: "internal",
         releases: [{name: $name, versionCodes: [$code], status: "completed"}
-            + (if .releaseNotes then {releaseNotes: .releaseNotes}
+            + (if (.releaseNotes // []) != [] then {releaseNotes: .releaseNotes}
                 elif $notes != "" then {releaseNotes: [{language: "en-US", text: $notes}]}
                 else {} end)]
     }' <<< "${existing:-"{}"}")

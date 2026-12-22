@@ -9,7 +9,7 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
 
 1. **Write What's New** in [whats-new.txt](whats-new.txt), before the release pull request is merged and in a pull request of its own (release-please rewrites its own branch). TestFlight (What to Test), the App Store and Google Play all show this text:
     - the first line is the version the release pull request names, alone, then an empty line;
-    - below it, one line for each change a person would notice, in plain words, the most important first. Not release-please's list of commits;
+    - below it, one line for each change a person would notice, in plain words that fit both phones, the most important first. Not release-please's list of commits;
     - 500 characters in all where you can: Google Play takes no more, and gets only the whole lines that fit. TestFlight and the App Store take 4,000.
 
     If the first line isn't this release's version (the file is still the last release's), TestFlight and Google Play say "Fixes and small improvements." and the run warns; the App Store submission stops until `-f whats-new="…"` gives a text.
@@ -21,7 +21,7 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
     ```
 
-4. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight), writes its What to Test once Apple has processed it, and attaches the unsigned IPA to the GitHub release. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
+4. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight) and attaches the unsigned IPA to the GitHub release. A second run then writes the build's What to Test once Apple has processed it. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
 
     ```sh
     git checkout vX.Y.Z
@@ -29,7 +29,7 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     bun run ios:release-ipa vX.Y.Z     # the unsigned IPA on the GitHub release
     ```
 
-    If only the note failed (the run says so in a warning), write it again: `gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note`.
+    After an upload from a Mac, or if the run for the note failed, write the note: `gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note`.
 
 5. **Submit the iPhone build for review** once it has processed in TestFlight:
 

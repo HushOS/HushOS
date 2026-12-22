@@ -5,7 +5,6 @@
         "vitest.config.ts",
         "playwright.config.ts",
         "scripts/**/*.ts",
-        "apps/ios/scripts/**/*.ts",
         "e2e/**/*.ts"
     ],
     "compilerOptions": {

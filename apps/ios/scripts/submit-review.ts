@@ -21,7 +21,7 @@
  * it withdraws that version's submission and makes it this release's version by changing its
  * number, since App Store Connect makes no new version beside an unreleased one. The same goes for
  * a version withdrawn or rejected earlier. That version never reached the App Store, so its What's
- * New is kept after WHATS_NEW (its lines not already there), and WHATS_NEW is then required.
+ * New is kept after this release's text (its lines not already there), which is then required.
  * Without SUPERSEDE it stops in both cases and says so. It never supersedes this version itself or
  * a later one, and reads the waiting submission again just before withdrawing it; a review that
  * starts in the instant between that read and the withdrawal would still be withdrawn (Apple has

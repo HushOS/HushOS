@@ -119,7 +119,7 @@ After the upload, App Store Connect > **TestFlight** shows the build as **Proces
 
 ### From a release, in CI
 
-`.github/workflows/ios-release.yml` does this on every published release, on a macOS runner: the **ipa** job attaches the unsigned sideload IPA to the GitHub release (`apps/ios/scripts/release-ipa.sh`), the **app-store** job runs `archive.sh` and uploads the build, and the **testflight-note** job writes the build's What to Test (section 13). App Review stays a step a person takes, from the tag, once the TestFlight build has been checked:
+`.github/workflows/ios-release.yml` does this on every published release: on a macOS runner, the **ipa** job attaches the unsigned sideload IPA to the GitHub release (`apps/ios/scripts/release-ipa.sh`), and the **app-store** job runs `archive.sh` and uploads the build. It then starts a second run, which writes the build's What to Test (section 13). App Review stays a step a person takes, from the tag, once the TestFlight build has been checked:
 
 ```sh
 gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit
@@ -218,7 +218,7 @@ https://developer.apple.com/help/app-store-connect/test-a-beta-version/testfligh
 3. Install **TestFlight** from the App Store on your iPhone, accept the email invitation, install HushOS.
 4. On the real phone, run the device checks in checklist.md, the real-domain link test above all.
 
-**What to Test**, which a tester reads before opening a build, comes from the release's text in `whats-new.txt` (README.md, "Each release"). After each upload, `apps/ios/scripts/testflight-note.ts` waits up to an hour for Apple to process the build and writes it in each language TestFlight has for the app. The release doesn't depend on it: if Apple is slow or refuses, the job fails with a warning, the run still succeeds, and it runs again by hand, with `-f whats-new="…"` to write another text and `-f build=N` for a re-upload:
+**What to Test**, which a tester reads before opening a build, comes from the release's text in `whats-new.txt` (README.md, "Each release"). After each upload, ios-release.yml starts a run of its own for it: `apps/ios/scripts/testflight-note.ts` waits up to an hour for Apple to process the build and writes it in each language TestFlight has for the app. The release neither waits for it nor depends on it. If that run fails, or the build was uploaded from a Mac, start it by hand, with `-f whats-new="…"` to write another text and `-f build=N` for a re-upload:
 
 ```sh
 gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note
