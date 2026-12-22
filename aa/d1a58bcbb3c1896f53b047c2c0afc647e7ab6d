@@ -1,0 +1,39 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_45f6b5126a6905 232-233,307,314,571,627-628
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/SignupRules.kt
+  s_4677cab5ae2f49::t_8dcbffcd849e8f 53-55
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_587aa26df765f3 295,446,465,619-620,647,830,935,979
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignupScreen.kt
+  s_4677cab5ae2f49::t_0916acf809437c 77-80,85,143,151,163-164
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/PlanStandingTest.kt
+  s_4677cab5ae2f49::t_032152ede04d8b 43,52
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ProblemsTest.kt
+  s_4677cab5ae2f49::t_1df16cf55e5b09 96
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_3682c295a811f2 162,410,412,439,517,542,677-679,823,886,967,1163,1225
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_1dcf083480cb41 66,78-79,233
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_c2547d620cd3c1 172,187,195-201,209-210,227,346
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_ad8fa544d33e33 647
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Recovery.swift
+  s_4677cab5ae2f49::t_a7ddb3343f3493 178,455,459
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aad1a58bcbb3c1896f53b047c2c0afc647e7ab6d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
