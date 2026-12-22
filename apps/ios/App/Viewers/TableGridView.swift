@@ -33,15 +33,23 @@ struct TableGridView: View {
     @State private var position = ScrollPosition()
     @State private var scroll = TableScroll()
 
-    private static let cellWidth: CGFloat = 132
-    private static let rowHeight: CGFloat = 40
+    @Environment(\.dynamicTypeSize) private var textSize
+    /* The largest text the grid takes: beyond it a date's column would be wider than a phone. A cell tapped shows its value at any size. */
+    private static let largest = DynamicTypeSize.accessibility2
+    /* How much larger than usual the cells' text is: columns and row numbers widen with it, and rows by a line's height. */
+    private var scale: CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(min(textSize, Self.largest)))
+        return max(1, UIFontMetrics(forTextStyle: .callout).scaledValue(for: 100, compatibleWith: traits) / 100)
+    }
+    private var cellWidth: CGFloat { (132 * scale).rounded() }
+    private var rowHeight: CGFloat { (40 + 21 * (scale - 1)).rounded() }
     /* The letters' row: 44 points to tap. */
     private static let headerHeight: CGFloat = 44
 
     var body: some View {
         let rows = Int(doc.rows())
         let columns = max(Int(doc.columns()), 1)
-        let numbers = max(44, CGFloat(String(rows).count) * 9 + 20)
+        let numbers = max(44, (CGFloat(String(rows).count) * 9 * scale + 20).rounded())
         Group {
             if rows == 0 {
                 VStack(spacing: Alpine.Space.s4) {
@@ -52,7 +60,7 @@ struct TableGridView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                grid(rows: rows, columns: columns, numbers: numbers)
+                grid(rows: rows, columns: columns, numbers: numbers).dynamicTypeSize(...Self.largest)
             }
         }
         .sheet(item: $editing) { at in
@@ -69,7 +77,7 @@ struct TableGridView: View {
                 Section {
                     ForEach(0 ..< rows, id: \.self) { row in
                         TableRowView(doc: doc, row: row, columns: columns, numbers: numbers, revision: revision,
-                                     chosen: chosen, dragged: drag, cellWidth: Self.cellWidth, height: Self.rowHeight,
+                                     chosen: chosen, dragged: drag, cellWidth: cellWidth, height: rowHeight,
                                      open: open, menu: { cellMenu($0, rows: rows, columns: columns) },
                                      number: { number(row, of: rows, width: numbers) })
                     }
@@ -127,7 +135,7 @@ struct TableGridView: View {
                     .font(Theme.Text.footnote.weight(.semibold))
                     .foregroundStyle(chosen?.column == column ? Alpine.ink : Alpine.inkMuted)
                     .padding(.leading, Alpine.Space.s2)
-                    .frame(width: Self.cellWidth, height: Self.headerHeight, alignment: .leading)
+                    .frame(width: cellWidth, height: Self.headerHeight, alignment: .leading)
                     .background(drag?.marks(.column, column) == true ? Alpine.tint : Alpine.surface)
                     .border(Alpine.rule, width: 0.5)
                     .modifier(HeaderActions(axis: .column, index: column, count: columns, editable: editable,
@@ -142,7 +150,7 @@ struct TableGridView: View {
         Text("\(row + 1)")
             .font(Theme.Text.footnote.monospacedDigit())
             .foregroundStyle(chosen?.row == row ? Alpine.ink : Alpine.inkMuted)
-            .frame(width: width - Alpine.Space.s2, height: Self.rowHeight, alignment: .trailing)
+            .frame(width: width - Alpine.Space.s2, height: rowHeight, alignment: .trailing)
             .padding(.trailing, Alpine.Space.s2)
             .background(drag?.marks(.row, row) == true ? Alpine.tint : Alpine.surface)
             .border(Alpine.rule, width: 0.5)
@@ -156,7 +164,7 @@ struct TableGridView: View {
             insert(axis, at: at)
             // The + stays under the finger, with the new row or column beside it.
             guard let was = scroll.geometry else { return }
-            let by = axis == .row ? CGSize(width: 0, height: Self.rowHeight) : CGSize(width: Self.cellWidth, height: 0)
+            let by = axis == .row ? CGSize(width: 0, height: rowHeight) : CGSize(width: cellWidth, height: 0)
             let most = CGPoint(x: was.contentSize.width + by.width - was.containerSize.width,
                                y: was.contentSize.height + by.height + was.contentInsets.bottom - was.containerSize.height)
             let to = CGPoint(x: max(0, min(was.contentOffset.x + by.width, most.x)), y: max(0, min(was.contentOffset.y + by.height, most.y)))
@@ -173,8 +181,8 @@ struct TableGridView: View {
     private func openMenu(_ axis: TableAxis, _ index: Int, numbers: CGFloat) {
         let offset = scroll.offset
         let frame = axis == .row
-            ? CGRect(x: -offset.x, y: Self.headerHeight + CGFloat(index) * Self.rowHeight - offset.y, width: numbers, height: Self.rowHeight)
-            : CGRect(x: numbers + CGFloat(index) * Self.cellWidth - offset.x, y: 0, width: Self.cellWidth, height: Self.headerHeight)
+            ? CGRect(x: -offset.x, y: Self.headerHeight + CGFloat(index) * rowHeight - offset.y, width: numbers, height: rowHeight)
+            : CGRect(x: numbers + CGFloat(index) * cellWidth - offset.x, y: 0, width: cellWidth, height: Self.headerHeight)
         menu = HeaderMenuAt(opened: menu.opened + 1, frame: frame, axis: axis, index: index)
     }
 
@@ -262,10 +270,10 @@ struct TableGridView: View {
     private func header(at point: CGPoint, rows: Int, columns: Int, numbers: CGFloat) -> (axis: TableAxis, index: Int)? {
         let x = point.x + scroll.offset.x, y = point.y + scroll.offset.y
         if point.y < Self.headerHeight {
-            let column = Int(((x - numbers) / Self.cellWidth).rounded(.down))
+            let column = Int(((x - numbers) / cellWidth).rounded(.down))
             return x >= numbers && column < columns ? (.column, column) : nil
         }
-        let row = Int(((y - Self.headerHeight) / Self.rowHeight).rounded(.down))
+        let row = Int(((y - Self.headerHeight) / rowHeight).rounded(.down))
         return x < numbers && row < rows ? (.row, row) : nil
     }
 
@@ -283,8 +291,8 @@ struct TableGridView: View {
             ? min(max(now.at.y, Self.headerHeight), size.height) + scroll.offset.y - Self.headerHeight
             : min(max(now.at.x, 0), size.width) + scroll.offset.x - numbers
         now.boundary = now.axis == .row
-            ? TableEditing.boundary(at: along, size: Self.rowHeight, count: rows)
-            : TableEditing.boundary(at: along, size: Self.cellWidth, count: columns)
+            ? TableEditing.boundary(at: along, size: rowHeight, count: rows)
+            : TableEditing.boundary(at: along, size: cellWidth, count: columns)
         now.offset = scroll.offset
         if now != drag { drag = now }
     }
@@ -317,13 +325,13 @@ struct TableGridView: View {
             HeaderMenu(at: menu, items: headerItems).frame(width: menu.frame.width, height: menu.frame.height)
                 .offset(x: menu.frame.minX, y: menu.frame.minY)
             if let drag, drag.to != nil {
-                let width = numbers + CGFloat(columns) * Self.cellWidth, height = Self.headerHeight + CGFloat(rows) * Self.rowHeight
+                let width = numbers + CGFloat(columns) * cellWidth, height = Self.headerHeight + CGFloat(rows) * rowHeight
                 if drag.axis == .row {
                     Alpine.primary.frame(width: width, height: 2)
-                        .offset(x: -drag.offset.x, y: Self.headerHeight + CGFloat(drag.boundary) * Self.rowHeight - drag.offset.y - 1)
+                        .offset(x: -drag.offset.x, y: Self.headerHeight + CGFloat(drag.boundary) * rowHeight - drag.offset.y - 1)
                 } else {
                     Alpine.primary.frame(width: 2, height: height - drag.offset.y)
-                        .offset(x: numbers + CGFloat(drag.boundary) * Self.cellWidth - drag.offset.x - 1)
+                        .offset(x: numbers + CGFloat(drag.boundary) * cellWidth - drag.offset.x - 1)
                 }
             }
         }

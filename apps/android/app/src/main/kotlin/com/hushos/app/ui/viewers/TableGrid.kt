@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hushos.app.data.editor.TableEditing
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.ui.Alpine
@@ -204,8 +205,12 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
         val scope = rememberCoroutineScope()
         // Every size in whole pixels, as each cell is laid out: where a row or column starts is its place times its size.
         val density = LocalDensity.current
-        val numbers = maxOf(48, rows.toString().length * 9 + 20).dp
-        val px = with(density) { Sizes(HEADER.roundToPx(), numbers.roundToPx(), ROW_HEIGHT.roundToPx(), CELL_WIDTH.roundToPx()) }
+        // With larger text the columns and the row numbers widen, and rows grow by a line's height.
+        val scale = with(density) { (14.sp.toDp() / 14.dp).coerceIn(1f, 2f) }
+        val cellWidth = CELL_WIDTH * scale
+        val rowHeight = ROW_HEIGHT + 20.dp * (scale - 1f)
+        val numbers = maxOf(48f, rows.toString().length * 9 * scale + 20).dp
+        val px = with(density) { Sizes(HEADER.roundToPx(), numbers.roundToPx(), rowHeight.roundToPx(), cellWidth.roundToPx()) }
         var viewport by remember { mutableStateOf(IntSize.Zero) }
         var drag by remember(doc, editable) { mutableStateOf<TableDrag?>(null) }
         /* How far down the grid is scrolled: the letters are the list's first item, a row's height each after it. */
@@ -280,7 +285,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
                             Box(Modifier.size(numbers, HEADER))
                             for (column in 0 until columns) {
                                 val header = Header(Axis.COLUMN, column)
-                                Box(Modifier.size(CELL_WIDTH, HEADER).background(if (marked == header) alpine.tint else alpine.surface)
+                                Box(Modifier.size(cellWidth, HEADER).background(if (marked == header) alpine.tint else alpine.surface)
                                     .border(0.5.dp, alpine.rule).header(header).padding(start = AlpineSpace.S2), contentAlignment = Alignment.CenterStart) {
                                     Text(TableEditing.columnName(column), style = MaterialTheme.typography.labelMedium,
                                         color = if (chosen?.column == column) alpine.ink else alpine.inkMuted, modifier = Modifier.clearAndSetSemantics {})
@@ -301,7 +306,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
                         val cells = remember(revision, row) { doc.row(row.toUInt()) }
                         val header = Header(Axis.ROW, row)
                         Row {
-                            Box(Modifier.size(numbers, ROW_HEIGHT).background(if (marked == header) alpine.tint else alpine.surface)
+                            Box(Modifier.size(numbers, rowHeight).background(if (marked == header) alpine.tint else alpine.surface)
                                 .border(0.5.dp, alpine.rule).header(header).padding(end = AlpineSpace.S2), contentAlignment = Alignment.CenterEnd) {
                                 Text("${row + 1}", style = MaterialTheme.typography.bodySmall,
                                     color = if (chosen?.row == row) alpine.ink else alpine.inkMuted, modifier = Modifier.clearAndSetSemantics {})
@@ -314,7 +319,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
                                 val cell = cells.getOrNull(column)
                                 val isChosen = chosen == at
                                 val isDragged = marked != null && (marked == header || marked == Header(Axis.COLUMN, column))
-                                Box(Modifier.size(CELL_WIDTH, ROW_HEIGHT)
+                                Box(Modifier.size(cellWidth, rowHeight)
                                     // A cell past the row's end is drawn, never written.
                                     .background(if (isDragged) alpine.tint else if (cell == null) alpine.rule.copy(alpha = 0.35f) else if (isChosen) alpine.tint else alpine.surface)
                                     .border(if (isChosen) 1.5.dp else 0.5.dp, if (isChosen) alpine.primary else alpine.rule)
