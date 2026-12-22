@@ -161,6 +161,15 @@ export function FamilyPage({
         ...foreignListingsQueryOptions(userId, groupId, pass.dataUpdatedAt),
         enabled: sync.data?.result.status === 'accepted' && pass.data !== undefined,
     });
+    // Who is in it is asked again once its member list has moved past the answer held here: another
+    // manager let someone in or removed them while this page stayed open.
+    const listed = detail.data?.head.version;
+    const checked = sync.data?.result.status === 'accepted' ? sync.data.result.view : null;
+    const newest = Math.max(summary.rosterVersion, checked?.rosterVersion ?? 0);
+    const { refetch: askAgain } = detail;
+    useEffect(() => {
+        if (listed !== undefined && listed < newest) void askAgain();
+    }, [listed, newest, askAgain]);
     const work = useFamilyWork(groupId);
     const manager = canManage(summary.roles);
     const pending = useQuery({

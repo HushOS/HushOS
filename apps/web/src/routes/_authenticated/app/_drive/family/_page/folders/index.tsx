@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { ChevronRightIcon, EllipsisIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EmptyState, RowMenuButton } from '@/components/drive/file-list';
 import { FINISHING_KEY_CHANGE } from '@/components/drive/family-area';
 import { useFamilyPage } from '@/components/families/family-page';
@@ -34,6 +34,12 @@ function areaLine(area: AreaState): string | null {
 /* The Folders tab, over what the family's page read; what is wrong with the family is said there. */
 function FoldersTab() {
     const { userId, groupId, summary, detail, sync } = useFamilyPage();
+    // The page synced as it opened, maybe a while ago on another tab: a folder renamed since moves
+    // no member list, so its new name is only found by asking.
+    const { refetch } = sync;
+    useEffect(() => {
+        void refetch({ cancelRefetch: false });
+    }, [refetch]);
     return (
         <FamilySpaceView
             userId={userId}
