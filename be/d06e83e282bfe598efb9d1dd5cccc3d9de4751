@@ -1,0 +1,27 @@
+crates/hushos-core/tests/common/family_v3.rs
+  s_4677cab5ae2f49::t_7244eca8eb0b4b 3
+packages/crypto/scripts/family-v3-cases.ts
+  s_4677cab5ae2f49::t_a5825f23462fba 4
+packages/crypto/scripts/family-v3-fixtures.ts
+  s_4677cab5ae2f49::t_0898a2fa845d02 10
+packages/crypto/src/groups/family-v3-cases.test.ts
+  s_4677cab5ae2f49::t_50962cc1128360 8
+packages/crypto/src/groups/family-v3-fixtures.test.ts
+  s_4677cab5ae2f49::t_df9dff6c09357a 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bed06e83e282bfe598efb9d1dd5cccc3d9de4751",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
