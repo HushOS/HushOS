@@ -705,7 +705,7 @@ final class AppModel {
      * meanwhile: its password opens none of them.
      */
     func vault(of owner: AccountOwner?) throws -> Vault {
-        guard let vault, let owner, owner == AccountOwner(vault.session), owner == .signedIn else {
+        guard let vault, let owner, owner == AccountOwner(vault.api.session), owner == .signedIn else {
             throw AuthError.message("You’re signed in to another account.")
         }
         return vault

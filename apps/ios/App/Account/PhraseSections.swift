@@ -78,7 +78,7 @@ private struct PhraseGate<Words: Sendable>: ViewModifier {
     let inFront: Bool
     @Environment(\.scenePhase) private var phase
 
-    func body(content: Content) -> some View {
+    func body(content: Self.Content) -> some View {
         content
             .onChange(of: phase, initial: true) { present() }
             .onChange(of: inFront) { present() }

@@ -945,7 +945,6 @@ struct RecoveryPhraseSheet: View {
                 check = PhraseCheck(password: { try await vault.checkPassword($0) }) { try await vault.recoveryPhrase($0) }
             }
         }
-        }
     }
 }
 
