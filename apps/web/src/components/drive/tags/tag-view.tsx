@@ -9,7 +9,7 @@ import {
 } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { PaletteIcon, PencilIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
+import { PaletteIcon, PencilIcon, RotateCcwIcon, TagIcon, Trash2Icon } from 'lucide-react';
 import { useId, useState } from 'react';
 import { EmptyState, LIST_COLUMN, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
@@ -80,7 +80,11 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
     const failed = place?.error ?? (place ? null : error);
     if (failed)
         return (
-            <EmptyState title="This folder couldn’t be opened" body={errorCopy(failed)}>
+            <EmptyState
+                icon={TagIcon}
+                title="This folder couldn’t be opened"
+                body={errorCopy(failed)}
+            >
                 <Button variant="outline" onClick={retry}>
                     <RotateCcwIcon />
                     Try again
@@ -91,6 +95,7 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
     if (place || checking) return <SkeletonRows rows={4} />;
     return (
         <EmptyState
+            icon={TagIcon}
             title="This family folder isn’t open here"
             body="It may have been deleted, or you’re no longer in the family."
         />
@@ -186,7 +191,11 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
     // A list that can't be read says nothing about the tag: never "No such tag".
     if (!tag && registry.isError)
         return (
-            <EmptyState title="Your tags couldn’t be opened" body={driveError(registry.error)}>
+            <EmptyState
+                icon={TagIcon}
+                title="Your tags couldn’t be opened"
+                body={driveError(registry.error)}
+            >
                 <Button variant="outline" onClick={() => void registry.refetch()}>
                     <RotateCcwIcon />
                     Try again
@@ -195,7 +204,7 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
         );
     return (
         // Columns by the list's own width, as in a folder without Who can open (LIST_COLUMN).
-        <div className="@container/list flex flex-col">
+        <div className="@container/list flex flex-1 flex-col">
             <PageHeader
                 title={
                     tag ? (
@@ -257,7 +266,11 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                 )}
             </PageHeader>
             {tag && failed && (
-                <EmptyState title="Your files couldn’t be loaded" body={catalogue.error}>
+                <EmptyState
+                    icon={TagIcon}
+                    title="Your files couldn’t be loaded"
+                    body={catalogue.error}
+                >
                     <Button
                         variant="outline"
                         onClick={() => {
@@ -273,8 +286,9 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
             )}
             {tag && !failed && items.length === 0 && (
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an output can’t hold a heading
-                <div role="status">
+                <div role="status" className="flex flex-1 flex-col">
                     <EmptyState
+                        icon={TagIcon}
                         title={building ? 'Nothing yet' : 'Nothing has this tag'}
                         body={
                             building ? (

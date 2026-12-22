@@ -7,6 +7,7 @@ import {
     PencilIcon,
     PlusIcon,
     RotateCcwIcon,
+    TagIcon,
     Trash2Icon,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
@@ -176,6 +177,7 @@ export function TagsView({
             {loading && <SkeletonRows rows={count > 0 ? 2 : 4} />}
             {count === 0 && !loading && !failed && (
                 <EmptyState
+                    icon={TagIcon}
                     title="No tags yet"
                     body={
                         // No T to press where there's only a finger.

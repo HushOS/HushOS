@@ -8,6 +8,7 @@ import {
     Link2Icon,
     Link2OffIcon,
     RotateCcwIcon,
+    Share2Icon,
     TriangleAlertIcon,
     UsersIcon,
     UserXIcon,
@@ -148,6 +149,7 @@ function Shared() {
 function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
     return (
         <EmptyState
+            icon={Share2Icon}
             title="Couldn’t load what’s shared"
             body={`${driveError(error)} Check your connection and try again.`}
         >
@@ -221,6 +223,7 @@ function WithMe() {
     if (shares.data.length === 0)
         return (
             <EmptyState
+                icon={Share2Icon}
                 title="Nothing shared with you yet"
                 body="What people share with you shows up here."
             />
@@ -571,6 +574,7 @@ function ByMe() {
     if (mine.data.shares.length === 0 && mine.data.links.length === 0)
         return (
             <EmptyState
+                icon={Share2Icon}
                 title="You haven’t shared anything yet"
                 body="Choose Share on a file or folder."
             />
