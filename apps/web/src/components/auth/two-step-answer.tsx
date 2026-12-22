@@ -154,8 +154,9 @@ export function StepFields({
     // Noticed while rendering (React's "adjusting state when a prop changes"), not in an effect.
     const [seen, setSeen] = useState({ refocus, method });
     const phrase = useTypedPhrase(method === 'phrase' ? draft.phrase : '');
-    // The answer's own refusal first; a word that isn't a recovery word is said while typing.
-    const wrong = error || (method === 'phrase' ? phrase.problem : '');
+    // The misspelt word first, once sent too: "not a valid phrase" says less. The server's own
+    // refusal is of 24 good words, where there is no such word to name.
+    const wrong = (method === 'phrase' && phrase.problem) || error;
     if (seen.refocus !== refocus || seen.method !== method) {
         setSeen({ refocus, method });
         setChoosing(false);
