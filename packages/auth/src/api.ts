@@ -30,9 +30,9 @@ export type LoginChallenge = {
     loginResponse: string;
     profileVersion: number;
 };
-/* The finished password exchange a device removal carries. */
 /* The recovery key, which opens into the 24 words in the worker, and whether they were saved. */
 export type RecoveryBackup = { userId: string; recovery: RecoveryEnvelope; confirmed: boolean };
+/* The finished password exchange a device removal carries. */
 export type DeviceRemovalProof = { attemptToken: string; finishLoginRequest: string };
 export type RegistrationChallenge = {
     registrationResponse: string;

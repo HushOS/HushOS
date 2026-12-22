@@ -57,6 +57,8 @@ function setup() {
     pagehide.clear();
     let typed = '';
     const served: unknown[] = [];
+    /* What the server answers: whether it has the words as saved, and whether it takes the set-up. */
+    const server = { confirmed: false, setUp: true, asked: 0 };
     const transport: CryptoTransport = {
         request: async (operation, input) => {
             if (operation === 'reauthStart') typed = (input as { password: string }).password;
@@ -78,7 +80,11 @@ function setup() {
         load: async () => null,
         clear: async () => {},
     };
-    const recovery = { userId: user.id, recovery: { recoveryVersion: 1 }, confirmed: false };
+    const recovery = () => ({
+        userId: user.id,
+        recovery: { recoveryVersion: 1 },
+        confirmed: server.confirmed,
+    });
     const api = {
         loginStart: async () => ({ attemptToken: 'attempt' }),
         loginFinish: async () => ({
@@ -86,7 +92,10 @@ function setup() {
             envelope,
             device: { id: 'device', attached: false, registered: true },
         }),
-        setup: async () => ({ missing: null }),
+        setup: async () => {
+            if (!server.setUp) throw new Error('Please try again.');
+            return { missing: null };
+        },
         registerStart: async () => ({}),
         registerFinish: async () => ({}),
         recoverStart: async () => ({
@@ -102,18 +111,21 @@ function setup() {
             attemptToken: 'security',
         }),
         securityFinish: async () => ({ success: true }),
-        devicesReauth: async () => ({ attemptToken: 'asked' }),
+        devicesReauth: async () => {
+            server.asked += 1;
+            return { attemptToken: 'asked' };
+        },
         recoveryBackup: async () => {
             served.push('unproved');
-            return recovery;
+            return recovery();
         },
         openRecoveryBackup: async (proof: unknown) => {
             served.push(proof);
-            return recovery;
+            return recovery();
         },
         confirmRecoveryBackup: async () => ({ success: true }),
     } as unknown as AuthApi;
-    return { client: createAuthClient(() => transport, keys, api), served };
+    return { client: createAuthClient(() => transport, keys, api), served, server };
 }
 
 const proof = { attemptToken: 'asked', finishLoginRequest: 'proved' };
@@ -123,8 +135,8 @@ describe('the recovery phrase of an unlocked browser', () => {
     test('needs the password each time, proved with the server, and a wrong one gets nothing', async () => {
         const { client, served } = setup();
         await client.login(user.email, PASSWORD);
-        expect(client.phraseJustMade(user)).toBe(false);
-        await expect(client.recoveryBackup(user)).rejects.toThrow('Enter your password.');
+        expect(await client.justMadeBackup(user)).toBeNull();
+        expect(await client.justMadeBackup(user)).toBeNull();
         await expect(client.recoveryBackup(user, '')).rejects.toThrow();
         await expect(client.recoveryBackup(user, 'a guess')).rejects.toThrow('Unable to sign in');
         expect(served).toEqual([]);
@@ -132,7 +144,7 @@ describe('the recovery phrase of an unlocked browser', () => {
         expect(await client.recoveryBackup(user, PASSWORD)).toMatchObject({ phrase: 'the words' });
         expect(served).toEqual([proof]);
         // Seen once is not seen for good.
-        await expect(client.recoveryBackup(user)).rejects.toThrow('Enter your password.');
+        expect(await client.justMadeBackup(user)).toBeNull();
         expect(served).toEqual([proof]);
     });
 
@@ -144,6 +156,25 @@ describe('the recovery phrase of an unlocked browser', () => {
         await expect(asked).rejects.toThrow();
         expect(served).toEqual([]);
     });
+
+    test('leaves no password check unfinished when the account’s set-up fails first', async () => {
+        const { client, server } = setup();
+        await client.login(user.email, PASSWORD);
+        server.setUp = false;
+        await expect(client.recoveryBackup(user, PASSWORD)).rejects.toThrow('Please try again.');
+        // The server counts a check begun and never finished as a wrong password.
+        expect(server.asked).toBe(0);
+    });
+});
+
+test('an unlock is the form’s own only when its own sign-in did it', async () => {
+    const { client } = setup();
+    const [page, menu] = [{}, {}];
+    await client.login(user.email, PASSWORD, { owner: menu });
+    expect(client.openedHere(menu)).toBe(true);
+    expect(client.openedHere(page)).toBe(false);
+    await client.lock();
+    expect(client.openedHere(menu)).toBe(false);
 });
 
 describe('a phrase made in this tab a moment ago', () => {
@@ -163,15 +194,26 @@ describe('a phrase made in this tab a moment ago', () => {
             const { client } = setup();
             await client.login(user.email, PASSWORD);
             await make(client);
-            expect(client.phraseJustMade(user)).toBe(true);
-            expect(await client.recoveryBackup(user)).toMatchObject({ phrase: 'the words' });
+            expect(await client.justMadeBackup(user)).not.toBeNull();
+            expect(await client.justMadeBackup(user)).toMatchObject({ phrase: 'the words' });
             // Another look before saving them, as after Back: still theirs to save.
-            expect(client.phraseJustMade(user)).toBe(true);
+            expect(await client.justMadeBackup(user)).not.toBeNull();
             await client.confirmRecoveryBackup(1);
-            expect(client.phraseJustMade(user)).toBe(false);
-            await expect(client.recoveryBackup(user)).rejects.toThrow('Enter your password.');
+            expect(await client.justMadeBackup(user)).toBeNull();
+            expect(await client.justMadeBackup(user)).toBeNull();
         },
     );
+
+    test('is asked for once the server has it as saved, by another tab or an answer that was lost', async () => {
+        const { client, server } = setup();
+        await client.register(enrollment, 'Maya', PASSWORD);
+        expect(await client.justMadeBackup(user)).not.toBeNull();
+        server.confirmed = true;
+        expect(await client.justMadeBackup(user)).toBeNull();
+        // For good, whatever a later answer says.
+        server.confirmed = false;
+        expect(await client.justMadeBackup(user)).toBeNull();
+    });
 
     test('is asked for like any other once the browser was locked or left', async () => {
         for (const leave of [
@@ -180,10 +222,10 @@ describe('a phrase made in this tab a moment ago', () => {
         ]) {
             const { client } = setup();
             await client.register(enrollment, 'Maya', PASSWORD);
-            expect(client.phraseJustMade(user)).toBe(true);
+            expect(await client.justMadeBackup(user)).not.toBeNull();
             await leave(client);
             await client.login(user.email, PASSWORD);
-            expect(client.phraseJustMade(user)).toBe(false);
+            expect(await client.justMadeBackup(user)).toBeNull();
         }
     });
 
@@ -191,9 +233,9 @@ describe('a phrase made in this tab a moment ago', () => {
         const { client } = setup();
         await client.login(user.email, PASSWORD);
         await client.changeSecurity(user, 'password', PASSWORD, 'another horse');
-        expect(client.phraseJustMade(user)).toBe(false);
+        expect(await client.justMadeBackup(user)).toBeNull();
         await client.register(enrollment, 'Maya', PASSWORD);
         const other = { ...user, id: '1b7f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4' };
-        expect(client.phraseJustMade(other)).toBe(false);
+        expect(await client.justMadeBackup(other)).toBeNull();
     });
 });

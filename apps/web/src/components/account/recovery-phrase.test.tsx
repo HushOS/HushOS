@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -11,45 +12,74 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
  * the held words away; fetching the same words means they are on their own page, and done.
  */
 
-const backup = vi.hoisted(() => ({ phrase: '', justMade: true }));
-/* What the page listens to for a lock or a sign-out, here or in another tab. */
-const store = vi.hoisted(() => {
-    const listeners = new Set<(state: object, previous: object) => void>();
+const backup = vi.hoisted(() => ({ phrase: '', justMade: true, fails: '' }));
+/* This browser: locked, as every lock of it is told, and unlocked by whichever form. */
+const browser = vi.hoisted(() => {
+    const hooks = new Set<() => void>();
+    const views = new Set<() => void>();
+    let unlockedUserId: string | null = 'user-1';
+    let openedBy: object | undefined;
+    const tell = () => views.forEach((view) => view());
     return {
-        subscribe(listener: (state: object, previous: object) => void) {
-            listeners.add(listener);
-            return () => void listeners.delete(listener);
+        hooks,
+        view: (changed: () => void) => {
+            views.add(changed);
+            return () => void views.delete(changed);
         },
-        lock: () =>
-            listeners.forEach((told) =>
-                told({ lockRevision: 1, locks: 1 }, { lockRevision: 1, locks: 0 }),
-            ),
+        unlocked: () => unlockedUserId,
+        openedHere: (owner: object) => openedBy === owner,
+        beforeLock: (hook: () => void) => {
+            hooks.add(hook);
+            return () => void hooks.delete(hook);
+        },
+        lock() {
+            hooks.forEach((hook) => hook());
+            [unlockedUserId, openedBy] = [null, undefined];
+            tell();
+        },
+        unlock(owner?: object) {
+            [unlockedUserId, openedBy] = ['user-1', owner];
+            tell();
+        },
     };
 });
 vi.mock('@/lib/auth/auth-client', () => ({
     authClient: {
         restore: () => Promise.resolve(),
-        store,
-        phraseJustMade: () => backup.justMade,
-        recoveryBackup: (_user: unknown, password?: string) =>
-            password === 'correct horse' || (password === undefined && backup.justMade)
+        beforeLock: browser.beforeLock,
+        openedHere: browser.openedHere,
+        justMadeBackup: () =>
+            Promise.resolve(backup.justMade ? { recoveryVersion: 2, phrase: backup.phrase } : null),
+        recoveryBackup: (_user: unknown, password: string) => {
+            if (backup.fails) return Promise.reject(new Error(backup.fails));
+            return password === 'correct horse'
                 ? Promise.resolve({ recoveryVersion: 2, phrase: backup.phrase })
-                : Promise.reject(new Error('That password isn’t right.')),
+                : Promise.reject(
+                      Object.assign(new Error('Unable to sign in.'), { wrongPassword: true }),
+                  );
+        },
     },
 }));
-vi.mock('@/lib/auth/auth-view', () => ({
-    useAuthView: (select: (state: { lockRevision: number; unlockedUserId: string }) => unknown) =>
-        select({ lockRevision: 1, unlockedUserId: 'user-1' }),
-}));
+vi.mock('@/lib/auth/auth-view', async () => {
+    const { useSyncExternalStore } = await import('react');
+    return {
+        useAuthView: (
+            select: (state: { lockRevision: number; unlockedUserId: string | null }) => unknown,
+        ) =>
+            select({
+                lockRevision: 1,
+                unlockedUserId: useSyncExternalStore(browser.view, browser.unlocked),
+            }),
+    };
+});
 // The page furniture, which needs the router, a canvas and the worker; the query does not.
 vi.mock('@/components/marks/brand', () => ({ LogoBadge: () => null }));
-vi.mock('@/components/account/show-phrase-dialog', () => ({ ShowPhraseDialog: () => null }));
 vi.mock('@/components/site/cover', () => ({ Cover: () => null }));
 vi.mock('@/components/auth/auth-layout', () => ({ AuthLayout: () => null, AuthNote: () => null }));
 vi.mock('@/components/auth/unlock-device', () => ({ UnlockDevice: () => null }));
 vi.mock('@/components/marks/qr-code', () => ({ QrCode: () => null }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
-const { useRecoveryBackup } = await import('./recovery-phrase');
+const { AskForPhrase, useRecoveryBackup } = await import('./recovery-phrase');
 const { forgetNewPhrase, keepNewPhrase, newPhrase } = await import('@/lib/account/new-phrase');
 
 const phrase = (word: string) =>
@@ -76,6 +106,8 @@ function fetched(client = new QueryClient()) {
 beforeEach(() => {
     forgetNewPhrase();
     backup.justMade = true;
+    backup.fails = '';
+    browser.unlock();
 });
 
 describe('the recovery page’s phrase and the words a rotation left to be shown', () => {
@@ -118,7 +150,7 @@ describe('a phrase the password was asked for', () => {
         const page = fetched();
         await waitFor(() => expect(page.result.current.asks).toBe('password'));
         await act(async () => {
-            await expect(page.result.current.open('a guess')).rejects.toThrow('isn’t right');
+            await expect(page.result.current.open('a guess')).rejects.toThrow('Unable to sign in');
         });
         expect(page.result.current.backup).toBeNull();
     });
@@ -140,17 +172,17 @@ describe('a phrase the password was asked for', () => {
         expect(next.result.current.backup).toBeNull();
     });
 
-    test.each([
-        ['a lock or a sign-out, here or in another tab', () => store.lock()],
-        [
-            'leaving for another site, which Back can bring back',
-            () => window.dispatchEvent(new Event('pagehide')),
-        ],
-    ])('%s takes the words away and doesn’t press for the password', async (_name, leave) => {
+    test('any lock of this browser takes the words away and doesn’t press for the password', async () => {
         const page = await open();
         expect(page.result.current.atOnce).toBe(true);
-        act(() => leave());
+        // Whatever locked it: another tab, a sign-out, leaving for another site, a change that failed.
+        act(() => browser.lock());
         expect(page.result.current.backup).toBeNull();
+        expect(page.result.current.asks).toBe('unlock');
+        // Opened again by the browser itself, as after a change that failed: still not theirs to see.
+        act(() => browser.unlock());
+        expect(page.result.current.backup).toBeNull();
+        expect(page.result.current.asks).toBe('password');
         expect(page.result.current.atOnce).toBe(false);
     });
 });
@@ -159,7 +191,80 @@ test('words just made go on a lock too, and are then asked for like any others',
     backup.phrase = phrase('new');
     const page = fetched();
     await waitFor(() => expect(page.result.current.backup?.phrase).toBe(phrase('new')));
-    act(() => store.lock());
+    act(() => browser.lock());
+    act(() => browser.unlock());
     await waitFor(() => expect(page.result.current.asks).toBe('password'));
     expect(page.result.current.backup).toBeNull();
+});
+
+describe('a page found locked', () => {
+    beforeEach(() => {
+        backup.justMade = false;
+        backup.phrase = phrase('mine');
+        browser.lock();
+    });
+    const locked = async () => {
+        const page = fetched();
+        await waitFor(() => expect(page.result.current.asks).toBe('unlock'));
+        return page;
+    };
+    const unlockHere = async (page: Awaited<ReturnType<typeof locked>>, password: string) => {
+        act(() => browser.unlock(page.result.current.unlocker));
+        // Its own form stays until that password has brought the words, or hasn't.
+        expect(page.result.current.asks).toBe('unlock');
+        await act(() => page.result.current.openUnlocked(password));
+    };
+
+    test('shows the words with the password that unlocked it, asked for once', async () => {
+        const page = await locked();
+        await unlockHere(page, 'correct horse');
+        expect(page.result.current.backup?.phrase).toBe(phrase('mine'));
+    });
+
+    test('says why the words didn’t come, but not that a password just taken is wrong', async () => {
+        backup.fails = 'Too many attempts. Try again in 15 minutes.';
+        const page = await locked();
+        await unlockHere(page, 'correct horse');
+        expect(page.result.current.asks).toBe('password');
+        expect(page.result.current.problem).toBe('Too many attempts. Try again in 15 minutes.');
+
+        // Locked since, and unlocked from elsewhere: that failure is over.
+        backup.fails = '';
+        act(() => browser.lock());
+        act(() => browser.unlock({}));
+        expect(page.result.current.problem).toBe('');
+        act(() => browser.lock());
+        await unlockHere(page, 'changed meanwhile');
+        expect(page.result.current.asks).toBe('password');
+        expect(page.result.current.problem).toBe('');
+    });
+
+    test('unlocked from the account menu, asks for the password alone', async () => {
+        const page = await locked();
+        act(() => browser.unlock({}));
+        expect(page.result.current.asks).toBe('password');
+    });
+});
+
+describe('the password dialog', () => {
+    const typed = async (leave: () => Promise<void> | void) => {
+        render(<AskForPhrase atOnce problem="" open={() => Promise.resolve()} />);
+        await userEvent.type(await screen.findByLabelText('Password'), 'correct horse');
+        await leave();
+        if (!screen.queryByRole('dialog'))
+            await userEvent.click(screen.getByRole('button', { name: 'Show recovery phrase' }));
+        return await screen.findByLabelText<HTMLInputElement>('Password');
+    };
+    test.each([
+        ['Cancel', () => userEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+        ['Escape', () => userEvent.keyboard('{Escape}')],
+        ['a lock', () => act(() => browser.lock())],
+    ])('keeps nothing typed for whoever opens it after %s', async (_name, leave) => {
+        expect((await typed(leave)).value).toBe('');
+    });
+
+    test('opens by itself to say why an unlock didn’t bring the words', async () => {
+        render(<AskForPhrase atOnce={false} problem="Try again in 15 minutes." open={vi.fn()} />);
+        expect(await screen.findByRole('dialog')).toHaveTextContent('Try again in 15 minutes.');
+    });
 });

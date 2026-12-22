@@ -43,6 +43,8 @@ function RecoveryKeyPage() {
         atOnce,
         open,
         openUnlocked,
+        unlocker,
+        problem,
         saved: nowSaved,
     } = useRecoveryBackup(user);
     const [copied, setCopied] = useState(false);
@@ -147,10 +149,10 @@ function RecoveryKeyPage() {
                 ) : asks === 'unlock' ? (
                     <div className="flex max-w-md flex-col gap-3">
                         <p className="text-sm font-semibold">Unlock to see your recovery phrase.</p>
-                        <UnlockDevice user={user} onUnlocked={openUnlocked} />
+                        <UnlockDevice user={user} owner={unlocker} onUnlocked={openUnlocked} />
                     </div>
                 ) : asks === 'password' ? (
-                    <AskForPhrase atOnce={atOnce} open={open} />
+                    <AskForPhrase atOnce={atOnce} open={open} problem={problem} />
                 ) : loadError ? (
                     <p role="alert" className="text-sm text-destructive">
                         {loadError}

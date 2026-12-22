@@ -413,6 +413,8 @@ export function createAuthClient(
      * asked for like any others. Never told from the page's address, which anyone can type.
      */
     let phraseMade: string | null = null;
+    /* The form whose sign-in opened the account here (`LoginOptions.owner`); none for any other way. */
+    let openedBy: object | undefined;
     const madePhrase = (userId: string) => {
         // Locked again before this ran: not theirs to see any more.
         if (store.getState().unlockedUserId === userId) phraseMade = userId;
@@ -468,6 +470,7 @@ export function createAuthClient(
         epoch += 1;
         heldOpens = null;
         phraseMade = null;
+        openedBy = undefined;
         pendingStep = undefined;
         askedWith = undefined;
         const active = transport;
@@ -898,7 +901,7 @@ export function createAuthClient(
                     ),
                 );
                 if (answered.kind !== 'session') throw new StepFailure('lost', LOST_REPLY);
-                return openSession(answered.session, loginEpoch);
+                return openSession(answered.session, loginEpoch, options.owner);
             }
             // The page that asked left while the reply was on its way: nobody can answer.
             if (askedBy?.attempt !== attempt)
@@ -923,10 +926,15 @@ export function createAuthClient(
         // The envelope the server hands over is the one this change sealed, if it landed.
         if (typeof step === 'object' && reply.session.envelope.wrappingSalt === step.envelopeSalt)
             step.landed();
-        return openSession(reply.session, loginEpoch, opened !== password);
+        return openSession(reply.session, loginEpoch, options.owner, opened !== password);
     }
     /* The second half of a sign-in: the session is open, and the envelope opens the account here. */
-    async function openSession(result: LoginSession, loginEpoch: number, held = false) {
+    async function openSession(
+        result: LoginSession,
+        loginEpoch: number,
+        owner: object | undefined,
+        held = false,
+    ) {
         // A device the proof did not bring back registers itself; never in the way of signing in.
         void ensureDevice(result.user, result.device).catch(() => {});
         try {
@@ -942,6 +950,7 @@ export function createAuthClient(
         // (Drive opens the identity), and saving device access below can take a while.
         holding = false;
         heldOpens = held ? result.user.id : null;
+        openedBy = owner;
         store.setState({ unlockedUserId: result.user.id, rememberError: '' });
         // Which step a failed save stopped at, and why: the banner says only that it failed.
         let saving = 'storage';
@@ -1040,7 +1049,7 @@ export function createAuthClient(
             if (epoch !== pending.epoch) throw new StepFailure('over', STEP_OVER);
             // The step is passed: from here this is an ordinary sign-in's second half.
             pendingStep = undefined;
-            return await openSession(reply.session, pending.epoch);
+            return await openSession(reply.session, pending.epoch, pending.owner);
         } catch (error) {
             // Passed, and then the account did not open here: a sign-in's failure, not the step's.
             if (pendingStep !== pending) {
@@ -1119,6 +1128,10 @@ export function createAuthClient(
         const proof = await provePassword(password, reauth, asked);
         if (asked !== epoch) throw lockedSince();
         return action(proof);
+    }
+    async function openBackup(backup: RecoveryBackup) {
+        const { phrase } = await rpc('backup', backup);
+        return { ...backup, phrase };
     }
     const lockedSince = () => new Error('You were locked or signed out, so nothing was changed.');
     /*
@@ -1310,6 +1323,8 @@ export function createAuthClient(
                 lockHooks.delete(hook);
             };
         },
+        /* Whether that form's own sign-in opened the account here, and not another's or a restore. */
+        openedHere: (owner: object) => openedBy === owner,
         resync() {
             lock();
         },
@@ -1363,30 +1378,40 @@ export function createAuthClient(
                     identities?.clear().catch(() => {}),
                 ]);
             }),
-        /* Whether this account's words were made here a moment ago and are still to be saved. */
-        phraseJustMade: (user: SessionUser) =>
-            phraseMade === user.id && store.getState().unlockedUserId === user.id,
         /*
-         * The recovery phrase, to be shown: with the account's password, proved with the server each
-         * time, or without one for words just made (`phraseJustMade`). Whoever sits at an unlocked
-         * browser would otherwise read the words that open the account anywhere.
+         * The words this tab made a moment ago, to be shown without asking for the password that was
+         * just typed for them. None when there are none here, or once the server has them as saved:
+         * in another tab, or here with an answer that never arrived.
          */
-        recoveryBackup: async (user: SessionUser, password?: string) => {
+        justMadeBackup: async (user: SessionUser) => {
+            if (phraseMade !== user.id || store.getState().unlockedUserId !== user.id) return null;
+            const asked = epoch;
+            await initializeAccount(user);
+            const backup = await api.recoveryBackup();
+            if (asked !== epoch) throw lockedSince();
+            if (backup.confirmed) {
+                phraseMade = null;
+                return null;
+            }
+            return openBackup(backup);
+        },
+        /*
+         * The recovery phrase, to be shown: the account's password every time, proved with the server.
+         * Whoever sits at an unlocked browser would otherwise read the words that open the account
+         * anywhere. Everything else that can fail comes before the proof, which the server counts as
+         * a wrong password until it is finished.
+         */
+        recoveryBackup: async (user: SessionUser, password: string) => {
             if (store.getState().unlockedUserId !== user.id)
                 throw new Error('Unlock your account to view your recovery key.');
             const asked = epoch;
-            const read = async (served: () => Promise<RecoveryBackup>) => {
-                await initializeAccount(user);
-                const backup = await served();
+            await initializeAccount(user);
+            if (asked !== epoch) throw lockedSince();
+            return withPassword(password, async (proof) => {
+                const backup = await api.openRecoveryBackup(proof);
                 if (asked !== epoch) throw lockedSince();
-                const { phrase } = await rpc('backup', backup);
-                return { ...backup, phrase };
-            };
-            if (password === undefined) {
-                if (phraseMade !== user.id) throw new Error('Enter your password.');
-                return read(() => api.recoveryBackup());
-            }
-            return withPassword(password, (proof) => read(() => api.openRecoveryBackup(proof)));
+                return openBackup(backup);
+            });
         },
         confirmRecoveryBackup: async (recoveryVersion: number) => {
             const done = await api.confirmRecoveryBackup(recoveryVersion);
