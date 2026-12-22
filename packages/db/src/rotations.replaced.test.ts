@@ -284,6 +284,27 @@ describe('putting something back', () => {
         expect((await rows()).parts).toBeGreaterThan(0);
     });
 
+    test('is over an hour after its start, however lately a batch of it landed', async () => {
+        const folder = await family.folder(top, 'Papers');
+        const file = await family.file(folder, 'Will');
+        const start = await change(top);
+        const root = await start.send(top, area, manager.userId);
+        const outer = await start.send(folder, root.now, manager.userId);
+        const lost = await start.sendUnreadable(file, outer.now, carol.userId);
+        expect(await start.finish()).toBe(true);
+        const run = await repairOf(folder);
+        // Begun 55 minutes ago, and walked ever since.
+        const startedAt = new Date(Date.now() - 55 * 60_000);
+        await db.update(driveRotations).set({ startedAt }).where(isNull(driveRotations.finishedAt));
+        const opened = await run.send(outer.now, root.now, manager.userId);
+        expect(opened.status).toBe('ok');
+        expect((await until())!.getTime()).toBe(startedAt.getTime() + 60 * 60_000);
+        const turn = () => run.sendUnreadable(lost.now, opened.now, carol.userId);
+        expect((await turn()).status).toBe('repair');
+        await repairPassed();
+        expect((await turn()).status).toBe('ok');
+    });
+
     test('left before anything went back ends by itself: the next change starts, by anybody', async () => {
         const file = await family.file(top, 'Will');
         const lost = await throughAll(file, carol.userId, 'sendUnreadable');

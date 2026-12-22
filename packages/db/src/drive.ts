@@ -308,6 +308,7 @@ export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
             walkedAt: driveRotations.walkedAt,
             frozen: driveRotations.frozen,
             repairUntil: driveRotations.repairUntil,
+            startedAt: driveRotations.startedAt,
         })
         .from(driveRotations)
         .where(and(eq(driveRotations.workspaceId, workspaceId), rotationRuns()));
@@ -346,9 +347,11 @@ export async function rotationAsked(tx: Tx, workspaceId: string, rootId: string)
 }
 /*
  * How long a repair (driveRotations, `repairUntil`) is the managers' after it started or a batch of it
- * landed. Asks don't move it: a device that lands nothing keeps nobody waiting longer.
+ * landed. Asks don't move it: a device that lands nothing keeps nobody waiting longer. Nor do batches
+ * past an hour from its start: from then on it is anybody's, whatever still lands.
  */
 export const REPAIR_MS = 10 * 60_000;
+export const REPAIR_MOST_MS = 60 * 60_000;
 export const inRepair = (rotation: { repairUntil: Date | null }) =>
     rotation.repairUntil !== null && rotation.repairUntil.getTime() > Date.now();
 
@@ -356,9 +359,12 @@ export const inRepair = (rotation: { repairUntil: Date | null }) =>
 export async function rotationLanded(
     tx: Tx,
     workspaceId: string,
-    rotation: { nodeId: string; repairUntil: Date | null },
+    rotation: { nodeId: string; startedAt: Date; repairUntil: Date | null },
 ) {
-    const repair = inRepair(rotation) ? { repairUntil: new Date(Date.now() + REPAIR_MS) } : {};
+    const most = rotation.startedAt.getTime() + REPAIR_MOST_MS;
+    const repair = inRepair(rotation)
+        ? { repairUntil: new Date(Math.min(Date.now() + REPAIR_MS, most)) }
+        : {};
     await tx
         .update(driveRotations)
         .set({ walkedAt: new Date(), walkAsks: 0, ...repair })
