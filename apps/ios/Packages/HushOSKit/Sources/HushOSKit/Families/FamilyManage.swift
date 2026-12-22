@@ -471,8 +471,6 @@ extension FamilySync {
                 default: false
                 }
                 if over { ended = removal } else { unsaid = nil }
-                // The person last heard it wasn't finished.
-                if over, end == .landed { unsaid = .init(outboxId: outboxId, said: RemovalWords.removed(removal.first, from: familyName(groupId))) }
             }
             if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
             // Before the entry goes, so nothing removes them again behind that word.

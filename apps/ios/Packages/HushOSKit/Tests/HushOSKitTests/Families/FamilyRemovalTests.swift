@@ -295,7 +295,7 @@ extension OnFakeDrive {
                 let next = try await Self.relaunched(m)
                 defer { next.phone.done() }
                 #expect(Array(next.ends.values) == [.landed])
-                #expect(next.said == ["Grace is no longer in Lindqvist family."])
+                #expect(next.said.isEmpty)
                 #expect(try await !Self.isIn(m, on: next.phone))
             } else {
                 #expect(try await Self.remove(m, plans: ["plan-1"]) == .removed)
@@ -397,7 +397,8 @@ extension OnFakeDrive {
 
         /*
          * The removal landed with every answer lost, and Sam let her in again since. The kept call is known as landed and takes
-         * the removal with it. Fails if it goes on, and she is removed from a membership nobody asked to end.
+         * the removal with it, and nothing is said. Fails if it goes on: she is removed from a membership nobody asked to end, or
+         * the manager is told to try again.
          */
         @Test func aRemovalThatLandedUnheardIsNeverMadeAgain() async throws {
             let m = try await Self.family()
@@ -415,6 +416,7 @@ extension OnFakeDrive {
             let next = try await Self.relaunched(m)
             defer { next.phone.done() }
             #expect(Set(Self.raw(m)).count == 1 && Self.raw(m).count <= before + 1, "a second removal was signed")
+            #expect(next.said.isEmpty, "\(next.said)")
             #expect(try await Self.isIn(m, on: next.phone))
             #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
         }
