@@ -14,16 +14,17 @@
 
 use crate::account::identity::{kem_decapsulate, kem_encapsulate, IdentityKeys};
 use crate::drive::shares::{agree, hybrid_seal_key};
-use crate::primitives::bytes::{decode, random, NONCE_BYTES};
+use crate::primitives::bytes::{decode, random, KEY_BYTES, NONCE_BYTES};
 use crate::primitives::envelope::{context, open_with_nonce, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::pq_v3::{kem_1024_decapsulate, kem_1024_encapsulate};
 use crate::primitives::signatures::{digest, sign_hybrid, verify_hybrid, HybridPublicKey};
 use crate::primitives::signatures_v3::{sign_hybrid_v3, verify_hybrid_v3};
 use crate::primitives::sizes::{
-    hybrid_seal, MlKem, IDENTITY_2_SIGNATURE, IDENTITY_3_SIGNATURE, ML_KEM_1024, ML_KEM_768,
+    hybrid_seal, MlKem, IDENTITY_2_SIGNATURE, IDENTITY_3_SIGNATURE, ML_KEM_1024, ML_KEM_768, REPORT_3,
 };
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
@@ -184,4 +185,87 @@ pub(crate) fn open_v3(
         kind.info,
     )?;
     open_with_nonce(key.as_slice(), nonce, body, &context(&kind.fields(pair)))
+}
+
+/*
+ * A 32-byte key sealed by somebody without an account, whom it doesn't name:
+ * the same agreement, always with ML-KEM-1024, and no signature. A reader learns
+ * from it only that the sealer knew the fields. The payload is the key and the
+ * SHA-256 of the fields, so an envelope is bound to its context by its content
+ * too, and not by the associated data alone. A report is one
+ * (`drive/reports_v3.rs`).
+ */
+pub(crate) struct AnonymousKind<'a> {
+    /* The HKDF `info`: a kind's own. */
+    pub(crate) info: &'a [u8],
+    /* The kind's domain, version, "ml-kem-1024" and context, as one encoded statement. */
+    pub(crate) fields: Vec<u8>,
+    /* What a reader is told for another length, and for a seal made in another context. */
+    pub(crate) invalid: &'a str,
+    #[cfg_attr(not(test), expect(dead_code, reason = "nothing in the core opens such a seal yet"))]
+    pub(crate) other: &'a str,
+}
+
+pub(crate) fn seal_anonymous_v3(
+    sealed_key: &[u8],
+    recipient_public_key: &[u8],
+    recipient_kem_public_key: &[u8],
+    kind: &AnonymousKind,
+) -> CoreResult<Vec<u8>> {
+    if sealed_key.len() != KEY_BYTES {
+        return Err(input(kind.invalid));
+    }
+    let payload = Zeroizing::new([sealed_key, &Sha256::digest(&kind.fields)].concat());
+    let ephemeral = Zeroizing::new(random(32));
+    let ephemeral_public =
+        PublicKey::from(&StaticSecret::from(<[u8; 32]>::try_from(ephemeral.as_slice()).expect("32 bytes")))
+            .to_bytes();
+    let dh = agree(&ephemeral, recipient_public_key)?;
+    let (ciphertext, secret) = kem_1024_encapsulate(recipient_kem_public_key)?;
+    let key = hybrid_seal_key(
+        dh.as_slice(),
+        secret.as_slice(),
+        &ciphertext,
+        &ephemeral_public,
+        recipient_public_key,
+        kind.info,
+    )?;
+    let nonce = random(NONCE_BYTES);
+    let body = seal_with_nonce(key.as_slice(), &nonce, &payload, &kind.fields)?;
+    let envelope = [ephemeral_public.as_slice(), &ciphertext, &nonce, &body].concat();
+    debug_assert_eq!(envelope.len(), REPORT_3);
+    Ok(envelope)
+}
+
+/* The key, for the holder of the X25519 private key and the ML-KEM-1024 seed it was sealed to. */
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing in the core opens such a seal yet"))]
+pub(crate) fn open_anonymous_v3(
+    envelope: &[u8],
+    private_key: &[u8],
+    kem_seed: &[u8],
+    kind: &AnonymousKind,
+) -> CoreResult<Zeroizing<Vec<u8>>> {
+    if envelope.len() != REPORT_3 {
+        return Err(input(kind.invalid));
+    }
+    let (ephemeral_public, rest) = envelope.split_at(32);
+    let (ciphertext, rest) = rest.split_at(ML_KEM_1024.ciphertext);
+    let (nonce, body) = rest.split_at(NONCE_BYTES);
+    let dh = agree(private_key, ephemeral_public)?;
+    let secret = kem_1024_decapsulate(kem_seed, ciphertext)?;
+    let own = Zeroizing::new(<[u8; 32]>::try_from(private_key).map_err(|_| input(BAD_KEY))?);
+    let key = hybrid_seal_key(
+        dh.as_slice(),
+        secret.as_slice(),
+        ciphertext,
+        ephemeral_public,
+        &PublicKey::from(&StaticSecret::from(*own)).to_bytes(),
+        kind.info,
+    )?;
+    let payload = Zeroizing::new(open_with_nonce(key.as_slice(), nonce, body, &kind.fields)?);
+    let (sealed_key, context_digest) = payload.split_at(KEY_BYTES);
+    if context_digest != Sha256::digest(&kind.fields).as_slice() {
+        return Err(CoreError::Sealed(kind.other.into()));
+    }
+    Ok(Zeroizing::new(sealed_key.to_vec()))
 }

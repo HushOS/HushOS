@@ -8,18 +8,14 @@
 
 use crate::account::identity::PublicIdentity;
 use crate::account::identity_v3::identity_verify_keys_v3;
-use crate::drive::shares::{agree, hybrid_seal_key};
 use crate::drive::shares_v3::key_epoch;
-use crate::primitives::bytes::{decode, expect_len, random, KEY_BYTES, NONCE_BYTES};
-use crate::primitives::envelope::{context, seal_with_nonce};
+use crate::primitives::bytes::{decode, expect_len, KEY_BYTES};
+use crate::primitives::envelope::context;
 use crate::primitives::error::{CoreError, CoreResult};
-use crate::primitives::pq_v3::kem_1024_encapsulate;
+use crate::primitives::sealing_v3::{seal_anonymous_v3, AnonymousKind};
 use crate::primitives::signatures::{identifier, key_version};
-use crate::primitives::sizes::{ML_KEM_1024, REPORT_3};
+use crate::primitives::sizes::ML_KEM_1024;
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
-use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::Zeroizing;
 
 const INFO: &[u8] = b"hushos/drive/report-key/v3";
 
@@ -69,30 +65,18 @@ pub fn report_seal_key_v3(
     if !identity_verify_keys_v3(ctx.operator_user_id.clone(), operator.clone()) {
         return Err(CoreError::Sealed("An operator's key does not match their identity.".into()));
     }
-    let fields = report_fields(&ctx, operator.key_version)?;
     let operator_public = decode("operator encryptionPublicKey", &operator.encryption_public_key, Some(32))?;
     let kem_public = decode("operator kemPublicKey", &operator.kem_public_key, Some(ML_KEM_1024.public_key))?;
-    // The report's own digest inside as well, so an envelope belongs to one report by its content too.
-    let payload = Zeroizing::new([node_key.as_slice(), &Sha256::digest(&fields)].concat());
-    let ephemeral = Zeroizing::new(random(32));
-    let ephemeral_public =
-        PublicKey::from(&StaticSecret::from(<[u8; 32]>::try_from(ephemeral.as_slice()).expect("32 bytes")))
-            .to_bytes();
-    let dh = agree(&ephemeral, &operator_public)?;
-    let (ciphertext, secret) = kem_1024_encapsulate(&kem_public)?;
-    let key = hybrid_seal_key(
-        dh.as_slice(),
-        secret.as_slice(),
-        &ciphertext,
-        &ephemeral_public,
-        &operator_public,
-        INFO,
-    )?;
-    let nonce = random(NONCE_BYTES);
-    let body = seal_with_nonce(key.as_slice(), &nonce, &payload, &fields)?;
-    let envelope = [ephemeral_public.as_slice(), &ciphertext, &nonce, &body].concat();
-    debug_assert_eq!(envelope.len(), REPORT_3);
-    Ok(envelope)
+    seal_anonymous_v3(&node_key, &operator_public, &kem_public, &report_kind(&ctx, operator.key_version)?)
+}
+
+fn report_kind(ctx: &ReportContextV3, operator_key_version: u64) -> CoreResult<AnonymousKind<'static>> {
+    Ok(AnonymousKind {
+        info: INFO,
+        fields: report_fields(ctx, operator_key_version)?,
+        invalid: "Invalid report envelope.",
+        other: "This report envelope belongs to a different report.",
+    })
 }
 
 #[cfg(test)]
@@ -100,9 +84,14 @@ mod tests {
     use super::*;
     use crate::account::identity::{public_identity, IdentityKeys};
     use crate::account::identity_v3::{identity_create_v3, identity_open_v3, public_identity_v3};
-    use crate::primitives::envelope::open_with_nonce;
-    use crate::primitives::pq_v3::kem_1024_decapsulate;
+    use crate::drive::shares::{agree, hybrid_seal_key};
+    use crate::primitives::bytes::random;
+    use crate::primitives::envelope::{open_with_nonce, seal_with_nonce};
+    use crate::primitives::pq_v3::{kem_1024_decapsulate, kem_1024_encapsulate};
+    use crate::primitives::sealing_v3::open_anonymous_v3;
     use hkdf::Hkdf;
+    use sha2::{Digest as _, Sha256};
+    use x25519_dalek::{PublicKey, StaticSecret};
 
     fn ctx() -> ReportContextV3 {
         ReportContextV3 {
@@ -146,6 +135,22 @@ mod tests {
         let fields = r#"["hushos/drive/report",3,"ml-kem-1024","ws","node",2,"report","op",3]"#;
         let payload = opened(&envelope, &keys, fields).unwrap();
         assert_eq!(payload, [node_key.as_slice(), &Sha256::digest(fields)].concat());
+        // The core's own way in gives the same, for the operator's keys and this report alone.
+        let open = |private: &[u8], seed: &[u8], sealed: &[u8], ctx: &ReportContextV3| {
+            open_anonymous_v3(sealed, private, seed, &report_kind(ctx, 3).unwrap())
+        };
+        let (private, seed) = (&keys.encryption_private_key[..], &keys.kem_seed[..]);
+        assert_eq!(*open(private, seed, &envelope, &ctx()).unwrap(), node_key);
+        let (stranger, _) = operator();
+        assert!(open(&stranger.encryption_private_key, seed, &envelope, &ctx()).is_err());
+        assert!(open(private, &stranger.kem_seed, &envelope, &ctx()).is_err());
+        for length in [0, envelope.len() - 1] {
+            let refused = open(private, seed, &envelope[..length], &ctx());
+            assert!(
+                matches!(refused, Err(CoreError::Input(message)) if message == "Invalid report envelope.")
+            );
+        }
+        assert!(open(private, seed, &envelope, &ReportContextV3 { key_epoch: 3, ..ctx() }).is_err());
         // Each half of the agreement is in the key, and every field in the seal.
         let (other, _) = operator();
         let x25519 =
@@ -154,6 +159,32 @@ mod tests {
         assert!(opened(&envelope, &x25519, fields).is_err());
         assert!(opened(&envelope, &lattice, fields).is_err());
         assert!(opened(&envelope, &keys, &fields.replace("node", "other")).is_err());
+    }
+
+    /* A seal whose fields are right and whose content was made for another report. */
+    #[test]
+    fn a_payload_with_another_reports_digest_is_refused() {
+        let (keys, public) = operator();
+        let kind = report_kind(&ctx(), 3).unwrap();
+        let mine = decode("k", &keys.encryption_public_key, Some(32)).unwrap();
+        let kem = decode("k", &public.kem_public_key, None).unwrap();
+        let (ciphertext, secret) = kem_1024_encapsulate(&kem).unwrap();
+        let ephemeral = random(32);
+        let ephemeral_public =
+            PublicKey::from(&StaticSecret::from(<[u8; 32]>::try_from(&ephemeral[..]).unwrap())).to_bytes();
+        let dh = agree(&ephemeral, &mine).unwrap();
+        let key = hybrid_seal_key(&dh[..], &secret[..], &ciphertext, &ephemeral_public, &mine, INFO).unwrap();
+        let sealed = |digest: &[u8]| {
+            let nonce = random(24);
+            let body = seal_with_nonce(&key[..], &nonce, &[&[7; 32], digest].concat(), &kind.fields).unwrap();
+            [ephemeral_public.as_slice(), &ciphertext, &nonce, &body].concat()
+        };
+        let open = |envelope: &[u8]| {
+            open_anonymous_v3(envelope, &keys.encryption_private_key, &keys.kem_seed, &kind)
+        };
+        assert_eq!(*open(&sealed(&Sha256::digest(&kind.fields))).unwrap(), [7; 32]);
+        let refused = open(&sealed(&Sha256::digest(b"another")));
+        assert!(matches!(refused, Err(CoreError::Sealed(message)) if message.contains("different report")));
     }
 
     /* A server that serves an operator keys of its own making can sign them, but can't mix two identities' keys. */

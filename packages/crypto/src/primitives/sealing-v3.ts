@@ -221,3 +221,115 @@ export async function openV3(
         key?.fill(0);
     }
 }
+
+/*
+ * A 32-byte key sealed by somebody without an account, whom it doesn't name:
+ * the same agreement, always with ML-KEM-1024, and no signature. A reader learns
+ * from it only that the sealer knew the fields. The payload is the key and the
+ * SHA-256 of the fields, so an envelope is bound to its context by its content
+ * too, and not by the associated data alone. A report is one
+ * (drive/reports-v3.ts).
+ */
+export type AnonymousKind = {
+    /* The HKDF `info`: a kind's own. */
+    info: string;
+    /* The kind's domain, version, "ml-kem-1024" and context, as one encoded statement. */
+    fields: Uint8Array<ArrayBuffer>;
+    /* What a reader is told for another length, and for a seal made in another context. */
+    invalid: string;
+    other: string;
+};
+const ANONYMOUS_KEM = KEMS['ml-kem-1024'];
+const ANONYMOUS_KEY = 32;
+
+async function anonymousDigest(kind: AnonymousKind) {
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', kind.fields));
+}
+
+export async function sealAnonymousV3(
+    sealedKey: Uint8Array,
+    recipient: SealRecipient,
+    kind: AnonymousKind,
+) {
+    await sodium.ready;
+    if (sealedKey.length !== ANONYMOUS_KEY) throw new CryptoError(kind.invalid);
+    const { ciphertext: kemLength } = ANONYMOUS_KEM.sizes;
+    const payload = new Uint8Array(2 * ANONYMOUS_KEY);
+    const ephemeral = sodium.crypto_box_keypair();
+    let dh: Uint8Array | undefined;
+    let sharedSecret: Uint8Array | undefined;
+    let key: Uint8Array | undefined;
+    try {
+        payload.set(sealedKey);
+        payload.set(await anonymousDigest(kind), ANONYMOUS_KEY);
+        dh = agreeX25519(ephemeral.privateKey, recipient.encryptionPublicKey);
+        const made = ANONYMOUS_KEM.encapsulate(recipient.kemPublicKey);
+        sharedSecret = made.sharedSecret;
+        key = await sealBodyKey(
+            dh,
+            sharedSecret,
+            made.ciphertext,
+            ephemeral.publicKey,
+            recipient.encryptionPublicKey,
+            kind.info,
+        );
+        const nonce = crypto.getRandomValues(new Uint8Array(NONCE));
+        const envelope = new Uint8Array(SIZES.reportV3);
+        envelope.set(ephemeral.publicKey);
+        envelope.set(made.ciphertext, X25519);
+        envelope.set(nonce, X25519 + kemLength);
+        envelope.set(
+            await encryptKey(payload, key, nonce, kind.fields),
+            X25519 + kemLength + NONCE,
+        );
+        return envelope;
+    } finally {
+        payload.fill(0);
+        ephemeral.privateKey.fill(0);
+        dh?.fill(0);
+        sharedSecret?.fill(0);
+        key?.fill(0);
+    }
+}
+
+export async function openAnonymousV3(
+    envelope: Uint8Array,
+    opener: SealOpener,
+    kind: AnonymousKind,
+) {
+    await sodium.ready;
+    if (envelope.length !== SIZES.reportV3) throw new CryptoError(kind.invalid);
+    const { ciphertext: kemLength } = ANONYMOUS_KEM.sizes;
+    const ephemeralPublicKey = envelope.subarray(0, X25519);
+    const ciphertext = envelope.subarray(X25519, X25519 + kemLength);
+    let dh: Uint8Array | undefined;
+    let sharedSecret: Uint8Array | undefined;
+    let key: Uint8Array | undefined;
+    let payload: Uint8Array | undefined;
+    try {
+        dh = agreeX25519(opener.privateKey, ephemeralPublicKey);
+        sharedSecret = ANONYMOUS_KEM.decapsulate(ciphertext, opener.kemSecretKey);
+        key = await sealBodyKey(
+            dh,
+            sharedSecret,
+            ciphertext,
+            ephemeralPublicKey,
+            sodium.crypto_scalarmult_base(opener.privateKey),
+            kind.info,
+        );
+        payload = await decryptKey(
+            envelope.subarray(X25519 + kemLength + NONCE),
+            key,
+            envelope.subarray(X25519 + kemLength, X25519 + kemLength + NONCE),
+            kind.fields,
+        );
+        if (!sodium.memcmp(payload.subarray(ANONYMOUS_KEY), await anonymousDigest(kind)))
+            throw new CryptoError(kind.other);
+        return payload.slice(0, ANONYMOUS_KEY) as Uint8Array<ArrayBuffer>;
+    } finally {
+        payload?.fill(0);
+        dh?.fill(0);
+        sharedSecret?.fill(0);
+        key?.fill(0);
+    }
+}
