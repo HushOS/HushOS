@@ -110,7 +110,7 @@ async function turnOn(page: Page, options: { copyKey?: boolean; keepOthers?: boo
     await dialog(page).getByRole('button', { name: 'Authenticator app' }).click();
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
     if (options.keepOthers) {
-        const others = dialog(page).getByRole('checkbox', { name: /^Sign out my .*other device/ });
+        const others = dialog(page).getByRole('checkbox', { name: /^Remove my .*other device/ });
         // Ticked unless the person says otherwise.
         await expect(others).toBeChecked();
         await others.click();

@@ -195,6 +195,25 @@ describe('unlocking an account that asks for a second step', () => {
         expect(answerStep).toHaveBeenLastCalledWith({ kind: 'totp', code: '123456' });
     });
 
+    test('a code that was never judged keeps its Try again through another way and back', async () => {
+        const { user, code } = await toStep();
+        answerStep.mockRejectedValueOnce(new StepFailure('offline', 'No connection. Try again.'));
+        await user.type(code, '123456');
+        await screen.findByText('No connection. Try again.');
+        await another(user, 'Backup code');
+        // Sent unfinished, which clears what the code's own try had said.
+        await user.type(await screen.findByLabelText('Backup code'), '7KQ2M{Enter}');
+        await screen.findByText('Enter one of your backup codes, 10 characters.');
+        await another(user, 'Authenticator app');
+        expect(await screen.findByLabelText('Code from your authenticator app')).toHaveValue(
+            '123456',
+        );
+        answerStep.mockResolvedValueOnce(undefined);
+        await user.click(await screen.findByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(answerStep).toHaveBeenCalledTimes(2));
+        expect(answerStep).toHaveBeenLastCalledWith({ kind: 'totp', code: '123456' });
+    });
+
     test('a method the server cannot check is withdrawn alone: the app’s codes go, and a backup code is still offered and sent', async () => {
         const { user, code } = await toStep();
         answerStep.mockRejectedValueOnce(

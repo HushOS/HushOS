@@ -152,7 +152,10 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
     const device = methods.find((method) => method.kind === 'device');
     const on = status.data?.on === true;
     const rows = methods.map((method) => method.id).join();
-    useEffect(keepPlace, [rows, on, keepPlace]);
+    // Not under an open dialog: the cursor is the dialog's then, and `finalFocus` places it after.
+    useEffect(() => {
+        if (!open) keepPlace();
+    }, [rows, on, open, keepPlace]);
     const what = dialog?.what;
     const openerGone =
         what?.kind === 'turn-on' ||
@@ -952,10 +955,10 @@ function BackupCodes({
 }
 
 const devicesGone = (count: number) =>
-    `${count} other ${count === 1 ? 'device' : 'devices'} signed out`;
+    `${count} other ${count === 1 ? 'device' : 'devices'} removed`;
 
 /*
- * The end of turning it on: the backup codes, and the other devices signed out behind them. The
+ * The end of turning it on: the backup codes, and the other devices removed behind them. The
  * codes come first, since they are shown once and nothing that follows may cost them; the removal
  * never holds them or the dialog. What it did is the server's to say, whatever the list showed:
  * how many, beside the codes, or in a notice once the dialog has closed. So is a failure.
@@ -988,7 +991,7 @@ function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClo
                     setRemoval('failed');
                     toast.add({
                         type: 'error',
-                        title: 'Your other devices weren’t signed out',
+                        title: 'Your other devices weren’t removed',
                         description: 'You can remove them under Devices.',
                     });
                 },
@@ -1015,14 +1018,14 @@ function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClo
                 />
                 {removal === 'failed' ? (
                     <Problem>
-                        Your other devices weren’t signed out. You can remove them under Devices.
+                        Your other devices weren’t removed. You can remove them under Devices.
                     </Problem>
                 ) : (
                     removal !== 'no' &&
                     removal !== 0 && (
                         <output className="text-[13px] text-muted-foreground">
                             {removal === 'running'
-                                ? 'Signing out your other devices'
+                                ? 'Removing your other devices'
                                 : devicesGone(removal)}
                         </output>
                     )
@@ -1111,15 +1114,17 @@ function AppDialog({
     const [signOutOthers, setSignOutOthers] = useState(true);
     const on = useTurnedOn({ user, onClose, onDone });
     const replacing = mode === 'replace';
-    const turningOn = mode === 'on';
+    // Another tab can turn the step on while this is open: it then asks for the step, and this
+    // app is added beside the method there.
+    const turningOn = mode === 'on' && !step.challenge;
     const era = useForgottenOnLock(onForget);
     // With the step already on it is needed from the start: its fields are there when the dialog opens.
     const { ask } = step;
     useEffect(() => {
-        if (!turningOn) void ask().catch(() => {});
+        if (mode !== 'on') void ask().catch(() => {});
         // Only when the dialog opens.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [turningOn]);
+    }, [mode]);
 
     async function start() {
         setTried(true);
@@ -1213,7 +1218,7 @@ function AppDialog({
                     <>
                         <Leave
                             onBack={
-                                turningOn
+                                mode === 'on'
                                     ? () => {
                                           setApp(null);
                                           setCode('');
@@ -1288,7 +1293,7 @@ function AppDialog({
             footer={
                 <>
                     <Leave
-                        onBack={turningOn ? onBack : undefined}
+                        onBack={mode === 'on' ? onBack : undefined}
                         onClose={onClose}
                         pending={pending}
                     />
@@ -1355,7 +1360,7 @@ function SignOutOthers({
             />
             <span className="flex flex-col gap-0.5 text-sm">
                 <label htmlFor={id} className="font-semibold">
-                    Sign out my {others !== null && others > 1 ? `${others} ` : ''}other{' '}
+                    Remove my {others !== null && others > 1 ? `${others} ` : ''}other{' '}
                     {others === 1 ? 'device' : 'devices'}
                 </label>
                 <span id={`${id}-about`} className="text-[13px] text-muted-foreground">
@@ -1385,6 +1390,9 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
     const [name, setName] = useState('');
     const [signOutOthers, setSignOutOthers] = useState(true);
     const on = useTurnedOn({ user, onClose, onDone });
+    // Another tab can turn the step on while this is open: it then asks for the step, and what
+    // this adds is one more method.
+    const turningOn = first && !step.challenge;
     const era = useForgottenOnLock(onForget);
     const { ask } = step;
     useEffect(() => {
@@ -1429,18 +1437,14 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
             if (at !== era.current) return;
             cue('success');
             if (!added.backupCodes) {
-                // Turning the step on always comes back with the codes: without them this is
-                // not the server's answer to that, and the section behind is read again.
-                if (first)
-                    throw new LostReply(
-                        'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
-                    );
+                // The server's own answer, or it would not have been read: the key is on the
+                // account. Without codes the step was on already, turned on in another tab.
                 onDone('Passkey or security key added');
                 onClose();
                 return;
             }
             on.show(added.backupCodes);
-            if (first && signOutOthers) on.signOutOthers(password);
+            if (turningOn && signOutOthers) on.signOutOthers(password);
         } catch (cause) {
             cue('error');
             // Nothing was sent when the browser's sheet was closed: the same setup still stands.
@@ -1482,7 +1486,11 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
                             pending={pending}
                         />
                         <Button type="submit" disabled={pending}>
-                            {pending ? 'Waiting for your key' : first ? 'Add and turn on' : 'Add'}
+                            {pending
+                                ? 'Waiting for your key'
+                                : turningOn
+                                  ? 'Add and turn on'
+                                  : 'Add'}
                         </Button>
                     </>
                 }
@@ -1530,7 +1538,7 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
                 tried={tried}
             />
             <StepUpFields step={step} disabled={pending} />
-            {first && (
+            {turningOn && (
                 <SignOutOthers
                     checked={signOutOthers}
                     onChange={setSignOutOthers}
@@ -1591,6 +1599,9 @@ function DeviceDialog({
     const chosen = approvers.find((device) => device.id === chosenId);
     const [signOutOthers, setSignOutOthers] = useState(true);
     const on = useTurnedOn({ user, onClose, onDone });
+    // Another tab can turn the step on while this is open: it then asks for the step, and what
+    // this adds is one more method.
+    const turningOn = first && !step.challenge;
     const era = useForgottenOnLock(onForget);
     const { ask } = step;
     useEffect(() => {
@@ -1634,12 +1645,12 @@ function DeviceDialog({
             if ('backupCodes' in confirmed) {
                 on.show(confirmed.backupCodes);
                 // Every other device but the one that approved: it is the method.
-                if (first && signOutOthers && chosen) on.signOutOthers(password, chosen.id);
+                if (turningOn && signOutOthers && chosen) on.signOutOthers(password, chosen.id);
                 return;
             }
             // Turning the step on always comes back with the codes: without them this is not
             // the server's answer to that, and the section behind is read again.
-            if (first)
+            if (turningOn)
                 throw new LostReply(
                     'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned on. Check before you try again.',
                 );
@@ -1692,7 +1703,7 @@ function DeviceDialog({
                                 type="submit"
                                 disabled={pending || words?.normalizeApprovalCode(typed) == null}
                             >
-                                {pending ? 'Checking' : first ? 'Turn on' : 'Add'}
+                                {pending ? 'Checking' : turningOn ? 'Turn on' : 'Add'}
                             </Button>
                         )}
                     </>
@@ -1807,7 +1818,7 @@ function DeviceDialog({
                 tried={tried}
             />
             <StepUpFields step={step} disabled={pending} />
-            {first && (
+            {turningOn && (
                 <SignOutOthers
                     checked={signOutOthers}
                     onChange={setSignOutOthers}
@@ -1886,17 +1897,26 @@ function RenameKeyDialog({
  */
 function RemoveDialog({
     method,
-    last,
+    last: opened,
     onClose,
     onDone,
 }: {
     method: TwoStepMethod;
-    /* The account's only method: removing it turns the step off. */
+    /* The account's only method when this opened: removing it turns the step off. */
     last: boolean;
     onClose: () => void;
     onDone: (said: string) => void;
 }) {
     const step = useStepUp('two-step');
+    // What the person is told, and what the request says they were told: the server refuses to
+    // turn the step off for someone told that it stays on. Only that refusal changes it, so the
+    // words never change under a press.
+    const [last, setLast] = useState(opened);
+    const { id } = useContext(FrameContext);
+    useEffect(() => {
+        // Read out from its new title, which is not where the press was.
+        if (last && !opened) document.getElementById(`${id}-title`)?.focus();
+    }, [last, opened, id]);
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
     const [pending, setPending] = useState(false);
@@ -1918,7 +1938,12 @@ function RemoveDialog({
             if (await step.ask()) return;
             const twoStep = await step.prove();
             if (twoStep === null) return;
-            const removed = await authClient.removeTwoStepMethod(method.id, password, twoStep);
+            const removed = await authClient.removeTwoStepMethod(
+                method.id,
+                password,
+                twoStep,
+                !last,
+            );
             cue('success');
             onDone(
                 !removed.on
@@ -1935,6 +1960,9 @@ function RemoveDialog({
             // Any failure may hide a removal that went through (a lost reply, a dropped
             // connection, a gateway's 502): the section behind this dialog is read again.
             onDone('');
+            // The other methods went in another tab: this now says what it does, and waits for
+            // another press.
+            if ((cause as { code?: unknown } | null)?.code === 'last-method') setLast(true);
             if (!(await step.failed(cause))) setError(authError(cause));
         } finally {
             setPending(false);

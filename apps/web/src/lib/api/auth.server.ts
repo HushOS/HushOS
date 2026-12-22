@@ -30,6 +30,7 @@ import {
     stepAnswerSchema,
     tokenSchema,
     twoStepChangeSchema,
+    twoStepRemovalSchema,
     uuidSchema,
     workspaceKeySchema,
     workspaceSetupSchema,
@@ -545,7 +546,7 @@ export const authApi = new Elysia()
         '/auth/two-step/methods/:id',
         {
             params: t.Object({ id: uuidSchema }),
-            body: twoStepChangeSchema,
+            body: twoStepRemovalSchema,
             response: { 200: methodRemovedResponse },
         },
         ({ request, sessionToken, params, body }) => {

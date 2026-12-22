@@ -1646,7 +1646,16 @@ export function createAuthClient(
             if (!confirmed) throw lostChange('your authenticator app was added');
             return confirmed;
         },
-        removeTwoStepMethod: (id: string, password: string, twoStep?: StepInput) =>
+        /*
+         * `stepStays`: the person was told that the step stays on without this method. The
+         * server refuses (`last-method`) when it would not, and nothing is removed.
+         */
+        removeTwoStepMethod: (
+            id: string,
+            password: string,
+            twoStep?: StepInput,
+            stepStays = false,
+        ) =>
             withPassword(
                 password,
                 async (proof) => {
@@ -1654,6 +1663,7 @@ export function createAuthClient(
                         await api.twoStepRemoveMethod(id, {
                             ...proof,
                             ...(twoStep ? { twoStep } : {}),
+                            ...(stepStays ? { stepStays } : {}),
                         }),
                     );
                     if (!removed) throw lostChange('two-step sign-in was turned off');

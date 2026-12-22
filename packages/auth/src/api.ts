@@ -378,7 +378,11 @@ export interface AuthApi {
      */
     twoStepStartTotp(input: TwoStepChange): Promise<unknown>;
     twoStepConfirmTotp(id: string, code: string): Promise<unknown>;
-    twoStepRemoveMethod(id: string, input: TwoStepChange): Promise<unknown>;
+    /* `stepStays`: the person was told the step stays on; 409 `last-method` when it would not. */
+    twoStepRemoveMethod(
+        id: string,
+        input: TwoStepChange & { stepStays?: boolean },
+    ): Promise<unknown>;
     twoStepBackupCodes(input: TwoStepChange): Promise<unknown>;
     /* Starts adding a passkey or security key: what the key is asked, and a registration token. */
     twoStepKeyOptions(input: TwoStepChange): Promise<unknown>;

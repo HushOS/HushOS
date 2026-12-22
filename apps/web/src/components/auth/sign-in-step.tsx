@@ -212,11 +212,12 @@ export function SignInStep({
     /*
      * The app's code goes by itself after its sixth digit, and another device's approval signs in:
      * neither has a button, except to send the same answer again when it got no reply. A code that
-     * was wrong is gone from the field, so six digits still there after a refusal were not judged.
+     * was wrong is gone from the field, so six digits still there were never judged, also after
+     * another way was looked at in between.
      */
     const waiting =
         draft.method === 'totp'
-            ? refused !== '' && draft.totp.length === 6
+            ? !pending && draft.totp.length === 6
             : draft.method !== 'device' || pending || draft.device !== '';
     const submitButton = methods.length > 0 && waiting && (
         <Button

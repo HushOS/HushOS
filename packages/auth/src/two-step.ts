@@ -1261,12 +1261,13 @@ export async function confirmTotpEnrolment(
 
 /*
  * Removes a method: the password and, for a confirmed one, the step, by any method, the one
- * being removed included. Removing the last turns the step off.
+ * being removed included. Removing the last turns the step off; a client that told the person it
+ * stays on says so (`stepStays`), and is refused when that is no longer true.
  */
 export async function removeTwoStepMethod(
     sessionToken: string | null,
     factorId: string,
-    input: TwoStepChange,
+    input: TwoStepChange & { stepStays?: boolean },
 ) {
     const { user, token } = await requireChange(sessionToken, input);
     const before = await twoStepRepository.getTwoStep(user.id);
@@ -1284,11 +1285,18 @@ export async function removeTwoStepMethod(
             userId: user.id,
             factorId,
             step: checked ? { sessionTokenHash: hash(token), ...checked.proof } : undefined,
+            stepStays: input.stepStays,
         }),
     );
     await settleChangeStep(checked, removed, removed.status === 'ok', {
         codesGone: removed.status === 'ok' && removed.turnedOff,
     });
+    if (removed.status === 'last')
+        throw new AuthError(
+            'This is your only method now, so removing it turns two-step sign-in off.',
+            409,
+            { code: 'last-method' },
+        );
     if (removed.status !== 'ok') throw new AuthError('This method isn’t on your account.', 404);
     if (removed.turnedOff) {
         await record({ userId: user.id, kind: 'two-step-off', method: removed.kind });

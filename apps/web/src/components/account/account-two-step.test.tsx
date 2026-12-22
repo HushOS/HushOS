@@ -41,8 +41,9 @@ const api = {
     })),
     confirmAuthenticator: vi.fn<() => Promise<{ backupCodes: string[] } | { replaced: true }>>(),
     removeOtherDevices: vi.fn<(password: string) => Promise<{ removed: number }>>(),
-    removeTwoStepMethod: vi.fn<() => Promise<{ removed: true; on: boolean }>>(),
-    stepChallenge: vi.fn(async () => null),
+    removeTwoStepMethod: vi.fn<(...input: unknown[]) => Promise<{ removed: true; on: boolean }>>(),
+    stepChallenge: vi.fn(async (): Promise<object | null> => null),
+    proveStep: vi.fn(async () => ({ token: 'step', proof: { kind: 'totp', code: '123456' } })),
     canUsePasskeys: () => true,
     startPasskey: vi.fn(async () => ({ registrationToken: 'registration', options: {} })),
     addPasskey:
@@ -82,7 +83,7 @@ async function choose(person: ReturnType<typeof userEvent.setup>, name: string, 
 }
 const names = (items: HTMLElement[]) => items.map((item) => item.textContent);
 
-/* Turn on, then the way chosen: the password, with the offer to sign out the other devices. */
+/* Turn on, then the way chosen: the password, with the offer to remove the other devices. */
 async function turnOnWith(person: ReturnType<typeof userEvent.setup>, way: string) {
     await person.click(await screen.findByRole('button', { name: 'Turn on two-step sign-in' }));
     await person.click(await screen.findByRole('button', { name: way }));
@@ -122,7 +123,7 @@ describe('turning two-step sign-in on', () => {
     test('a device list that could not be read does not skip the removal: the box is there, ticked, claims no number, and removes', async () => {
         const person = await toTheOffer();
         // No count is claimed for a list nobody could read.
-        const offer = await screen.findByRole('checkbox', { name: 'Sign out my other devices' });
+        const offer = await screen.findByRole('checkbox', { name: 'Remove my other devices' });
         expect(offer).toBeChecked();
         expect(offer).toHaveAccessibleDescription('They sign in once more, with the new step.');
         const code = await toTheCode(person);
@@ -132,7 +133,7 @@ describe('turning two-step sign-in on', () => {
         await waitFor(() => expect(api.removeOtherDevices).toHaveBeenCalledWith(password));
     });
 
-    test('a list that shows no other device offers nothing, and does not skip it either: the server is asked, and says how many it signed out', async () => {
+    test('a list that shows no other device offers nothing, and does not skip it either: the server is asked, and says how many it removed', async () => {
         // Only this browser in the list: another may have signed in since it was read.
         api.devices.mockResolvedValue({ devices: [{ id: 'this', current: true }] });
         api.removeOtherDevices.mockResolvedValue({ removed: 1 });
@@ -142,7 +143,7 @@ describe('turning two-step sign-in on', () => {
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
         await screen.findByRole('heading', { name: 'Save your backup codes' });
         await waitFor(() => expect(api.removeOtherDevices).toHaveBeenCalledTimes(1));
-        await screen.findByText('1 other device signed out');
+        await screen.findByText('1 other device removed');
     });
 
     test('with two others listed the box says so, and unticked nothing is removed', async () => {
@@ -155,7 +156,7 @@ describe('turning two-step sign-in on', () => {
         });
         const person = await toTheOffer();
         await person.click(
-            await screen.findByRole('checkbox', { name: 'Sign out my 2 other devices' }),
+            await screen.findByRole('checkbox', { name: 'Remove my 2 other devices' }),
         );
         await person.type(await toTheCode(person), '123456');
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
@@ -188,12 +189,12 @@ describe('turning two-step sign-in on', () => {
         const person = userEvent.setup();
         view();
         await turnOnWith(person, 'Approve on another device');
-        const offer = await screen.findByRole('checkbox', { name: 'Sign out my other device' });
+        const offer = await screen.findByRole('checkbox', { name: 'Remove my other device' });
         expect(offer).toBeChecked();
         expect(offer).toHaveAccessibleDescription(/The one that approves stays signed in/);
         await person.click(screen.getByRole('radio', { name: 'Phone' }));
         // Chosen, it changes neither the offer nor what it says.
-        expect(screen.getByRole('checkbox', { name: 'Sign out my other device' })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: 'Remove my other device' })).toBeChecked();
     });
 
     test('the codes are shown, and Done closes the dialog, while the removal is still running; its failure is said afterwards', async () => {
@@ -220,7 +221,7 @@ describe('turning two-step sign-in on', () => {
         fail(new Error('timeout'));
         await waitFor(() =>
             expect(toasts).toHaveBeenCalledWith(
-                expect.objectContaining({ title: 'Your other devices weren’t signed out' }),
+                expect.objectContaining({ title: 'Your other devices weren’t removed' }),
             ),
         );
     });
@@ -655,7 +656,7 @@ describe('passkeys, security keys and the default', () => {
         await person.type(within(dialog).getByLabelText('Password'), password);
         await person.click(within(dialog).getByRole('button', { name: 'Remove' }));
         await waitFor(() =>
-            expect(api.removeTwoStepMethod).toHaveBeenCalledWith('k1', password, undefined),
+            expect(api.removeTwoStepMethod).toHaveBeenCalledWith('k1', password, undefined, true),
         );
         await waitFor(() => said('Passkey or security key removed'));
         unmount();
@@ -671,6 +672,69 @@ describe('passkeys, security keys and the default', () => {
                 name: 'Turn off two-step sign-in?',
             }),
         ).toBeVisible();
+    });
+
+    test('the other method went in another tab: the removal is refused, the dialog says it turns the step off, and only another press does', async () => {
+        account([method('k1', 'webauthn'), method('app', 'totp')], 'webauthn');
+        const person = userEvent.setup();
+        view();
+        await choose(person, 'Desk key', 'Remove');
+        const dialog = await screen.findByRole('dialog');
+        await person.type(within(dialog).getByLabelText('Password'), password);
+        api.removeTwoStepMethod.mockRejectedValueOnce(
+            Object.assign(
+                new Error(
+                    'This is your only method now, so removing it turns two-step sign-in off.',
+                ),
+                { status: 409, code: 'last-method' },
+            ),
+        );
+        await person.click(within(dialog).getByRole('button', { name: 'Remove' }));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('your only method now');
+        expect(
+            within(dialog).getByRole('heading', { name: 'Turn off two-step sign-in?' }),
+        ).toBeVisible();
+        expect(within(dialog).getByText(/Your password alone will sign you in/)).toBeVisible();
+        // The cursor is on what changed, not lost behind the dialog.
+        await waitFor(() =>
+            expect(
+                within(dialog).getByRole('heading', { name: 'Turn off two-step sign-in?' }),
+            ).toHaveFocus(),
+        );
+        expect(api.removeTwoStepMethod).toHaveBeenCalledTimes(1);
+        // Told, and pressed again: now it may.
+        api.removeTwoStepMethod.mockResolvedValueOnce({ removed: true, on: false });
+        await person.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+        await waitFor(() => said('Two-step sign-in is off'));
+        expect(api.removeTwoStepMethod).toHaveBeenLastCalledWith('k1', password, undefined, false);
+    });
+
+    test('another tab turned the step on while Turn on was open: the passkey is added beside it, said so, and no device is removed', async () => {
+        account([]);
+        const person = userEvent.setup();
+        view();
+        await person.type(await turnOnWith(person, 'Passkey'), password);
+        expect(
+            await screen.findByRole('checkbox', { name: 'Remove my other devices' }),
+        ).toBeChecked();
+        // The server knows better than this page: the step is on, so it asks for it.
+        api.startPasskey.mockRejectedValueOnce(
+            Object.assign(new Error('Two-step sign-in is on.'), { status: 403, code: 'two-step' }),
+        );
+        api.stepChallenge.mockResolvedValueOnce({ token: 'step', methods: ['totp', 'phrase'] });
+        await person.click(screen.getByRole('button', { name: 'Continue' }));
+        await person.type(
+            await screen.findByLabelText('Code from your authenticator app'),
+            '123456',
+        );
+        // Turning it on is no longer what this does, nor is removing the devices.
+        expect(screen.queryByRole('checkbox')).toBeNull();
+        await person.click(screen.getByRole('button', { name: 'Continue' }));
+        api.addPasskey.mockResolvedValueOnce({ method: method('k1', 'webauthn') });
+        await person.click(await screen.findByRole('button', { name: 'Add' }));
+        await waitFor(() => said('Passkey or security key added'));
+        expect(api.addPasskey).toHaveBeenCalledTimes(1);
+        expect(api.removeOtherDevices).not.toHaveBeenCalled();
     });
 
     test('a key is asked only on the press that adds it, and a closed sheet keeps the setup for another press', async () => {
@@ -714,7 +778,7 @@ describe('passkeys, security keys and the default', () => {
         view();
         await person.type(await turnOnWith(person, 'Passkey'), password);
         expect(
-            await screen.findByRole('checkbox', { name: 'Sign out my other devices' }),
+            await screen.findByRole('checkbox', { name: 'Remove my other devices' }),
         ).toBeChecked();
         await person.click(screen.getByRole('button', { name: 'Continue' }));
         await person.click(await screen.findByRole('button', { name: 'Add and turn on' }));

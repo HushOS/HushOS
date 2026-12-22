@@ -948,6 +948,11 @@ export const twoStepChangeSchema = t.Object({
     finishLoginRequest: opaqueMessage,
     twoStep: t.Optional(stepAnswerSchema),
 });
+/* `stepStays`: the person was told the step stays on; refused when this is the last method. */
+export const twoStepRemovalSchema = t.Object({
+    ...twoStepChangeSchema.properties,
+    stepStays: t.Optional(t.Boolean()),
+});
 
 export const securityActionSchema = t.Union([
     t.Literal('password'),

@@ -496,7 +496,8 @@ export type RemoveFactorResult =
           turnedOff: boolean;
           defaultKind?: TwoStepDefaultKind;
       }
-    | { status: 'missing' }
+    /* `stepStays` was asked for, and this is the only confirmed method: nothing was removed. */
+    | { status: 'missing' | 'last' }
     | TwoStepRefusal;
 
 /*
@@ -509,11 +510,15 @@ export type RemoveFactorResult =
  * Removing the app while other methods stay lifts its freeze, which has nothing left to freeze.
  * Removing the last method of the default's kind clears the default in the same transaction,
  * so an old choice never comes back when that kind is added again (docs/two-step-design.md 12).
+ * `stepStays`: the person was told the step stays on. If the other methods went meanwhile the
+ * removal is refused (`last`), counted under the account's lock and before the answer is spent,
+ * so the same answer serves once they have been told what it does now.
  */
 export async function removeFactor(input: {
     userId: string;
     factorId: string;
     step?: SessionStep;
+    stepStays?: boolean;
 }): Promise<RemoveFactorResult> {
     return gated<RemoveFactorResult>(async (tx) => {
         if (!(await lockAccount(tx, input.userId))) return { status: 'missing' };
@@ -525,6 +530,12 @@ export async function removeFactor(input: {
             )
             .for('update');
         if (!factor) return { status: 'missing' };
+        if (
+            input.stepStays &&
+            factor.confirmedAt &&
+            (await confirmedFactors(tx, input.userId)).length === 1
+        )
+            return { status: 'last' };
         if (factor.confirmedAt)
             await passStepIfOn(tx, {
                 userId: input.userId,

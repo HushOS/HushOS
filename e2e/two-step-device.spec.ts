@@ -149,7 +149,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     await expect(choices.getByRole('radio')).toHaveAccessibleName(approver);
     // The one other device is the one that will approve, and stays: none is left to offer to sign
     // out. With more, the offer is there, ticked (account-two-step.test.tsx).
-    await expect(setup.getByRole('checkbox', { name: /^Sign out my/ })).toHaveCount(0);
+    await expect(setup.getByRole('checkbox', { name: /^Remove my/ })).toHaveCount(0);
     await setup.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await setup.getByRole('button', { name: 'Continue' }).click();
     await expect(setup.getByText('Choose the device that will approve.')).toBeVisible();

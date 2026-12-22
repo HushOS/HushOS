@@ -119,7 +119,8 @@ export function DeviceAsk({
     const waiting =
         state?.state === 'waiting' || state?.state === 'code' || state?.state === 'opened';
     useEffect(() => {
-        if (!asked || !waiting) return;
+        // On its way out it stops looking: the screen that replaced it holds the same request.
+        if (!asked || !waiting || !here) return;
         const mine = run.current;
         let busy = false;
         const look = async () => {
@@ -145,7 +146,7 @@ export function DeviceAsk({
         void look();
         const timer = setInterval(() => void look(), POLL_MS);
         return () => clearInterval(timer);
-    }, [asked, waiting, run]);
+    }, [asked, waiting, here, run]);
 
     // Turning the method on: the approval is half of it, and the form asks for the code now.
     if (approved && approver) return null;
