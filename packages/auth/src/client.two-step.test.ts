@@ -948,7 +948,7 @@ describe('a reset with the recovery phrase', () => {
         );
         return {
             ...made,
-            reset: () => made.client.recover(user.email, 'a new password', 'the old words'),
+            reset: () => made.client.recover(user, 'a new password', 'the old words'),
         };
     }
     const unknown = { user: null, phrase: fresh, applied: 'unknown', storage: null };

@@ -450,7 +450,8 @@ export interface AuthApi {
     logout(): Promise<unknown>;
     setup(): Promise<{ missing: AccountSetup | null }>;
     initialize(input: CryptoResults['initialize']): Promise<unknown>;
-    recoverStart(input: { registrationRequest: string }): Promise<
+    /* `enrollmentId`: as for `registerStart`. */
+    recoverStart(input: { enrollmentId: string; registrationRequest: string }): Promise<
         RegistrationChallenge & {
             credentialVersion: number;
             attemptToken: string;
@@ -459,6 +460,7 @@ export interface AuthApi {
     >;
     recoverFinish(
         input: {
+            enrollmentId: string;
             userId: string;
             attemptToken: string;
             credentialVersion: number;
