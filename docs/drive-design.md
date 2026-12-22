@@ -986,6 +986,12 @@ Each node in the batch:
 - Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
 - A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
 
+**Deleting something that doesn't open** sends `{ frozen: [{ id, changeSeq }] }` in place of `nodeIds`, the change number being the one the caller's own trash answered with.
+
+- Under the purge's own lock, one goes only while it is still set aside by a key change and still at that number. Otherwise it is `changed` and stays in the Trash. Another device may have found the key since, and what opens is never deleted for not opening.
+- The device then reads the item again. Where it is no longer set aside, it goes back to where it was.
+- A server from before refuses the body, as for `made`: the app says it couldn't be deleted, and the item stays in the Trash.
+
 A purge costs a dozen statements a node.
 
 - So a request stops purging once it has held the lock for 1 s, keeps what it purged and answers the rest `busy`.
@@ -1649,6 +1655,7 @@ One item that doesn't open keeps its key change open for good: the next change i
     - **Sent by itself first,** before anything else in the work: what is further down is listed through that folder, and would find it shut.
     - **So does one made since the change began and then moved with noise,** at the target or above it with its key among the kept (families only). Wrapped again as it is, it would carry a key that may be known through a folder that lost its own; the server takes the batch where it holds a previous or a kept key of the item.
     - **The change still ends:** its work is what is below the target, by its own epoch or its folder's. The folder is above it, and its children are wrapped at its real epoch, above it too. The finish clears the previous envelopes as ever.
+    - **A batch refused** leaves the folder as it was, and no work names it: the walk keeps it in mind, and looks at it again.
     - **Released apps** read the folder by the epoch its row names. They can't wrap its children, as they couldn't before, and go past them until a newer app has finished.
 
 `judgeKept` changes with this (rule 9 in `kept-cases.md`): where no name opens, the item gets new keys and the name is carried, instead of `newKeys` false or `stuck`, `name`. Where the present name is marked, every key is the same and no kept name opens, it is confirmed.
@@ -1672,12 +1679,12 @@ One this change gave a key already has its envelope from before put back first, 
 - **Sealed documents** aren't in it: tags and a family's share list are one row each per drive, under the drive's key, and the top folder can't be frozen. So a tag can still be put on something in a frozen folder: no key of the folder's seals it.
 - **Shares and links it has** stay as they are. A share that ends on something in it is still recorded as due in a family, but not listed, or older apps would start a change at every check.
 
-**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Its folder has usually had new keys since: the walk looks again at an item whose folder key at the epoch it names isn't on the device, and takes its key from the steps kept for it; the new key is wrapped under the folder's key as it is now. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
+**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. A kept name goes back in that change's own batch: before it, the server refuses every name for a frozen item. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Its folder has usually had new keys since: the walk looks again at an item whose folder key at the epoch it names isn't on the device, and takes its key from the steps kept for it; the new key is wrapped under the folder's key as it is now. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
 
 #### What people see
 
 - **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, under its name, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys. A look the server limits (429) waits and is asked again.
-    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look.
+    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look. The server deletes it only while it is still set aside (“Delete forever for a selection”).
     - The mark comes with the owner's listing and change feed only. A share, a link and their feeds never have it.
 - **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens HushOS on an updated app.”
 - **Anyone refused:** “Nothing can be changed or added here until its owner or a family manager fixes a problem.”
@@ -1736,6 +1743,15 @@ In a family the second takes no malice, by the same code: make a folder during a
 - Until it has new keys, a frozen item opens for whoever has its old key, if a server serves it to them. So does what a stopped person made during the change in a folder already re-keyed. The record of owed changes is for the second.
 - A carry can't be undone, but where the look was cut.
 - A leaving member's garbage batch on a file, or on a folder's name, loses it as the change finishes. They could have deleted it forever.
+
+#### Still to do: one walk for both phones
+
+A family folder's walk is mostly the core's: its ledger opens and seals each node, and the phones send what it gives them. A personal drive's walk is written twice, in Swift (`Vault+Rotation.swift`) and in Kotlin (`data/vault/Rotation.kt`), and asks the core only what a look came to. It should be the core's as well. The review of 2026-12-22 found four faults there, each in both copies or in one, that a family's walk doesn't have:
+
+- an item that a kept key opens was left out when a version of it had to go along as it was;
+- a folder whose name doesn't open counted as one whose key is unknown;
+- a change that a turn before had ended by setting its own item aside was said to have given it new keys (the iPhone's);
+- a version was opened by stricter rules than the look's before it was sealed again.
 
 ### Moves while a rotation runs
 

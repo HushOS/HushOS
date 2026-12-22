@@ -205,7 +205,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 - `sure` is for certain: an app offers Delete forever by it. Anything not understood, not served or cut short is not sure, or waits.
 - `WalkLooks` decides and the apps ask and send. One walk holds one, and no answer from an earlier walk counts in the next.
 - A node re-keyed with parts that go along (`CarriedParts`) sends those without a new envelope, and never a name or version that opened.
-- Still in both phones' walks, one copy each, and in the web's: which key opens a record, whether an item may go along, what a finished change says. The walk of a personal drive belongs here whole, as a family's ledger is.
+- Still decided in both phones' personal walks, one copy each: docs/drive-design.md, “Still to do: one walk for both phones”.
 - An item given a dead key goes to a fresh epoch, from the key it had before, only in a family folder and only by its manager.
 
 ### Re-keyed records
