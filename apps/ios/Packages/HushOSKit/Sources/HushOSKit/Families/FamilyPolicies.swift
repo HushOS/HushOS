@@ -97,7 +97,7 @@ extension Vault {
         let grant = FamilyGrantee.of(row).map { FamilyGrant(nodeId: row.nodeId, grantee: $0) }
         do {
             try await writing {
-                guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+                guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
                 if row.isLink { try await api.revokeLink(row.id, workspaceId: workspaceId) } else { try await api.revokeShare(row.id, workspaceId: workspaceId) }
             }
         } catch {
@@ -155,7 +155,7 @@ extension Vault {
         let started: RotationView
         do {
             started = try await writing {
-                guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+                guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
                 return try await api.startRotation(workspaceId: workspaceId, nodeId: nodeId, frozen: thawing)
             }
         } catch DriveAPIError.forbidden {

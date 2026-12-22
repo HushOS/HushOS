@@ -162,6 +162,10 @@ public actor Vault {
      * (or it had none to store). While raised, every write into the family is refused (FamilyGuard.swift).
      */
     var familyGuardOwed: Set<String> = []
+    /* Checks between their commit and their guard, by family: a write into it waits for them (`guardsStored`). */
+    var familyGuardTurns: [String: Int] = [:]
+    /* How long a write waits so, before it is refused as late; a test's may be shorter. */
+    var guardWait = Duration.seconds(10)
     /* Each family folder route 25 named this session, lowercased, to its family. */
     var familyAreaGroup: [String: String] = [:]
     /*

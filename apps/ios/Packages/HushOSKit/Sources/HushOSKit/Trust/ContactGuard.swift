@@ -30,16 +30,19 @@ import HushOSCore
 public enum GuardWords {
     public static let unreadable = "HushOS couldn’t check this right now."
     public static let unsaved = "This couldn’t be saved here. Free up some space, then try again."
+    /* A family's guard still being stored after the wait (`guardsStored`): nothing says this phone is full. */
+    public static let late = "This family is still being checked. Try again in a moment."
     /* Another process moved an entry between an act's read and its write (the web's TrustMovedError words). */
     public static let moved = "Your contacts changed on another device. Try again."
 }
 
 public enum GuardError: Error, LocalizedError, Equatable, WordedError {
-    case unreadable, unsaved, raced
+    case unreadable, unsaved, late, raced
     public var errorDescription: String? {
         switch self {
         case .unreadable: GuardWords.unreadable
         case .unsaved: GuardWords.unsaved
+        case .late: GuardWords.late
         case .raced: GuardWords.moved
         }
     }

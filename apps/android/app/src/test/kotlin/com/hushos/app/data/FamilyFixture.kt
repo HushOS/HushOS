@@ -6,10 +6,13 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.GroupSummary
+import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.GroupsApi
 import com.hushos.app.data.families.setGroupPin
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyGuardLeft
+import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.core.AcceptedRosters
 import com.hushos.core.AreaGrantContext
 import com.hushos.core.AreaKey
@@ -261,6 +264,9 @@ class FamilyFixture(val server: FakeDrive) {
             OwnIdentities(member.id.lowercase(), listOf(member.servedKeys())), null) as RosterChain.Accepted).chain
         return pinAfter(emptyList(), accepted, checkedAt)
     }
+
+    /* A check of the family that ended without storing its guard (a newer list's, so nothing stored covers it): owed in `vault`'s session. */
+    fun leaveGuardOwed(vault: Vault): GuardDebt = vault.oweFamilyGuard(groupId).also { vault.familyGuardLeft(it, pin(listOf(r1, r2, r3))) }
 
     /* The family's pin in the stored settings, as another device saved it. */
     fun storePin(pin: GroupPin) = server.editSettings { it.setGroupPin(groupId, pin) }

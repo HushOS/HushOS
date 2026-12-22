@@ -195,7 +195,7 @@ extension Vault {
             let workspaceId = target.workspaceId.lowercased()
             let rootId = target.nodeId
             let epoch = target.targetEpoch
-            guard try familyTarget(workspaceId) else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
+            guard try await familyTarget(workspaceId) else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let seed = try await identityKeys().signingSeed
             // The run's top at the target, through the ledger, with the folders above it and nothing beside it: a folder by its
             // listing, a file (an item whose share ended, re-keyed on its own) through its folder's, or, one the listing
@@ -237,7 +237,7 @@ extension Vault {
                 // Asked for by the last batch, for what it couldn't open: read in no turn, with none of its keys pending.
                 try await outsideWriteTurn { try await spares.load(self, in: workspaceId, root: rootId) }
                 // Let go of meanwhile (a refusal, a fork, a removal): stops here, never under keys it no longer holds.
-                _ = try familyTarget(workspaceId)
+                _ = try await familyTarget(workspaceId)
                 // The work from its start again: whether the list stands is asked again.
                 if cursor.after == nil { waiting = [] }
                 // Folders given a key again go by themselves, the one above first: until the server has it, whatever is further down
@@ -577,7 +577,7 @@ extension Vault {
         }
         guard !batch.isEmpty else { return [] }
         // The folder's write rules as they stand now, right before the send (DriveAPI's final gate checks again).
-        _ = try familyTarget(workspaceId)
+        _ = try await familyTarget(workspaceId)
         sent = true
         // Sent in parts by size, in order; what one part applied is kept (and committed above) even if a later part fails.
         for part in try rotationParts(workspaceId: workspaceId, nodes: batch, limit: rotationPartBytes) {

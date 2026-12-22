@@ -11,8 +11,11 @@ import { GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
  * Kept apart from the families layer, which the auth client may not load.
  */
 
-/* Past this, a write is refused as the worker refused it: the store is not answering. */
+/* Past this, a write is refused as merely late (GUARD_LATE): the store is not answering. */
 export const GUARD_WAIT_MS = 10_000;
+
+/* Nothing says this device is full, so not in the worker's words (GUARD_NOT_KEPT). */
+export const GUARD_LATE = 'This family is still being checked. Try again in a moment.';
 
 /* Checks between their commit and their guard, by family, and how many ever ended, of any. */
 const under = new Map<string, number>();
@@ -85,7 +88,8 @@ export async function pastGuard<T>(
             if (under.size === 0 && ended === before) throw error;
             // Asked again as each check ends: another family's, still storing, holds up nothing here.
             if (ended === before) await nextEnd(deadline - Date.now());
-            if (Date.now() >= deadline || session() !== began) throw error;
+            if (session() !== began) throw error;
+            if (Date.now() >= deadline) throw new Error(GUARD_LATE);
         }
     }
 }

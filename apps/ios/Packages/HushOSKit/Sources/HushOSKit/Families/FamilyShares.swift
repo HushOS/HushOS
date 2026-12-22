@@ -846,9 +846,9 @@ extension Vault: FamilySharesLedger {
 
     func writeList(_ workspaceId: String, base: Int, json: String) async throws {
         try await writing {
-            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let sealed = try areaLedger.sealDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: UInt64(base + 1), json: json)
-            try sendingIntoFamily(workspaceId)
+            try await sendingIntoFamily(workspaceId)
             do {
                 // The key version it is sealed under: the server takes it only at the folder's current one (409 `key-changed`).
                 _ = try await api.putDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: base,

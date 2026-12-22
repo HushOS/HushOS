@@ -1098,6 +1098,72 @@ extension OnFakeDrive {
         }
 
         /*
+         * The family is checked over and over (a pull, a return to the app, another file's upload) while folders are made
+         * in it: every one is made. Fails if a write that meets a check on its way to its guard is refused, with words
+         * about a full phone.
+         */
+        @Test func writesMadeWhileTheFamilyIsCheckedAllGoThrough() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            let (sync, summary) = (phone.sync, family.summary)
+            let checks = Task { while !Task.isCancelled { _ = await sync.sync(summary) } }
+            defer { checks.cancel() }
+            for i in 0 ..< 40 { _ = try await phone.vault.createFolder(in: family.rootId, name: "Trip \(i)") }
+            #expect(server.sent("/api/drive/folders").count == 40)
+        }
+
+        /*
+         * A folder asked for while a check of the family has committed its member list and not stored the guard yet: held
+         * back, then made once it is stored, and refused, as soon as the check ends, when it couldn't be. Fails if the
+         * write goes out before the guard is stored, or waits on for one that never will be.
+         */
+        @Test(arguments: [true, false]) func aWriteIsHeldUntilTheCheckItMeetsEnds(stored: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            server.clearRequests()
+            let (vault, root) = (phone.vault, family.rootId)
+            _ = await vault.beginGuardTurn(family.groupId)
+            let write = Task { try await vault.createFolder(in: root, name: "Trips") }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(server.writes.isEmpty, "a write went out before the family's guard was stored: \(server.writes)")
+            await vault.endGuardTurn(family.groupId, kept: stored)
+            let ended = ContinuousClock.now
+            if stored {
+                #expect(try await write.value.name == "Trips")
+            } else {
+                await #expect(throws: GuardError.unsaved) { _ = try await write.value }
+                #expect(server.writes.isEmpty)
+            }
+            #expect(ContinuousClock.now - ended < .seconds(5))
+        }
+
+        /*
+         * The check never ends: the write is refused in the end, nothing sent, and not in the words for a full phone, since
+         * nothing says this one is. Fails if it goes out, or tells the person to free up space.
+         */
+        @Test func aWriteThatWaitedTooLongIsRefusedAsLateNotAsAFullPhone() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            server.clearRequests()
+            await phone.vault.setGuardWait(.milliseconds(50))
+            _ = await phone.vault.beginGuardTurn(family.groupId)
+            await #expect(throws: GuardError.late) { _ = try await phone.vault.createFolder(in: family.rootId, name: "Trips") }
+            #expect(server.writes.isEmpty)
+        }
+
+        /*
          * A new folder started while the family's guard was stored, suspended on its first await (the
          * server's key epochs), while a sync commits a newer member list and fails to store its guard:
          * when it resumes, the folder is never sent. Fails unless the barrier is checked again past the
@@ -1958,4 +2024,8 @@ func temporaryFile(_ name: String, _ data: Data) throws -> URL {
     let url = try temporaryFolder().appendingPathComponent(name)
     try data.write(to: url)
     return url
+}
+
+private extension Vault {
+    func setGuardWait(_ wait: Duration) { guardWait = wait }
 }

@@ -551,6 +551,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyGuardDebts: java.util.concurrent.ConcurrentHashMap<String, MutableSet<GuardDebt>> get() = familyState.guardDebts
     /* Tests: whether the family guard can be written (a full disk when not), and a stop right after each write, as a crash would. */
     internal var familyGuardWrites: () -> Boolean = { true }
+
+    /* How long a write waits for a check of its family to store its guard, before it is refused as late (awaitingGuards); a test's may be shorter. */
+    internal var guardWaitMs = 10_000L
     internal var afterFamilyGuard: (() -> Unit)? = null
     /* Tests: runs right after the ledger opened a family node's key, before it is kept (a forget landing there). */
     internal var afterFamilyOpen: (() -> Unit)? = null

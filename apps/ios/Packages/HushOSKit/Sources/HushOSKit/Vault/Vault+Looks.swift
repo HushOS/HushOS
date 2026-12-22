@@ -113,7 +113,7 @@ extension Vault {
                 try await outsideWriteTurn { try await Task.sleep(for: rest) }
                 continue
             }
-            _ = try familyTarget(ws)
+            _ = try await familyTarget(ws)
             // The folders above as they are now, opened as a listing would: one in the Trash is listed by nothing, and what is in it
             // takes its key from it all the same.
             for row in parentsFirst(rows.above.map(\.node)).ordered { _ = try? open(row, replacing: true) }
@@ -242,7 +242,7 @@ extension Vault {
     /* One item set aside, looked at with everything kept for it. None when the server has it no more. */
     private func lookAtOne(_ item: NodeRef) async throws -> LookedAtOne? {
         let (ws, id) = (item.workspaceId.lowercased(), item.nodeId.lowercased())
-        _ = try familyTarget(ws)
+        _ = try await familyTarget(ws)
         let key = try await lookKey(ws)
         let ask = LookAsk(items: [id], had: [])
         let body: Data
@@ -303,8 +303,8 @@ extension Vault {
             guard now.shut else { break }
             let aside = ItemAt(id: item.id.nodeId, changeSeq: now.changeSeq)
             let answer = try await writing {
-                _ = try familyTarget(item.id.workspaceId)
-                try sendingIntoFamily(item.id.workspaceId)
+                _ = try await familyTarget(item.id.workspaceId)
+                try await sendingIntoFamily(item.id.workspaceId)
                 let answer = try await api.purgeFrozen(workspaceId: item.id.workspaceId, frozen: aside)
                 if case .purged = answer { remove(item.id) }
                 return answer

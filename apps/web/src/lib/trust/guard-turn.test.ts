@@ -1,6 +1,6 @@
 import { GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { GUARD_WAIT_MS, guardsKept, guardTurn, pastGuard } from './guard-turn';
+import { GUARD_LATE, GUARD_WAIT_MS, guardsKept, guardTurn, pastGuard } from './guard-turn';
 
 /* What join.test.ts can't hold still: a lock while a write waits, and a store that never answers. */
 
@@ -21,9 +21,9 @@ test('a write waiting when the account locks is not sent in the next session', a
     expect(ask).toHaveBeenCalledTimes(1);
 });
 
-test('a store that never answers refuses the write in the end, and holds up no later one', async () => {
+test('a store that never answers refuses the write in the end, in no words for a full device, and holds up no later one', async () => {
     const kept = guardTurn('family');
-    const write = expect(pastGuard(refused, () => 1)).rejects.toThrow(GUARD_NOT_KEPT);
+    const write = expect(pastGuard(refused, () => 1)).rejects.toThrow(GUARD_LATE);
     await vi.advanceTimersByTimeAsync(GUARD_WAIT_MS);
     await write;
     kept();

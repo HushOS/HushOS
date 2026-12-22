@@ -28,6 +28,7 @@ import com.hushos.app.data.transfers.OpenArchive
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.transfers.archiveScope
 import com.hushos.app.data.trust.ContactPin
+import com.hushos.app.data.trust.GuardLate
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.trust.effectivePins
@@ -219,16 +220,18 @@ fun Vault.drainFamilyPurged(): Set<String> {
  */
 internal fun Vault.finalWriteGate(workspaceId: String) {
     beforeWriteGate?.invoke(workspaceId)
-    synchronized(familyCopiesLock) {
-        // A session that ended (a sign-out, another sign-in) writes nothing more, from any of its vaults.
-        if (closed) throw SessionEnded()
-        if (heldUnderOwedGuard(workspaceId)) throw GuardUnsaved()
-        if (!isFamilyWorkspace(workspaceId)) return
-        if (WriteIntent.decision(workspaceId) != true) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-        // Never sent once its folder was let go of since the write began (a removal, a fork, a refusal meanwhile, in
-        // another of the session's vaults too): the family's words, before anything leaves.
-        WriteIntent.epoch(workspaceId)?.let { began -> familyWordsSince(workspaceId, began)?.let { throw FamilyFailure(it) } }
-        familyTarget(workspaceId)
+    awaitingGuards(workspaceId) {
+        synchronized(familyCopiesLock) {
+            // A session that ended (a sign-out, another sign-in) writes nothing more, from any of its vaults.
+            if (closed) throw SessionEnded()
+            if (heldUnderOwedGuard(workspaceId)) throw GuardUnsaved()
+            if (!isFamilyWorkspace(workspaceId)) return@synchronized
+            if (WriteIntent.decision(workspaceId) != true) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+            // Never sent once its folder was let go of since the write began (a removal, a fork, a refusal meanwhile, in
+            // another of the session's vaults too): the family's words, before anything leaves.
+            WriteIntent.epoch(workspaceId)?.let { began -> familyWordsSince(workspaceId, began)?.let { throw FamilyFailure(it) } }
+            familyTarget(workspaceId)
+        }
     }
 }
 
@@ -640,7 +643,7 @@ internal fun Vault.refuseFamilyWrite(workspaceId: String) {
 /* A folder only held for a family's barrier: refused while that family's guard is owed, and otherwise left alone. */
 private fun Vault.heldBarrier(workspaceId: String) {
     if (isFamilyWorkspace(workspaceId)) return
-    if (heldUnderOwedGuard(workspaceId)) throw GuardUnsaved()
+    awaitingGuards(workspaceId) { if (heldUnderOwedGuard(workspaceId)) throw GuardUnsaved() }
 }
 
 /*
@@ -650,8 +653,37 @@ private fun Vault.heldBarrier(workspaceId: String) {
  */
 internal fun Vault.requireGuardKept(workspaceId: String) {
     if (familyGuardOwed.isEmpty()) return
-    val groupId = familyAreas[workspaceId.lowercase()]
-    if (groupId == null || groupId in familyGuardOwed) throw GuardUnsaved()
+    awaitingGuards(workspaceId) {
+        val groupId = familyAreas[workspaceId.lowercase()]
+        if (if (groupId == null) familyGuardOwed.isNotEmpty() else groupId in familyGuardOwed) throw GuardUnsaved()
+    }
+}
+
+/*
+ * `judge`, asked again while it refuses only because a check of the family (this vault's, or another job's: each checks it
+ * for itself) is between its commit and its guard. That passes in a moment and is no full phone: the write waits for it, and
+ * is judged afresh by what the check came to. Refused at once when only a guard that couldn't be stored holds it, and as
+ * GuardLate when the check is still running past the wait. Never waited for under the copies lock, which the check itself
+ * takes: refused there, and waited for by who took it.
+ */
+private fun Vault.awaitingGuards(workspaceId: String, judge: () -> Unit) {
+    val until = System.nanoTime() + guardWaitMs * 1_000_000
+    while (true) try {
+        return judge()
+    } catch (refused: GuardUnsaved) {
+        if (!guardStoring(workspaceId)) throw if (refused is GuardLate) GuardUnsaved() else refused
+        if (Thread.holdsLock(familyCopiesLock) || System.nanoTime() >= until) throw GuardLate()
+        Thread.sleep(GUARD_LOOK_MS)
+    }
+}
+private const val GUARD_LOOK_MS = 10L
+
+/* Whether a check that may bring the barrier down is still running (its debt not left owed), or the last of them just ended. */
+private fun Vault.guardStoring(workspaceId: String): Boolean {
+    val id = workspaceId.lowercase()
+    val groups = familyHeld[id].orEmpty() + setOfNotNull(familyAreas[id])
+    val debts = groups.ifEmpty { familyGuardOwed }.flatMap { familyGuardDebts[it].orEmpty() }
+    return debts.isEmpty() || debts.any { it.left == null }
 }
 
 /* Right before a write leaves for the server: a sync may have committed and failed to store its guard meanwhile. */

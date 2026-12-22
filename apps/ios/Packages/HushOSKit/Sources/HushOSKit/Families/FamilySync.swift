@@ -1030,7 +1030,7 @@ public actor FamilySync: FamilyJudge {
             var served = try await fetchServed(groupId, after: row?.rosterVersion ?? 0)
             // The write barrier (the web worker's guard owed): raised before the core commits, so no write into the
             // family seals under this acceptance until its guard is stored; put back as it was if nothing commits.
-            let owedBefore = await vault.oweFamilyGuard(groupId)
+            let owedBefore = await vault.beginGuardTurn(groupId)
             let answer: ServedAcceptance
             do {
                 var first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
@@ -1042,10 +1042,10 @@ public actor FamilySync: FamilyJudge {
                 }
                 answer = first
             } catch {
-                if !owedBefore { await vault.familyGuardKept(groupId) }
+                await vault.endGuardTurn(groupId, kept: !owedBefore)
                 throw error
             }
-            if case .accepted = answer {} else if !owedBefore { await vault.familyGuardKept(groupId) }
+            if case .accepted = answer {} else { await vault.endGuardTurn(groupId, kept: !owedBefore) }
             switch answer {
             case .accepted(let chain, let record, let pin, let guardPin):
                 // Its folders are held as family folders whatever follows: a guard that can't be stored refuses the family (the
@@ -1054,8 +1054,15 @@ public actor FamilySync: FamilyJudge {
                 await vault.holdAsFamilyWorkspaces(Array(chain.areaKeys().keys), of: groupId)
                 // A guard that can't be stored stops everything of this acceptance, and the barrier stays raised until a
                 // later acceptance stores it; one with nothing new to store (the held guard covers it) releases it.
-                if let guardPin { try await vault.keepFamilyGuard(groupId, guardPin) }
-                await vault.familyGuardKept(groupId)
+                if let guardPin {
+                    do {
+                        try await vault.keepFamilyGuard(groupId, guardPin)
+                    } catch {
+                        await vault.endGuardTurn(groupId, kept: false)
+                        throw error
+                    }
+                }
+                await vault.endGuardTurn(groupId, kept: true)
                 // What it held and the folders proven this family's (opened under it before): a roster's word never names
                 // another's for cleanup, and nothing it held is let go of here.
                 let areas = keptAreas(groupId, of: Array(chain.areaKeys().keys))
