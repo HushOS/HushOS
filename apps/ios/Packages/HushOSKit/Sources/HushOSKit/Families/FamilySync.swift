@@ -1489,8 +1489,8 @@ public actor FamilySync: FamilyJudge {
         return chain.mayShare(userId: userId.lowercased())
     }
 
-    public func manages(in workspaceId: String) async -> Bool {
-        guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return false }
+    public func manages(in workspaceId: String) async -> Bool? {
+        guard let groupId = groupsOf[workspaceId.lowercased()], let chain = acceptedChain(groupId) else { return nil }
         return chain.roster().members.contains { $0.userId.lowercased() == userId.lowercased() && $0.status == .active && $0.roles.contains(.members) }
     }
 

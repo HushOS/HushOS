@@ -436,6 +436,7 @@ extension OnFakeDrive {
 }
 
 extension Vault {
+    func judged(by judge: (any FamilyJudge)?) { familyJudge = judge }
     func later(_ seconds: TimeInterval) { photoNow = { Date().addingTimeInterval(seconds) } }
 }
 

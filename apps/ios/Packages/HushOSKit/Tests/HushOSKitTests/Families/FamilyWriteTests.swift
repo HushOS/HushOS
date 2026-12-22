@@ -88,7 +88,11 @@ extension OnFakeDrive {
             let upload = try #require(server.allBegins.last?.id)
             #expect((server.sent("/api/drive/uploads/\(upload)/complete").first?["name"] != nil) == manages)
             await phone.vault.owe(OwedPhoto(saved))
+            // Until the family's member list is here, nobody can tell: it waits.
+            await phone.vault.judged(by: nil)
+            await phone.vault.payOwedPhotos()
             #expect(await phone.vault.owedPhotos().count == 1)
+            await phone.vault.judged(by: phone.sync)
             await phone.vault.payOwedPhotos()
             #expect(await phone.vault.owedPhotos().isEmpty)
             #expect(server.requested("/api/drive/nodes/\(family.fileId)/metadata", method: "POST") == manages)

@@ -3120,12 +3120,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
      * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
-     * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is.
+     * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is. Null while the family's
+     * member list isn't known here.
      */
-    private fun saysPhoto(node: NodeView): Boolean {
+    private fun saysPhoto(node: NodeView): Boolean? {
         if (node.metadataSigner?.id.equals(api.session.userId, ignoreCase = true)) return true
         val group = familyOf(node.workspaceId) ?: return node.workspaceId.equals(ownWorkspaceId, ignoreCase = true)
-        return acceptedChainOf(group)?.roster()?.members.orEmpty().any {
+        return acceptedChainOf(group)?.roster()?.members?.any {
             it.userId.equals(api.session.userId, ignoreCase = true) && it.status == MemberStatus.ACTIVE && GroupRole.MEMBERS in it.roles
         }
     }
@@ -3147,7 +3148,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     val item = exactRow(owed.workspaceId, owed.nodeId)
                     when {
                         item.node.currentVersion?.id != owed.versionId -> OwedPhoto.LANDS_WITHIN_MS
-                        !saysPhoto(item.node) || looksOnly(item) -> 0L
+                        saysPhoto(item.node) == false || looksOnly(item) -> 0L
+                        saysPhoto(item.node) == null -> OwedPhoto.GIVEN_UP_MS
                         else -> {
                             if (item.metadata.attributes[photoAttribute()] != owed.value) reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
                             0L
@@ -3851,7 +3853,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with this
             // one. None where it isn't this person's to say.
             if (result && (editSession?.amends == null || photo.kind == PhotoKind.PICTURE || photo.kind == PhotoKind.VIDEO || owedPhotos.owes(nodeId))
-                && saysPhoto(replacing.node)) {
+                && saysPhoto(replacing.node) != false) {
                 val removed = takesOut(photo, replacing)
                 landingName = try {
                     // Not over a record this key doesn't open, whose name would be lost.

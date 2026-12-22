@@ -1149,7 +1149,7 @@ extension Vault {
                 // first took the old value out, no document's says a place, and one saved every few seconds would get a record
                 // each time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with
                 // this one. None where it isn't this person's to say.
-                if await saysPhoto(replacing.node), editSession?.amends == nil || photo.kind == .picture || photo.kind == .video
+                if await saysPhoto(replacing.node) != false, editSession?.amends == nil || photo.kind == .picture || photo.kind == .video
                     || owedPhotos().contains(where: { $0.nodeId == nodeId }) {
                     let now = NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: attributes)
                     let removed = takesOut(photo, of: replacing)

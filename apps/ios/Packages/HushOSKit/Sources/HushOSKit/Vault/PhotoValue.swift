@@ -127,11 +127,12 @@ extension Vault {
     /*
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
      * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
-     * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is.
+     * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is. Nil while the family's member
+     * list isn't known here.
      */
-    func saysPhoto(_ node: NodeView) async -> Bool {
+    func saysPhoto(_ node: NodeView) async -> Bool? {
         if node.metadataSigner?.id.lowercased() == session.userId.lowercased() { return true }
-        if isFamilyWorkspace(node.workspaceId) { return await familyJudge?.manages(in: node.workspaceId) == true }
+        if isFamilyWorkspace(node.workspaceId) { return await familyJudge?.manages(in: node.workspaceId) }
         return node.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased()
     }
 
@@ -155,7 +156,8 @@ extension Vault {
                     let item = try await exactRow(ref)
                     let old = item.metadata
                     guard item.node.currentVersion?.id == owed.versionId else { return OwedPhoto.landsWithin }
-                    guard await saysPhoto(item.node), !looksOnly(item) else { return 0 }
+                    guard let says = await saysPhoto(item.node) else { return OwedPhoto.givenUp }
+                    guard says, !looksOnly(item) else { return 0 }
                     if old.attributes[photoAttribute()] != owed.value {
                         _ = try await reseal(item, NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: old.attributes.with(photo: owed.value)))
                     }

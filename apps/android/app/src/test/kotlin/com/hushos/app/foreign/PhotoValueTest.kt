@@ -389,6 +389,11 @@ class PhotoValueTest {
         val theirs = server.node(family.fileId).metadataVersion
         vault.list(family.rootId, family.workspaceId, fresh = true)
         owe(vault.resolve(family.fileId))
+        // Until the family's member list is here, nobody can tell: it waits.
+        vault.familyJudge = null
+        vault.payOwedPhotos()
+        assertEquals(1, vault.owedPhotos.all().size)
+        vault.familyJudge = phone.sync
         vault.payOwedPhotos()
         assertEquals(emptyList<Any>(), vault.owedPhotos.all())
         assertEquals(theirs + if (manages) 1 else 0, server.node(family.fileId).metadataVersion)
