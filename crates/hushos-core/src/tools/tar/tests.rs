@@ -4,9 +4,9 @@
 //! committed fixtures are read from disk; the large ones are written here (the Rust job in CI has
 //! no Bun), each checked for what it claims before it is used.
 
-use super::super::archive::{ArchiveError, EntrySink, LocalSource, Zip, ZipArchiveSession};
+use super::super::archive::{ArchiveError, EntrySink, Zip, ZipArchiveSession};
 use super::super::extract::{plan_paths, EXTRACT_HOLD_BYTES, EXTRACT_PIECE_BYTES};
-use super::super::tools::{FetchError, RunControl};
+use super::super::tools::{FetchError, LocalSource, RunControl};
 use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Write as _;

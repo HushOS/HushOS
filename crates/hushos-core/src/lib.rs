@@ -32,6 +32,7 @@ pub use account::signup::*;
 pub use account::two_step::*;
 pub use drive::batch::*;
 pub use drive::colour::*;
+pub use drive::device_copies::*;
 pub use drive::drive::*;
 pub use drive::kept::*;
 pub use drive::links::*;
@@ -59,7 +60,7 @@ pub use primitives::ids::*;
 pub use primitives::signatures::*;
 pub use tools::archive::{
     zip_entries_max, zip_entry_asks_first, zip_entry_preview_limits, ArchiveEntry, ArchiveError,
-    ArchiveFolders, EntrySink, LocalSource, PreviewLimits, ZipArchiveSession,
+    ArchiveFolders, EntrySink, PreviewLimits, ZipArchiveSession,
 };
 pub use tools::compress::{
     compress_limits, compress_name_valid, compress_plan, compress_stores, compress_zip_name, CompressEntry,

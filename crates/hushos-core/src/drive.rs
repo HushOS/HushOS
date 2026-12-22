@@ -1,7 +1,8 @@
-//! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links, reports, folder colours, what a record says of its file, what a clean-up made and kept keys.
+//! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links, reports, folder colours, what a record says of its file, the files a phone keeps sealed, what a clean-up made and kept keys.
 
 pub(crate) mod batch;
 pub(crate) mod colour;
+pub(crate) mod device_copies;
 // `drive::drive` on purpose: the group is named after the module it grew from.
 #[allow(clippy::module_inception)]
 pub(crate) mod drive;

@@ -765,6 +765,16 @@ impl ObjectSource for Sealed {
     fn drain_later(&self, _ranges: Vec<crate::ByteRange>) {}
 }
 
+/* The same object, whole in a file on the phone. */
+impl LocalSource for Sealed {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, length: u64) -> std::result::Result<Vec<u8>, FetchError> {
+        Ok(self.0[offset as usize..(offset + length) as usize].to_vec())
+    }
+}
+
 fn sealed(name: &str) -> (Arc<Sealed>, Content) {
     let plain = std::fs::read(fixture_dir().join(name)).unwrap();
     let content = Content {
@@ -786,6 +796,24 @@ fn sealed(name: &str) -> (Arc<Sealed>, Content) {
         );
     }
     (Arc::new(Sealed(object, Default::default())), content)
+}
+
+#[test]
+fn an_archive_kept_sealed_on_the_phone_opens_as_it_does_from_the_store() {
+    let (file, content) = sealed("aes.zip");
+    let session = ZipArchiveSession::open_sealed(file, content, RunControl::new(30_000, None)).unwrap();
+    assert!(session.unlock(PASSWORD.into(), None, RunControl::new(30_000, None)).unwrap());
+    let sibling = session.sibling().unwrap();
+    let text = sibling.preview(0, 1024, RunControl::new(30_000, None)).unwrap();
+    assert!(String::from_utf8(text).unwrap().contains(CANARY));
+    session.close_archive();
+
+    let (tar, content) = sealed("tar/basic.tar.gz");
+    let store: Arc<dyn ObjectSource> = tar.clone();
+    let fetched = ZipArchiveSession::open_tar(store, content.clone(), RunControl::new(30_000, None)).unwrap();
+    let kept = ZipArchiveSession::open_sealed_tar(tar, content, RunControl::new(30_000, None)).unwrap();
+    assert!(!kept.entries().is_empty());
+    assert_eq!(kept.entries(), fetched.entries());
 }
 
 #[test]

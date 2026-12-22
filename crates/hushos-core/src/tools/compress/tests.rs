@@ -1,10 +1,10 @@
 //! Compress against compress.json (the table the web is held to: apps/web/src/lib/compress/format.test.ts),
 //! and round trips through the core's own extraction and through Python's zipfile.
 
-use super::super::archive::{EntrySink, LocalSource, ZipArchiveSession};
+use super::super::archive::{EntrySink, ZipArchiveSession};
 use super::super::extract::plan_paths;
 use super::*;
-use crate::tools::tools::RunControl;
+use crate::tools::tools::{LocalSource, RunControl};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
