@@ -11,15 +11,22 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.keptInFront
+import com.hushos.app.data.linkUnder
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.renamedBy
+import com.hushos.app.data.worded
 import com.hushos.core.KeptAnswer
 import com.hushos.core.KeptWorkspaceKey
+import com.hushos.core.LinkContext
+import com.hushos.core.MetadataContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
 import com.hushos.core.judgeKept
+import com.hushos.core.linkSecretOpen
+import com.hushos.core.metadataWordsOpen
 import com.hushos.core.randomBytes
 import org.json.JSONArray
 import org.json.JSONObject
@@ -397,6 +404,161 @@ class KeptTest {
     }
     @Test fun aKeyChangeLeavesANameTakenAlongUnopened() = aKeyChangeLeavesWhatWasTakenAlongUnopened { it.metadataUnopened = true }
     @Test fun aKeyChangeLeavesAVersionTakenAlongUnopened() = aKeyChangeLeavesWhatWasTakenAlongUnopened { it.version!!.unopened = true }
+
+    /* The folder's key swapped for `other` and put back by the same person: both are kept, and what is in it opens under its own. */
+    private fun swappedAndBack(id: String, other: ByteArray) {
+        val own = server.keyOf(id)
+        val folder = server.node(id).parentId!!
+        server.movedBy(carol, id, folder, Wrapped.Swapped(other))
+        server.movedBy(carol, id, folder, Wrapped.Swapped(own))
+    }
+
+    /*
+     * A link whose secret only a former key of its file opens, in a folder's key change. The drive's feed last said that nothing
+     * is kept, and it is an old answer. The link goes on, under the file's new key. Fails if its end is sent before the file's
+     * own page was read: a link ends for good, and nobody is told.
+     */
+    @Test
+    fun aLinkOnlyAKeptKeyOpensStandsAfterAKeyChange() {
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        vault.createLink(vault.item(f)!!, null, null)
+        val link = server.linksMade.single().getString("linkId")
+        val other = randomBytes(32u)
+        swappedAndBack(f, other)
+        server.rotationLinks[f] = mutableListOf(server.linkUnder(other, f, link))
+        vault.heardKept(server.workspace, false, server.head)
+        vault.rotate(vault.item(a)!!)
+        assertEquals(0, bodies("nodes").flatMap { it.getJSONArray("nodes").let { nodes -> (0 until nodes.length()).map(nodes::getJSONObject) } }
+            .sumOf { it.getJSONObject("rotated").getJSONArray("unsealableLinks").length() })
+        val (secret, epoch) = server.linksNow.getValue(link)
+        assertEquals(server.node(f).keyEpoch, epoch)
+        linkSecretOpen(LinkContext(server.workspace, f, epoch.toULong(), link), server.keyOf(f), base64urlDecode(secret))
+    }
+
+    /*
+     * A file only a former key of its folder opens, that folder some way down the change and past every page of kept items one
+     * change reads. Its folder's own page has the key. Fails if what wasn't read is taken for what isn't there: the change would
+     * run for good.
+     */
+    @Test
+    fun whatIsKeptPastThePagesReadStillOpens() {
+        server.movedBy(carol, a, b)
+        val other = randomBytes(32u)
+        val right = server.keyOf(a)
+        server.movedBy(carol, a, b, Wrapped.Swapped(other))
+        val late = server.addedBy(dave, a, other, "late.txt")
+        server.movedBy(carol, a, b, Wrapped.Swapped(right))
+        server.keptInFront(26, server.root, dave)
+        shelf.page = 1
+        for (folder in listOf(server.root)) vault.listChildren(folder)
+        vault.rotate(vault.item(b)!!)
+        assertFalse(server.running(b))
+        assertEquals(listOf("B", "A", "f.txt", "late.txt"), names(b, a, f, late))
+    }
+
+    /*
+     * A name with a field this app can't show (a later app's, or a careless one's): the judge and the web read it, so a key change
+     * goes through it, and it says word for word what it did. Fails if the change stops at a name it can't show, for good, or
+     * writes it again in its own words.
+     */
+    @Test
+    fun aKeyChangeTakesANameItCantShowAsItIs() {
+        val words = """{"name":"f.txt","mime":5,"later":{"x":[1]}}"""
+        server.worded(f, words)
+        vault.listChildren(server.root)
+        vault.rotate(vault.item(a)!!)
+        assertFalse(server.running(a))
+        val node = server.node(f)
+        assertEquals(server.node(a).keyEpoch, node.keyEpoch)
+        val ctx = MetadataContext(server.workspace, f, node.metadataVersion.toULong())
+        assertEquals(words, String(metadataWordsOpen(ctx, server.keyOf(f), base64urlDecode(node.metadataEnvelope))))
+    }
+
+    /*
+     * A file whose key opens for nobody, and with it a version nothing opens any more, or that an earlier change marked as one.
+     * Its key goes back; no key change is begun, which could never end and would keep every other in the drive from beginning.
+     */
+    private fun noChangeBeginsOverAVersion(spoil: (FakeDrive.Version) -> Unit) {
+        spoil(server.node(f).version!!)
+        server.movedBy(carol, f, b, Wrapped.Garbage)
+        server.movedBy(carol, g, a, Wrapped.Garbage)
+        look()
+        assertEquals("f.txt", names(f).single())
+        assertFalse(server.running(f))
+        assertFalse(server.rotationBatches.any { f in it })
+        // The other's went through, and its keys are new.
+        assertTrue(server.rotationBatches.any { g in it })
+        assertEquals("g.txt", names(g).single())
+    }
+    @Test fun noChangeBeginsOverAVersionNothingOpens() = noChangeBeginsOverAVersion { it.contentKeyEnvelope = base64urlEncode(randomBytes(120u)) }
+    @Test fun noChangeBeginsOverAVersionTakenAlongUnopened() = noChangeBeginsOverAVersion { it.unopened = true }
+
+    /* A folder's key change begun, and the folder in the Trash since: walked to its end all the same. Fails if it can't be listed there and the change runs for good. */
+    @Test
+    fun aKeyChangeOfAFolderInTheTrashIsFinished() {
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        val held = vault.item(a)!!
+        server.trash(a)
+        vault.rotate(held)
+        assertFalse(server.running(a))
+        assertEquals(listOf("A", "f.txt"), names(a, f))
+    }
+
+    /*
+     * The answer to a name put back comes after someone else renamed the file again and this phone read that: the newer name
+     * stays on the screen. Fails if a late answer replaces a row read since.
+     */
+    @Test
+    fun aLateAnswerNeverReplacesANewerRow() {
+        for (folder in listOf(server.root, b)) vault.listChildren(folder)
+        server.renamedBy(carol, g, null)
+        var newer = 0
+        server.dropReply = { _, path ->
+            if (newer == 0 && path.endsWith("$g/metadata")) {
+                server.renamedBy(carol, g, "newer.txt")
+                newer = server.node(g).changeSeq
+                vault.open(com.hushos.app.data.drive.NodeView.from(server.node(g).json()), replace = true)
+            }
+            false
+        }
+        look()
+        assertTrue(newer > 0)
+        assertEquals("newer.txt" to newer, vault.item(g)!!.let { it.name to it.node.changeSeq })
+    }
+
+    /*
+     * As many repairs as a pass makes are refused each time for a reason that passes (another key change runs), at the front of what
+     * is kept. The one behind them gets its turn at the next pass. Fails if every pass begins with the same ones.
+     */
+    @Test
+    fun repairsRefusedAgainAndAgainDontKeepTheOthersWaiting() {
+        val front = server.keptInFront(KEPT_REPAIRS, b, dave, Wrapped.Garbage)
+        server.movedBy(carol, f, b, Wrapped.Garbage)
+        listening { _, path, _ ->
+            if (path.last() == "parent" && path[path.size - 2] in front) 409 to JSONObject().put("code", "rotating").put("message", "Keys are being rotated.") else null
+        }
+        look()
+        look()
+        assertEquals(listOf("f.txt"), names(f))
+        // And those are tried again once the look is through.
+        listening { _, _, _ -> null }
+        repeat(2) { look(after = KeptLooks.LONG_REST) }
+        assertEquals((1..KEPT_REPAIRS).map { "$it.txt" }, names(*front.toTypedArray()))
+    }
+
+    /*
+     * A new version saved, and its name sealed again with it: the write names the row it was made from, so the owner's own saving
+     * leaves nothing kept. Fails if it doesn't, and every save of a shared file has it looked at again.
+     */
+    @Test
+    fun savingANewVersionLeavesNothingToLookAt() {
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        val held = vault.item(f)!!
+        val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
+        vault.upload(file, "f.txt", "text/plain", a, held)
+        assertTrue(bodies("metadata").single().has("changeSeq"))
+        assertTrue(shelf.isEmpty)
+    }
 
     // Asking no more than it has to.
 

@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.families.FamilyKeyLocks
 import com.hushos.app.data.families.FamilySync
@@ -25,6 +26,7 @@ import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeKind
 import com.hushos.core.NodeMetadata
+import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.judgeKept
@@ -52,7 +54,10 @@ data class RestoredItem(val workspaceId: String, val nodeId: String, val by: Str
 internal data class KeptSaid(val kept: Boolean, val head: Int)
 
 /* Where the next pass over a drive's kept items goes on (`after`), and whether the ones since its first page moved anything. */
-internal class KeptWalk(val head: Int, var after: String? = null, var moved: Boolean = false)
+internal class KeptWalk(val head: Int, var after: String? = null, var moved: Boolean = false) {
+    /* Items tried since its first page, over every pass: each once, so those that come to nothing never keep the ones behind them from their turn. */
+    val tried = HashSet<String>()
+}
 
 /* An answer the core refuses to judge, or that doesn't read at all: nothing of it is acted on. */
 internal class KeptUnjudged(cause: Throwable) : Exception(cause)
@@ -72,20 +77,21 @@ internal class KeptPage(private val text: String, private val json: JSONObject, 
         }
     }
 
-    private fun items(list: String) = json.getJSONArray(list).let { rows -> (0 until rows.length()).map(rows::getJSONObject) }.map { Item(NodeView.from(it.getJSONObject("node")), it) }
-    val items: List<Item> by lazy { items("items") }
-    val top: String? by lazy { (items("above") + items).firstOrNull { it.node.parentId == null }?.node?.id }
+    private fun rows(list: String) = json.getJSONArray(list).let { rows -> (0 until rows.length()).map(rows::getJSONObject) }.map { Item(NodeView.from(it.getJSONObject("node")), it) }
+    val items: List<Item> by lazy { rows("items") }
+    private val above: List<Item> by lazy { rows("above") }
+    private val byId: Map<String, NodeView> by lazy { (above + items).associate { it.node.id.lowercase() to it.node } }
+    val top: String? by lazy { (above + items).firstOrNull { it.node.parentId == null }?.node?.id }
     val nextCursor: String? = if (json.isNull("nextCursor")) null else json.getString("nextCursor")
     /* The page of one item alone, out of this one; null when the server left something out of it. */
     fun of(id: String): String? = keptItemPage(text, id)
 
     /* An item and the folders above it on the page, itself first. */
     private fun path(id: String): List<NodeView> {
-        val rows = (items("above") + items).associateBy { it.node.id.lowercase() }
         val path = LinkedHashMap<String, NodeView>()
         var at: String? = id.lowercase()
         while (at != null && at !in path) {
-            val node = rows[at]?.node ?: break
+            val node = byId[at] ?: break
             path[at] = node
             at = node.parentId?.lowercase()
         }
@@ -259,7 +265,9 @@ private fun Vault.settle(page: KeptPage, ws: String, pass: KeptWalk, budget: Kep
     // Tried as it is, and nothing came of it: not again for now, so it never holds up the others.
     val left = keptLooks.left(ws)
     val verdicts = page.judged.verdicts().filterNot {
-        left[it.id.lowercase()] == page.stamp(it.id) && (it.answer is KeptAnswer.Repair || (it.answer as? KeptAnswer.Wait)?.reason == KeptWait.ALONE)
+        val id = it.id.lowercase()
+        (it.answer is KeptAnswer.Repair || (it.answer as? KeptAnswer.Wait)?.reason == KeptWait.ALONE) &&
+            (id in pass.tried || left[id]?.let { stamp -> stamp == page.stamp(it.id) } == true)
     }
     /* Each to be looked at by itself; `alone` where this device's tries ran out, so the page has all there is on it. */
     val again = ArrayList<Pair<KeptVerdict, Boolean>>()
@@ -277,6 +285,7 @@ private fun Vault.settle(page: KeptPage, ws: String, pass: KeptWalk, budget: Kep
     for (verdict in verdicts) if (verdict.answer is KeptAnswer.Repair) {
         if (budget.spent) return false
         budget.repairs++
+        pass.tried.add(verdict.id.lowercase())
         when (repair(verdict, page, ws, restored)) {
             Repaired.DONE -> pass.moved = true
             Repaired.LOOK -> { pass.moved = true; again.add(verdict to false) }
@@ -288,9 +297,12 @@ private fun Vault.settle(page: KeptPage, ws: String, pass: KeptWalk, budget: Kep
         if (budget.spent) return false
         // Built here, one at a time: a page of 200 items has 200 of them.
         val own = if (alone) page.of(verdict.id) else null
+        pass.tried.add(verdict.id.lowercase())
         try {
             if (settleAlone(verdict, own, page.stamp(verdict.id), ws, budget, restored)) pass.moved = true
         } catch (_: KeptSpent) {
+            // Its turn wasn't over.
+            pass.tried.remove(verdict.id.lowercase())
             pass.moved = true
             return false
         }
@@ -442,7 +454,11 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
     if (page.isFrozen(verdict.id)) return left()
     // Nor can this app's take a name along that nothing opens: such a change would never finish, and hold up every other. What can
     // go back still does, so that the item can be renamed.
-    val newKeys = todo.newKeys && !todo.carries
+    // The page says nothing of a file's versions, and one that nothing opens holds its change open just the same.
+    val newKeys = todo.newKeys && !todo.carries && try { versionsOpen(item.node, page.judged, ws) } catch (error: Exception) {
+        setAside(verdict.id, stamp, error, ws)
+        return Repaired.LEFT
+    }
     // With no key put back, only the key change makes it whole: said once that is done.
     val whole = todo.key?.back ?: true
     val family = isFamilyWorkspace(ws)
@@ -490,6 +506,15 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
     return left()
 }
 
+/* Whether a file's versions each open with a key it has or had: one marked, or that none opens, is no work for this app's key changes. */
+private fun Vault.versionsOpen(node: NodeView, kept: KeptKeys, ws: String): Boolean = node.isFolder || api.versions(node.id, ws).all { version ->
+    !version.unopened && try {
+        kept.openVersion(VersionContext(ws, node.id, version.id, version.objectId), node.keyEpoch, version.contentSuite, base64urlDecode(version.contentKeyEnvelope),
+            version.plaintextSize?.toULongOrNull())
+        true
+    } catch (_: CoreException) { false }
+}
+
 /*
  * The right key back, by an ordinary move: under the folder the item is in, or, when that one never opens, the top one: a
  * folder it was in before may be shared with other people by now. It names the row the present key was found wrong in, and
@@ -522,9 +547,14 @@ private fun Vault.folderNow(id: String, ws: String): Opened {
  * same epoch. What it holds waits for the next sync, which opens it again under its folder's key.
  */
 private fun Vault.takeAgain(node: NodeView, was: NodeView) {
-    nodes.forget(node.workspaceId, node.id)
-    nodes.dropKey(node.workspaceId, node.id)
-    runCatching { open(if (node.currentVersion != null || node.kind != "file") node else node.copy(currentVersion = was.currentVersion), replace = true) }
+    // A row read since the server answered (a sync, another device's change) stays, with its key: `open` leaves a newer one be.
+    val row = if (node.currentVersion != null || node.kind != "file") node else node.copy(currentVersion = was.currentVersion)
+    if (runCatching { open(row, replace = true) }.isFailure) synchronized(familyCopiesLock) {
+        if (nodes.row(row.workspaceId, row.id)?.node?.let(row::olderThan) != true) {
+            nodes.forget(row.workspaceId, row.id)
+            nodes.dropKey(row.workspaceId, row.id)
+        }
+    }
     foldersChanged(listOf(was.parentId, node.parentId))
 }
 
@@ -561,48 +591,88 @@ private fun Vault.finishRunningChange(ws: String): Boolean {
     }
 }
 
-/* Something of a key change didn't open, and what is kept hasn't been read: read outside its turn (`KeptSpares.load`), and the change goes on. */
+/* Something of a key change didn't open, and what is kept that may open it hasn't been read: read outside its turn (`KeptSpares.load`), and the change goes on. */
 internal class KeptWanted : Exception()
 
 /*
- * What a key change opens with when an item's own keys don't: everything kept in the drive. A device that still held a
- * swapped key wrote under it, and only the kept copy opens that, so nothing in an item is called broken before each was
- * tried (docs/drive-design.md, "Envelopes kept after a move or a rename"). Read once for a change, when the first thing in
- * it doesn't open, and never inside its turn: judging it can take seconds. Closing it wipes the keys.
+ * What a key change opens with when an item's own keys don't. A device that still held a swapped key wrote under it, and only
+ * the kept copy opens that, so nothing in an item is called broken before each was tried (docs/drive-design.md, "Envelopes
+ * kept after a move or a rename"): what is kept in the drive, read once for a change when the first thing in it doesn't open,
+ * and past the pages that covers, the item's own page and its folder's. A link's end is for good, so before one the item's own page is
+ * always read, whatever the drive's feed said of anything being kept.
+ *
+ * Read never inside the change's turn: judging a page can take seconds. Only its keys stay, wiped as this closes.
  */
 internal class KeptSpares : AutoCloseable {
-    private var pages: List<KeptPage>? = null
+    private var drive: List<KeptKeys>? = null
+    /* Every page of the drive's was read, so no item's own has more. */
+    private var whole = false
+    /* By item, once its own page was asked for: null where nothing is kept of it, or nothing this device may read or judge. */
+    private val own = HashMap<String, KeptKeys?>()
+    private var wantsDrive = false
+    private val wantsOwn = LinkedHashSet<String>()
+
+    /* Asked for since the last `load`. */
+    val wanted get() = wantsDrive || wantsOwn.isNotEmpty()
     /* Whom the change's items were sealed again without, and why, over every go at it: a later one never sees those items again. */
     val leftOut = LinkedHashSet<String>()
 
-    /* Every page's keys; throws KeptWanted when they have to be read first. */
-    fun all(): List<KeptKeys> = (pages ?: throw KeptWanted()).map { it.judged }
-
-    fun load(vault: Vault, workspaceId: String, root: String) {
-        if (pages != null) return
-        val ws = workspaceId.lowercase()
-        val found = ArrayList<KeptPage>()
-        try {
-            // Its feed says nothing is kept: nothing is asked. Else the change's own top first, alone, with the judge's larger allowance.
-            if (vault.keptSaid[ws]?.kept != false) {
-                found.add(vault.keptPage(ws, item = root))
-                var after: String? = null
-                for (n in 0 until MOST) {
-                    val page = vault.keptPage(ws, after = after).also(found::add)
-                    after = page.nextCursor ?: break
-                }
-            }
-        } catch (error: Exception) {
-            // Nothing more to try there: not this account's to read, a server without it, or an answer the judge refuses.
-            if (error !is KeptUnjudged && !notServed(error)) { found.forEach { it.close() }; throw error }
-        }
-        pages = found
+    /* What may open `node`, which doesn't by itself; null when it has to be read first. */
+    fun around(node: NodeView): List<KeptKeys>? {
+        val pages = drive ?: run { wantsDrive = true; return null }
+        return if (whole) pages else pagesOf(node.id, node.parentId)
     }
 
-    override fun close() { pages?.forEach { it.close() } }
+    /* The item's own page first, and what else was read; null when that page has to be read first. */
+    fun of(id: String): List<KeptKeys>? = pagesOf(id)
+
+    private fun pagesOf(vararg ids: String?): List<KeptKeys>? {
+        val keys = ids.mapNotNull { it?.lowercase() }
+        val unread = keys.filter { it !in own }
+        if (unread.isNotEmpty()) { wantsOwn.addAll(unread); return null }
+        return keys.mapNotNull { own[it] } + drive.orEmpty()
+    }
+
+    fun load(vault: Vault, workspaceId: String, root: String) {
+        val ws = workspaceId.lowercase()
+        if (wantsDrive && drive == null) {
+            // The change's own top first, alone, with the judge's larger allowance.
+            readOwn(vault, ws, root.lowercase())
+            val found = ArrayList<KeptKeys>()
+            try {
+                var after: String? = null
+                for (n in 0 until MOST) {
+                    val page = vault.keptPage(ws, after = after)
+                    found.add(page.judged)
+                    after = page.nextCursor
+                    if (after == null) { whole = true; break }
+                }
+            } catch (error: Exception) {
+                if (!nothingThere(error)) { found.forEach { it.close() }; throw error }
+                // Not to be read at all: no item's own page is either.
+                if (error !is KeptUnjudged) whole = true
+            }
+            drive = found
+        }
+        for (id in wantsOwn.toList()) readOwn(vault, ws, id)
+        wantsDrive = false
+        wantsOwn.clear()
+    }
+
+    private fun readOwn(vault: Vault, ws: String, id: String) {
+        if (id in own) return
+        own[id] = try { vault.keptPage(ws, item = id).judged } catch (error: Exception) { if (nothingThere(error)) null else throw error }
+    }
+
+    /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */
+    private fun nothingThere(error: Exception) = error is KeptUnjudged || notServed(error)
+
+    override fun close() {
+        drive?.forEach { it.close() }
+        own.values.forEach { it?.close() }
+    }
 
     companion object {
-        /* Past these, what doesn't open waits until the passes have settled more. */
         private const val MOST = 25
     }
 }

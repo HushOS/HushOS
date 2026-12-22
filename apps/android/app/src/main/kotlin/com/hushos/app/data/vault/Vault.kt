@@ -2300,6 +2300,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // under a share's or this account's keys (its rows open through the ledger alone).
             synchronized(familyCopiesLock) {
                 if (isFamilyWorkspace(node.workspaceId)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                // Asked again where it is kept, as a family's: an answer that comes late never replaces a row read since.
+                nodes.row(node.workspaceId, node.id)?.let { held -> if (node.olderThan(held.node)) return held }
                 nodes.put(result, key)
                 nodes.keepPrevious(node.workspaceId, node.id, before)
             }
@@ -3677,7 +3679,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // The rename's answer carries no version (packages/db renameNode returns the node's own columns): the version
             // the completion landed is kept on the row.
             val completed = node.currentVersion
-            node = api.rename(nodeId, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed), signMetadata(ws, nodeId, NodeKind.FILE, next, sealed, keptName))
+            node = api.rename(nodeId, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed), signMetadata(ws, nodeId, NodeKind.FILE, next, sealed, keptName),
+                changeSeq = seen(node, nodeKey))
             if (node.currentVersion == null) node = node.copy(currentVersion = completed)
         }
         // Told once it has landed, wherever it was started from (the app, a transfer job, Files writing a file back).

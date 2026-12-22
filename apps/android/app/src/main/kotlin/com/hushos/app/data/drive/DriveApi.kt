@@ -205,6 +205,8 @@ data class VersionListView(
     val contentNonce: String, val plaintextSize: String?, val current: Boolean, val createdAt: String,
     /* When a newer version replaced it; the server deletes it 30 days later. */
     val supersededAt: String? = null,
+    /* A key change went by it: nothing opened it then. */
+    val unopened: Boolean = false,
 )
 data class StorageBreakdown(val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int)
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
@@ -422,7 +424,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
                 it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
                 it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
-                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() })
+                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() }, it.optBoolean("unopened"))
         }
 
     fun trashListing(workspaceId: String, after: String?): TrashListing =

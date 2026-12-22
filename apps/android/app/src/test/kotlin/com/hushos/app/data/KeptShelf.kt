@@ -4,7 +4,10 @@ import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeMetadata
 import com.hushos.core.base64urlEncode
+import com.hushos.core.linkCreate
+import com.hushos.core.LinkContext
 import com.hushos.core.metadataSeal
+import com.hushos.core.metadataWordsSeal
 import com.hushos.core.nodeWrap
 import com.hushos.core.randomBytes
 import org.json.JSONArray
@@ -145,4 +148,20 @@ fun FakeDrive.addedBy(who: String, folder: String, key: ByteArray, name: String,
     val sealed = metadataSeal(MetadataContext(parent.workspaceId, id, 1uL), own, NodeMetadata(name, null, null, null, emptyMap()))
     put(FakeDrive.Node(id, parent.workspaceId, folder, "file", 1L, parent.keyEpoch, base64urlEncode(wrap), 1L, base64urlEncode(sealed), who, ""))
     return id
+}
+
+/* A link of `node` as rotation work lists it, sealed again by a device that held `key` for the item. */
+fun FakeDrive.linkUnder(key: ByteArray, node: String, id: String): JSONObject = node(node).let {
+    JSONObject().put("id", id).put("hasPassword", false).put("kdfVersion", JSONObject.NULL)
+        .put("secretEnvelope", linkCreate(LinkContext(it.workspaceId, node, it.keyEpoch.toULong(), id), key, null).secretEnvelope)
+}
+
+/* `count` files in `folder`, each moved by someone else since, whose ids come before every other's: that many kept items at the front. */
+fun FakeDrive.keptInFront(count: Int, folder: String, by: String, wrapped: Wrapped = Wrapped.Honest): List<String> = (1..count).map { n ->
+    addedBy(by, folder, keyOf(folder), "$n.txt", "00000000-0000-4000-8000-%012d".format(n)).also { movedBy(by, it, folder, wrapped) }
+}
+
+/* `id`'s name as these very words, under its own key: as a later app, or a careless one, could write it. */
+fun FakeDrive.worded(id: String, words: String) = write {
+    node(id).also { it.metadataEnvelope = base64urlEncode(metadataWordsSeal(MetadataContext(it.workspaceId, id, it.metadataVersion.toULong()), keyOf(id), words.toByteArray())) }
 }

@@ -988,6 +988,7 @@ class FakeDrive : AutoCloseable {
             get && at("drive", "nodes", "*", "versions") -> nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
                 ok(JSONObject().put("versions", JSONArray(node.versions.map {
                     it.json().put("status", "ready").put("current", it.id == node.version?.id).put("createdAt", "2026-10-01T00:00:00Z")
+                        .apply { if (it.unopened) put("unopened", true) }
                 })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
