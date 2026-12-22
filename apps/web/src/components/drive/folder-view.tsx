@@ -1415,6 +1415,11 @@ export function FolderView({ folderId }: { folderId: string }) {
         const index = id ? drawnIds.indexOf(id) : -1;
         return index >= 0 ? [index] : [];
     });
+    /* What the list holds in place as Info opens or closes: the item picked, or the last of several. */
+    const beside = {
+        open: wide && detailsOpen,
+        picked: single?.id ?? (focused && selected.has(focused) ? focused : null),
+    };
 
     const actions: NodeActions = {
         onOpen: open,
@@ -1734,6 +1739,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                     ids={drawnIds}
                                     estimate={57}
                                     keep={keep}
+                                    beside={beside}
                                     row={(index, stagger) => {
                                         const node = drawn[index]!;
                                         const entering = isEntering(node.id);
@@ -1769,6 +1775,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 className="grid grid-cols-2 content-start gap-2 px-3 pt-1 pb-6 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-3 sm:px-6"
                                 ids={drawnIds}
                                 keep={keep}
+                                beside={beside}
                                 tile={(index, stagger) => {
                                     const node = drawn[index]!;
                                     const entering = isEntering(node.id);

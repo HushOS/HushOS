@@ -412,31 +412,68 @@ test('the grid draws only the tiles near the screen, each placed in the whole li
     }
 });
 
-test('when Info narrows the grid, the tiles at the top of the screen stay there', async () => {
+test('as Info opens and closes, the item it is about stays where it is, and the top does when that is off screen', async () => {
+    const sheet = '[data-scroll-restoration-id="app-sheet"]';
+    /* The items wholly on screen, in order, by name. */
+    const whole = () =>
+        page.evaluate((sheet) => {
+            const box = document.querySelector(sheet)!.getBoundingClientRect();
+            return [...document.querySelectorAll<HTMLElement>('[data-node-id]')]
+                .filter((item) => {
+                    const rect = item.getBoundingClientRect();
+                    return rect.top >= box.top && rect.bottom <= box.bottom;
+                })
+                .map((item) => {
+                    // A tile's button is named by its label, a row's link by its words.
+                    const named = item.querySelector('[data-row-name]')!;
+                    return Number(
+                        (named.getAttribute('aria-label') ?? named.textContent!).slice(4),
+                    );
+                });
+        }, sheet);
+    const topOf = (index: number) =>
+        row(page, index).evaluate(
+            (item, sheet) =>
+                item.getBoundingClientRect().top -
+                document.querySelector(sheet)!.getBoundingClientRect().top,
+            sheet,
+        );
+    const scrollTo = async (part: number) => {
+        await page.evaluate(
+            ({ sheet, part }) => {
+                const element = document.querySelector(sheet)!;
+                element.scrollTop = element.scrollHeight * part;
+            },
+            { sheet, part },
+        );
+        await settledScroll(page);
+        await settledItems(page);
+    };
+    const info = page.locator('[data-details]');
+    /* Opens and closes Info with the keys, and `index` is where it was both times. */
+    const staysPut = async (index: number) => {
+        const was = await topOf(index);
+        // Within a quarter of the item: a list that let go of it is a line of them or more out.
+        const near = (await row(page, index).evaluate((item) => item.clientHeight)) / 4;
+        for (const open of [true, false]) {
+            await page.keyboard.press('i');
+            await expect(info).toHaveCount(open ? 1 : 0);
+            await settledScroll(page);
+            await settledItems(page);
+            expect(Math.abs((await topOf(index)) - was)).toBeLessThan(near);
+        }
+    };
+    // Without a scroll of the test's own: a click on a tile still coming in is tried again, and
+    // Playwright's second try puts it at the foot of the screen, which is not where it was.
+    const pick = async (index: number) => {
+        await nameOf(page, index).click({ scroll: 'none' });
+        await expect(row(page, index)).toHaveAttribute('data-selected', 'true');
+    };
+
     await reset(page);
     await page.getByRole('button', { name: 'Show as grid' }).click();
     try {
         await expect(rows(page).first()).toBeVisible();
-        await page.evaluate(() => {
-            const sheet = document.querySelector('[data-scroll-restoration-id="app-sheet"]')!;
-            sheet.scrollTop = sheet.scrollHeight / 2;
-        });
-        await settledScroll(page);
-        // The first tile wholly on screen, selected.
-        const picked = await page.evaluate(() => {
-            const box = document
-                .querySelector('[data-scroll-restoration-id="app-sheet"]')!
-                .getBoundingClientRect();
-            return [...document.querySelectorAll<HTMLElement>('[data-node-id]')]
-                .find((tile) => tile.getBoundingClientRect().top >= box.top)!
-                .querySelector('[data-row-name]')!
-                .getAttribute('aria-label')!;
-        });
-        const tile = row(page, Number(picked.slice(4)));
-        // Without a scroll of the test's own: a click on a tile still coming in is tried again,
-        // and Playwright's second try puts it at the foot of the screen, which is not where it was.
-        await tile.locator('[data-row-name]').click({ scroll: 'none' });
-        await expect(tile).toHaveAttribute('data-selected', 'true');
         const columns = () =>
             page.evaluate(
                 () =>
@@ -444,18 +481,42 @@ test('when Info narrows the grid, the tiles at the top of the screen stay there'
                         document.querySelector('ul[aria-label="Contents of Long"]')!,
                     ).gridTemplateColumns.split(' ').length,
             );
+        // Deep in the grid, a tile at the top of the screen, then one at its foot; then one at the
+        // foot of the folder's first screen, where the list would otherwise stay at its top.
+        await scrollTo(1 / 2);
+        await pick((await whole())[0]!);
+        await staysPut((await whole())[0]!);
+        const last = (await whole()).at(-1)!;
+        await pick(last);
+        await staysPut(last);
+        // It did have to be put back: beside Info the grid has fewer columns.
         const wide = await columns();
         await page.keyboard.press('i');
         await expect.poll(columns).toBeLessThan(wide);
-        await settledScroll(page);
-        await expect(tile).toBeInViewport();
         await page.keyboard.press('i');
         await expect.poll(columns).toBe(wide);
-        await settledScroll(page);
-        await expect(tile).toBeInViewport();
+        // The folder's last tile, where the scroll has nowhere further to go.
+        await scrollTo(1);
+        await pick(COUNT - 1);
+        await staysPut(COUNT - 1);
+        await scrollTo(0);
+        const first = (await whole()).at(-1)!;
+        await pick(first);
+        await staysPut(first);
+        // Scrolled away from the tile picked, the first one on screen keeps its place instead.
+        await scrollTo(1 / 2);
+        await expect(selection(page)).toBeVisible();
+        await staysPut((await whole())[0]!);
     } finally {
         await page.getByRole('button', { name: 'Show as list' }).click();
     }
+    // The list's rows, narrower beside Info, stay too.
+    await page.keyboard.press('Escape');
+    await scrollTo(1 / 2);
+    const lowest = (await whole()).at(-1)!;
+    await row(page, lowest).click({ ...grip, scroll: 'none' });
+    await expect(row(page, lowest)).toHaveAttribute('aria-selected', 'true');
+    await staysPut(lowest);
 });
 
 test('when the window narrows deep in the grid, the tile at the top of the screen stays there', async () => {

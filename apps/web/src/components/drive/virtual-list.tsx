@@ -146,6 +146,12 @@ function scrollToOffset(
     scroller.scrollBy({ top: offset + adjustments - offsetOf(list, scroller), behavior });
 }
 
+/*
+ * The panel beside the list (Info): whether it is open, and the item picked, which the panel is
+ * about. As it opens or closes the picked item keeps its place on screen, not the top of the list.
+ */
+export type Beside = { open: boolean; picked: string | null };
+
 /* Each drawn item, with the room to leave before it for the items skipped in between. */
 export type Placed = { index: number; before: number };
 
@@ -163,6 +169,7 @@ export function useVirtualRows({
     ids,
     perLine = 1,
     overscan = 8,
+    beside,
 }: {
     count: number;
     size: number;
@@ -173,6 +180,7 @@ export function useVirtualRows({
     /* Items per line: a grid's columns. */
     perLine?: number;
     overscan?: number;
+    beside?: Beside;
 }) {
     useMarkFirstRows(count);
     // The items on screen as last seen (KeepInPlace). The one held through a change stays
@@ -242,6 +250,7 @@ export function useVirtualRows({
             perLine={perLine}
             size={size}
             total={total}
+            beside={beside}
         />
     );
     return { ...placing, keeper };
@@ -263,6 +272,10 @@ export function useVirtualRows({
  * already pulled in (rows leaving near the foot of the list) is not moved twice. The anchor is
  * kept drawn (useVirtualRows), however many items arrive above it; if every item on screen
  * leaves, the first item after them that is still listed takes the first one's place.
+ *
+ * As Info opens or closes beside the list, the anchor is the item picked, if any of it is on
+ * screen: Info is about that one, and with the top held instead, a tile near the foot would go
+ * off the screen just as its details came up. That holds at the top of the list too.
  *
  * A commit that only draws another range as the list scrolls is left alone; the grid's new
  * columns are drawn before the frame that reflowed it is painted (useDrawnSize), so no range
@@ -295,6 +308,7 @@ type KeepProps = {
     perLine: number;
     size: number;
     total: number;
+    beside: Beside | undefined;
 };
 /* The anchor before a commit: where it was on screen, and the list's width then. */
 type Anchored = {
@@ -303,6 +317,10 @@ type Anchored = {
     offset: number;
     width: number;
     shifted: boolean;
+    /* Put there by a correction and not scrolled since: only this commit can move it. */
+    placed?: boolean;
+    /* The item picked, held as the panel beside the list opens or closes. */
+    picked?: boolean;
     /* Another element scrolls the list since the anchor was last seen. */
     carried?: boolean;
 } | null;
@@ -350,10 +368,12 @@ class KeepInPlace extends Component<KeepProps> {
     /* The list element is set after the first render, and may be another later. */
     private observed: HTMLElement | null = null;
 
-    getSnapshotBeforeUpdate(): Anchored {
+    getSnapshotBeforeUpdate(previous: KeepProps): Anchored {
         const { virtualizer, where, memory } = this.props;
         const list = virtualizer.scrollElement;
         if (!list) return null;
+        const picked = this.pickedOnScreen(previous, list);
+        if (picked) return picked;
         const id = anchorOf(memory.current, where);
         if (id === undefined) return null;
         // An anchor that left hands its place to the first item after it still listed.
@@ -382,13 +402,34 @@ class KeepInPlace extends Component<KeepProps> {
         const shifted = Math.abs(shift) >= 1;
         // Unmoved and unscrolled since it was put back, it belongs where it was put, not where
         // rounding left it: WebKit scrolls by whole pixels and snaps rows to them.
-        const placed = !shifted && mark?.held && mark.scrolled === scrolledBy(scroller);
+        const placed =
+            !shifted && mark !== null && mark.held && mark.scrolled === scrolledBy(scroller);
         return {
             id,
-            top: shifted ? now - shift : placed ? mark!.top : now,
+            top: shifted ? now - shift : placed ? mark.top : now,
             offset: virtualizer.scrollOffset ?? 0,
             width: list.clientWidth,
             shifted,
+            placed,
+        };
+    }
+
+    /* The picked item where it is now, when this commit opens or closes the panel beside the list. */
+    private pickedOnScreen(previous: KeepProps, list: HTMLElement): Anchored {
+        const { virtualizer, where, beside } = this.props;
+        if (!beside?.picked || beside.open === (previous.beside?.open ?? false)) return null;
+        const element = where.has(beside.picked) ? drawnItem(list, beside.picked) : null;
+        if (!element) return null;
+        const scroller = scrollerOf(list);
+        const top = onScreen(element, list, scroller);
+        if (top + element.offsetHeight <= 0 || top >= viewportHeight(scroller)) return null;
+        return {
+            id: beside.picked,
+            top,
+            offset: virtualizer.scrollOffset ?? 0,
+            width: list.clientWidth,
+            shifted: false,
+            picked: true,
         };
     }
 
@@ -423,20 +464,24 @@ class KeepInPlace extends Component<KeepProps> {
     private correct(previous: KeepProps, anchored: NonNullable<Anchored>) {
         const { virtualizer, ids, where, perLine, size, total } = this.props;
         const list = virtualizer.scrollElement;
-        // At the top of the list the top stays in view, but a new scroller starts at its own
-        // top whatever the person was looking at.
-        if (!list || (anchored.offset <= 0 && !anchored.carried)) return;
+        // At the top of the list the top stays in view, but not over the picked item, and a new
+        // scroller starts at its own top whatever the person was looking at.
+        if (!list || (anchored.offset <= 0 && !anchored.carried && !anchored.picked)) return;
         // A commit that only draws another range as the list scrolls moves nothing: the list
         // corrects only when its items, its shape or its width changed, or something moved
         // the anchor before the commit. Correcting a range's drawing too would chase any
-        // rounding between the virtualizer's sizes and the page's, a scroll at a time.
+        // rounding between the virtualizer's sizes and the page's, a scroll at a time: but not
+        // for an anchor held where it was put. As Info closes near the end of a folder, a range
+        // is drawn in the old columns first, the list is shorter for it, and the browser pulls
+        // the scroll in.
         const changed =
             previous.ids !== ids ||
             previous.perLine !== perLine ||
             previous.size !== size ||
             previous.total !== total ||
             anchored.width !== list.clientWidth ||
-            anchored.shifted;
+            anchored.shifted ||
+            anchored.placed;
         if (!changed) return;
         if (previous.ids !== ids && previous.ids.length === ids.length) {
             // A pure reorder: the same items, and the anchor's neighbours changed with it. The
@@ -643,12 +688,14 @@ export function VirtualTableBody({
     estimate,
     keep,
     row,
+    beside,
 }: {
     /* The rows' ids, in order. */
     ids: readonly string[];
     estimate: number;
     keep: number[];
     row: (index: number, stagger: number) => ReactNode;
+    beside?: Beside;
 }) {
     const [body, setBody] = useState<HTMLTableSectionElement | null>(null);
     // Within a pixel is the same size: WebKit's rows read a little differently by where they
@@ -661,6 +708,7 @@ export function VirtualTableBody({
         list: body,
         keep,
         ids,
+        beside,
     });
     const spacer = (key: string, height: number) => (
         <tr key={key} aria-hidden="true">
@@ -704,6 +752,7 @@ export function VirtualGrid({
     keep,
     tile,
     className,
+    beside,
     ...props
 }: {
     /* The tiles' ids, in order. */
@@ -711,6 +760,7 @@ export function VirtualGrid({
     keep: number[];
     tile: (index: number, stagger: number) => ReactNode;
     className?: string;
+    beside?: Beside;
     'aria-label'?: string;
 }) {
     const [grid, setGrid] = useState<HTMLUListElement | null>(null);
@@ -731,6 +781,7 @@ export function VirtualGrid({
         ids,
         perLine: columns,
         overscan: 3,
+        beside,
     });
     const spacer = (key: string, room: number) => (
         <li key={key} aria-hidden="true" style={{ gridColumn: '1 / -1', height: room - gap }} />
