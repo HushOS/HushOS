@@ -474,7 +474,8 @@ extension OnFakeDrive {
                 return nil
             }
             let first = try await row(b, server.f)
-            await #expect(throws: (any Error).self) { try await b.vault.deleteForever(first) }
+            // Said as where it is now.
+            await #expect { try await b.vault.deleteForever(first) } throws: { Self.isInTheTrash($0) }
             #expect(server.nodes[server.f]?.trashedAt != nil && server.nodes[server.f]?.frozen == true)
             try await b.vault.restore(first)
             #expect(try await tryAgain(b, try await row(b, server.f)) == .shut)
@@ -484,6 +485,31 @@ extension OnFakeDrive {
         }
 
         private final class Raced: @unchecked Sendable { var value = false }
+
+        /* The words a delete that came to nothing is said with. */
+        private static func isInTheTrash(_ error: any Error) -> Bool {
+            if case DriveAPIError.stale("It’s in the Trash.") = error { true } else { false }
+        }
+
+        /*
+         * The look in the Trash leaves something out, though the one before found that nothing opens it: it isn't asked for, and
+         * stays in the Trash. Fails if anything but a look that is certain is taken for a yes.
+         */
+        @Test func oneTheLookInTheTrashCantJudgeStaysThere() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let item = try await aside(b, keyKept: false)
+            #expect(try await tryAgain(b, item) == .shut)
+            let listed = try await row(b, server.f)
+            b.shelf.cut = true
+            let deletes = KeptTests.Sent()
+            server.intercept = { method, path, body in
+                if method == "DELETE" || path.last == "purge-batch" { deletes.add(path, body) }
+                return nil
+            }
+            await #expect { try await b.vault.deleteForever(listed) } throws: { Self.isInTheTrash($0) }
+            #expect(deletes.all.isEmpty && server.nodes[server.f]?.trashedAt != nil)
+        }
 
         /*
          * By then another device put it back, or in the Trash itself: it stays there, as they meant it to. Fails if it is taken out

@@ -207,12 +207,15 @@ private fun Vault.lookAtOne(node: NodeView): LookedAtOne? {
  */
 fun Vault.deleteForever(node: NodeView): DeletedForever {
     fun changed() = ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+    fun left(inTrash: Boolean) = if (inTrash) ApiError(409, "It’s in the Trash.", "stale") else changed()
     if (!opensNowhere(node)) throw changed()
     // When this put it in the Trash; null where it was there already.
     val trashedAt = try { trashUnread(node)?.trashedAt } catch (error: ApiError) { if (error.code != "trashed") throw error else null }
+    var inTrash = true
     // Changed as it goes, it is looked at once more.
     repeat(2) {
         val now = lookAtOne(node) ?: throw changed()
+        inTrash = now.row.trashedAt != null
         if (now.opens) {
             if (now.row.trashedAt == null) {
                 nodes.putUnread(now.row)
@@ -223,7 +226,7 @@ fun Vault.deleteForever(node: NodeView): DeletedForever {
             if (now.row.trashedAt != trashedAt) return DeletedForever.IN_TRASH
             return try { restoreUnread(node); DeletedForever.OPENS } catch (_: ApiError) { DeletedForever.IN_TRASH } catch (_: Unreachable) { DeletedForever.IN_TRASH }
         }
-        if (!now.shut) throw changed()
+        if (!now.shut) throw left(inTrash)
         val answer = writing {
             val family = familyTarget(node.workspaceId)
             sendingIntoFamily(node.workspaceId)
@@ -244,7 +247,7 @@ fun Vault.deleteForever(node: NodeView): DeletedForever {
             else -> throw changed()
         }
     }
-    throw changed()
+    throw left(inTrash)
 }
 
 /* What a set-aside item's Try again came to: it opens, and has new keys; nothing opens it, for certain; something was out of reach, or isn't this app's to read; or another key change is in the way. */

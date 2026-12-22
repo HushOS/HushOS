@@ -460,7 +460,8 @@ class LooksTest {
             null
         }
         val first = row(f)
-        assertThrows(ApiError::class.java) { vault.deleteForever(first) }
+        // Said as where it is now.
+        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(first) }.message)
         assertTrue(server.node(f).trashedAt != null && server.node(f).frozen)
         vault.restoreUnread(first)
         vault.listChildren(a)
@@ -468,6 +469,21 @@ class LooksTest {
         opens = true
         assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)))
         assertEquals(null, server.node(f).trashedAt)
+    }
+
+    /*
+     * The look in the Trash leaves something out, though the one before found that nothing opens it: it isn't asked for, and stays
+     * in the Trash. Fails if anything but a look that is certain is taken for a yes.
+     */
+    @Test
+    fun oneTheLookInTheTrashCantJudgeStaysThere() {
+        setAside(keyKept = false)
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        shelf.cut = true
+        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) }.message)
+        assertFalse(server.requests.any { it.endsWith("/purge-batch") || it.startsWith("DELETE") })
+        assertTrue(server.node(f).trashedAt != null)
     }
 
     /*

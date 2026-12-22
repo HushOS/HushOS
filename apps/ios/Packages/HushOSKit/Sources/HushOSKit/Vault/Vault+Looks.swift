@@ -256,9 +256,11 @@ extension Vault {
         // When this put it in the Trash; none where it was there already.
         var trashedAt: String?
         do { trashedAt = try await trash(item).trashedAt } catch where TrashBatch.failure(of: error) == .alreadyTrashed {}
+        var inTrash = true
         // Changed as it goes, it is looked at once more.
         for _ in 0 ..< 2 {
             guard let now = try await lookAtOne(item.id) else { throw changed() }
+            inTrash = now.row.trashedAt != nil
             if now.opens {
                 guard let there = now.row.trashedAt else {
                     removedRows.remove(item.id)
@@ -292,7 +294,7 @@ extension Vault {
             default: throw changed()
             }
         }
-        throw changed()
+        throw inTrash ? DriveAPIError.stale("It’s in the Trash.") : changed()
     }
 
     /*
