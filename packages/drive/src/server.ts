@@ -264,6 +264,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
     };
 }
 export function nodeView(node: NodeRow & { currentVersion?: VersionRow | null }): NodeView {
+    // Clients compare this whole sentence (iPhone's Files): keep it.
     if (!node.keyEnvelope || !node.metadataEnvelope)
         throw new DriveError('not-found', 'This item no longer exists.', 404);
     return {
@@ -440,6 +441,7 @@ async function requireAccess(
     needed: driveRepository.Role,
 ): Promise<Access> {
     const access = await driveRepository.authorize(userId, workspaceId, nodeId);
+    // Clients compare this whole sentence (iPhone's Files): keep it.
     if (!access) throw new DriveError('not-found', 'This item no longer exists.', 404);
     if (!driveRepository.atLeast(access.role, needed)) throw forbidden();
     return access;
@@ -511,6 +513,7 @@ const frozen = () =>
         'Nothing can be changed or added here until its owner or a family manager fixes a problem.',
         409,
     );
+// Clients compare this whole sentence (iPhone's Files): keep it.
 const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 const rotating = () =>
     new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
@@ -591,6 +594,7 @@ const movePolicy = () =>
 const moveStale = () =>
     new DriveError(
         'stale',
+        // Clients read this first sentence whole (iPhone): keep it.
         'This file changed while it was being moved, so it stayed where it was. Nothing was copied.',
         409,
         { move: true },
@@ -1186,6 +1190,7 @@ export async function copyNode(
                 userId,
                 workspaceId,
                 result.free,
+                // Clients read "Not enough storage" in this sentence (Android): keep it.
                 'Not enough storage. Free some up or upgrade your plan.',
             );
         case 'not-found':
@@ -1875,6 +1880,7 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                     userId,
                     workspaceId,
                     result.free,
+                    // Clients read "Not enough storage" in this sentence (Android): keep it.
                     'Not enough storage. Free some up or upgrade your plan.',
                 );
             case 'not-found':

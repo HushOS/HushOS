@@ -321,14 +321,15 @@ export async function requestRegistrationEmail(
 }
 
 export async function verifyEmail(token: string) {
-    if (!TOKEN_PATTERN.test(token)) throw new AuthError('This link has ended. Send a new one.');
+    // Clients read "expired" in this sentence, here and below, to say the link is over: keep it.
+    if (!TOKEN_PATTERN.test(token)) throw new AuthError('This link has expired. Send a new one.');
     const enrollmentToken = randomToken();
     const enrollment = await authRepository.verifyEnrollment(
         hash(token),
         hash(enrollmentToken),
         new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
     );
-    if (!enrollment) throw new AuthError('This link has ended. Send a new one.');
+    if (!enrollment) throw new AuthError('This link has expired. Send a new one.');
     return { enrollment, enrollmentToken };
 }
 
@@ -595,6 +596,7 @@ export async function startLogin(
         });
     } catch {
         // A signed-in session's malformed request is not a lost session: 400, so no client signs out over it.
+        // Clients read "Unable to sign in" at the start of the other sentence: keep it.
         throw binding
             ? new AuthError('Your password couldn’t be checked. Try again.', 400)
             : new AuthError('Unable to sign in. Check your email and password.', 401);
@@ -641,6 +643,7 @@ export async function finishLogin(
     device?: { id: string; signature: string },
     options: { twoStep?: boolean; twoStepMethods?: readonly string[] | null } = {},
 ) {
+    // Clients read "Unable to sign in" at the start of this sentence: keep it.
     const failure = () => new AuthError('Unable to sign in. Check your email and password.', 401);
     if (!TOKEN_PATTERN.test(attemptToken)) throw failure();
     const attempt = await authRepository.consumeLoginAttempt(hash(attemptToken));
@@ -1193,8 +1196,9 @@ export async function putSettings(
         nonce: Buffer.from(input.nonce, 'base64url'),
         ciphertext: Buffer.from(input.ciphertext, 'base64url'),
     });
+    // Clients read "another device" in this sentence to save again: keep it.
     if (result.status === 'conflict')
-        throw new AuthError('This is changing somewhere else. Try again.', 409);
+        throw new AuthError('Your settings changed on another device. Try again.', 409);
     if (result.status === 'no-key')
         throw new AuthError('Save your settings key before settings sealed under it.', 409);
     if (result.status === 'unsupported')

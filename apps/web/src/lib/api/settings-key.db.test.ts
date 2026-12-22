@@ -53,3 +53,30 @@ test('a session that ended while the key was on its way is told to sign in', asy
     expect((await edge.call('PUT', '/settings-key', key(), { cookie: again })).status).toBe(200);
     expect((await edge.call('PUT', '/settings-key', key(), { cookie: again })).status).toBe(409);
 });
+
+/*
+ * Two devices save over the same settings. The one that comes second reads again and saves once
+ * more, and knows to by these words in the refusal (lib/trust/contacts.ts), as every web app
+ * already open does: said another way, what it was saving is lost.
+ */
+test('the second of two devices saving at once hears that another device saved', async () => {
+    const who = await edge.account();
+    const cookie = (await edge.signIn(who)).session!;
+    expect((await edge.call('PUT', '/settings-key', key(), { cookie })).status).toBe(200);
+    const save = () =>
+        edge.call(
+            'PUT',
+            '/settings',
+            {
+                expectedVersion: 0,
+                version: 2,
+                nonce: randomBytes(24).toString('base64url'),
+                ciphertext: randomBytes(1024 + 16).toString('base64url'),
+            },
+            { cookie },
+        );
+    expect((await save()).status).toBe(200);
+    const second = await save();
+    expect(second.status).toBe(409);
+    expect(second.body).toMatchObject({ message: expect.stringMatching(/another device/) });
+});
