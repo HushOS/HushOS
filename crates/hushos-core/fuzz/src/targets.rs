@@ -600,6 +600,26 @@ pub fn area_grant(data: &[u8]) -> Value {
         1,
         adult.keys.clone(),
     );
+    // Without its giver's signature asked, the same bytes open to the listed key or to nothing.
+    let earlier = area_grant_open_earlier(
+        data.to_vec(),
+        ctx.clone(),
+        fixtures::chain(),
+        text(fixture, "areaIdSeed").unwrap(),
+        adult.user_id.clone(),
+        1,
+        &adult.keys,
+    );
+    match (&opened, &earlier) {
+        (Ok(key), Ok(same)) => assert_eq!(key, &same.to_vec()),
+        (Ok(_), Err(refused)) => panic!("a grant that opens was refused as an earlier one: {refused}"),
+        (Err(_), Ok(key)) => assert_eq!(
+            key.to_vec(),
+            shape::bytes(fixture, "workspaceKey").unwrap(),
+            "a key the member list doesn't name"
+        ),
+        (Err(_), Err(_)) => {}
+    }
     either(opened, |key| {
         let sealed = data[..data.len() - HYBRID_SIGNATURE_BYTES].to_vec();
         assert!(area_grant_statement(ctx, sealed).is_ok(), "a grant opened whose statement does not build");

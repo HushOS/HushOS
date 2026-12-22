@@ -18,6 +18,7 @@ import {
     groupKeySealStatement,
     groupSuccessionStatement,
     openAreaGrant,
+    openEarlierAreaGrant,
     openGroupKey,
     parseGroupSuccession,
     parseRoster,
@@ -251,6 +252,11 @@ describe('group records made by the Rust core', () => {
             grantee: adult.secrets,
         };
         expect(encode(await openAreaGrant(grantEnvelope, areaGrant.ctx, grantOptions))).toBe(
+            areaGrant.workspaceKey,
+        );
+        // Version 1 is an earlier key on this list, so it opens without its giver as well.
+        const { granterMlDsaPublicKey: _, ...withoutGiver } = grantOptions;
+        expect(encode(await openEarlierAreaGrant(grantEnvelope, areaGrant.ctx, withoutGiver))).toBe(
             areaGrant.workspaceKey,
         );
     });

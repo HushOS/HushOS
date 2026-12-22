@@ -172,6 +172,42 @@ export async function openHybrid(
             break;
         }
     if (!holds) throw new CryptoError(kind.unsigned);
+    return openSealed(envelope, recipient, kind);
+}
+
+/*
+ * As openHybrid, with nobody's signature asked: only for a payload the caller can tell is the right
+ * one by itself, whoever sealed it. `isRight` says so, and is no option: without it anyone who knows the
+ * recipient's public keys could have made what opens. Anything else that opens is wiped and refused
+ * with `wrong`.
+ */
+export async function openHybridKnown(
+    envelope: Uint8Array,
+    payloadBytes: number,
+    recipient: GranteeSecrets,
+    kind: HybridSealKind,
+    known: { isRight: (payload: Uint8Array) => Promise<boolean>; wrong: string },
+) {
+    await sodium.ready;
+    if (envelope.length !== hybridSealBytes(payloadBytes)) throw new CryptoError(kind.invalid);
+    const payload = await openSealed(envelope, recipient, kind);
+    let right = false;
+    try {
+        right = await known.isRight(payload);
+    } finally {
+        if (!right) payload.fill(0);
+    }
+    if (!right) throw new CryptoError(known.wrong);
+    return payload;
+}
+
+/* The payload of an envelope of its kind's length: its signature is its callers' to answer for. */
+async function openSealed(
+    envelope: Uint8Array,
+    recipient: GranteeSecrets,
+    kind: HybridSealKind,
+): Promise<Uint8Array<ArrayBuffer>> {
+    const signed = envelope.length - HYBRID_SIGNATURE_BYTES;
     if (!recipient.kemSecretKey || recipient.kemSecretKey.length !== KEM_SECRET_KEY_BYTES)
         throw new CryptoError(
             `This ${kind.noun} was sealed to a key this account does not hold yet. Unlock again and retry.`,
