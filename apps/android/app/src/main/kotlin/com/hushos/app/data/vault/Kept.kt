@@ -26,7 +26,6 @@ import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeKind
 import com.hushos.core.NodeMetadata
-import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.judgeKept
@@ -101,8 +100,11 @@ internal class KeptPage(private val text: String, private val json: JSONObject, 
     /* The newest change number among an item and the folders above it. */
     fun stamp(id: String): ULong = path(id).maxOfOrNull { (it.changeSeq ?: 0).toULong() } ?: 0uL
 
-    /* Whether a key change went by it, or by a folder it is in, since nothing opened its key. */
-    fun isFrozen(id: String): Boolean = path(id).any { it.frozen }
+    /* Whether a key change went by it, since nothing opened its key. */
+    fun isFrozen(id: String): Boolean = path(id).firstOrNull()?.frozen == true
+
+    /* A folder above it is. */
+    fun inFrozen(id: String): Boolean = path(id).drop(1).any { it.frozen }
     override fun close() = judged.close()
 }
 
@@ -453,16 +455,11 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
         whileOpen { keptLooks.leave(ws, verdict.id, stamp, KeptLooks.SET_ASIDE) }
         return Repaired.LEFT
     }
-    // Its new keys come from a change started for that, which this app has none of: the server ends any other at once with nothing
-    // done, and that would be taken for new keys. The web gives it its keys, or another device of this person's.
-    if (page.isFrozen(verdict.id)) return left()
-    // Nor can this app's take a name along that nothing opens: such a change would never finish, and hold up every other. What can
-    // go back still does, so that the item can be renamed.
-    // The page says nothing of a file's versions, and one that nothing opens holds its change open just the same.
-    val newKeys = todo.newKeys && !todo.carries && try { versionsOpen(item.node, page.judged, ws) } catch (error: Exception) {
-        setAside(verdict.id, stamp, error, ws)
-        return Repaired.LEFT
-    }
+    // In a folder that is set aside: nothing in it changes keys before the folder does, and that takes this one along.
+    if (page.inFrozen(verdict.id)) return left()
+    // Set aside itself, and it opens after all: its new keys come from a change begun for that.
+    val thawing = page.isFrozen(verdict.id)
+    val newKeys = todo.newKeys
     // With no key put back, only the key change makes it whole: said once that is done.
     val whole = todo.key?.back ?: true
     val family = isFamilyWorkspace(ws)
@@ -493,9 +490,9 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
     }
     if (!newKeys) return if (putsBack) Repaired.LOOK else left()
     val rekeyed = try {
-        if (!family) { rekey(RekeyTop(node)); true } else when (rekeyFamilyItem(ws, item.node.id)) {
+        if (!family) !rekey(RekeyTop(node, thawing || node.frozen)).aside else when (rekeyFamilyItem(ws, item.node.id, thawing)) {
             Rekey.REKEYED -> true
-            Rekey.TOP -> false
+            Rekey.TOP, Rekey.ASIDE -> false
             // After the one that runs.
             Rekey.BUSY, Rekey.WAITS -> { whileOpen { keptLooks.again(ws) }; return if (putsBack) Repaired.DONE else Repaired.LEFT }
         }
@@ -508,15 +505,6 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
     if (rekeyed || putsBack) return Repaired.DONE
     // Its keys are still to change: an owed one at its own pace (finishRotations), and looked at again here in some hours.
     return left()
-}
-
-/* Whether a file's versions each open with a key it has or had: one marked, or that none opens, is no work for this app's key changes. */
-private fun Vault.versionsOpen(node: NodeView, kept: KeptKeys, ws: String): Boolean = node.isFolder || api.versions(node.id, ws).all { version ->
-    !version.unopened && try {
-        kept.openVersion(VersionContext(ws, node.id, version.id, version.objectId), node.keyEpoch, version.contentSuite, base64urlDecode(version.contentKeyEnvelope),
-            version.plaintextSize?.toULongOrNull())
-        true
-    } catch (_: CoreException) { false }
 }
 
 /*
@@ -625,10 +613,6 @@ internal class KeptSpares : AutoCloseable {
 
     /* Asked for since the last `load`. */
     val wanted get() = wantsDrive || wantsOwn.isNotEmpty()
-    /* Whom the change's items were sealed again without, and why, over every go at it: a later one never sees those items again. */
-    val leftOut = LinkedHashSet<String>()
-    /* How many items the server took their new keys of, over every go at it, for the same reason. */
-    var done = 0
 
     /* What may open `node`, which doesn't by itself; null when it has to be read first. */
     fun around(node: NodeView): List<KeptKeys>? {

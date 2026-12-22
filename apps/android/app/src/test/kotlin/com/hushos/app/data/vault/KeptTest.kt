@@ -151,7 +151,7 @@ class KeptTest {
             assertEquals(ids.getString("by"), lost.`by`)
             assertEquals("renamed.txt", judged.nameOf(ids.getString("renamed"))!!.name)
             // A name nothing opens is taken along by a key change, and once one has done that, marked, there is no more to do.
-            assertEquals(KeptAnswer.Repair(null, null, newKeys = true, carries = true, `by` = null), (answers[ids.getString("unnamed")] as KeptAnswer.Repair).copy(`by` = null))
+            assertEquals(KeptAnswer.Repair(null, null, newKeys = true, `by` = null), (answers[ids.getString("unnamed")] as KeptAnswer.Repair).copy(`by` = null))
             assertEquals(KeptAnswer.Confirm, answers[ids.getString("marked")])
             KeptPage(body, JSONObject(body), judged).let { page -> assertEquals(listOf("frozen"), ids.keys().asSequence().filter { page.isFrozen(ids.getString(it)) }.toList()) }
         }
@@ -335,17 +335,18 @@ class KeptTest {
     @Test fun cutOffAfterABatch() = cutOff("/rotation/nodes", landed = true, another = false)
     @Test fun cutOffAfterABatchThenAnotherDevice() = cutOff("/rotation/nodes", landed = true, another = true)
 
-    // What this app can't do yet.
+    // What a key change set aside.
 
     /*
-     * An item a key change went by, or one in such a folder, whose key opens for nobody: left as it is. A key change of the
-     * ordinary kind would end at once with nothing done, and the item be taken for put right. Fails if one is begun, anything is
-     * sent about the item, or it is told of as restored.
+     * An item in a folder a key change set aside, whose key opens for nobody: left as it is. A key change of it would end at once
+     * with nothing done, and the item be taken for put right. Fails if one is begun, anything is sent about the item, or it is
+     * told of as restored.
      */
-    private fun whatAKeyChangeWentByIsLeftAlone(frozen: String) {
+    @Test
+    fun anItemInAFolderAKeyChangeSetAsideIsLeftAlone() {
         val epoch = server.node(f).keyEpoch
         server.movedBy(carol, f, b, Wrapped.Garbage)
-        server.node(frozen).frozen = true
+        server.node(b).frozen = true
         assertEquals(emptyList<RestoredItem>(), look())
         assertEquals(emptyList<List<String>>(), sent.map { it.first })
         assertEquals(emptyList<Pair<String, String>>(), PendingRotations.of(context).all())
@@ -359,55 +360,63 @@ class KeptTest {
         assertTrue(shelf.asked.size > asked)
         assertEquals(emptyList<List<String>>(), sent.map { it.first })
     }
-    @Test fun anItemAKeyChangeWentByIsLeftAlone() = whatAKeyChangeWentByIsLeftAlone(f)
-    @Test fun anItemInAFolderAKeyChangeWentByIsLeftAlone() = whatAKeyChangeWentByIsLeftAlone(b)
 
     /*
-     * An item with a name nothing opens, moved so that its key doesn't either: the key goes back, and its key change, which this
-     * app couldn't finish, isn't begun or owed. What is beside it gets new keys. Fails if the item's change is begun: it would hold
-     * up every other in the drive.
+     * One set aside itself, a key kept for it opening: it gets that key and then new ones, by a change begun for a set-aside
+     * item. Fails if an ordinary one is begun, which ends at once with the item as it was.
      */
     @Test
-    fun anItemWithNoNameThatOpensGetsItsKeyBackAndWaits() {
-        val key = server.keyOf(f)
+    fun anItemAKeyChangeSetAsideIsPutRight() {
         val epoch = server.node(f).keyEpoch
-        val beside = server.node(g).keyEpoch
-        server.node(f).metadataEnvelope = base64urlEncode(randomBytes(300u))
         server.movedBy(carol, f, b, Wrapped.Garbage)
-        server.movedBy(carol, g, a, Wrapped.Garbage)
-        look()
-        assertTrue(key.contentEquals(server.keyOf(f)))
-        assertEquals(epoch, server.node(f).keyEpoch)
-        assertFalse(shelf.keys[f].isNullOrEmpty())
-        assertFalse(sent.any { f in it.first && "rotation" in it.first })
+        server.node(f).frozen = true
+        repeat(2) { look() }
+        assertEquals(listOf(f to true), server.starts)
+        assertFalse(server.node(f).frozen)
+        assertTrue(server.node(f).keyEpoch > epoch)
+        assertEquals(listOf("f.txt"), names(f))
+        assertTrue(shelf.isEmpty)
         assertEquals(emptyList<Pair<String, String>>(), PendingRotations.of(context).all())
-        assertEquals(listOf("g.txt"), names(g))
-        assertTrue(server.node(g).keyEpoch > beside)
-        assertFalse(server.running(f) || server.running(g))
-        // Its key is back, so nothing more is sent about it.
-        val before = sent.size
-        look(after = KeptLooks.SET_ASIDE)
-        assertEquals(before, sent.size)
     }
 
     /*
-     * A folder's key change meets a file whose name, or version, an earlier change took along since nothing opened it. It waits,
-     * even where this app's key happens to open what is marked: sealed again it would be someone else's, taken for the file's own.
-     * The change stays open for an app that can finish it. Fails if the file is sent, or the change is called done.
+     * An item with a name nothing opens, moved so that its key doesn't either: the key goes back, and its key change takes the
+     * name along as it is. Fails if the name holds up the item's change, and with it every other in the drive.
      */
-    private fun aKeyChangeLeavesWhatWasTakenAlongUnopened(mark: (FakeDrive.Node) -> Unit) {
+    @Test
+    fun anItemWithNoNameThatOpensGetsItsKeyBackAndNewOnes() {
         val epoch = server.node(f).keyEpoch
-        mark(server.node(f))
-        vault.listChildren(server.root)
-        assertThrows(RotationStuck::class.java) { vault.rotate(vault.item(a)!!) }
-        assertTrue(server.node(a).keyEpoch > epoch && server.running(a))
-        assertEquals(epoch, server.node(f).keyEpoch)
-        assertFalse(server.rotationBatches.any { f in it })
-        // The person's own settings aside (their key is made the first time they are read), nothing but the change was sent.
-        assertEquals(emptyList<List<String>>(), sent.map { it.first }.filter { "rotation" !in it && it.first() != "auth" })
+        val name = base64urlEncode(randomBytes(300u))
+        server.node(f).metadataEnvelope = name
+        server.movedBy(carol, f, b, Wrapped.Garbage)
+        server.movedBy(carol, g, a, Wrapped.Garbage)
+        repeat(2) { look() }
+        for (id in listOf(f, g)) assertTrue(server.node(id).keyEpoch > epoch)
+        assertTrue(runCatching { server.keyOf(f) }.isSuccess)
+        assertEquals(true to name, server.node(f).metadataUnopened to server.node(f).metadataEnvelope)
+        assertEquals(listOf("g.txt"), names(g))
+        assertFalse(server.running(f) || server.running(g))
+        assertTrue(shelf.isEmpty)
+        assertEquals(emptyList<Pair<String, String>>(), PendingRotations.of(context).all())
     }
-    @Test fun aKeyChangeLeavesANameTakenAlongUnopened() = aKeyChangeLeavesWhatWasTakenAlongUnopened { it.metadataUnopened = true }
-    @Test fun aKeyChangeLeavesAVersionTakenAlongUnopened() = aKeyChangeLeavesWhatWasTakenAlongUnopened { it.version!!.unopened = true }
+
+    /*
+     * A folder's key change meets a file whose name, or version, an earlier change took along since nothing opened it. It goes
+     * along again, byte for byte, even where this app's key happens to open what is marked: sealed again it would be someone
+     * else's, taken for the file's own.
+     */
+    private fun aKeyChangeTakesAlongWhatIsMarked(mark: (FakeDrive.Node) -> Unit, envelope: (FakeDrive.Node) -> String) {
+        mark(server.node(f))
+        val before = envelope(server.node(f))
+        vault.listChildren(server.root)
+        vault.rotate(vault.item(a)!!)
+        assertEquals(before, envelope(server.node(f)))
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+        assertFalse(server.running(a))
+        assertEquals(emptyList<List<String>>(), server.looks)
+    }
+    @Test fun aKeyChangeTakesAlongANameThatIsMarked() = aKeyChangeTakesAlongWhatIsMarked({ it.metadataUnopened = true }) { it.metadataEnvelope }
+    @Test fun aKeyChangeTakesAlongAVersionThatIsMarked() = aKeyChangeTakesAlongWhatIsMarked({ it.version!!.unopened = true }) { it.version!!.contentKeyEnvelope }
 
     /* The folder's key swapped for `other` and put back by the same person: both are kept, and what is in it opens under its own. */
     private fun swappedAndBack(id: String, other: ByteArray) {
@@ -503,7 +512,9 @@ class KeptTest {
         vault.keptRest = 1
         var refused = false
         listening { _, path, _ ->
-            if (!refused && path.last() == "kept" && shelf.asked.isNotEmpty()) { refused = true; 429 to JSONObject().put("message", "Too many requests") } else null
+            // A server from before looks: what is kept is all there is to go by.
+            if (path.last() == "look") 404 to JSONObject().put("message", "Not found")
+            else if (!refused && path.last() == "kept" && shelf.asked.isNotEmpty()) { refused = true; 429 to JSONObject().put("message", "Too many requests") } else null
         }
         vault.rotate(vault.item(a)!!)
         assertTrue(refused)
@@ -532,22 +543,21 @@ class KeptTest {
 
     /*
      * A file whose key opens for nobody, and with it a version nothing opens any more, or that an earlier change marked as one.
-     * Its key goes back; no key change is begun, which could never end and would keep every other in the drive from beginning.
+     * Its key goes back and it gets new ones, the version taken along and marked. Fails if the change stops at the version: it would
+     * run for good, and keep every other in the drive from beginning.
      */
-    private fun noChangeBeginsOverAVersion(spoil: (FakeDrive.Version) -> Unit) {
+    private fun aVersionGoesAlong(spoil: (FakeDrive.Version) -> Unit) {
         spoil(server.node(f).version!!)
         server.movedBy(carol, f, b, Wrapped.Garbage)
         server.movedBy(carol, g, a, Wrapped.Garbage)
         look()
-        assertEquals("f.txt", names(f).single())
+        assertEquals(listOf("f.txt", "g.txt"), names(f, g))
+        assertEquals(listOf(true, false), listOf(f, g).map { server.node(it).version!!.unopened })
         assertFalse(server.running(f))
-        assertFalse(server.rotationBatches.any { f in it })
-        // The other's went through, and its keys are new.
-        assertTrue(server.rotationBatches.any { g in it })
-        assertEquals("g.txt", names(g).single())
+        assertTrue(listOf(f, g).all { id -> server.rotationBatches.any { id in it } })
     }
-    @Test fun noChangeBeginsOverAVersionNothingOpens() = noChangeBeginsOverAVersion { it.contentKeyEnvelope = base64urlEncode(randomBytes(120u)) }
-    @Test fun noChangeBeginsOverAVersionTakenAlongUnopened() = noChangeBeginsOverAVersion { it.unopened = true }
+    @Test fun aVersionNothingOpensGoesAlongWithItsFilesNewKeys() = aVersionGoesAlong { it.contentKeyEnvelope = base64urlEncode(randomBytes(120u)) }
+    @Test fun aVersionTakenAlongOnceGoesAlongAgain() = aVersionGoesAlong { it.unopened = true }
 
     /* A folder's key change begun, and the folder in the Trash since: walked to its end all the same. Fails if it can't be listed there and the change runs for good. */
     @Test

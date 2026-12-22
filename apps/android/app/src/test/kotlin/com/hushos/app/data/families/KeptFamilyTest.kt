@@ -16,6 +16,7 @@ import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
+import com.hushos.app.data.vault.opensNowhere
 import com.hushos.core.LinkContext
 import com.hushos.core.SharingPolicy
 import com.hushos.core.base64urlDecode
@@ -29,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -181,9 +183,11 @@ class KeptFamilyTest {
         val link = made.getString("linkId")
         val other = randomBytes(32u)
         server.movedBy(dave, deep, sub, Wrapped.Garbage)
-        // A phone that never opened the file.
+        // A phone that never opened the file, on a server from before looks.
         phone = family.phone()
         accepted()
+        val routes = server.extraRoutes
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "look") 404 to JSONObject().put("message", "Not found") else routes?.invoke(method, path, query, body) }
         var late = false
         server.dropReply = { _, path ->
             if (!late && path.endsWith("/kept") && shelf.asked.last().startsWith("page:")) {
@@ -302,6 +306,50 @@ class KeptFamilyTest {
         assertTrue(server.node(sub).keyEpoch != before)
         look()
         assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * The family's keys changed, and a member's device gave the folder one that opens for nobody: the manager's phone gives it
+     * another, at an epoch past the change's, from the one it had before, and what is inside goes under that. Fails if the folder
+     * is set aside, or its file left under the dead key; or if the key it had before, still held by a phone that had the folder
+     * open, is taken for its key now.
+     */
+    @Test fun aFolderGivenADeadKeyInTheChangeGetsAnother() = deadKeyInTheChange(held = false)
+    @Test fun aFolderHeldFromBeforeAndGivenADeadKeyGetsAnother() = deadKeyInTheChange(held = true)
+    private fun deadKeyInTheChange(held: Boolean) {
+        if (held) for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.rekeyedElsewhere(family.rootId, sub, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        val target = accepted().areas.single().walkTarget()!!
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertTrue(server.node(sub).keyEpoch > 100L)
+        assertEquals(server.node(sub).keyEpoch, server.node(deep).parentKeyEpoch)
+        assertEquals(listOf("Trips", "Packing.txt"), listOf(sub, deep).map { server.record(it).name })
+        assertEquals(emptyList<List<String>>(), server.freezes)
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /*
+     * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
+     * goes past it, sets nothing aside, and leaves the change open for a manager's.
+     */
+    @Test
+    fun onlyAManagersPhoneSetsAsideWhatNothingOpens() {
+        server.node(deep).keyEnvelope = base64urlEncode(randomBytes(72u))
+        family.replaceKeys()
+        val target = accepted().areas.single().walkTarget()!!
+        server.holds = { false }
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        assertEquals(emptyList<List<String>>(), server.freezes)
+        assertEquals(listOf(100L, 100L), listOf(sub, family.fileId).map { server.node(it).keyEpoch })
+        assertTrue(server.running(family.rootId))
+        server.holds = { true }
+        assertEquals(WalkEnd.WALKED, family.phone().let { next -> phone = next; accepted(); next.sync.walk(family.groupId, target) })
+        assertTrue(server.node(deep).frozen)
+        assertTrue(phone.vault.opensNowhere(com.hushos.app.data.drive.NodeView.from(server.node(deep).json())))
     }
 
     /* A folder this phone may not write now (its family let go of meanwhile) is neither read nor written, and waits for its check. */

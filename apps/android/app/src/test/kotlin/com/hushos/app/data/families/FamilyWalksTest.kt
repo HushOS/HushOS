@@ -14,7 +14,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -115,19 +114,21 @@ class FamilyWalksTest {
     }
 
     /*
-     * A file's name an earlier key change took along since nothing opened it: the walk leaves the file, re-keys the rest, and
-     * isn't finished. Fails if it is sealed again, here where the name happens to open.
+     * A file's name an earlier key change took along since nothing opened it: any member's walk takes it along again, byte for
+     * byte, and ends. Fails if it is sealed again, here where the name happens to open.
      */
     @Test
-    fun aWalkLeavesWhatWasTakenAlongUnopened() {
+    fun aWalkTakesAlongWhatIsMarked() {
         val phone = opened()
         server.node(family.fileId).metadataUnopened = true
+        val name = server.node(family.fileId).metadataEnvelope
+        server.holds = { false }
         family.replaceKeys()
         val target = accepted(phone).areas.single().walkTarget()!!
-        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
-        assertTrue(server.running(family.rootId))
-        for (id in listOf(sub, deep)) assertEquals("$id at the new keys", 100L, server.node(id).keyEpoch)
-        assertFalse(server.node(family.fileId).keyEpoch == 100L)
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertFalse(server.running(family.rootId))
+        for (id in listOf(family.fileId, sub, deep)) assertEquals("$id at the new keys", 100L, server.node(id).keyEpoch)
+        assertEquals(true to name, server.node(family.fileId).metadataUnopened to server.node(family.fileId).metadataEnvelope)
     }
 
     /*

@@ -545,8 +545,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* A rotation of `nodeId` started (or the one running resumed): the node it runs from, when the server says, and its target. */
-    fun startRotationRun(workspaceId: String, nodeId: String): Pair<String?, ULong> =
-        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId)).getJSONObject("rotation").let {
+    fun startRotationRun(workspaceId: String, nodeId: String, frozen: Boolean = false): Pair<String?, ULong> =
+        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId).apply { if (frozen) put("frozen", true) }).getJSONObject("rotation").let {
             it.optString("nodeId").ifEmpty { null } to it.getLong("targetEpoch").toULong()
         }
 
@@ -554,20 +554,46 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun rekeysDue(workspaceId: String): List<String> =
         get("/workspaces/$workspaceId/rekeys").optJSONArray("nodes")?.objects()?.mapNotNull { it.optString("nodeId").ifEmpty { null } }.orEmpty()
 
-    fun startRotation(workspaceId: String, nodeId: String): ULong =
-        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId)).getJSONObject("rotation").getLong("targetEpoch").toULong()
+    /*
+     * `frozen`: for an item set aside, which opens after all. Without it the server ends the change at once, with nothing done, and
+     * that would be taken for new keys.
+     */
+    fun startRotation(workspaceId: String, nodeId: String, frozen: Boolean = false): ULong =
+        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId).apply { if (frozen) put("frozen", true) })
+            .getJSONObject("rotation").getLong("targetEpoch").toULong()
 
     fun rotationWork(workspaceId: String, nodeId: String, after: String?): RotationWork =
         get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after)).let { json ->
             RotationWork(
                 json.getJSONObject("rotation").getLong("targetEpoch").toULong(),
-                json.getJSONArray("nodes").objects().map { n ->
-                    RotationWorkNode(NodeView.from(n), n.optJSONArray("versions")?.objects().orEmpty(), n.optJSONArray("shares")?.objects().orEmpty(), n.optJSONArray("links")?.objects().orEmpty())
-                },
+                json.getJSONArray("nodes").objects().map(::workNode),
                 if (json.isNull("nextCursor")) null else json.getString("nextCursor"),
                 json.optBoolean("done"),
             )
         }
+
+    private fun workNode(n: JSONObject) =
+        RotationWorkNode(NodeView.from(n), n.optJSONArray("versions")?.objects().orEmpty(), n.optJSONArray("shares")?.objects().orEmpty(), n.optJSONArray("links")?.objects().orEmpty(),
+            n.optJSONObject("nameBefore"))
+
+    /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
+    fun rotationItems(workspaceId: String, nodeId: String, items: List<String>): List<RotationWorkNode> = items.chunked(200).flatMap { some ->
+        write(workspaceId, "/nodes/$nodeId/rotation/items", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode)
+    }
+
+    /* Sets items of the running change aside, each as it was at the change number given. */
+    fun freezeNodes(workspaceId: String, nodeId: String, items: List<Pair<String, ULong>>): List<com.hushos.app.data.vault.FreezeOutcome> {
+        val nodes = JSONArray(items.map { (id, changeSeq) -> JSONObject().put("id", id).put("changeSeq", changeSeq.toLong()) })
+        return write(workspaceId, "/nodes/$nodeId/rotation/freeze", JSONObject().put("workspaceId", workspaceId).put("nodes", nodes)).getJSONArray("results").objects()
+            .map { com.hushos.app.data.vault.FreezeOutcome(it.getString("id"), it.getString("status"), if (it.isNull("changeSeq")) null else it.getLong("changeSeq").toULong()) }
+    }
+
+    /* Named items with all that is kept for them and the folders above, as the server sent it. */
+    fun lookAt(workspaceId: String, ask: com.hushos.core.LookAsk): String {
+        val had = JSONArray(ask.had.map { JSONObject().put("nodeId", it.nodeId).put("keyEpoch", it.keyEpoch.toLong()).put("changeSeq", it.changeSeq.toLong()) })
+        // It asks and changes nothing, so no write's gate is in its way.
+        return send("/workspaces/$workspaceId/kept/look", JSONObject().put("items", JSONArray(ask.items)).put("had", had)).toString()
+    }
 
     /* Each node's outcome, by id. */
     fun rotateNodes(workspaceId: String, nodeId: String, nodes: JSONArray): List<Pair<String, String>> =
@@ -675,8 +701,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     // Writes
 
-    override fun allocateEpoch(workspaceId: String): ULong =
-        write(workspaceId, "/workspaces/$workspaceId/epochs", JSONObject().put("count", 1)).getLong("from").toULong()
+    override fun allocateEpoch(workspaceId: String): ULong = allocateEpochs(workspaceId, 1)
+
+    /* The first of `count` fresh epochs in a row. */
+    fun allocateEpochs(workspaceId: String, count: Int): ULong =
+        write(workspaceId, "/workspaces/$workspaceId/epochs", JSONObject().put("count", count)).getLong("from").toULong()
 
     override fun createRoot(workspaceId: String, root: RootInput): NodeView =
         NodeView.from(write(workspaceId, "/workspaces/$workspaceId/root", root.body()).getJSONObject("root"))

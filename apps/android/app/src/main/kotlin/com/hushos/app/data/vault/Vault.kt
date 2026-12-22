@@ -478,6 +478,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val keptSaid = ConcurrentHashMap<String, KeptSaid>()
     internal val keptWalks = ConcurrentHashMap<String, KeptWalk>()
     internal val keptRunning: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /* What a look on this phone found nothing opens (Looks.kt), by lowercase workspace and node: the change number each had then. */
+    internal val shutHere = ConcurrentHashMap<String, ULong>()
+    /* How a walk rests when the server has had too many looks; tests set it. */
+    internal var lookRest: (Long) -> Unit = Thread::sleep
     /* What the passes take the time from; tests set it. */
     internal var keptNow: () -> Long = System::currentTimeMillis
     /* How long a key change rests when the server has answered too many questions about what is kept. */
@@ -1438,21 +1442,25 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val top = if (row != null) RekeyTop(row) else RekeyTop(workspaceId, nodeId, isFolder = true, parentId = null)
         // Owed here (the app's end cut this device's own short): finished as that, and crossed off.
         if (PendingRotations.of(context).entry(workspaceId, nodeId) != null) { rekey(top); return true }
-        return withSpares(nodeId) { spares ->
+        return inTurns(workspaceId, nodeId) { change ->
             synchronized(syncLock) {
                 synchronized(openTurn) {
                     if (api.runningRotation(workspaceId)?.first?.equals(nodeId, ignoreCase = true) != true) return@synchronized false
-                    rotateSubtree(top, {}, spares = spares)
+                    rotateSubtree(top, {}, change)
                     true
                 }
             }
         }
     }
 
-    /* A key change that opens what it can't by itself with what is kept: read between two goes at it, so no turn waits for that. */
-    private fun <T> withSpares(root: String, change: (KeptSpares) -> T): T = KeptSpares().use { spares ->
+    /*
+     * A key change in as many turns as it takes: what doesn't open is looked at, and what is kept read, between two of them, so no
+     * other write waits for that.
+     */
+    private fun <T> inTurns(ws: String, root: String, turn: (KeyChange) -> T): T = KeyChange().use { change ->
         while (true) {
-            try { return change(spares) } catch (_: KeptWanted) { spares.load(this, workspaceId, root) }
+            // The next turn reads the work from its top, whatever the looks said.
+            try { return turn(change) } catch (_: KeptWanted) { change.spares.load(this, ws, root) } catch (_: LookWanted) { change.look?.let { takeLooks(it) } }
         }
         @Suppress("UNREACHABLE_CODE") error("unreachable")
     }
@@ -1469,10 +1477,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean): RotationResult? {
         refuseFamilyWrite(item.workspaceId)
-        return withSpares(item.id) { spares -> rotateInTurn(item, progress, owedOnly, spares) }
+        return inTurns(item.workspaceId, item.id) { change -> rotateInTurn(item, progress, owedOnly, change) }
     }
 
-    private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean, spares: KeptSpares): RotationResult? {
+    private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean, change: KeyChange): RotationResult? {
         val ws = item.workspaceId
         val pending = PendingRotations.of(context)
         return synchronized(syncLock) {
@@ -1483,11 +1491,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 try {
                     // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
                     val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation(ws)?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
-                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress, spares = spares) else null
-                    val own = rotateSubtree(item, progress, spares) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
+                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress, change) else null
+                    val own = rotateSubtree(item, progress, change) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
                     if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
-                    // Each counts all the goes at it so far (`KeptSpares.done`).
-                    if (before == null) own else RotationResult(own.done, (before.skipped + own.skipped).distinct())
+                    own.copy(aside = own.aside || before?.aside == true)
                 } catch (stopped: Exception) {
                     if (unnoted) unnotedStops.add(ws to item.id)
                     throw stopped

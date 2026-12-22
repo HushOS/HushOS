@@ -87,7 +87,11 @@ import com.hushos.app.data.drive.tags
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.StorageBreakdown
 import com.hushos.app.data.vault.TrashItem
+import com.hushos.app.data.vault.TriedAgain
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.deleteForever
+import com.hushos.app.data.vault.opensNowhere
+import com.hushos.app.data.vault.tryAgain
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
@@ -3426,6 +3430,47 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Move to Trash for a row that doesn't open here (Vault.trashUnread), in the words of any other, under the name it shows. */
     fun trashUnread(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
         trashBatch(listOf(Opened(node, com.hushos.core.NodeMetadata(com.hushos.app.data.vault.UNREADABLE_NAME, null, null, null, emptyMap()))), unread = node)
+    }
+
+    /* Whether an item a key change went by is this person's to put right: in their own drive, or in a family they manage. */
+    fun mayPutRight(node: com.hushos.app.data.drive.NodeView): Boolean {
+        val vault = vault ?: return false
+        vault.familyOf(node.workspaceId)?.let { return families.manages(it) }
+        return node.workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)
+    }
+
+    fun opensNowhere(node: com.hushos.app.data.drive.NodeView): Boolean = vault?.opensNowhere(node) == true
+
+    /* The items being tried again now. */
+    private val tryingAgain = HashSet<String>()
+
+    /* Try again, for an item a key change went by: a look first, and new keys if it opens now (vault/Looks.kt). */
+    fun tryAgain(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
+        if (!tryingAgain.add(node.id)) return@launch
+        val asked = vault
+        try {
+            val outcome = io({ why -> notify("Couldn’t try again. $why") }) { it.tryAgain(node) } ?: return@launch
+            if (vault !== asked) return@launch
+            notify(when (outcome) {
+                TriedAgain.OPENED -> "It opens again"
+                TriedAgain.BUSY -> "HushOS is busy with this drive. Try again in a moment."
+                TriedAgain.SHUT, TriedAgain.UNSURE -> "It still doesn’t open"
+            })
+            if (outcome == TriedAgain.OPENED) afterRotation() else settle(setOfNotNull(node.parentId))
+        } finally { tryingAgain.remove(node.id) }
+    }
+
+    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
+    fun deleteUnreadForever(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
+        if (node.id in state.value.trashing) return@launch
+        val asked = vault
+        _state.update { it.copy(trashing = it.trashing + node.id) }
+        try {
+            val gone = io({ why -> notify("Couldn’t delete it. $why") }) { it.deleteForever(node); true } == true
+            if (vault !== asked) return@launch
+            if (gone) { dropRows(setOf(node.id)); notify("Deleted forever") }
+            settle(setOfNotNull(node.parentId))
+        } finally { _state.update { it.copy(trashing = it.trashing - node.id) } }
     }
 
     /*

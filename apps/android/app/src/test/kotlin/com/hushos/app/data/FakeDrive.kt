@@ -249,6 +249,8 @@ class FakeDrive : AutoCloseable {
         /* What a key change that went by it set: its name taken along unopened, or the whole item left as it was. */
         var metadataUnopened = false
         var frozen = false
+        /* The name a member's batch replaced in the change that runs, as the server had it (metadataVersion, metadataEnvelope, …). */
+        var nameBefore: JSONObject? = null
 
         fun json(): JSONObject = JSONObject().put("id", id).put("workspaceId", workspaceId).put("parentId", parentId ?: JSONObject.NULL).put("kind", kind)
             .put("keyEpoch", keyEpoch).put("parentKeyEpoch", parentKeyEpoch).put("keyEnvelope", keyEnvelope)
@@ -282,6 +284,8 @@ class FakeDrive : AutoCloseable {
     private val workspaceKeys = HashMap<String, ByteArray>()
     private val owners = HashMap<String, Person>()
     private var nextEpoch = 10L
+    /* Epochs are drawn past `epoch` from now, as they are once a change ran to it. */
+    fun epochsPast(epoch: Long) = synchronized(lock) { nextEpoch = maxOf(nextEpoch, epoch + 1) }
     private var changeSeq = 1
     /* Every request as "METHOD /path", in order. */
     val requests = ArrayList<String>()
@@ -618,7 +622,7 @@ class FakeDrive : AutoCloseable {
     private val abortedUploads = HashSet<String>()
     /* When begin says an upload expires (packages/drive/src/protocol.ts UPLOAD_TTL_HOURS). */
     @Volatile var uploadExpiresAt: () -> java.time.Instant = { java.time.Instant.now().plusSeconds(24 * 3600) }
-    private class Rotation(val ws: String, val target: Long, val applied: HashSet<String> = HashSet(), var finished: Boolean = false)
+    private class Rotation(val ws: String, val target: Long, val applied: HashSet<String> = HashSet(), var finished: Boolean = false, var frozen: Boolean = false)
     private val rotations = HashMap<String, Rotation>()
 
     /*
@@ -632,15 +636,19 @@ class FakeDrive : AutoCloseable {
     /*
      * Another device of the owner, walking the run from `runRoot`, re-keys `id` first, as its own batch would: a fresh key
      * wrapped under its parent's key (at the target below the run's top, as it is for the top), its name sealed again
-     * under it and signed by the owner. Its children stay where they were, under its key before.
+     * under it and signed by the owner. Its children stay where they were, under its key before. By a `member` who doesn't
+     * manage the family, the name it replaced is kept beside the key before.
      */
-    fun rekeyedElsewhere(runRoot: String, id: String) = synchronized(lock) {
+    fun rekeyedElsewhere(runRoot: String, id: String, member: Boolean = false) = synchronized(lock) {
         val rotation = rotations.getValue(runRoot)
         val node = node(id)
         val ws = node.workspaceId
         val old = keyOf(id)
         previousKeys[id to node.keyEpoch] = old
         if (node.previous == null) node.previous = Triple(node.keyEnvelope, node.keyEpoch, node.parentKeyEpoch)
+        if (member) node.json().let { now ->
+            node.nameBefore = JSONObject().also { for (key in listOf("metadataVersion", "metadataEnvelope", "metadataSigner", "metadataSignature", "metadataRekey")) it.put(key, now.opt(key) ?: JSONObject.NULL) }
+        }
         val fresh = randomBytes(32u)
         val parentEpoch = if (id == runRoot) node.parentKeyEpoch else rotation.target
         val metadata = metadataOpen(MetadataContext(ws, id, node.metadataVersion.toULong()), old, base64urlDecode(node.metadataEnvelope))
@@ -796,6 +804,42 @@ class FakeDrive : AutoCloseable {
 
     /* Keeps what others' moves and renames replace, as the server does (KeptShelf.kt), from when it is set. */
     @Volatile var shelf: KeptShelf? = null
+    /* Whether the account may look at and set aside items (the drive's owner, or a manager of the family). */
+    @Volatile var holds: (ws: String) -> Boolean = { true }
+    private fun notHolder() = 403 to JSONObject().put("code", "forbidden").put("message", "Only the owner can do this.")
+    /* The items each look asked for, and what each request to set aside named, in order. */
+    val looks = java.util.Collections.synchronizedList(ArrayList<List<String>>())
+    val freezes = java.util.Collections.synchronizedList(ArrayList<List<String>>())
+    /* Whether each key change was started for an item set aside, by item, in order. */
+    val starts = java.util.Collections.synchronizedList(ArrayList<Pair<String, Boolean>>())
+    private fun inFrozen(node: Node, but: String? = null) = (listOf(node) + above(node)).any { it.frozen && it.id != but }
+    /* An item as a key change's work has it. */
+    private fun work(node: Node) = node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
+        JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
+            .put("plaintextSize", JSONObject.NULL).put("signer", JSONObject().put("id", v.signer)).put("signature", v.signature)
+            .apply { if (v.unopened) put("unopened", true) }
+    })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray(rotationLinks[node.id].orEmpty()))
+        .apply { node.nameBefore?.let { put("nameBefore", it) } }
+
+    /* Sets an item of a running change aside, as packages/db's freezeNodeIn: what it had before a batch gave it a key goes back. */
+    private fun freeze(root: String, rotation: Rotation, id: String, seen: Int): Pair<String, Int?> {
+        val node = nodes[id]?.takeIf { each -> each.id == root || above(each).any { it.id == root } } ?: return "not-found" to null
+        if (node.parentId == null) return "forbidden" to null
+        if (node.changeSeq != seen) return "stale" to null
+        if (id != root && node(node.parentId!!).keyEpoch < rotation.target) return "parent-not-ready" to null
+        if (above(node).any { it.frozen }) return "stale" to null
+        if (id == root) rotation.frozen = false
+        if (node.frozen) return "ok" to seen
+        node.previous?.let { (envelope, epoch, under) ->
+            shelf!!.keepSteps(above(node) + node)
+            node.keyEnvelope = envelope; node.keyEpoch = epoch; node.parentKeyEpoch = under
+            node.previous = null
+        }
+        shelf!!.keepFrozen(node, above(node))
+        node.frozen = true
+        bump(node)
+        return "ok" to node.changeSeq
+    }
     /* The last change number given out, as the feed says it. */
     val head: Int get() = synchronized(lock) { changeSeq - 1 }
     /* A change by someone else's device, numbered as any. */
@@ -932,6 +976,11 @@ class FakeDrive : AutoCloseable {
             // A server that keeps nothing has no such route (packages/drive answers 501 for a Drive route it doesn't define).
             get && at("drive", "workspaces", "*", "kept") -> shelf?.let { ok(it.page(::node, ::above, query["after"], query["item"])) }
                 ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
+            post && at("drive", "workspaces", "*", "kept", "look") -> shelf?.let { kept ->
+                val items = body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }
+                looks.add(items)
+                if (!holds(segments[2])) notHolder() else ok(kept.look(items.mapNotNull { nodes[it] }, ::node, ::above))
+            } ?: (404 to JSONObject().put("message", "Not found"))
             post && at("drive", "workspaces", "*", "kept", "confirm") -> shelf?.let { ok(it.confirm(body) { id -> nodes[id] }) }
             post && at("drive", "nodes", "*", "parent") -> {
                 val node = node(segments[2])
@@ -998,7 +1047,7 @@ class FakeDrive : AutoCloseable {
             get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray(query["versions"].orEmpty().split(",").mapNotNull { id ->
                 versionById(id)?.let { JSONObject().put("versionId", id).put("url", objectUrl(it.second.objectId)) }
             })))
-            post && at("drive", "workspaces", "*", "epochs") -> ok(JSONObject().put("from", nextEpoch++))
+            post && at("drive", "workspaces", "*", "epochs") -> ok(JSONObject().put("from", nextEpoch.also { nextEpoch += body.optLong("count", 1) }))
             post && at("drive", "folders") -> {
                 // As packages/db's createFolders: an id already there (an earlier send of the same request made it).
                 val taken = (0 until body.getJSONArray("folders").length()).map { body.getJSONArray("folders").getJSONObject(it).getString("id") }
@@ -1140,7 +1189,8 @@ class FakeDrive : AutoCloseable {
             }
             post && at("drive", "nodes", "*", "rotation") -> {
                 // A rotation still running is resumed, as the server keeps its target and what it applied.
-                val rotation = rotations[segments[2]]?.takeIf { !it.finished } ?: Rotation(body.getString("workspaceId"), nextEpoch++)
+                val rotation = rotations[segments[2]]?.takeIf { !it.finished } ?: Rotation(body.getString("workspaceId"), nextEpoch++, frozen = body.optBoolean("frozen"))
+                starts.add(segments[2] to body.optBoolean("frozen"))
                 rotations[segments[2]] = rotation
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)))
             }
@@ -1152,24 +1202,36 @@ class FakeDrive : AutoCloseable {
                 val queue = ArrayDeque(listOf(node(segments[2])))
                 while (queue.isNotEmpty()) queue.removeFirst().also { order.add(it); queue.addAll(children(it.id)) }
                 // What was set aside, and what is in it, is no work of a change that wasn't started for it.
-                val todo = order.filter { node -> node.id !in rotation.applied && !node.frozen && above(node).none { it.frozen } }
+                val thawed = segments[2].takeIf { rotation.frozen }
+                // One wrapped under a key its folder has no more (given another again) is work once more.
+                val todo = order.filter { node ->
+                    (node.id !in rotation.applied || (node.id != segments[2] && node.parentKeyEpoch < node(node.parentId!!).keyEpoch)) && !inFrozen(node, thawed)
+                }
                 if (todo.isEmpty()) {
                     rotation.finished = true
-                    // Finished: the keys before go, and what was kept of those, as finishRotation drops them.
-                    shelf?.let { kept -> for (node in order) { node.previous = null; kept.rekeyed(node) } }
+                    // Finished: the keys before go, and what was kept of those, as finishRotation drops them. Not of what is set aside.
+                    shelf?.let { kept -> for (node in order) if (!inFrozen(node)) { node.previous = null; node.nameBefore = null; kept.rekeyed(node) } }
                 }
                 // Past the cursor, the last node of the page before, as the server's (depth, id) goes on.
                 val rest = query["after"]?.let { last -> order.drop(order.indexOfFirst { it.id == last } + 1).filter { it in todo } } ?: todo
                 val batch = rotationBatch?.let { rest.take(it) } ?: rest
-                val work = batch.map { node ->
-                    node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
-                        JSONObject().put("id", v.id).put("objectId", v.objectId).put("contentSuite", v.suite.toInt()).put("contentKeyEnvelope", v.contentKeyEnvelope)
-                            .put("plaintextSize", JSONObject.NULL).put("signer", JSONObject().put("id", v.signer)).put("signature", v.signature)
-                            .apply { if (v.unopened) put("unopened", true) }
-                    })).put("shares", JSONArray(rotationShares[node.id].orEmpty())).put("links", JSONArray(rotationLinks[node.id].orEmpty()))
-                }
+                val work = batch.map(::work)
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)).put("nodes", JSONArray(work))
                     .put("nextCursor", if (batch.size < rest.size) batch.last().id else JSONObject.NULL).put("done", todo.isEmpty()))
+            }
+            post && at("drive", "nodes", "*", "rotation", "items") -> {
+                val items = body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }
+                ok(JSONObject().put("nodes", JSONArray(items.mapNotNull { nodes[it] }.filterNot(::inFrozen).map(::work))))
+            }
+            post && at("drive", "nodes", "*", "rotation", "freeze") -> {
+                val rotation = rotations.getValue(segments[2])
+                val sent = body.getJSONArray("nodes").let { all -> (0 until all.length()).map(all::getJSONObject) }
+                freezes.add(sent.map { it.getString("id") })
+                if (!holds(rotation.ws)) return notHolder()
+                ok(JSONObject().put("results", JSONArray(sent.map { item ->
+                    val (status, changeSeq) = freeze(segments[2], rotation, item.getString("id"), item.getInt("changeSeq"))
+                    JSONObject().put("id", item.getString("id")).put("status", status).apply { if (changeSeq != null) put("changeSeq", changeSeq) }
+                })))
             }
             post && at("drive", "nodes", "*", "rotation", "nodes") -> {
                 val send = ++rotationSends
@@ -1191,36 +1253,59 @@ class FakeDrive : AutoCloseable {
                         if (parent.keyEpoch < rotation.target) { results.put(JSONObject().put("id", node.id).put("status", "parent-not-ready")); continue }
                         if (parent.keyEpoch != wire.getLong("parentKeyEpoch")) { results.put(JSONObject().put("id", node.id).put("status", "stale")); continue }
                     }
+                    fun answer(status: String) = results.put(JSONObject().put("id", node.id).put("status", status))
+                    if (inFrozen(node, segments[2].takeIf { rotation.frozen })) { answer("stale"); continue }
                     val rotated = wire.optJSONObject("rotated")
+                    val sentVersions = rotated?.getJSONArray("versions")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
+                    val again = rotated?.takeUnless { it.isNull("againAt") }?.getLong("againAt")
+                    val fromKept = rotated?.takeUnless { it.isNull("metadataFromKept") }?.getLong("metadataFromKept")
+                    // Only a holder says that something new doesn't open, or puts an earlier name back; and only a key that is dead is given again.
+                    if (rotated != null && !holds(rotation.ws) && (again != null || fromKept != null || rotated.optBoolean("hold") || (rotated.isNull("metadataEnvelope") && !node.metadataUnopened) ||
+                            sentVersions.any { it.isNull("contentKeyEnvelope") && node.version?.unopened != true })) { answer("unsupported"); continue }
+                    if (again != null && (rotation.ws == workspace || node.keyEpoch < rotation.target || (node.previous == null && shelf?.keys?.get(node.id).orEmpty().none { it.epoch == node.keyEpoch }))) { answer("unsupported"); continue }
+                    if (again != null && (again <= node.keyEpoch || again >= nextEpoch)) { answer("stale"); continue }
+                    if (fromKept != null && shelf?.names?.get(node.id).orEmpty().none { it.getLong("metadataVersion") == fromKept && it.getLong("keyEpoch") == node.keyEpoch && !it.optBoolean("metadataUnopened") }) { answer("stale"); continue }
+                    val epoch = again ?: rotation.target
                     // Its key before, kept for the children the walk hasn't reached: they are still wrapped under it.
                     if (rotated != null) {
                         // A node a test planted under a key its label doesn't name, or one with kept keys, may have no key before that opens.
                         if (node.id in planted || shelf != null) runCatching { keyOf(node.id) }.getOrNull()?.let { previousKeys[node.id to node.keyEpoch] = it }
                         else previousKeys[node.id to node.keyEpoch] = keyOf(node.id)
-                        shelf?.names?.remove(node.id)
-                        if (node.previous == null) node.previous = Triple(node.keyEnvelope, node.keyEpoch, node.parentKeyEpoch)
+                        if (!rotated.optBoolean("hold")) shelf?.names?.remove(node.id)
+                        if (node.previous == null) node.previous = Triple(if (rotated.isNull("prevKeyEnvelope")) node.keyEnvelope else rotated.getString("prevKeyEnvelope"), node.keyEpoch, node.parentKeyEpoch)
+                        node.frozen = false
                     }
                     node.parentKeyEpoch = wire.getLong("parentKeyEpoch")
                     node.keyEnvelope = wire.getString("keyEnvelope")
                     rotated?.let {
-                        node.keyEpoch = rotation.target
-                        rotated.optJSONArray("shares")?.let { all -> for (i in 0 until all.length()) all.getJSONObject(i).let { sharesNow[it.getString("id")] = it.getString("shareEnvelope") to rotation.target } }
-                        rotated.optJSONArray("links")?.let { all -> for (i in 0 until all.length()) all.getJSONObject(i).let { linksNow[it.getString("id")] = it.getString("secretEnvelope") to rotation.target } }
+                        node.keyEpoch = epoch
+                        rotated.optJSONArray("shares")?.let { all -> for (i in 0 until all.length()) all.getJSONObject(i).let { sharesNow[it.getString("id")] = it.getString("shareEnvelope") to epoch } }
+                        rotated.optJSONArray("links")?.let { all -> for (i in 0 until all.length()) all.getJSONObject(i).let { linksNow[it.getString("id")] = it.getString("secretEnvelope") to epoch } }
                         // A re-keyed record keeps its writer's origin (carried from an earlier walk, or the record as it was).
                         fun origin(kept: JSONObject?, envelope: String, signer: String, signature: String, sent: JSONObject) =
                             JSONObject().put("origin", JSONObject(kept?.getJSONObject("origin")?.toString() ?: JSONObject().put("envelope", envelope)
                                 .put("signer", JSONObject().put("id", signer)).put("signature", signature).toString()).put("keyEnvelope", sent.getString("originKeyEnvelope")))
                                 .put("signature", sent.getString("signature"))
-                        val metaRekey = rotated.optJSONObject("metadataRekey")
-                        if (metaRekey != null) node.metadataRekey = origin(node.metadataRekey, node.metadataEnvelope, node.signer, node.signature, metaRekey)
-                        else node.metadataRekey = null
-                        node.metadataEnvelope = rotated.getString("metadataEnvelope")
-                        node.signature = if (rotated.isNull("metadataSignature")) "" else rotated.getString("metadataSignature")
-                        node.signer = userId
-                        val versions = rotated.getJSONArray("versions")
-                        for (j in 0 until versions.length()) {
-                            val v = versions.getJSONObject(j)
+                        // No envelope: it goes along as it is, its writer's, and is marked.
+                        if (rotated.isNull("metadataEnvelope")) node.metadataUnopened = true else {
+                            // Given a key again: sealed from the name the member's batch replaced, so its origin is that one's.
+                            if (again != null) node.nameBefore?.let {
+                                node.metadataEnvelope = it.getString("metadataEnvelope")
+                                node.signature = it.optString("metadataSignature"); node.signer = it.getJSONObject("metadataSigner").getString("id")
+                                node.metadataRekey = it.optJSONObject("metadataRekey")
+                            }
+                            val metaRekey = rotated.optJSONObject("metadataRekey")
+                            node.metadataRekey = if (metaRekey != null) origin(node.metadataRekey, node.metadataEnvelope, node.signer, node.signature, metaRekey) else null
+                            if (fromKept != null) node.metadataVersion++
+                            node.metadataUnopened = false
+                            node.metadataEnvelope = rotated.getString("metadataEnvelope")
+                            node.signature = if (rotated.isNull("metadataSignature")) "" else rotated.getString("metadataSignature")
+                            node.signer = userId
+                        }
+                        for (v in sentVersions) {
                             node.version?.takeIf { it.id == v.getString("id") }?.let { version ->
+                                if (v.isNull("contentKeyEnvelope")) { version.unopened = true; return@let }
+                                version.unopened = false
                                 val rekey = v.optJSONObject("rekey")
                                 version.rekey = rekey?.let { origin(version.rekey, version.contentKeyEnvelope, version.signer, version.signature, it) }
                                 version.contentKeyEnvelope = v.getString("contentKeyEnvelope")
