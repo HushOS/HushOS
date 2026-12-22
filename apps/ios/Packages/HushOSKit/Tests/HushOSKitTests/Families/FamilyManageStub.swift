@@ -14,6 +14,8 @@ final class ManageStub: @unchecked Sendable {
     /* Route 2's roles for the phone's account. */
     var listedRoles: [String] = []
     var keySeal: [String: Any]?
+    /* The successions the chain carries (managing taken from someone replaces the family's key), served on route 5. */
+    var successions: [SignedGroupStatement] = []
     var pendingRows: [[String: Any]] = []
     var pendingAnswer: (Int, Any)?
     var invitationRows: [[String: Any]] = []
@@ -101,6 +103,15 @@ final class ManageStub: @unchecked Sendable {
     var familyListing: (Int, Any)?
     /* What a read of any of a folder's documents answers in place of what is stored: a body with something missing. */
     var documentAnswer: Any?
+    /* Removals sent (route 19), their bodies, and scripted answers, oldest first (nil: as the server would); then applied as the server would. */
+    var removeCalls: [Data] = []
+    var removeAnswers: [@Sendable ([String: Any]) -> (Int, Any)?] = []
+    /* Whose changes were paused (route 27), each time asked; an answer instead; and route 3's `due.holds`. */
+    var paused: [String] = []
+    var pauseAnswer: (Int, Any)?
+    var holds: [[String: Any]] = []
+    /* What the removal preview answers: none set, no plan ends. */
+    var previewAnswer: (Int, Any)?
     /* Links route 29 serves on the top folder, as the rotation work route serves them. */
     var rootLinks: [[String: Any]] = []
 }
@@ -134,12 +145,13 @@ func onLargeStackNow<T>(_ body: () throws -> T) throws -> T {
 
 extension FamilyServer {
     /* The chain as the creator's device accepted it: what their next roster is built over. Under the lock. */
-    func creatorChain(_ rosters: [SignedGroupStatement]? = nil) throws -> AcceptedRosters {
+    func creatorChain(_ rosters: [SignedGroupStatement]? = nil, succession: SignedGroupStatement? = nil) throws -> AcceptedRosters {
         let f = family
+        let successions = manage.successions + [succession].compactMap { $0 }
         let rosters = rosters ?? chain
         return try onLargeStackNow {
             guard case .accepted(let chain) = try acceptRosters(groupId: f.groupId, firstKeys: try f.firstKeys, anchor: .created, pins: [], rosters: rosters,
-                                                               successions: [], mlDsaKeys: try f.signerKeys, me: f.creator.own, cache: nil)
+                                                               successions: successions, mlDsaKeys: try f.signerKeys, me: f.creator.own, cache: nil)
             else { throw FamilyFailure(message: "the creator's chain didn't accept") }
             return chain
         }
@@ -187,6 +199,23 @@ extension FamilyServer {
             let members = accepted.roster().members.map { member -> RosterMember in
                 var member = member
                 if let set = roles[member.userId.lowercased()] { member.roles = set }
+                return member
+            }
+            chain += [try onLargeStackNow {
+                try rosterSign(roster: try rosterNext(chain: accepted, members: members, signerUserId: f.creator.userId, areaKeys: nil, retireAreas: nil, format: nil),
+                               groupSeed: f.groupSeed, signer: f.creator.keys)
+            }]
+        }
+    }
+
+    /* The creator, on their own device, signs `person`'s entry as `edit` leaves it: let in again, or named with changed keys. */
+    func creatorEdits(_ person: String, _ edit: (inout RosterMember) throws -> Void) throws {
+        let f = family
+        try lock.withLock {
+            let accepted = try creatorChain()
+            let members = try accepted.roster().members.map { member -> RosterMember in
+                var member = member
+                if member.userId.lowercased() == person.lowercased() { try edit(&member) }
                 return member
             }
             chain += [try onLargeStackNow {
@@ -346,6 +375,20 @@ extension FamilyServer {
             // The server refuses an admission from a client below family-write 3 (it may give an invitation's roles).
             if (Int(write) ?? 0) < 3 { return (426, ["code": "unsupported", "message": "Update HushOS to do this."]) }
             return lock.withLock { apply(sent, userId: p[1]) }
+        case ("POST", let p) where p.count == 3 && p[0] == "members" && p[2] == "remove":
+            let scripted = lock.withLock { () -> (@Sendable ([String: Any]) -> (Int, Any)?)? in
+                manage.removeCalls.append(body ?? Data())
+                return manage.removeAnswers.isEmpty ? nil : manage.removeAnswers.removeFirst()
+            }
+            if let scripted, let answer = scripted(sent) { return answer }
+            return lock.withLock { apply(sent, userId: "") }
+        case ("POST", let p) where p.count == 3 && p[0] == "members" && p[2] == "hold":
+            return lock.withLock {
+                manage.paused.append(p[1])
+                return manage.pauseAnswer ?? (200, ["heldUntil": "2026-12-22T10:15:00.000Z"])
+            }
+        case ("POST", let p) where p.count == 3 && p[0] == "members" && p[2] == "remove-preview":
+            return lock.withLock { manage.previewAnswer ?? (200, ["plans": [Any]()]) }
         case ("PATCH", let p) where p.count == 2 && p[0] == "members":
             let scripted = lock.withLock { () -> (@Sendable ([String: Any]) -> (Int, Any)?)? in
                 manage.callBodies.append(body ?? Data())
@@ -490,7 +533,8 @@ extension FamilyServer {
         guard (body["expectedRevision"] as? NSNumber)?.intValue == chain.count else {
             return (409, ["code": "stale", "message": "Another change to the family landed first."])
         }
-        guard let wire = body["roster"] as? [String: Any], let next = Self.signed(wire), let accepted = try? creatorChain(chain + [next]) else {
+        let succession = (body["succession"] as? [String: Any]).flatMap(Self.signed)
+        guard let wire = body["roster"] as? [String: Any], let next = Self.signed(wire), let accepted = try? creatorChain(chain + [next], succession: succession) else {
             return (400, ["code": "invalid", "message": "The change was refused.", "data": ["reason": "roster-chain"]])
         }
         // Departures come first: no other list lands before one that marks everyone who left.
@@ -501,6 +545,13 @@ extension FamilyServer {
         }
         dueMarkLeft = []
         chain += [next]
+        if let succession { manage.successions.append(succession) }
+        // The family's new key as sealed to the phone's account, a holder who stays: what route 8 serves from now on.
+        if var seal = (body["seals"] as? [[String: Any]])?.first(where: { ($0["holderUserId"] as? String)?.lowercased() == family.member.userId.lowercased() }) {
+            seal["holderUserId"] = nil
+            seal["sealerUserId"] = family.member.userId.lowercased()
+            manage.keySeal = seal
+        }
         if manage.landsKeys {
             let rotations = (body["rotations"] as? [[String: Any]] ?? []) + [body["rotation"] as? [String: Any]].compactMap { $0 }
             for rotation in rotations { landKeys(rotation, grants: body["grants"] as? [[String: Any]] ?? []) }

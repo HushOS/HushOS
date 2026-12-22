@@ -102,6 +102,7 @@ extension DriveStore {
         managedLoads.reset()
         // A role change of the ended session neither keeps the menus disabled nor asks anything of the next one.
         roleAsk = nil
+        removing = nil
         lettingIn = nil
         letInOpening = nil
         roleChanges.reset()
@@ -1615,6 +1616,15 @@ struct FamilyPage: View {
                                    FamilySync.handoverToFinish(view, me: me) == nil {
                                     Button("Make them the organizer", systemImage: "creditcard") {
                                         store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .organizer))
+                                    }
+                                }
+                                if let blocked = RemovalWords.blocker(member.userId, who: firstName(ref.name), members: named) {
+                                    Section { Text(blocked) }
+                                } else {
+                                    Section {
+                                        Button("Remove from family", systemImage: "person.crop.circle.badge.xmark", role: .destructive) {
+                                            store.askRemove(RemovalSheet(groupId: groupId, member: ref, confirmed: member))
+                                        }
                                     }
                                 }
                             }

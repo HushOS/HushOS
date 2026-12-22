@@ -1,0 +1,600 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * Remove from family on this phone (Android's FamilyRemovalTest, the web's removal.ts), against the stub server with real
+ * member lists and the core's ledger. Maya's phone manages the family and let Grace in: she is removed with new keys for every
+ * folder in one call, only as the membership that was confirmed, and what stops part way goes on at the next open.
+ */
+extension OnFakeDrive {
+    @Suite struct FamilyRemovalTests {
+        typealias Managed = FamilyManageTests.Managed
+        private static let later = "HushOS couldn’t finish this yet. This device keeps the change and sends it the next time you open Lindqvist family."
+        private static let noAnswer = answering(503, ["message": "HushOS is temporarily unavailable."])
+
+        /* Grace let in, and the server landing new keys with a member list. */
+        private static func family(managing: Bool = false) async throws -> Managed {
+            let m = try await FamilyManageTests.managed()
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            if managing {
+                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeRole(m.summary, userId: Self.grace(m), first: "Grace", change: .grant) } == .landed)
+            }
+            m.server.lock.withLock {
+                m.server.manage.landsKeys = true
+                m.server.manage.callBodies = []
+            }
+            return m
+        }
+
+        private static func grace(_ m: Managed) -> String { m.grace.userId.lowercased() }
+
+        private static func view(_ m: Managed, on phone: FamilyFixture.Phone? = nil) async throws -> FamilyView {
+            guard case .accepted(let view) = await (phone ?? m.phone).sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+            return view
+        }
+
+        /* Grace's entry as the page shows it: the membership a removal is confirmed against. */
+        private static func entry(_ m: Managed, on phone: FamilyFixture.Phone? = nil) async throws -> FamilyMember {
+            try #require(try await view(m, on: phone).members.first { $0.userId.lowercased() == grace(m) })
+        }
+
+        private static func isIn(_ m: Managed, on phone: FamilyFixture.Phone? = nil) async throws -> Bool { try await !stillIn(m, [grace(m)], on: phone).isEmpty }
+        private static func stillIn(_ m: Managed, _ people: [String], on phone: FamilyFixture.Phone? = nil) async throws -> [String] {
+            try await view(m, on: phone).members.map { $0.userId.lowercased() }.filter(people.contains)
+        }
+
+        private final class Steps: @unchecked Sendable {
+            private let lock = NSLock()
+            private var steps: [RemovalStep] = []
+            func add(_ step: RemovalStep) { lock.withLock { steps.append(step) } }
+            var all: [RemovalStep] { lock.withLock { steps } }
+        }
+
+        private static func remove(_ m: Managed, as confirmed: FamilyMember? = nil, demote: Bool = false, plans: [String] = [], carried: KeptRemoval? = nil,
+                                   steps: Steps? = nil) async throws -> RemovalEnd {
+            let entry = if let confirmed { confirmed } else { try await entry(m) }
+            return try await FamilyManageTests.quickly {
+                try await m.phone.sync.removeMember(m.summary, entry, first: "Grace", demoteFirst: demote, endsLapsed: plans, carried: carried) { steps?.add($0) }
+            }
+        }
+
+        private static func isPending(_ end: RemovalEnd) -> Bool { end == .pending(later) }
+
+        private static func answers(_ m: Managed, _ answers: [@Sendable ([String: Any]) -> (Int, Any)?]) {
+            m.server.lock.withLock { m.server.manage.removeAnswers = answers }
+        }
+
+        /* The removals sent, as JSON, and their bytes. */
+        private static func sent(_ m: Managed) throws -> [[String: Any]] {
+            try raw(m).map { try #require(try JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        }
+        private static func raw(_ m: Managed) -> [Data] { m.server.lock.withLock { m.server.manage.removeCalls } }
+        private static func paused(_ m: Managed) -> [String] { m.server.lock.withLock { m.server.manage.paused } }
+        private static func intents(_ m: Managed) throws -> [KeptRemoval] { try m.phone.records.removals(userId: m.me, groupId: m.family.groupId) }
+
+        /* The next process on the same phone opens the family's page: every kept call sent, then the removals gone on with; what is to be said. */
+        private static func relaunched(_ m: Managed) async throws -> (phone: FamilyFixture.Phone, ends: [String: CallEnd], said: [String]) {
+            let next = try await m.family.phone(m.server, records: m.phone.records, guards: m.phone.guards)
+            _ = try await view(m, on: next)
+            let names = [m.family.creator.userId.lowercased(): "Sam"]
+            let ends = try await FamilyManageTests.quickly { try await next.sync.resumeOutbox(m.family.groupId, names: names) }
+            return (next, ends, try await next.sync.keptEnds().compactMap(\.cleared))
+        }
+
+        private static func letAdaIn(_ m: Managed) async throws -> String {
+            let ada = try await onLargeStack { try FamilyPerson() }
+            m.server.waiting(ada, email: "ada@example.com", name: "Ada Holt")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == ada.userId.lowercased() })
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+            return ada.userId.lowercased()
+        }
+
+        /*
+         * One call removes her and gives the folder new keys, which go to everyone but her; the folder opens under them here,
+         * and nothing is kept after. Fails if she stays, is given the new key, or the folder keeps the key she holds.
+         */
+        @Test func aRemovalGivesEveryFolderNewKeysSheIsNotGiven() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let steps = Steps()
+            #expect(try await Self.remove(m, steps: steps) == .removed)
+            #expect(steps.all == [.hold, .remove])
+            let calls = try Self.sent(m)
+            try #require(calls.count == 1)
+            #expect((calls[0]["rotations"] as? [[String: Any]])?.map { $0["workspaceId"] as? String } == [m.family.workspaceId.lowercased()])
+            let given = Set((calls[0]["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() })
+            #expect(given == [m.me.lowercased(), m.family.creator.userId.lowercased()])
+            let view = try await Self.view(m)
+            #expect(!view.members.contains { $0.userId.lowercased() == Self.grace(m) })
+            #expect(view.areas.first?.opened == true && view.areas.first?.rootListed == true)
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Her changes are paused before anything is read of the folders, and again right before they are read. Fails if she
+         * could still share, or start a key change, between the last look and the new keys.
+         */
+        @Test func herChangesArePausedBeforeTheFoldersAreRead() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let entry = try await Self.entry(m)
+            let before = m.server.traffic.count
+            #expect(try await Self.remove(m, as: entry) == .removed)
+            let order = m.server.traffic.dropFirst(before).map(\.url).filter { $0.hasSuffix("/hold") || $0.hasSuffix("/root") || $0.hasSuffix("/remove") }
+            let lastPause = try #require(order.lastIndex { $0.hasSuffix("/hold") })
+            let read = try #require(order.firstIndex { $0.hasSuffix("/root") })
+            #expect(order.first?.hasSuffix("/hold") == true && lastPause < read && order.last?.hasSuffix("/remove") == true, "\(order)")
+            #expect(Self.paused(m) == [Self.grace(m), Self.grace(m)])
+        }
+
+        /*
+         * What she shared until then outlives her: the folder's list is read under the pause and its mark kept before the member
+         * list moves. A list served behind it afterwards is known as older. Another manager's change while it is read has it read
+         * again over that one. Fails if the removal never reads the lists, or signs over a family whose lists it didn't see.
+         */
+        @Test(arguments: [false, true]) func theFoldersListIsSeenBeforeTheMemberListMoves(moves: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            _ = try await FamilySharingTests.sharedFile(m)
+            let marks = FamilySharesMarks.shared(for: m.me)
+            try FamilySharingTests.forgetMarks(m)
+            #expect(try marks.read(m.family.workspaceId) == nil)
+            let seen = Steps()
+            let (me, workspace, server) = (m.me, m.family.workspaceId, m.server)
+            if moves {
+                server.lock.withLock {
+                    server.manage.beforeDocumentGet = { kind, _ in
+                        guard kind == "family-shares", server.lock.withLock({ server.manage.paused.count }) == 2 else { return }
+                        server.lock.withLock { server.manage.beforeDocumentGet = nil }
+                        try? server.creatorChangesTheList()
+                    }
+                }
+            }
+            Self.answers(m, [{ _ in
+                let mark = (try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil
+                if mark != nil { seen.add(.remove) }
+                return nil
+            }])
+            #expect(try await Self.remove(m) == .removed)
+            #expect(seen.all == [.remove], "the list wasn't read before the removal was sent")
+            #expect(Self.paused(m).count == (moves ? 3 : 2))
+        }
+
+        /*
+         * The lists took longer to read than a pause is counted on: she is paused again and they are read again. Fails if the
+         * server may have let her go on sharing before the member list moved.
+         */
+        @Test func aSlowReadOfTheFoldersIsMadeAgainUnderANewPause() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            _ = try await FamilySharingTests.sharedFile(m)
+            final class Late: @unchecked Sendable {
+                private let lock = NSLock()
+                private var by: TimeInterval = 0
+                func pass(_ seconds: TimeInterval) { lock.withLock { by += seconds } }
+                var now: Date { lock.withLock { Date().addingTimeInterval(by) } }
+            }
+            let (late, server, entry) = (Late(), m.server, try await Self.entry(m))
+            server.lock.withLock {
+                server.manage.beforeDocumentGet = { kind, _ in
+                    guard kind == "family-shares", server.lock.withLock({ server.manage.paused.count }) == 2 else { return }
+                    server.lock.withLock { server.manage.beforeDocumentGet = nil }
+                    late.pass(FamilySync.holdLasts + 1)
+                }
+            }
+            #expect(try await FamilySync.$clock.withValue({ late.now }) { try await Self.remove(m, as: entry) } == .removed)
+            #expect(Self.paused(m).count == 3)
+        }
+
+        /*
+         * The folder moved before the call landed: it is built again under the same member list, and she is paused again first.
+         * Fails if she can draw a key above the new one while it is made.
+         */
+        @Test func aRemovalBuiltAgainPausesHerFirst() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, [answering(409, ["code": "epoch-stale", "message": "The folder moved.", "data": [String: Any]()])])
+            #expect(try await Self.remove(m) == .removed)
+            let calls = try Self.sent(m)
+            try #require(calls.count == 2)
+            #expect(calls[0]["roster"] as? NSDictionary == calls[1]["roster"] as? NSDictionary, "signed again")
+            #expect(Self.paused(m).count == 3)
+        }
+
+        /*
+         * Someone paused Maya first (`held`): nothing is signed, and whoever did is named only as the server names them. Fails
+         * if the removal goes on, or blames a guess.
+         */
+        @Test func aPausedManagerSendsNothingAndNamesOnlyWhomTheServerNames() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (me, sam) = (m.me.lowercased(), m.family.creator.userId.lowercased())
+            m.server.lock.withLock {
+                m.server.manage.pauseAnswer = (409, ["code": "held", "message": "Your changes are paused."])
+                m.server.manage.holds = [["userId": me, "heldBy": sam], ["userId": sam, "heldBy": me]]
+            }
+            #expect(try await Self.remove(m) == .held(by: sam, targetManages: false))
+            m.server.lock.withLock { m.server.manage.holds = [["userId": me, "heldBy": NSNull()]] }
+            #expect(try await Self.remove(m) == .held(by: nil, targetManages: false))
+            #expect(Self.raw(m).isEmpty)
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Grace manages the family and paused Maya first. Stop managing, then remove: managing is taken from her, then she is
+         * removed. Fails if the pause is said as a stranger's, or the removal is held to her entry before the first step.
+         */
+        @Test func someoneWhoManagesIsStoppedManagingFirst() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let (me, grace) = (m.me.lowercased(), Self.grace(m))
+            m.server.lock.withLock {
+                m.server.manage.pauseAnswer = (409, ["code": "held", "message": "Your changes are paused."])
+                m.server.manage.holds = [["userId": me, "heldBy": grace]]
+            }
+            #expect(try await Self.remove(m) == .held(by: grace, targetManages: true))
+            m.server.lock.withLock { m.server.manage.pauseAnswer = nil; m.server.manage.holds = [] }
+            let steps = Steps()
+            let end = try await Self.remove(m, demote: true, steps: steps)
+            #expect(end == .removed, "\(end)")
+            #expect(steps.all == [.demote, .hold, .remove])
+            #expect(try await !Self.isIn(m))
+        }
+
+        /*
+         * Plans she pays for that give nothing end with her: asked about first, nothing paused or signed; confirmed, the removal
+         * carries exactly those. Another one meanwhile is asked about too. Fails if a plan is ended unasked.
+         */
+        @Test func plansThatWouldEndAreAskedAboutBeforeAnythingChanges() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let first: [String: Any] = ["id": "plan-1", "name": "Family Pro (monthly)", "standing": "paused"]
+            let second: [String: Any] = ["id": "plan-2", "name": "Photos (yearly)", "standing": "payment-failed"]
+            func serve(_ plans: [[String: Any]]) { m.server.lock.withLock { m.server.manage.previewAnswer = (200, ["plans": plans]) } }
+            serve([first])
+            guard case .endsLapsed(let plans, let carried) = try await Self.remove(m) else { Issue.record("not asked"); return }
+            #expect(plans == [FamilyLapsedPlan(id: "plan-1", name: "Family Pro (monthly)", paused: true)])
+            #expect(Self.paused(m).isEmpty && Self.raw(m).isEmpty)
+            serve([first, second])
+            guard case .endsLapsed(let both, _) = try await Self.remove(m, plans: ["plan-1"], carried: carried) else { Issue.record("the second wasn't asked about"); return }
+            #expect(both.map(\.id) == ["plan-1", "plan-2"] && Self.paused(m).isEmpty)
+            #expect(try await Self.remove(m, plans: ["plan-1", "plan-2"], carried: carried) == .removed)
+            #expect(try Self.sent(m).map { $0["endsLapsed"] as? [String] } == [["plan-1", "plan-2"]])
+        }
+
+        /* She pays for the family's own plan: the server's words, and nothing paused or signed. Fails if the removal starts all the same. */
+        @Test func someoneWhoPaysForTheFamilyStaysWithTheServersWords() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let words = "They pay for the family’s plan. They need to cancel it first."
+            m.server.lock.withLock { m.server.manage.previewAnswer = (409, ["code": "payer", "message": words]) }
+            #expect(try await Self.remove(m) == .failed(words))
+            #expect(Self.paused(m).isEmpty && Self.raw(m).isEmpty)
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * No answer three times: kept. Pressed again, or in the next process, the very same call is sent and lands. Fails if a
+         * second removal, with keys of its own, is signed beside one that may still land, or the kept one is lost.
+         */
+        @Test(arguments: [true, false]) func aRemovalKeptUnansweredIsSentAgainAsItWas(relaunch: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m, plans: ["plan-1"])))
+            #expect(try m.kept.count == 1)
+            if relaunch {
+                let next = try await Self.relaunched(m)
+                defer { next.phone.done() }
+                #expect(Array(next.ends.values) == [.landed])
+                #expect(next.said == ["Grace is no longer in Lindqvist family."])
+                #expect(try await !Self.isIn(m, on: next.phone))
+            } else {
+                #expect(try await Self.remove(m, plans: ["plan-1"]) == .removed)
+                #expect(try await !Self.isIn(m))
+            }
+            #expect(Self.raw(m).count == 4 && Set(Self.raw(m)).count == 1)
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
+        }
+
+        /*
+         * The very first read of the family gets no answer: the removal is kept already, and goes on at the next open. While the
+         * server stays silent there it is kept on. Fails if "keeps the change" is said with nothing kept.
+         */
+        @Test func aRemovalIsKeptBeforeAnythingIsAsked() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let entry = try await Self.entry(m)
+            m.server.lock.withLock { m.server.rostersFail = true }
+            #expect(Self.isPending(try await Self.remove(m, as: entry)))
+            #expect(Self.paused(m).isEmpty)
+            #expect(try Self.intents(m).map(\.userId) == [Self.grace(m)])
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.resumeOutbox(m.family.groupId) }.isEmpty)
+            #expect(try Self.intents(m).count == 1)
+            m.server.lock.withLock { m.server.rostersFail = false }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.ends == [Self.grace(m): .landed])
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
+            #expect(try await !Self.isIn(m, on: next.phone))
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Ada left and nobody marked her left: known at the start, or found out when the server refuses the removal. She is
+         * marked first, the key change that made is finished, and Grace is removed. Fails if the removal stops there, or she
+         * who left is taken for the one removed.
+         */
+        @Test(arguments: [true, false]) func someoneElsesLeavingIsFinishedFirst(known: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            let server = m.server
+            let leaves: @Sendable () -> Void = { server.lock.withLock { server.departed.insert(ada); server.dueMarkLeft = [ada] } }
+            if known { leaves() } else { Self.answers(m, [{ _ in leaves(); return nil }]) }
+            #expect(try await Self.remove(m) == .removed)
+            #expect(Self.raw(m).count == (known ? 1 : 2))
+            #expect(server.lock.withLock { server.manage.rosterCalls.count } == 1)
+            #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Stopped while someone else's leaving is finished: the next process finishes it, then removes Grace. Fails if her
+         * removal lives only in the process that began it.
+         */
+        @Test func aRemovalStoppedByALeavingGoesOnAfterARelaunch() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            m.server.lock.withLock {
+                m.server.departed = [ada]
+                m.server.dueMarkLeft = [ada]
+                m.server.manage.rosterAnswers = Array(repeating: { (503, ["message": "HushOS is temporarily unavailable."]) }, count: 3)
+            }
+            #expect(Self.isPending(try await Self.remove(m)))
+            #expect(Self.raw(m).isEmpty)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
+            #expect(try await Self.stillIn(m, [Self.grace(m), ada], on: next.phone).isEmpty)
+        }
+
+        /*
+         * The kept call sent again meets "someone left" or a busy plan: that ends the call, never the removal, which is made
+         * again. Fails if a "not yet" ends what the person confirmed, or she is said to be still there and then gone.
+         */
+        @Test(arguments: ["left-due", "busy"]) func aNotYetToTheKeptCallDoesNotEndTheRemoval(code: String) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3) + [answering(409, ["code": code, "message": "Try again in a moment."])])
+            #expect(Self.isPending(try await Self.remove(m)))
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
+            #expect(try await next.phone.sync.keptEnds().count == 1)
+            #expect(Set(Self.raw(m)).count == 2)
+            #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * The removal landed with every answer lost, and Sam let her in again since. The kept call is known as landed and takes
+         * the removal with it. Fails if it goes on, and she is removed from a membership nobody asked to end.
+         */
+        @Test func aRemovalThatLandedUnheardIsNeverMadeAgain() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            let lands: @Sendable ([String: Any]) -> (Int, Any)? = { body in
+                server.lock.withLock { _ = server.apply(body, userId: "") }
+                return (503, ["message": "HushOS is temporarily unavailable."])
+            }
+            Self.answers(m, [lands, Self.noAnswer, Self.noAnswer])
+            #expect(Self.isPending(try await Self.remove(m)))
+            #expect(try Self.intents(m).count == 1)
+            try server.creatorEdits(Self.grace(m)) { $0.status = .active; $0.roles = [] }
+            let before = Self.raw(m).count
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(Set(Self.raw(m)).count == 1 && Self.raw(m).count <= before + 1, "a second removal was signed")
+            #expect(try await Self.isIn(m, on: next.phone))
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Her entry changed since it was confirmed: before a removal goes on at the next open, or right before the call is
+         * signed (as the pause is placed again). Nothing is signed, and she is never said to be gone. Fails if a removal takes
+         * whatever membership she has by then.
+         */
+        @Test(arguments: [true, false]) func aRemovalNeverActsOnAMembershipNobodyConfirmed(relaunch: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, Self.grace(m))
+            let entry = try await Self.entry(m)
+            if relaunch {
+                server.lock.withLock { server.rostersFail = true }
+                #expect(Self.isPending(try await Self.remove(m, as: entry)))
+                server.lock.withLock { server.rostersFail = false }
+                try server.creatorSetsRoles([grace: [.billing]])
+                let next = try await Self.relaunched(m)
+                defer { next.phone.done() }
+                #expect(next.said == ["Lindqvist family changed while you were working on it. Try again."])
+                #expect(Self.paused(m).isEmpty)
+                #expect(try await Self.isIn(m, on: next.phone))
+            } else {
+                server.lock.withLock {
+                    server.manage.beforeAnswer = { method, path in
+                        guard method == "POST", path.hasSuffix("/hold"), server.lock.withLock({ server.manage.paused.count }) == 1 else { return }
+                        try? server.creatorSetsRoles([grace: [.billing]])
+                    }
+                }
+                #expect(try await Self.remove(m, as: entry) == .moved)
+                server.lock.withLock { server.manage.beforeAnswer = nil }
+                #expect(try await Self.isIn(m))
+            }
+            #expect(Self.raw(m).isEmpty)
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Taking managing from her landed and nobody heard: in the next process her entry as that left it is still the one
+         * confirmed, and she is removed. Fails if the removal is given up as changed, or known only to the process that began it.
+         */
+        @Test func aRemovalWhoseFirstStepLandedUnheardGoesOn() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, Self.grace(m))
+            let lands: @Sendable ([String: Any]) -> (Int, Any)? = { body in
+                server.lock.withLock { _ = server.apply(body, userId: grace) }
+                return (503, ["message": "HushOS is temporarily unavailable."])
+            }
+            server.lock.withLock { server.manage.memberAnswers = [lands, Self.noAnswer, Self.noAnswer] }
+            #expect(Self.isPending(try await Self.remove(m, demote: true)))
+            #expect(Self.raw(m).isEmpty)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said.last == "Grace is no longer in Lindqvist family.")
+            #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * The same step got no answer, and Sam named her changed keys meanwhile at the very version it would have taken, without
+         * managing either. The removal is held to her keys too: nothing is signed. Fails if a version and roles alone match.
+         */
+        @Test func aMembershipUnderOtherKeysIsNotTheOneConfirmed() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, Self.grace(m))
+            server.lock.withLock { server.manage.memberAnswers = Array(repeating: Self.noAnswer, count: 3) }
+            #expect(Self.isPending(try await Self.remove(m, demote: true)))
+            let demoted = try #require(try Self.intents(m).first?.demoted)
+            let other = try await onLargeStack { try FamilyPerson(userId: grace, keyVersion: 2) }
+            server.lock.withLock { server.manage.people[FamilyManageTests.graceEmail] = (other, "Grace Holm") }
+            try server.creatorEdits(grace) { $0 = try other.entry([], since: $0.sinceVersion) }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            let now = try await Self.entry(m, on: next.phone)
+            #expect(now.since == demoted.since && now.roles == demoted.roles, "not at the version the step would have taken")
+            #expect(next.said.contains("Lindqvist family changed while you were working on it. Try again."))
+            #expect(Self.raw(m).isEmpty)
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Taking managing from her keeps meeting another manager's change, three times: nothing definite was said, so the removal
+         * stays and goes on at the next open. Fails if a step that may pass next time ends it as refused.
+         */
+        @Test func aFirstStepThatKeepsChangingKeepsTheRemoval() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let server = m.server
+            let beaten: @Sendable ([String: Any]) -> (Int, Any)? = { _ in
+                try? server.creatorChangesTheList()
+                return (409, ["code": "stale", "message": "Another change to the family landed first."])
+            }
+            server.lock.withLock { server.manage.memberAnswers = [beaten, beaten, beaten] }
+            #expect(Self.isPending(try await Self.remove(m, demote: true)))
+            #expect(try Self.intents(m).count == 1)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
+            #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * The server says the member list moved: she is said to be gone only once she is. Fails if someone still in the family is
+         * reported as no longer in it.
+         */
+        @Test func goneIsSaidOnlyOfSomeoneWhoIs() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let entry = try await Self.entry(m)
+            m.server.lock.withLock { m.server.manage.pauseAnswer = (409, ["code": "members-changed", "message": "They aren’t in this family any more."]) }
+            #expect(try await Self.remove(m) == .moved)
+            m.server.lock.withLock { m.server.manage.pauseAnswer = nil }
+            #expect(try await Self.remove(m) == .removed)
+            #expect(try await Self.remove(m, as: entry) == .changed)
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * The kept call can't be opened any more: it is said as lost, to be made again, and the removal goes with it. Fails if a
+         * fresh removal is signed behind that word.
+         */
+        @Test func aRemovalLostUnopenedIsNotMadeAgainUnasked() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m)))
+            let kept = try #require(try m.kept.first)
+            #expect(try Self.intents(m).first?.outboxId == kept.outboxId.lowercased())
+            try m.phone.records.outboxPut(userId: m.me, groupId: m.family.groupId, outboxId: kept.outboxId, KeptCall(entry: "AAAA"))
+            let before = Self.raw(m).count
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            guard case .refused(let words)? = next.ends.values.first else { Issue.record("not said as lost"); return }
+            #expect(words.contains("Make it again") && next.ends.count == 1)
+            #expect(Self.raw(m).count == before)
+            #expect(try await Self.isIn(m, on: next.phone))
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * Another change landed first, and the read before it is made again gets no answer: the removal is still kept, though its
+         * call is gone. Fails if the end of a call takes the removal the person was told goes on.
+         */
+        @Test func anOvertakenRemovalWithNoAnswerAfterItIsStillKept() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            Self.answers(m, [{ _ in
+                try? server.creatorChangesTheList()
+                server.lock.withLock { server.rostersFail = true }
+                return (409, ["code": "stale", "message": "Another change to the family landed first."])
+            }])
+            #expect(Self.isPending(try await Self.remove(m)))
+            #expect(try m.kept.isEmpty)
+            #expect(try Self.intents(m).count == 1)
+            server.lock.withLock { server.rostersFail = false }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
+            #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * A key change runs in the folder over a list of shares nobody can check here: the removal finishes it all the same,
+         * ending what the list can't vouch for, and leaves the list as it is. Fails if one unreadable list keeps someone in the
+         * family for good.
+         */
+        @Test func aRunningKeyChangeIsFinishedThoughTheListCannotBeChecked() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (_, link, _, _) = try await FamilySharingTests.sharedFile(m)
+            let workspace = m.family.workspaceId
+            let read = try await m.phone.vault.readList(workspace)
+            let seen = try await m.phone.vault.checkList(workspace, read: read)
+            let rival = try await FamilySharingTests.elsewhere(m, after: nil, seen + [try FamilySharingTests.phantom(m)], version: read.version + 1)
+            let served = try FamilySharingTests.workLink(m, link)
+            FamilySharingTests.serveLive(m, refused: true)
+            // Another manager gave the folder new keys, the list out of turn sealed again under them.
+            try m.server.replaceKeys(target: 9)
+            let list = read.version + 2
+            let newKey = try m.server.lock.withLock {
+                m.server.rotations.workLinks[m.family.fileId] = [served]
+                return try #require(m.server.rotations.areaKeys[2])
+            }
+            m.server.storeDocument(workspace, "family-shares", version: list,
+                                   envelope: try documentSeal(ctx: DocumentContext(workspaceId: workspace, kind: "family-shares", version: UInt64(list)), workspaceKey: newKey, json: rival.json))
+            _ = try await Self.view(m)
+            let steps = Steps()
+            let end = try await Self.remove(m, steps: steps)
+            #expect(end == .removed, "\(end)")
+            #expect(steps.all == [.hold, .finish, .remove])
+            #expect(m.server.document(workspace, "family-shares")?.version == list, "a list it can't judge was written")
+            #expect(try await !Self.isIn(m))
+        }
+    }
+}

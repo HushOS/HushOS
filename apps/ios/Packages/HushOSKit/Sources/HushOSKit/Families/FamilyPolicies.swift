@@ -253,32 +253,41 @@ extension FamilySync {
      * the folder's next key. So the member list is asked before the lists and again after them, both
      * held to the one `view` accepted, as is each list: someone who left meanwhile, or left and came
      * back, has moved it, whatever another check accepted since. No mark is kept unless all agree. A list
-     * that can't be read waits for the next check.
+     * that can't be read waits for the next check. What it says is for a removal, which reads the family again when it moved.
      */
-    func seeShares(_ view: FamilyView) async throws {
-        guard try await nobodyDeparting(view) else { return }
+    @discardableResult
+    func seeShares(_ view: FamilyView) async throws -> Looked {
+        let before = try await standing(view)
+        guard before == .stood else { return before }
         var seen: [(workspaceId: String, mark: FamilySharesMark)] = []
         for area in view.areas where area.openable && area.write == .writable {
             do {
                 guard let mark = try await vault.checkedMark(area.workspaceId) else { continue }
                 // Checked against another member list than the one asked about: what it vouches for isn't known.
-                guard mark.seen.last?.rosterVersion == view.rosterVersion else { return }
+                guard mark.seen.last?.rosterVersion == view.rosterVersion else { return .changed }
                 seen.append((area.workspaceId, mark))
             } catch {
                 if endsSession(error) { throw error }
             }
         }
-        guard !seen.isEmpty, try await nobodyDeparting(view) else { return }
+        if seen.isEmpty { return .stood }
+        let after = try await standing(view)
+        guard after == .stood else { return after }
         for (workspaceId, mark) in seen { try? await vault.keepSeen(workspaceId, mark) }
+        return .stood
     }
 
-    /* Whether nobody has left `view` without its member list saying so, as the server tells now; not known is no. */
-    private func nobodyDeparting(_ view: FamilyView) async throws -> Bool {
+    /* Whether the family is, on the server, as a view has it with nobody who left still on it; `unknown` with no answer. */
+    enum Looked { case stood, changed, unknown }
+
+    private func standing(_ view: FamilyView) async throws -> Looked {
         do {
-            return !Self.departing(view, try await api.group(view.groupId))
+            let detail = try await api.group(view.groupId)
+            if detail.head == nil { return .unknown }
+            return Self.departing(view, detail) ? .changed : .stood
         } catch {
             if endsSession(error) { throw error }
-            return false
+            return .unknown
         }
     }
 

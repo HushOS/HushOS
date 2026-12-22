@@ -25,9 +25,10 @@ extension FamilySync {
     /*
      * `rotating` walks the run the server names to its end first, only in a folder the call rotates (a walk re-keys records
      * as the walker). `epoch-stale` and `root-moved` gather every folder the call rotates again; `document-stale` those it
-     * names, with the kinds it names.
+     * names, with the kinds it names. Whoever the call removes is paused again first, so they can't draw a key epoch above the
+     * new target meanwhile.
      */
-    func rebuildKept(_ groupId: String, outboxId: String, entry: String, body: String, answer: CallAnswer, words: String) async throws -> Rebuilt {
+    func rebuildKept(_ groupId: String, route: ChainRoute, outboxId: String, entry: String, body: String, answer: CallAnswer, words: String) async throws -> Rebuilt {
         let rotated = Self.rotatedKinds(body)
         var areas: [String: Set<String>] = [:]
         switch answer.code {
@@ -36,7 +37,8 @@ extension FamilySync {
             guard let workspaceId = (data["workspaceId"] as? String)?.lowercased(), let nodeId = data["nodeId"] as? String, FamilyRecords.valid(nodeId.lowercased()),
                   let target = (data["targetEpoch"] as? NSNumber).flatMap({ UInt64(exactly: $0) }), target > 0 else { return .unsent(words) }
             guard rotated[workspaceId] != nil else { return .unsent(Self.notThisCalls) }
-            _ = try await walk(groupId, WalkTarget(workspaceId: workspaceId, rotationId: data["rotationId"] as? String, nodeId: nodeId, targetEpoch: target))
+            if let words = try await pausedAgain(groupId, route) { return .unsent(words) }
+            _ = try await walkToFinish(groupId, WalkTarget(workspaceId: workspaceId, rotationId: data["rotationId"] as? String, nodeId: nodeId, targetEpoch: target))
             areas = [workspaceId: []]
         case "epoch-stale", "root-moved":
             areas = rotated.mapValues { _ in [] }
@@ -47,6 +49,7 @@ extension FamilySync {
             return .unsent(words)
         }
         guard !areas.isEmpty else { return .unsent(words) }
+        if let words = try await pausedAgain(groupId, route) { return .unsent(words) }
         let call = try await rebuilt(groupId, outboxId: outboxId, entry: entry, body: body, areas: areas)
         // Marked with the folders it rebuilt even when all their documents opened: settling rewrites those folders' notes,
         // so one from an earlier build never outlives a build that read the document.
@@ -57,6 +60,17 @@ extension FamilySync {
         // The rebuilt entry and its marker in one write: no crash leaves the marker about the call it replaced.
         try records.outboxPut(userId: userId, groupId: groupId, outboxId: outboxId, kept)
         return .kept(entry: try await finishRecheck(groupId, outboxId: outboxId, kept, body: call.body, recheck))
+    }
+
+    /* The pause of whoever `route` removes placed again (route 27 extends one that stands); the words of its refusal, which keeps the call as it is. */
+    private func pausedAgain(_ groupId: String, _ route: ChainRoute) async throws -> String? {
+        guard case .remove(let person, _) = route else { return nil }
+        do {
+            try await api.hold(groupId, userId: person)
+            return nil
+        } catch let error as GroupsAPIError where !error.isNotMember && !Self.transient(error) {
+            return ManageWords.call(CallAnswer(status: error.status, code: error.code), family: families[groupId])
+        }
     }
 
     /*

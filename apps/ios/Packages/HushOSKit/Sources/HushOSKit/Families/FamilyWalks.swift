@@ -127,13 +127,30 @@ extension FamilySync {
      */
     public func walk(_ groupId: String, _ target: WalkTarget, progress: @escaping @Sendable (Int) -> Void = { _ in },
                      checkStop: @escaping @Sendable () throws -> Void = {}) async throws -> WalkOutcome {
+        try await walk(groupId, target, endUnvouched: false, progress: progress, checkStop: checkStop)
+    }
+
+    /*
+     * A walk a member list change has to finish before it lands (a removal, a kept call the server answered `rotating`): where
+     * it ends waiting for the folder's list of shares, walked again ending what the list can't vouch for.
+     */
+    func walkToFinish(_ groupId: String, _ target: WalkTarget) async throws -> WalkOutcome {
+        do {
+            return try await walk(groupId, target)
+        } catch let stopped as WalkStopped where stopped.waiting {
+            return try await walk(groupId, target, endUnvouched: true)
+        }
+    }
+
+    private func walk(_ groupId: String, _ target: WalkTarget, endUnvouched: Bool, progress: @escaping @Sendable (Int) -> Void = { _ in },
+                      checkStop: @escaping @Sendable () throws -> Void = {}) async throws -> WalkOutcome {
         // However far it got, the folder's keys moved: a pass's folder listing from before it is asked for again.
         defer { landings &+= 1 }
         return try await FamilyLocks.walks.holding(target.workspaceId) {
             try checkStop()
             guard Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) else { return .endedElsewhere }
             do {
-                return .walked(try await vault.walkFamilyFolder(target, progress: progress, checkStop: checkStop))
+                return .walked(try await vault.walkFamilyFolder(target, endUnvouched: endUnvouched, progress: progress, checkStop: checkStop))
             } catch DriveAPIError.notFound(let words) {
                 // "No rotation is running here": finished meanwhile, unless route 25 still names it.
                 if !Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) { return .endedElsewhere }
@@ -170,10 +187,10 @@ extension Vault {
     /*
      * One walk of `target`'s run to its end, as a write into the family folder (its entry decision is
      * the final gate's): under the ledger's keys only, the folder's write rules checked at every
-     * batch, every batch through DriveAPI's final gate.
+     * batch, every batch through DriveAPI's final gate. `endUnvouched`: `standingCarry`'s.
      */
     @discardableResult
-    func walkFamilyFolder(_ target: WalkTarget, progress: @Sendable (Int) -> Void, checkStop: @Sendable () throws -> Void) async throws -> FamilyCarryTotals {
+    func walkFamilyFolder(_ target: WalkTarget, endUnvouched: Bool = false, progress: @Sendable (Int) -> Void, checkStop: @Sendable () throws -> Void) async throws -> FamilyCarryTotals {
         try await writing {
             let workspaceId = target.workspaceId.lowercased()
             let rootId = target.nodeId
@@ -269,7 +286,7 @@ extension Vault {
                     // And held to the newest list this device has seen since (`standingCarry`).
                     var held: Bool?
                     do {
-                        (carry, held) = try await standingCarry(workspaceId, judgedBy: startMark)
+                        (carry, held) = try await standingCarry(workspaceId, judgedBy: startMark, endUnvouched: endUnvouched)
                     } catch {
                         // No answer, or the session ended: the walk stops and is tried again, never said as shares it couldn't check.
                         // An older list than this device has seen stops it here too, and ends nothing.
@@ -299,7 +316,7 @@ extension Vault {
                 }
                 // A batch the server took that the carry judged: this device's mark moves on, and a list that didn't read is
                 // written again, empty, at the version served (its shares ended with the old key); its mark kept once that lands.
-                if judged, let carry {
+                if judged, let carry, !carry.unvouched {
                     if carry.carry.unreadable() {
                         if !listReplaced {
                             listReplaced = true
@@ -349,6 +366,8 @@ extension Vault {
         let served: FamilyDocumentServed?
         let json: String?
         let rosters: [String]
+        /* It ends what the folder's list can't vouch for (`endUnvouched`): the list is left as it is, and no mark moves by it. */
+        var unvouched = false
     }
 
     /*
@@ -385,8 +404,11 @@ extension Vault {
      *
      * A list the newest mark takes is judged by the starting one without the rows no list there could have: a repair let go
      * of them, and they would refuse every list it writes.
+     *
+     * `endUnvouched` (a walk a removal has to finish first): neither waits nor stops. What the list can't vouch for ends,
+     * judged as by a list that doesn't read, and the list is left as it is.
      */
-    func standingCarry(_ workspaceId: String, judgedBy start: FamilySharesMark?) async throws -> (carry: WalkCarry?, waits: Bool?) {
+    func standingCarry(_ workspaceId: String, judgedBy start: FamilySharesMark?, endUnvouched: Bool = false) async throws -> (carry: WalkCarry?, waits: Bool?) {
         var here = false
         var repaired = 0
         while true {
@@ -402,6 +424,9 @@ extension Vault {
                 _ = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: carry.json, documentVersion: carry.served?.version,
                                                      rosters: carry.rosters, mark: newest)
                 return (carry, nil)
+            } catch where endUnvouched && (FamilyListRefusal.isRepairable(error) || FamilyListRefusal.isOlder(error)) {
+                let ending = try areaLedger.familyCarry(workspaceId: workspaceId, document: "", documentVersion: carry.served?.version, rosters: carry.rosters, mark: newest)
+                return (WalkCarry(carry: ending, served: carry.served, json: "", rosters: carry.rosters, unvouched: true), nil)
             } catch where FamilyListRefusal.isRepairable(error) {
                 let read = FamilySharesRead(version: Int(carry.served?.version ?? 0), json: carry.json, number: carry.served?.version)
                 guard repaired < FamilySharesList.repairs else { return (nil, here) }
