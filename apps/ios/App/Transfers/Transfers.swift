@@ -61,6 +61,8 @@ struct TransferRowModel: Identifiable, Equatable {
     var folder = false
     /* Waiting because the last try failed for a reason that passes (HushOS or its storage not answering). */
     var retrying = false
+    /* Waiting for an update of the app, which the server no longer serves: what to say (BackgroundTransfers.outdated). */
+    var outdated: String?
     /* An upload into a family folder waiting out a key change the folder hasn't reached yet. */
     var keyChange = false
     var canRetry = false
@@ -74,6 +76,7 @@ struct TransferRowModel: Identifiable, Equatable {
     @MainActor static func rows(queued: [BackgroundTransfers.Record], foreground: [DriveStore.TransferItem]) -> [TransferRowModel] {
         // A kept folder's files: one row, named after the folder, with progress across its files.
         var groups: [TransferRowModel] = []
+        let outdated = BackgroundTransfers.shared.outdated
         for group in Array(Set(queued.compactMap(\.group))).sorted() {
             let members = queued.filter { $0.group == group }
             let active = members.filter { $0.state != .done && $0.state != .failed }
@@ -89,29 +92,32 @@ struct TransferRowModel: Identifiable, Equatable {
             let failedLine = failed.count == 1 ? "1 file couldn’t be kept" : "\(failed.count) files couldn’t be kept"
             groups.append(TransferRowModel(
                 id: "folder-" + group, direction: .keep, name: members.first?.groupName ?? "Folder",
-                status: !active.isEmpty ? (active.allSatisfy { $0.state == .waiting } ? .waiting : .running) : failed.isEmpty ? .done : .failed,
+                status: !active.isEmpty ? (outdated != nil || active.allSatisfy { $0.state == .waiting } ? .waiting : .running) : failed.isEmpty ? .done : .failed,
                 fraction: moved / total,
                 size: Int64(total),
                 message: failed.isEmpty ? nil : failedLine,
                 folder: true,
+                outdated: active.isEmpty ? nil : outdated,
                 cancellable: !active.isEmpty,
                 queuedIds: members.map(\.id)
             ))
         }
         let fromQueue = queued.filter { $0.group == nil }.map { record in
-            TransferRowModel(
+            let ended = record.state == .done || record.state == .failed
+            return TransferRowModel(
                 id: record.id.uuidString,
                 direction: record.kind == .upload ? .up : .keep,
                 name: record.name,
-                status: record.state == .done ? .done : record.state == .failed ? .failed : record.state == .waiting ? .waiting : .running,
+                status: record.state == .done ? .done : record.state == .failed ? .failed : record.state == .waiting || outdated != nil ? .waiting : .running,
                 fraction: record.state == .done ? 1 : BackgroundTransfers.shared.fraction(of: record),
                 size: record.size,
                 message: record.state == .failed ? record.message ?? TransferWords.repeated : nil,
                 noRoom: record.noRoom == true,
-                retrying: record.state != .failed && record.state != .done && record.failures > 0,
+                retrying: !ended && record.failures > 0,
+                outdated: ended ? nil : outdated,
                 keyChange: record.state == .waiting && record.keyChangeSince != nil,
                 canRetry: BackgroundTransfers.shared.canRetry(record),
-                cancellable: record.state != .done && record.state != .failed,
+                cancellable: !ended,
                 queuedId: record.id
             )
         }
@@ -142,6 +148,7 @@ enum TransferSummary {
     static func headline(_ rows: [TransferRowModel], offline: Bool, batch: Int? = nil) -> String {
         let running = rows.filter(active)
         if !running.isEmpty {
+            if running.allSatisfy({ $0.outdated != nil }) { return "Waiting for an update" }
             if offline { return "Waiting for a connection" }
             let n = files(batch ?? running.count)
             let directions = Set(running.map(\.direction))
@@ -176,6 +183,7 @@ enum TransferSummary {
     static func status(_ row: TransferRowModel, offline: Bool) -> String {
         switch row.status {
         case .waiting:
+            if let outdated = row.outdated { return outdated }
             if offline { return "Waiting for a connection" }
             if row.keyChange { return KeyChangeWait.finishing }
             return row.retrying ? "HushOS isn’t answering. Trying again shortly." : "Waiting"
@@ -223,7 +231,7 @@ final class TransferLive {
             title = TransferSummary.headline(rows, offline: offline, batch: batch.count)
             // How far, never which: one file needs no line under "Uploading 1 file", several count.
             var detail = batch.count == 1 ? "" : TransferSummary.count(batch)
-            if running.count == 1, first.folder, !offline {
+            if running.count == 1, first.folder, !offline, first.outdated == nil {
                 // A kept folder: counted by its files, not named.
                 let files = BackgroundTransfers.shared.records.filter { first.queuedIds.contains($0.id) }
                 title = "Keeping a folder"

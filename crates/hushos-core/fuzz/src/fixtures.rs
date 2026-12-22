@@ -32,6 +32,12 @@ pub fn web() -> &'static Value {
     WEB.get_or_init(|| read("crates/hushos-core/fixtures/web.json"))
 }
 
+/// `crates/hushos-core/fixtures/photo-cases.json`: the `photo` value as a third implementation writes it.
+pub fn photo() -> &'static Value {
+    static PHOTO: OnceLock<Value> = OnceLock::new();
+    PHOTO.get_or_init(|| read("crates/hushos-core/fixtures/photo-cases.json"))
+}
+
 /// `packages/crypto/src/__fixtures__/core-groups.json`: the group history, seals and cases.
 pub fn groups() -> &'static Value {
     static GROUPS: OnceLock<Value> = OnceLock::new();

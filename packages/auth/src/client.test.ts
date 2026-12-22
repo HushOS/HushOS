@@ -3,7 +3,7 @@ import {
     deviceSessionStatement,
     emailDigest,
 } from '@hushos/crypto/device-identity';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import type { AuthApi } from './api';
 import type { CryptoTransport } from './crypto-transport';
 import {
@@ -657,6 +657,7 @@ describe('a device the server says was removed', () => {
                     save: async () => {},
                     clear: async () => void (seen.identity = null),
                 },
+                describeDevice: () => ({ kind: 'web', name: 'Test browser' }),
                 onRemoved: async () => {
                     seen.app++;
                     if (options.appFails) throw new Error('Device storage is busy in another tab.');
@@ -686,6 +687,32 @@ describe('a device the server says was removed', () => {
         expect(JSON.parse(items.get('hushos-device-unlock')!).state.device).toBeNull();
         expect(seen.identity).toBeNull();
         expect([seen.keys, seen.app, seen.forgotten]).toEqual([1, 1, 1]);
+    });
+
+    test('while its page opens and registers it, is still cleared: the two never wait for each other', async () => {
+        // The browser's lock (navigator.locks): one holder at a time, and asked for again by whoever
+        // holds it, it never comes.
+        let last: Promise<unknown> = Promise.resolve();
+        vi.stubGlobal('navigator', {
+            locks: {
+                request: (_name: string, action: () => Promise<unknown>) => {
+                    const turn = last.then(action);
+                    last = turn.catch(() => {});
+                    return turn;
+                },
+            },
+        });
+        try {
+            const { auth, seen } = removedClient(['removed']);
+            // The registering read is the first to hear of the removal; the check after it clears.
+            await auth.ensureDevice(user);
+            await auth.session();
+            expect(JSON.parse(items.get('hushos-device-unlock')!).state.device).toBeNull();
+            expect([seen.keys, seen.app, seen.forgotten]).toEqual([1, 1, 1]);
+            expect(auth.isAuthenticating()).toBe(false);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     test('an app wipe that fails still clears the device key and identity, and is tried again', async () => {

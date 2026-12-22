@@ -2738,8 +2738,13 @@ describe('queued rows and stashed copies', () => {
 
     test('a copy’s node carries its source’s attributes, through a conflict copy and a reload at either stage', async () => {
         const attributes = { colour: 'blue', 'zz-unknown': 'from a newer client' };
+        // Without the value every new file's record has of its own (transfers.photo.test.ts).
         const attributesOf = (h: ReturnType<typeof harness>) =>
-            h.createdMetadata.map((metadata) => metadata.attributes);
+            h.createdMetadata.map(({ attributes }) => {
+                const others = { ...attributes };
+                delete others.photo;
+                return others;
+            });
         // Straight through, and the "keep both" copy a conflict makes: both carry them.
         const h = harness({ conflict: true });
         h.manager.enqueue([
@@ -2833,13 +2838,16 @@ describe('queued rows and stashed copies', () => {
         await settle(2_000);
         expect(h.server.attached).toHaveLength(1);
         expect(h.createdMetadata).toHaveLength(1);
-        expect(h.createdMetadata[0]!.attributes).toEqual(attributes);
+        expect(h.createdMetadata[0]!.attributes).toEqual({
+            ...attributes,
+            photo: expect.any(String),
+        });
 
         const own = harness();
         own.manager.enqueue([{ file: fakeFile(CHUNK, 'own.bin'), parent: node('root', null) }]);
         await settle(2_000);
         expect(own.createdMetadata).toHaveLength(1);
-        expect(own.createdMetadata[0]).not.toHaveProperty('attributes');
+        expect(Object.keys(own.createdMetadata[0]!.attributes!)).toEqual(['photo']);
     });
 
     test('a copy comes back from its stash and finishes without being asked', async () => {

@@ -141,6 +141,7 @@ export async function moveAcross(
                 signAs: copySignatureForms(node, 'drive'),
                 // Its record's attributes come along, every key this client does not know included.
                 attributes: node.metadata?.attributes,
+                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
                 move: {
                     of: {
                         workspaceId: node.workspaceId,

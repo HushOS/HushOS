@@ -7,5 +7,11 @@
 //! (`uniffi.toml`), which the apps' `build-core.sh` generate from this library.
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_arch = "aarch64", not(chacha20_force_neon)))]
+compile_error!(
+    "The file cipher would run without NEON. .cargo/config.toml turns it on, but a RUSTFLAGS in the environment \
+     replaces that: add --cfg chacha20_force_neon to yours."
+);
+
 hushos_core::uniffi_reexport_scaffolding!();
 hushos_client::uniffi_reexport_scaffolding!();

@@ -679,13 +679,21 @@ class WritesShownTest {
      */
     @Test
     fun aNewSessionKeepsNoRowDrawnAheadOfTheServer() = madeOverLoadingRows {
-        server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "folders")) throw java.io.IOException("dropped") else null }
-        model.createFolder("Maps", elsewhere)
-        eventually("drawn pending") { pending(elsewhere) == listOf("Maps") }
-        signInAgain()
-        assertEquals(emptyMap<String, List<DriveState.Ahead>>(), model.state.value.ahead)
-        assertEquals(emptyList<PendingRow>(), model.state.value.creating)
-        server.extraRoutes = null
+        val making = CountDownLatch(1)
+        val pulls = server.beforeAnswer
+        server.beforeAnswer = { method, path ->
+            if (method == "POST" && path == "drive/folders") { making.await(30, TimeUnit.SECONDS); throw java.io.IOException("dropped") }
+            pulls?.invoke(method, path)
+        }
+        try {
+            model.createFolder("Maps", elsewhere)
+            eventually("drawn pending") { pending(elsewhere) == listOf("Maps") }
+            signInAgain()
+            assertEquals(emptyMap<String, List<DriveState.Ahead>>(), model.state.value.ahead)
+            assertEquals(emptyList<PendingRow>(), model.state.value.creating)
+        } finally {
+            making.countDown()
+        }
     }
 
     /*

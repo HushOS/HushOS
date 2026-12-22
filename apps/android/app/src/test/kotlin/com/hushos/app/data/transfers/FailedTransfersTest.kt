@@ -4,6 +4,7 @@ import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -54,6 +55,64 @@ class FailedTransfersTest {
         record.record(upload("job-1"))
         record.record(upload("job-1", "Couldn’t reach HushOS."))
         assertEquals("Couldn’t reach HushOS.", record.all().single().reason)
+    }
+
+    /*
+     * One upload fails while another's Retry takes its own row off the list, each through an instance of its own, as every
+     * caller has. The new failure's row stays. Fails if a change can begin from a list another is about to replace.
+     */
+    @Test
+    fun aFailureWhileAnotherRowGoesIsKept() {
+        record.record(upload("retried"))
+        record.record(upload("older"))
+        val failing = Thread { FailedTransfers(File(files, FailedTransfers.FILE)).record(upload("just failed")) }
+        FailedTransfers.beforeWrite = {
+            FailedTransfers.beforeWrite = null
+            failing.start()
+            failing.join(500)
+        }
+        try {
+            record.forget("retried")
+        } finally {
+            FailedTransfers.beforeWrite = null
+        }
+        failing.join(10_000)
+        assertEquals(listOf("older", "just failed"), record.all().map { it.id })
+    }
+
+    /*
+     * Rows come and go while the list is read over and over: a row that was there all along is in every read. Fails if a
+     * read can find the list cut short, as the sweep would then delete the copies of the uploads it names.
+     */
+    @Test
+    fun aReadNeverFindsTheListHalfWritten() {
+        record.record(upload("kept"))
+        val writing = Thread {
+            val other = FailedTransfers(File(files, FailedTransfers.FILE))
+            repeat(3_000) { other.record(upload("other")); other.forget("other") }
+        }.apply { start() }
+        var reads = 0
+        var missing = 0
+        while (writing.isAlive) { reads++; if (!record.has("kept")) missing++ }
+        assertEquals("reads without the row, of $reads", 0, missing)
+    }
+
+    /*
+     * The list is there and can't be read as another upload fails: that change fails, and what was on the list is still
+     * there. Fails if a list that can't be read is taken for an empty one and written over.
+     */
+    @Test
+    fun aListThatCannotBeReadIsNotWrittenOver() {
+        val list = File(files, FailedTransfers.FILE)
+        record.record(upload("older"))
+        assertTrue(list.setReadable(false, false))
+        try {
+            assertThrows(java.io.IOException::class.java) { record.record(upload("just failed")) }
+            assertThrows(java.io.IOException::class.java) { record.forget("older") }
+        } finally {
+            list.setReadable(true, false)
+        }
+        assertEquals(listOf("older"), record.all().map { it.id })
     }
 
     @Test

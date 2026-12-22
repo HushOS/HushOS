@@ -38,6 +38,7 @@ pub const TARGETS: &[&str] = &[
     "area_ledger",
     "kept",
     "recovery_phrase",
+    "photo",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -61,6 +62,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "area_ledger" => with_json(data, area_ledger),
         "kept" => with_json(data, kept),
         "recovery_phrase" => recovery_phrase(data),
+        "photo" => photo(data),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1555,6 +1557,96 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
     }
     verdict["carried"] = json!(carried);
     Some(ok(verdict))
+}
+
+/// The sealed `photo` value (photo.rs). Starting with a printable byte, or empty: the value's own text, a
+/// character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a writer
+/// would and opened. Nothing is skipped. Invariants: whatever the body says, it
+/// opens; what was read seals and reads the same again; filling in nothing leaves every byte.
+pub fn photo(data: &[u8]) -> Value {
+    let cases = fixtures::photo();
+    let key = shape::bytes(cases, "contentKey").unwrap();
+    let ctx = PhotoContext {
+        workspace_id: text(cases, "workspaceId").unwrap(),
+        object_id: text(cases, "objectId").unwrap(),
+    };
+    let owner = Some(PhotoOwner {
+        user_id: text(cases, "userId").unwrap(),
+        account_key: SecretBytes::new(shape::bytes(cases, "accountKey").unwrap()),
+    });
+    let open =
+        |value: String| photo_open(value, key.clone(), ctx.clone(), owner.clone()).expect("good arguments");
+    if data.first().is_none_or(|first| *first >= b' ') {
+        return ok(match open(data.iter().map(|byte| char::from(*byte)).collect()) {
+            OpenedPhoto::Open { details, own } => json!({ "details": photo_json(&details), "own": own }),
+            OpenedPhoto::Later => json!("later"),
+            OpenedPhoto::Unopened => json!("unopened"),
+        });
+    }
+    let mut body = data[..data.len().min(131)].to_vec();
+    body.resize(131, 0);
+    let value = fuzzing::photo_seal_body(&body, &key, &ctx).expect("a body seals");
+    let (details, own) = match open(value.clone()) {
+        OpenedPhoto::Open { details, own } => (details, own),
+        OpenedPhoto::Later => return ok(json!("later")),
+        OpenedPhoto::Unopened => panic!("a sealed body did not open"),
+    };
+    let again = photo_seal(details.clone(), key.clone(), ctx.clone(), None).expect("what was read seals");
+    assert_eq!(
+        open(again),
+        OpenedPhoto::Open { details: details.clone(), own: false },
+        "read the same again"
+    );
+    let nothing = PhotoDetails {
+        kind: PhotoKind::Unknown,
+        edited: false,
+        taken: PhotoTaken::Unknown,
+        place: PhotoSpot::Unknown,
+        length_ms: None,
+        pair: PhotoPair::Unknown,
+        fingerprint: None,
+    };
+    let refilled = photo_refill(value, nothing, key.clone(), ctx.clone(), None).expect("good arguments");
+    let kept = fuzzing::photo_open_body(&refilled.expect("it opened"), &key, &ctx);
+    assert_eq!(kept, Some(body), "a refill with nothing known changed the body");
+    ok(json!({ "details": photo_json(&details), "own": own }))
+}
+
+fn photo_json(details: &PhotoDetails) -> Value {
+    let paired = |state: &str, id: &str| json!({ "state": state, "id": id });
+    json!({
+        "kind": match details.kind {
+            PhotoKind::Unknown => "unknown",
+            PhotoKind::Other => "other",
+            PhotoKind::Picture => "picture",
+            PhotoKind::Video => "video",
+        },
+        "edited": details.edited,
+        "taken": match details.taken {
+            PhotoTaken::Unknown => json!({ "state": "unknown" }),
+            PhotoTaken::None => json!({ "state": "none" }),
+            PhotoTaken::Local { at, offset_minutes } =>
+                json!({ "state": "local", "at": at, "offsetMinutes": offset_minutes }),
+            PhotoTaken::LocalNoOffset { at } => json!({ "state": "local-no-offset", "at": at }),
+            PhotoTaken::Utc { at } => json!({ "state": "utc", "at": at }),
+        },
+        "place": match details.place {
+            PhotoSpot::Unknown => json!({ "state": "unknown" }),
+            PhotoSpot::None => json!({ "state": "none" }),
+            PhotoSpot::At { latitude_e6, longitude_e6 } =>
+                json!({ "state": "at", "latitudeE6": latitude_e6, "longitudeE6": longitude_e6 }),
+        },
+        "lengthMs": details.length_ms,
+        "pair": match &details.pair {
+            PhotoPair::Unknown => json!({ "state": "unknown" }),
+            PhotoPair::None => json!({ "state": "none" }),
+            PhotoPair::LiveStill { id } => paired("live-still", id),
+            PhotoPair::LiveVideo { id } => paired("live-video", id),
+            PhotoPair::Raw { id } => paired("raw", id),
+            PhotoPair::RawJpeg { id } => paired("raw-jpeg", id),
+        },
+        "fingerprint": details.fingerprint,
+    })
 }
 
 const KEY_ENVELOPE_BYTES: usize = 72;

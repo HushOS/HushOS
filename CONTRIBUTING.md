@@ -621,6 +621,7 @@ It compares the working tree with `origin/main` and runs what the change can hav
 Most changes take two to four minutes. One to families takes longer, as its specs do.
 
 - `bun run verify --list` says what it would run. `--specs tar,links` adds specs, and `--all` runs every suite, whatever changed (about 15 minutes).
+- `--workers 2` runs two browser specs at once instead of six, for when the computer is busy with something else.
 - `e2e/areas.ts` says which specs belong to which code. Add a new spec there, or `verify` will not start.
 - It is a choice of what is likely to break. CI runs every suite on `main` before a deploy, except WebKit's, which is nightly.
 - One run at a time in a checkout. Another can go in a worktree.

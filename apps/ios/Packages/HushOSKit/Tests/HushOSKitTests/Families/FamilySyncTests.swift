@@ -1368,6 +1368,8 @@ final class FamilyServer: @unchecked Sendable {
     var beginAnswers: [(Int, [String: Any])] = []
     var completeAnswers: [(Int, [String: Any])] = []
     var metadataAnswers: [(Int, [String: Any])] = []
+    /* The app is below the server's minimum: the Drive and family routes answer 426, the account's (its settings) still serve it. */
+    var outdated = false
     /* Completions made but answered with a 503, as if the answer was lost on the way. */
     var loseCompletions = 0
     /* Uploads completed: a second completion answers `completed` with the node as it is, as the server's startCompleting. */
@@ -1609,6 +1611,7 @@ final class FamilyServer: @unchecked Sendable {
             guard range.count == 2 else { return (200, object) }
             return (206, object.subdata(in: range[0] ..< min(range[1] + 1, object.count)))
         }
+        if !path.hasPrefix("/api/auth"), lock.withLock({ outdated }) { return (426, ["code": "unsupported", "message": "Update ios to version 9.0.0 or later to keep using Drive."]) }
         // The session ended: every group route answers 401.
         if path.hasPrefix("/api/groups"), lock.withLock({ unauthorized }) { return (401, ["message": "Sign in."]) }
         if let keptRoute, parts.count > 2, let routed = keptRoute(method, Array(parts.dropFirst(2)), sent, query) { return routed }

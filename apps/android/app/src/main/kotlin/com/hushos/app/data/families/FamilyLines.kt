@@ -4,6 +4,7 @@ import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.core.shownAddress
 import com.hushos.core.shownName
@@ -36,7 +37,7 @@ object FamilyWords {
         else -> message
     }
 
-    fun error(error: Throwable): String = when (error) {
+    fun error(error: Throwable): String = if (Problems.refusedAsOld(error)) Problems.outdated().body else when (error) {
         is GroupsApiError -> error.words
         is NotAuthenticated -> "You were signed out. Sign in again, then retry."
         is Unreachable, is AuthUnreachable -> NO_ANSWER

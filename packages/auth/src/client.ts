@@ -703,8 +703,10 @@ export function createAuthClient(
     function ensureDevice(user: Pick<AuthUser, 'id' | 'email'>, known?: SessionDevice) {
         if (!identities || !describeDevice || known?.registered) return Promise.resolve();
         ensuring ??= withDeviceLock(async () => {
-            // Read again under the lock: another tab may have registered meanwhile.
-            const device = (await readSession()).device;
+            // Read again under the lock: another tab may have registered meanwhile. Straight from
+            // the server: `readSession` clears a removed device under this same lock, and would
+            // wait for itself. The next check does that.
+            const { device } = await api.session();
             if (!device || device.registered) return;
             // The key another device approved this one by, when it asked before it signed in.
             const key = askedWith ?? (await createDeviceSigningKey());

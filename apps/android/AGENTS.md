@@ -159,6 +159,15 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - sheet and dialog targets, typed passwords and links, and upload questions are `retain`ed (Compose runtime-retain: kept in memory, never written to the saved-state bundle);
     - ids and choices without names are `rememberSaveable`.
 
+### Windows
+
+- The app switcher shows a blank page for HushOS (`RecentsPicture`, `ui/WindowPrivacy.kt`), whichever activity it is.
+    - From Android 13, `setRecentsScreenshotEnabled(false)`: no picture is kept, and screenshots inside the app work as always.
+    - Android 10 to 12 is best effort, from the pause on: only `FLAG_SECURE` does it there, held from the activity's pause until it is back, and the picture may be taken earlier. Not tried on a device or an image that old.
+    - Opened straight from HushOS, the switcher shows the app itself, still running; the blank page is what's kept once it is behind another app or the home screen.
+    - Claim no more than that anywhere: the app switcher is covered "on Android 13 and later".
+- `FLAG_SECURE` is held, never set: `SecureFlag.hold` and `release`, by name. It goes when nobody holds it, so a page of secrets and a pause don't take each other's away.
+
 ## What the app does
 
 The same four tabs as iOS: Home, Files, Shared and Account.
@@ -195,6 +204,11 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - A landed upload pulls the feed once and lists only the folders `landingFolders` names: a job's own folder, and for a family folder's new version every family folder drawn (another member may have moved the file, and the job doesn't say where it went). A job without the tag (a keep, a save from another app, one queued by an earlier version) still redraws every folder, and is waited for. Nothing of it lands in a session that replaced the one it began in.
 - New nodes' key epochs (`Vault.newEpoch`): 1 in this account's own drive, without a request (a personal drive answers 1 to n and takes any epoch to `LOW_EPOCH_MAX`); a family folder or a share still asks just before each node is made. No pool: an epoch held ahead could predate a key change another device has begun. Tests: `NewNodeEpochsTest`, `WritesShownTest`, `FamilyPendingRowsTest`.
 - `adb logcat -s HushOS.write` (`WriteMarks`): `create:submitted`, `create:row-shown`, `create:confirmed`; `upload:queued`, `upload:row-shown`, `upload:begin`, `upload:completed`, each with the time since the first. `row-shown` is said once per row, when the row is placed in view (`Modifier.pendingShown`: a lazy list composes and measures rows ahead of its viewport but places only those in view), and may be said again only for a new row (`rowRetired`). A span ends on every end: confirmed or failed, completed or failed (the worker), cancelled (`TransferQueue.cancel`, or the queue seen cancelled or failed).
+
+### A version no longer served
+
+- A 426 (this version is below the server's minimum) is `Problems.outdated`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). On Android 10, which newer versions don't support, the browser instead. Never the session's end.
+- An upload that stopped for it keeps its file and its Retry.
 
 ### Items that don't open
 

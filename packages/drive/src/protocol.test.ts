@@ -66,7 +66,7 @@ describe('client check', () => {
         expect(checkClient('web/1.1.9', minimums)).toMatchObject({ message: /Reload/ });
         expect(checkClient('cli/0.3.9', minimums)).toMatchObject({
             status: 426,
-            message: /Update cli to version 0.4.0 or later/,
+            message: /^Update HushOS/,
         });
         expect(checkClient('cli/0.4.0', minimums)).toMatchObject({ ok: true });
         expect(checkClient('web/1.2.0', minimums)).toMatchObject({ ok: true });
