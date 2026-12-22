@@ -684,8 +684,8 @@ struct FolderView: View {
     }
 }
 
-/* Placeholder rows while a folder loads, the shape of the real ones. */
-private struct SkeletonRow: View {
+/* Placeholder rows while a folder or Home's Recent loads, the shape of the real ones. VoiceOver says the first as "Loading". */
+struct SkeletonRow: View {
     let index: Int
 
     var body: some View {
@@ -698,7 +698,9 @@ private struct SkeletonRow: View {
             Spacer()
         }
         .frame(minHeight: Theme.row)
-        .accessibilityHidden(true)
+        .accessibilityElement()
+        .accessibilityLabel("Loading")
+        .accessibilityHidden(index > 0)
     }
 }
 

@@ -124,6 +124,8 @@ struct HomeView: View {
                     Section {
                         ForEach(rows) { item in row(item, kept: kept) }
                         if loaded && rows.isEmpty { emptyRecent.bareRow(top: Alpine.Space.s4) }
+                        // A first load of a large drive takes a while: without a sign the screen looks empty, or stuck.
+                        if !loaded && store.recents.isEmpty && tagFilter == nil { ForEach(0 ..< 4, id: \.self) { SkeletonRow(index: $0).itemRow() } }
                     } header: {
                         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
                             if store.offline && kept.isEmpty { OfflineCapsule() }

@@ -8,6 +8,8 @@ import Foundation
  */
 struct ParentIndex: Sendable {
     let file: URL
+    /* Tests: each time the file is written. */
+    var wrote: (@Sendable () -> Void)?
 
     func read() -> [String: String] {
         (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
@@ -23,7 +25,10 @@ struct ParentIndex: Sendable {
             let before = read()
             var now = before
             body(&now)
-            done = now == before || (try? JSONEncoder().encode(now).write(to: file, options: .atomic)) != nil
+            guard now != before else { done = true; return }
+            guard (try? JSONEncoder().encode(now).write(to: file, options: .atomic)) != nil else { return }
+            done = true
+            wrote?()
         }
         return done
     }

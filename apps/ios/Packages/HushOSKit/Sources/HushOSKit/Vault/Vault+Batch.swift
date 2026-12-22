@@ -213,6 +213,8 @@ extension Vault {
     /* What the batch opened, filed in the crate's order in one pass, as `file` and `open` file a row. Returns what didn't open. */
     private func file(_ rows: [OpenRow], _ nodes: [NodeView?], _ plan: CataloguePlan, _ outcomes: [BatchOutcome], in workspaceId: String) -> [String] {
         var failed: [String] = []
+        var filed: [NodeView] = []
+        defer { rememberParents(filed) }
         for ((wanted, node), step) in zip(zip(rows, nodes), plan.rows) {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: wanted.id)
             switch step {
@@ -243,7 +245,7 @@ extension Vault {
                     failed.append(wanted.id)
                 case let .opened(key, metadata, contentSize, previous):
                     keepOpened(node, key: key, metadata: metadata, contentSize: contentSize, previous: previous)
-                    if let parent = node.parentId { rememberParent(node.id, parent: parent) }
+                    filed.append(node)
                 }
             }
         }
@@ -270,6 +272,8 @@ extension Vault {
     /* The rows one at a time, as before batches: what a batch can't say. */
     private func fileOneAtATime(_ rows: [OpenRow], _ nodes: [NodeView?], in workspaceId: String) -> [String] {
         var failed: [String] = []
+        var filed: [NodeView] = []
+        defer { rememberParents(filed) }
         for (wanted, node) in zip(rows, nodes) {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: wanted.id)
             if let have = opened[ref]?.node.changeSeq, have >= 0, UInt64(have) > wanted.changeSeq { continue }
@@ -278,12 +282,12 @@ extension Vault {
                 failed.append(wanted.id)
                 continue
             }
-            if !fileOne(node) { failed.append(wanted.id) }
+            if fileOne(node) { filed.append(node) } else { failed.append(wanted.id) }
         }
         return failed
     }
 
-    /* Opens a row for the catalogue; false when it doesn't open. One that doesn't is kept as that (`catalogueClosed`). */
+    /* Opens a row for the catalogue; false when it doesn't open, and it is kept as that (`catalogueClosed`). Its folder is the caller's to remember. */
     private func fileOne(_ row: NodeView) -> Bool {
         guard let ws = shownWorkspace?.workspaceId.lowercased(), row.workspaceId.lowercased() == ws else { return false }
         opened[row.ref] = nil
@@ -292,7 +296,6 @@ extension Vault {
             catalogueClosed[row.ref] = row
             return false
         }
-        if let parent = row.parentId { rememberParent(row.id, parent: parent) }
         return true
     }
 }
