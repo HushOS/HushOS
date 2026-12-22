@@ -824,6 +824,8 @@ class FakeDrive : AutoCloseable {
     /* The items each look asked for, and what each request to set aside named, in order. */
     val looks = java.util.Collections.synchronizedList(ArrayList<List<String>>())
     val freezes = java.util.Collections.synchronizedList(ArrayList<List<String>>())
+    /* What every item to be set aside is answered, with nothing set aside. */
+    @Volatile var freezeAnswer: String? = null
     /* Whether each key change was started for an item set aside, by item, in order. */
     val starts = java.util.Collections.synchronizedList(ArrayList<Pair<String, Boolean>>())
     private fun inFrozen(node: Node, but: String? = null) = (listOf(node) + above(node)).any { it.frozen && it.id != but }
@@ -848,6 +850,13 @@ class FakeDrive : AutoCloseable {
             shelf!!.keepSteps(above(node) + node)
             node.keyEnvelope = envelope; node.keyEpoch = epoch; node.parentKeyEpoch = under
             node.previous = null
+            // With the name it had, where the batch replaced that too.
+            node.nameBefore?.takeIf { it.getLong("metadataVersion") == node.metadataVersion }?.let {
+                node.metadataEnvelope = it.getString("metadataEnvelope")
+                node.signature = it.optString("metadataSignature"); node.signer = it.getJSONObject("metadataSigner").getString("id")
+                node.metadataRekey = it.optJSONObject("metadataRekey")
+            }
+            node.nameBefore = null
         }
         shelf!!.keepFrozen(node, above(node))
         node.frozen = true
@@ -1222,7 +1231,9 @@ class FakeDrive : AutoCloseable {
                 val todo = order.filter { node ->
                     (node.id !in rotation.applied || (node.id != segments[2] && node.parentKeyEpoch < node(node.parentId!!).keyEpoch)) && !inFrozen(node, thawed)
                 }
-                if (todo.isEmpty()) {
+                // Asked for as a page after one, the change stays open with none left.
+                val ends = todo.isEmpty() && query["after"] == null
+                if (ends) {
                     rotation.finished = true
                     // Finished: the keys before go, and what was kept of those, as finishRotation drops them. Not of what is set aside.
                     shelf?.let { kept -> for (node in order) if (!inFrozen(node)) { node.previous = null; node.nameBefore = null; kept.rekeyed(node) } }
@@ -1232,7 +1243,7 @@ class FakeDrive : AutoCloseable {
                 val batch = rotationBatch?.let { rest.take(it) } ?: rest
                 val work = batch.map(::work)
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)).put("nodes", JSONArray(work))
-                    .put("nextCursor", if (batch.size < rest.size) batch.last().id else JSONObject.NULL).put("done", todo.isEmpty()))
+                    .put("nextCursor", if (batch.size < rest.size) batch.last().id else JSONObject.NULL).put("done", ends))
             }
             post && at("drive", "nodes", "*", "rotation", "items") -> {
                 val items = body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }
@@ -1244,7 +1255,7 @@ class FakeDrive : AutoCloseable {
                 freezes.add(sent.map { it.getString("id") })
                 if (!holds(rotation.ws)) return notHolder()
                 ok(JSONObject().put("results", JSONArray(sent.map { item ->
-                    val (status, changeSeq) = freeze(segments[2], rotation, item.getString("id"), item.getInt("changeSeq"))
+                    val (status, changeSeq) = freezeAnswer?.let { it to null } ?: freeze(segments[2], rotation, item.getString("id"), item.getInt("changeSeq"))
                     JSONObject().put("id", item.getString("id")).put("status", status).apply { if (changeSeq != null) put("changeSeq", changeSeq) }
                 })))
             }

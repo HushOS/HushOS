@@ -78,7 +78,19 @@ extension OnFakeDrive {
                         return (200, ["results": items.map { item -> [String: Any] in
                             let id = item["id"] as? String ?? ""
                             guard let old = server.tree[id], (item["changeSeq"] as? NSNumber)?.intValue == old.changeSeq else { return ["id": id, "status": "stale"] }
-                            shelf.keepFrozen(old, above: KeptShelf.ancestors(of: id, in: server.tree))
+                            if let answer = server.rotations.freezeAnswer { return ["id": id, "status": answer] }
+                            let above = KeptShelf.ancestors(of: id, in: server.tree)
+                            // The key it had before a batch gave it another goes back, with the name (freezeNodeIn in packages/db).
+                            if let envelope = old.prevKeyEnvelope, let epoch = old.prevKeyEpoch, let under = old.prevParentKeyEpoch {
+                                shelf.keepSteps(above + [old])
+                                let named = server.rotations.namesBefore.removeValue(forKey: id)
+                                server.change(id) {
+                                    ($0["keyEnvelope"], $0["keyEpoch"], $0["parentKeyEpoch"]) = (envelope, epoch, under)
+                                    for name in ["prevKeyEnvelope", "prevKeyEpoch", "prevParentKeyEpoch"] { $0[name] = NSNull() }
+                                    if let named { ($0["metadataEnvelope"], $0["metadataSignature"]) = (named.metadataEnvelope, named.metadataSignature ?? NSNull()) }
+                                }
+                            }
+                            shelf.keepFrozen(server.tree[id]!, above: above)
                             server.change(id) { $0["frozen"] = true }
                             return ["id": id, "status": "ok", "changeSeq": server.tree[id]!.changeSeq ?? 0]
                         }])
@@ -436,6 +448,62 @@ extension OnFakeDrive {
             await #expect(throws: (any Error).self) { _ = try await walk(b) }
             #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 1)
             #expect(server.running(b.family.rootId) && server.node(b.deep.id)?.frozen != true)
+        }
+
+        /* The folder given a dead key, its other one refused each time it is sent, and nothing left in it once that began. */
+        private func emptied(_ b: Bench) throws {
+            let (server, docs, deep) = (b.server, b.family.docs.id, b.deep.id)
+            try server.replaceKeys()
+            server.rekeyedElsewhere(b.family.rootId, docs, member: true)
+            let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock {
+                server.change(docs) { $0["keyEnvelope"] = noise }
+                server.rotations.refuses = [docs]
+                server.rotations.beforeRotationSend = { [unowned server] ids in if ids.contains(docs) { server.lock.withLock { server.tree[deep] = nil } } }
+            }
+        }
+
+        /*
+         * Such a folder is given a key once more, then set aside with the one it had, and the change ends; a later look gives it new
+         * ones. Nothing offers to delete it for good: that look never said it opens for nobody. Fails if the change is ended without
+         * it, or is left open for ever.
+         */
+        @Test func aFolderThatCantHaveAnotherKeyIsSetAsideWithTheOneItHad() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs) = (b.server, b.family.docs.id)
+            try emptied(b)
+            guard case .walked(let totals) = try await walk(b) else { Issue.record("not walked"); return }
+            #expect(!totals.aside)
+            #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 2)
+            #expect(server.lock.withLock { server.rotations.freezes } == [[docs]] && !server.running(b.family.rootId))
+            let aside = try #require(server.node(docs))
+            #expect(aside.frozen == true && aside.keyEpoch == b.family.docs.keyEpoch)
+            #expect(await !b.phone.vault.opensNowhere(aside))
+            server.lock.withLock { server.rotations.refuses = [] }
+            _ = await look(b, after: KeptLooks.longRest)
+            #expect(server.node(docs)?.frozen != true && server.name(of: docs) == "Docs")
+        }
+
+        /*
+         * The server doesn't set it aside, or the phone is a member's who may not ask: the walk stops and the change stays open, the
+         * key the folder had before with it. One that changed since the look is looked at once more. Fails if the walk asks for work
+         * in a way that ends the change.
+         */
+        @Test(arguments: ["stale", "not-found", "parent-not-ready", nil]) func theChangeStaysOpenForAFolderThatIsNotSetAside(answer: String?) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs, deep) = (b.server, b.family.docs.id, b.deep.id)
+            try emptied(b)
+            notManager.set(answer == nil)
+            server.lock.withLock {
+                server.rotations.freezeAnswer = answer
+                // A member's phone sends no other key: what is in the folder goes once the phone found it.
+                if answer == nil { server.rotations.beforeWork = { [unowned server] page in if page == 2 { server.lock.withLock { server.tree[deep] = nil } } } }
+            }
+            await #expect(throws: (any Error).self) { _ = try await walk(b) }
+            #expect(server.running(b.family.rootId) && server.node(docs)?.prevKeyEnvelope != nil && server.node(deep) == nil)
+            #expect(server.lock.withLock { server.rotations.freezes.count } == (answer == nil ? 0 : answer == "stale" ? 2 : 1))
         }
 
         /*

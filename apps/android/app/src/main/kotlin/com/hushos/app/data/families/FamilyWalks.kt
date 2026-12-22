@@ -17,6 +17,7 @@ import com.hushos.app.data.vault.WriteIntent
 import com.hushos.app.data.vault.deferChildren
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.familyTarget
+import com.hushos.app.data.vault.lastTry
 import com.hushos.app.data.vault.requireFamilyEpoch
 import com.hushos.app.data.vault.rotationParts
 import com.hushos.app.data.vault.setOwnItemAside
@@ -288,9 +289,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
     // gone past, so the rest of the folder gets its keys however many of those lead the work, and tried again next pass.
     val refusedNow = HashSet<String>()
     var newer = false
-    // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
-    fun passed() {
-        if (setOwnItemAside(look)) { cursor = WorkCursor(); return }
+    fun stop(): Nothing =
         throw listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
             when {
                 shared -> "An item in this family folder has shares or links the key change can’t judge, so its keys weren’t changed. The key change can finish once they’re ended."
@@ -298,7 +297,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 else -> "The rotation could not finish. Try again."
             },
         )
-    }
+    // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
+    fun passed() { if (setOwnItemAside(look)) cursor = WorkCursor() else stop() }
     while (true) {
         checkStop()
         requireFamilyEpoch(ws, began)
@@ -310,11 +310,17 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // listed through a folder that opens for nobody. And before the work is asked for: such a folder has its
         // key before the change may end.
         val giving = deferChildren(look.extra)
-        val work = if (giving.isEmpty()) api.rotationWork(ws, rootId, cursor.after) else RotationWork(epoch, giving, null, done = false)
+        val work = if (giving.isEmpty()) api.rotationWork(ws, rootId, cursor.after ?: look.walk.fromTheTop()) else RotationWork(epoch, giving, null, done = false)
         if (work.done) break
         // Another run than the one this walk was given (a newer key change): left to the sync that names it.
         if (work.targetEpoch != epoch) throw WalkStopped("The rotation could not finish. Try again.")
         if (work.nodes.isEmpty()) {
+            if (cursor.after == null && look.walk.fromTheTop() != null) {
+                if (!lastTry(look, checkStop)) stop()
+                cursor = WorkCursor()
+                refusedNow.clear()
+                continue
+            }
             if (!cursor.next(work, applied = 0, settled = false)) passed()
             continue
         }
@@ -328,7 +334,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             openWalkParent(ws, parentId, checkStop)
             // Its folder is what doesn't open, though this phone may still hold the key it had before. The top's own folder has its old key all along.
             val held = areaLedger.nodeKey(ws, parentId)?.epoch
-            if (held == null || (held < epoch && work.nodes.any { it.node.parentId == parentId && !it.node.id.equals(rootId, ignoreCase = true) })) look.shut(parentId)
+            val below = work.nodes.any { it.node.parentId == parentId && !it.node.id.equals(rootId, ignoreCase = true) }
+            if (below && (held == null || held < epoch)) look.owes(parentId) else if (held == null) look.shut(parentId)
         }
         // Only nodes whose parent's key at the target is the server's already: never one beside its parent in the same
         // batch. The server applies each node on its own, so another device walking the same run can win the parent

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createCryptoSession } from '@hushos/crypto';
+import { createCryptoSession, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { generateKey } from '../../crypto/src/drive/drive';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
@@ -144,8 +144,8 @@ describe('a folder a member’s batch gave a dead key', () => {
         expect(await epochOf(plans)).toBeGreaterThan(target);
     });
 
-    test('is left by a device that may not send it, and not tried without end', async () => {
-        // It has a link, and this device hasn't the family's sharing at hand.
+    /* A link to the folder, and the folder given a dead key: a device without the family's sharing at hand can't send another. */
+    async function linkedAndDead() {
         await f.letsShare();
         const { client: manager } = await f.browser(await f.device(), { shares: true });
         const { children } = await manager.listFolder(f.top.id);
@@ -159,7 +159,126 @@ describe('a folder a member’s batch gave a dead key', () => {
         await start(plans);
         const sealed = { linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(104) };
         await f.theirs.rotates(plans.id, { links: [{ id: link.id, ...sealed }] });
+        return manager;
+    }
+    const at = () => [f.manager.userId, f.ws] as const;
+    /* What is in it goes, by someone else, once the walk found that it opens for nobody. */
+    function emptied(
+        { requests, hooks }: Browser,
+        found: (request: { what: string; ids: string[] }) => boolean,
+    ) {
+        let gone = false;
+        hooks.beforeWork = async () => {
+            if (gone || !requests.some(found)) return;
+            gone = true;
+            await server.trashNode(...at(), old.id);
+            await server.purgeNode(...at(), old.id);
+        };
+    }
+    const asked = ({ requests }: Browser, ...kinds: string[]) =>
+        requests.filter(({ what }) => kinds.includes(what)).map(({ what }) => what);
 
+    test('is set aside with the one it had, where it can’t have another, and the change ends', async () => {
+        await linkedAndDead();
+        const browser = await f.browser(await f.device());
+        emptied(browser, ({ what }) => what === 'epochs');
+        expect(await walk(browser)).toBeNull();
+        expect(await f.running()).toBeNull();
+        // Tried once more before it is.
+        expect(asked(browser, 'epochs', 'freeze')).toEqual(['epochs', 'epochs', 'freeze']);
+
+        // Not said to open for nobody, so nothing offers to delete it: it opens at a later look.
+        const { children } = await browser.client.listFolder(f.top.id);
+        const row = children.find(({ id }) => id === plans.id)!;
+        expect([row.frozen, browser.client.opensNowhere(row)]).toEqual([true, false]);
+        const { client } = await f.browser(await f.device(), { shares: true });
+        await client.listFolder(f.top.id);
+        expect(await client.tryAgain(row)).toBe('opened');
+        expect(await frozen(plans)).toBe(false);
+        expect(await f.reads(plans)).toEqual(['Plans']);
+    });
+
+    test('is given another at the last try, where it can have one by then', async () => {
+        await start(plans);
+        await f.theirs.rotates(plans.id);
+        const browser = await f.browser();
+        emptied(browser, ({ what }) => what === 'epochs');
+        let sent = 0;
+        const rotateNodes = browser.api.rotateNodes.bind(browser.api);
+        browser.api.rotateNodes = async (...input) => {
+            if (!input[2].some(({ id }) => id === plans.id) || sent++) return rotateNodes(...input);
+            return { results: input[2].map(({ id }) => ({ id, status: 'stale' as const })) };
+        };
+        expect(await walk(browser)).toBeNull();
+        expect(asked(browser, 'epochs', 'freeze')).toEqual(['epochs', 'epochs']);
+        expect(await f.running()).toBeNull();
+        expect(await f.reads(plans)).toEqual(['Plans']);
+    });
+
+    test('keeps the change open where the server doesn’t set it aside', async () => {
+        await linkedAndDead();
+        const browser = await f.browser();
+        emptied(browser, ({ what }) => what === 'epochs');
+        browser.hooks.beforeFreeze = async () => {
+            // Changed since the look, each time.
+            await server.trashNode(...at(), plans.id);
+            await server.restoreNodes(...at(), [plans.id]);
+        };
+        const stopped = await walk(browser);
+        expect(stopped).toBeInstanceOf(RotationUnopenedError);
+        expect((stopped as RotationUnopenedError).items.map(({ id }) => id)).toEqual([plans.id]);
+        expect(asked(browser, 'freeze')).toHaveLength(2);
+        expect(await f.running()).not.toBeNull();
+
+        await closes();
+    });
+
+    /* The same in a folder with another item, which goes on: its last one is gone once a look is asked for. */
+    async function deadInside() {
+        const side = await f.folder(plans, 'Side');
+        const inner = await f.folder(plans, 'Inner');
+        const deep = await f.folder(inner, 'Deep');
+        await start(plans);
+        await gives(plans, await topKey());
+        await f.theirs.rotates(inner.id);
+        const browser = await f.browser(await f.device());
+        let gone = false;
+        browser.hooks.beforeLook = async () => {
+            if (gone) return;
+            gone = true;
+            await server.trashNode(...at(), deep.id);
+            await server.purgeNode(...at(), deep.id);
+        };
+        return { side, inner, browser };
+    }
+    async function staysOpen(browser: Browser, side: NodeView, inner: NodeView) {
+        const stopped = await walk(browser);
+        expect(stopped).toBeInstanceOf(RotationUnopenedError);
+        expect((stopped as RotationUnopenedError).items.map(({ id }) => id)).toEqual([inner.id]);
+        expect(asked(browser, 'freeze')).toEqual([]);
+        expect(await f.running()).not.toBeNull();
+        expect(await epochOf(side)).toBe(await epochOf(plans));
+    }
+
+    test('keeps the change open where no look can say, and isn’t set aside', async () => {
+        const { side, inner, browser } = await deadInside();
+        browser.hooks.answered = (operation, answer) => {
+            if (operation !== 'driveLookNodes') return answer;
+            const judged = answer as CryptoResults['driveLookNodes'];
+            const looks = judged.looks.map(({ id, changeSeq }) => ({ id, changeSeq, do: 'wait' }));
+            return { ...judged, looks };
+        };
+        await staysOpen(browser, side, inner);
+    });
+
+    test('keeps the change open for someone who may set it aside', async () => {
+        const { side, inner, browser } = await deadInside();
+        browser.hooks.holder = false;
+        await staysOpen(browser, side, inner);
+    });
+
+    test('is left by a device that may not send it, and not tried without end', async () => {
+        await linkedAndDead();
         const browser = await f.browser();
         expect(await walk(browser)).toBeInstanceOf(Error);
         expect(await f.running()).not.toBeNull();

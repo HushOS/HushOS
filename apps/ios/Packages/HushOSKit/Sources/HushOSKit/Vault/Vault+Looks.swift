@@ -33,6 +33,9 @@ struct WalkLook {
     /* A folder nothing here opens, of which the walk has no row. */
     func shut(_ folderId: String) { _ = walk.failed(id: folderId, changeSeq: nil) }
 
+    /* The same for a folder in a family's change: owed a key before the change may end. */
+    func owes(_ folderId: String) { _ = walk.shut(id: folderId) }
+
     func parts(of node: NodeView) -> LookedParts? { walk.parts(id: node.id, changeSeq: UInt64(node.changeSeq ?? 0)) }
 }
 
@@ -148,6 +151,27 @@ extension Vault {
         guard let own, own.keyEpoch < look.targetEpoch else { return false }
         look.ownAside = try await setAside([ItemAt(id: own.id, changeSeq: UInt64(own.changeSeq ?? 0))], of: look.rootId, in: look.workspaceId).first?.done == true
         return look.ownAside
+    }
+
+    /*
+     * Nothing else is left to do in a family's change, and folders are still owed a key: each is looked at once more, and given
+     * another if that can be done now, else set aside with the key it had before (the core's `last_try`). False when the server takes
+     * neither: the walk stops, and the change stays open. Never said to open nowhere for it, so nothing offers to delete it.
+     */
+    func lastTry(_ look: inout WalkLook) async throws -> Bool {
+        let last = look.walk.lastTry()
+        if last.look {
+            _ = try await takeLooks(&look)
+            return true
+        }
+        guard !last.freeze.isEmpty else { return false }
+        let results = try await api.freezeNodes(workspaceId: look.workspaceId, nodeId: look.rootId, items: last.freeze)
+        func with(_ status: String) -> [String] { results.filter { $0.status == status }.map(\.id) }
+        let root = look.rootId
+        if with("ok").contains(where: { $0.lowercased() == root }) { look.ownAside = true }
+        guard look.walk.setAsideLast(asked: last.freeze, done: with("ok"), stale: with("stale")) else { return false }
+        if look.walk.wanted() { _ = try await takeLooks(&look) }
+        return true
     }
 
     /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */

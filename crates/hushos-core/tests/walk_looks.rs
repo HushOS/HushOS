@@ -5,7 +5,7 @@
 #[path = "common/look.rs"]
 mod look;
 
-use hushos_core::{AgainAt, Integrity, ItemAt, LookStep, LookedName, SetAsideResult, WalkLooks};
+use hushos_core::{AgainAt, Integrity, ItemAt, LastTry, LookStep, LookedName, SetAsideResult, WalkLooks};
 use look::{cases, family, page, workspace_keys};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -194,6 +194,116 @@ fn one_that_changed_between_the_look_and_the_batch_is_given_another() {
     walk.page["items"][0]["node"]["changeSeq"] = json!(walk.seq + 1);
     walk.asked();
     assert_eq!(walk.answer().again, [walk.id.clone()]);
+}
+
+const DEAD: &str = "the same, with what its writers sealed kept beside it";
+
+/* The look that is waited for says it is to have another key, and the server takes none. */
+fn refused(walk: &Walk, epoch: u64) {
+    assert_eq!(walk.asked(), [walk.id.clone()]);
+    let step = walk.answer();
+    assert_eq!(step.again, [walk.id.clone()]);
+    walk.looks.given_again(step.again, epoch);
+    walk.looks.not_given(vec![walk.id.clone()]);
+    walk.asked();
+    assert_eq!(walk.answer(), LookStep::default());
+}
+
+/*
+ * It is no work, so nothing else holds the change open for it: ended then, the folder would lose the key it had
+ * before. Set aside, it keeps that, and as it was last seen: one that changed since may open.
+ */
+#[test]
+fn one_that_gets_no_other_key_is_tried_once_more_and_then_set_aside_as_it_was_last_seen() {
+    let mut walk = walk(DEAD, None, 1);
+    assert_eq!(walk.looks.from_the_top(), None);
+    refused(&walk, 41);
+    assert!(walk.looks.from_the_top().is_some());
+
+    let look = LastTry { look: true, freeze: vec![] };
+    assert_eq!(walk.looks.last_try(), look);
+    refused(&walk, 42);
+    let aside = |seq| LastTry { look: false, freeze: vec![ItemAt { id: walk.id.clone(), change_seq: seq }] };
+    let (first, second) = (aside(walk.seq), aside(walk.seq + 1));
+    assert_eq!(walk.looks.last_try(), first);
+
+    // Changed since: looked at once more, and set aside as that look had it, or not at all.
+    let id = vec![walk.id.clone()];
+    assert!(walk.looks.set_aside_last(first.freeze, vec![], id.clone()));
+    walk.page["items"][0]["node"]["changeSeq"] = json!(walk.seq + 1);
+    refused(&walk, 43);
+    assert_eq!(walk.looks.last_try(), second);
+    assert!(!walk.looks.set_aside_last(second.freeze.clone(), vec![], id.clone()), "not without end");
+    assert!(walk.looks.from_the_top().is_some());
+    assert!(walk.looks.set_aside_last(second.freeze, id, vec![]));
+    assert_eq!(walk.looks.from_the_top(), None);
+}
+
+#[test]
+fn one_the_server_doesn_t_set_aside_for_another_reason_stops_the_walk() {
+    let walk = walk(DEAD, None, 1);
+    refused(&walk, 41);
+    walk.looks.last_try();
+    refused(&walk, 42);
+    assert!(!walk.looks.set_aside_last(walk.looks.last_try().freeze, vec![], vec![]));
+    assert!(walk.looks.from_the_top().is_some());
+}
+
+#[test]
+fn one_that_got_its_key_or_is_gone_is_owed_nothing() {
+    let mut walk = walk(DEAD, None, 1);
+    walk.asked();
+    walk.looks.given_again(walk.answer().again, 41);
+    assert!(walk.looks.from_the_top().is_some());
+    walk.looks.landed(vec![walk.id.clone()]);
+    assert_eq!(walk.looks.from_the_top(), None);
+
+    assert!(walk.looks.failed(walk.id.clone(), Some(walk.seq + 1)));
+    walk.page["items"][0]["node"]["changeSeq"] = json!(walk.seq + 1);
+    walk.asked();
+    walk.answer();
+    assert!(walk.looks.from_the_top().is_some());
+    walk.looks.last_try();
+    walk.asked();
+    walk.page["items"] = json!([]);
+    walk.answer();
+    assert_eq!(walk.looks.from_the_top(), None);
+}
+
+/* Someone else's to finish: a member's phone is served no look, and may set nothing aside. */
+#[test]
+fn a_walk_that_isn_t_served_looks_leaves_the_change_open_for_a_folder_it_couldn_t_open() {
+    let walk = walk(NOBODYS, None, 9);
+    walk.looks.refuse();
+    assert_eq!(walk.looks.from_the_top(), None);
+    walk.looks.shut("88888888-8888-4888-8888-888888888888".into());
+    assert!(walk.looks.from_the_top().is_some());
+    assert_eq!(walk.looks.last_try(), LastTry::default());
+}
+
+/* A look that couldn't say isn't a reason to set it aside: it may open. */
+#[test]
+fn one_a_look_can_t_judge_is_never_set_aside() {
+    let walk = walk("the same, on a page that is cut", None, 1);
+    for _ in 0..2 {
+        walk.asked();
+        assert!(walk.answer().freeze.is_empty());
+        assert!(walk.looks.from_the_top().is_some());
+        walk.looks.last_try();
+    }
+    assert_eq!(walk.looks.last_try(), LastTry::default());
+}
+
+/* All in a folder set aside keeps its keys: asked for by itself the server would refuse it, and the change never end. */
+#[test]
+fn what_is_in_a_folder_set_aside_goes_with_it() {
+    let walk = walk(DEAD, None, 1);
+    walk.asked();
+    walk.answer();
+    let parent = walk.page["items"][0]["node"]["parentId"].as_str().expect("an id").to_owned();
+    walk.looks.shut(parent.clone());
+    walk.looks.set_aside(vec![SetAsideResult { id: parent, done: true, change_seq: Some(walk.seq + 9) }]);
+    assert_eq!(walk.looks.from_the_top(), None);
 }
 
 #[test]

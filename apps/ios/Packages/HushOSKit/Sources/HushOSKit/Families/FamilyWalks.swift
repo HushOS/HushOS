@@ -228,11 +228,16 @@ extension Vault {
                 // has its key before the change may end.
                 let giving = deferChildren(look.extra)
                 let work = giving.isEmpty
-                    ? try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor.after)
+                    ? try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor.after ?? look.walk.fromTheTop())
                     : RotationWork(rotation: RotationView(nodeId: rootId, targetEpoch: epoch), nodes: giving, nextCursor: nil, done: false)
                 if work.done { break }
                 guard work.rotation.targetEpoch == epoch else { throw WalkStopped.couldNotFinish }
                 if work.nodes.isEmpty {
+                    if cursor.after == nil, look.walk.fromTheTop() != nil {
+                        guard try await lastTry(&look) else { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                        cursor = WorkCursor()
+                        continue
+                    }
                     if !cursor.next(applied: 0, of: work) {
                         guard try await setOwnItemAside(&look) else { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
                         cursor = WorkCursor()
@@ -255,7 +260,7 @@ extension Vault {
                     // Its folder is what doesn't open, though this phone may still hold the key it had before. The top's own folder has its old key all along.
                     let held = areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent)?.epoch
                     let below = work.nodes.contains { $0.node.parentId?.lowercased() == parent && $0.node.id.lowercased() != rootId.lowercased() }
-                    if held == nil || (below && held! < epoch) { look.shut(parent) }
+                    if below, held.map({ $0 < epoch }) ?? true { look.owes(parent) } else if held == nil { look.shut(parent) }
                 }
                 var candidates = work.nodes.filter { $0.shares.isEmpty && $0.links.isEmpty }
                 if candidates.count < work.nodes.count {

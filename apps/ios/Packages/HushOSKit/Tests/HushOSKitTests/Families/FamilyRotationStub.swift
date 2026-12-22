@@ -47,6 +47,8 @@ final class RotationStub: @unchecked Sendable {
     var beforeRotationSend: (@Sendable ([String]) -> Void)?
     /* Answered `stale` in every batch, with nothing about it changed. */
     var refuses: Set<String> = []
+    /* What every item to be set aside is answered, with nothing set aside. */
+    var freezeAnswer: String?
     /*
      * The answer to the batch holding this node, held off the loading thread until `release` is
      * signalled (`arrived` is signalled as it is held): the phone goes on meanwhile, as it would
@@ -379,18 +381,21 @@ extension FamilyServer {
                     let behind = node.id != runRoot && node.parentId.flatMap { tree[$0] }.map { node.parentKeyEpoch < $0.keyEpoch } == true
                     return (!run.applied.contains(node.id) || behind) && !setAside(node.id, but: run.frozen ? runRoot : nil)
                 }
-                if todo.isEmpty {
+                let after = query.first { $0.name == "after" }?.value
+                // Asked for as a page after one, the change stays open with none left. Finished, the keys before go, but not of what is set aside.
+                let ends = todo.isEmpty && after == nil
+                if ends {
                     run.finished = true
                     rotations.runs[runRoot] = run
+                    if keptRoute != nil { for node in subtree(runRoot) where !setAside(node.id) { tree[node.id] = node.unchained } }
                 }
                 // Past the cursor, the last node of the page before, as the server's (depth, id) goes on.
-                let after = query.first { $0.name == "after" }?.value
                 let order = subtree(runRoot)
                 let rest = after.flatMap { last in order.firstIndex { $0.id == last } }.map { at in order[(at + 1)...].filter { !run.applied.contains($0.id) } } ?? todo
                 let batch = rotations.rotationBatch.map { Array(rest.prefix($0)) } ?? rest
                 let work = batch.map(work)
                 return (200, ["rotation": ["nodeId": runRoot, "targetEpoch": run.target], "nodes": work,
-                              "nextCursor": batch.count < rest.count ? (batch.last.map { $0.id as Any } ?? NSNull()) : NSNull(), "done": todo.isEmpty])
+                              "nextCursor": batch.count < rest.count ? (batch.last.map { $0.id as Any } ?? NSNull()) : NSNull(), "done": ends])
             }
         }
         guard method == "POST", rest[3] == "nodes" else { return nil }

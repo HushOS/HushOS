@@ -86,9 +86,30 @@ pub struct LookedParts {
     pub keys: Arc<KeptKeys>,
 }
 
+/// What is asked with nothing else left to do in a change that still owes
+/// folders a key ([`WalkLooks::last_try`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LastTry {
+    /// Look at them once more, as any look: they are asked for already.
+    pub look: bool,
+    /// Else set these aside, and say what the server did
+    /// ([`WalkLooks::set_aside_last`]). None: the walk can only stop.
+    pub freeze: Vec<ItemAt>,
+}
+
 struct Decided {
     change_seq: u64,
     looked: LookedParts,
+}
+
+/* A folder owed a key, as the last look had it. */
+struct Owed {
+    change_seq: u64,
+    /* The folders it is in. */
+    within: Vec<String>,
+    /* The look couldn't say, none was had, or it isn't this app's to read: never set aside. */
+    waits: bool,
 }
 
 #[derive(Default)]
@@ -111,6 +132,37 @@ struct State {
     again: HashMap<String, AgainAt>,
     /* Each item that was to be given another key and wasn't, at the change number it was looked at: not tried so twice. */
     not_given: HashMap<String, u64>,
+    /*
+     * Folders in a family's change, at its epoch already, whose key opens for nobody and that have no other
+     * yet. No work names them, so they are seen to before the change ends.
+     */
+    owed: HashMap<String, Owed>,
+    /* How often each was looked at once more, with nothing else left to do. */
+    last_tries: HashMap<String, u8>,
+}
+
+/*
+ * All of a change's work, as the first page is, asked for as a page after one: with none left the server
+ * says so and leaves the change open.
+ */
+const FROM_THE_TOP: &str = "0:00000000-0000-0000-0000-000000000000";
+
+impl State {
+    /* Set aside, or in something that was: its keys stay as they are, with those before. */
+    fn is_aside(&mut self, id: &str) {
+        self.owed.retain(|each, owed| each != id && !owed.within.iter().any(|above| above == id));
+    }
+
+    fn look_again(&mut self, ids: Vec<String>, tries: u8) {
+        for id in ids {
+            self.last_tries.insert(id.clone(), tries);
+            self.not_given.remove(&id);
+            self.looked_at.remove(&id);
+            if !self.asking.contains(&id) && !self.in_flight.contains(&id) {
+                self.asking.push(id);
+            }
+        }
+    }
 }
 
 /// The looks of one walk ([module docs](self)). A new walk begins with a new one.
@@ -163,19 +215,18 @@ struct LookPage {
 }
 
 impl LookPage {
-    /* Whether an item is the change's own, or in it. */
-    fn in_change(&self, id: &str, root_id: &str) -> bool {
+    /* The folders an item is in. */
+    fn folders_above(&self, id: &str) -> Vec<String> {
         let nodes: HashMap<&str, &Row> =
             self.above.iter().chain(&self.items).map(|each| (each.node.id.as_str(), &each.node)).collect();
-        let mut seen = HashSet::new();
-        let mut at = Some(id);
-        while let Some(id) = at.filter(|id| seen.insert(*id)) {
-            if id == root_id {
-                return true;
-            }
-            at = nodes.get(id).and_then(|node| node.parent_id.as_deref());
+        let parent = |id: &str| nodes.get(id).and_then(|node| node.parent_id.clone());
+        let mut above: Vec<String> = Vec::new();
+        let mut at = parent(id);
+        while let Some(id) = at.filter(|id| !above.contains(id)) {
+            at = parent(&id);
+            above.push(id);
         }
-        false
+        above
     }
 }
 
@@ -217,7 +268,12 @@ impl WalkLooks {
             state.looked_at.insert(verdict.id.clone(), verdict.change_seq);
         }
         let there = |id: &String| state.looked_at.contains_key(id) || page.left.contains(id);
-        state.gone.extend(asked.into_iter().filter(|id| !there(id)));
+        let gone: Vec<String> = asked.into_iter().filter(|id| !there(id)).collect();
+        // Asked for and not there any more: owed nothing.
+        for id in &gone {
+            state.owed.remove(id);
+        }
+        state.gone.extend(gone);
         let mut next = page.left.clone();
         next.append(&mut state.asking);
         state.asking = next;
@@ -232,11 +288,26 @@ impl WalkLooks {
         let shut = look.shut();
         for (verdict, item) in look.looks().into_iter().zip(&page.items) {
             let id = verdict.id;
-            if !page.in_change(&id, &self.root_id) {
+            let within = page.folders_above(&id);
+            state.owed.remove(&id);
+            if id != self.root_id && !within.contains(&self.root_id) {
                 // Not this change's to give new keys, whatever opens it: the change's own item is set aside
                 // where this is why it can't have them ([`WalkLooks::take_shut_above`]).
                 state.shut_above |= !matches!(verdict.answer, LookAnswer::Wait { .. }) && shut.contains(&id);
                 continue;
+            }
+            let at_target = family && item.node.key_epoch >= self.target_epoch;
+            let owed = Owed {
+                change_seq: verdict.change_seq,
+                within,
+                waits: matches!(verdict.answer, LookAnswer::Wait { .. }),
+            };
+            // At the target already, and moved with noise since it was made: a family's change carries no key
+            // but one its folder's present key leads to (NOT_CARRIED), so it gets another from the kept one.
+            let kept = at_target && item.keys.iter().any(|key| key.key_epoch == item.node.key_epoch);
+            let given = matches!(verdict.answer, LookAnswer::Rekey { again, .. } if again || kept);
+            if at_target && (given || shut.contains(&id)) {
+                state.owed.insert(id.clone(), owed);
             }
             let (again, name, carried, partial) = match verdict.answer {
                 LookAnswer::Rekey { again, name, carried, partial } => (again, name, carried, partial),
@@ -252,11 +323,6 @@ impl WalkLooks {
                     continue;
                 }
             };
-            // At the target already, and moved with noise since it was made: a family's change carries no key
-            // but one its folder's present key leads to (NOT_CARRIED), so it gets another from the kept one.
-            let kept = family
-                && item.node.key_epoch >= self.target_epoch
-                && item.keys.iter().any(|key| key.key_epoch == item.node.key_epoch);
             if (again || kept) && state.not_given.get(&id) == Some(&verdict.change_seq) {
                 state.undecided.push(id);
                 continue;
@@ -311,6 +377,69 @@ impl WalkLooks {
         if !state.asking.contains(&id) && !state.in_flight.contains(&id) {
             state.asking.push(id);
         }
+        true
+    }
+
+    /// A folder in a family's change that opens for nobody here, of which the
+    /// walk has no row: [`WalkLooks::failed`], and owed a key.
+    pub fn shut(&self, id: String) -> bool {
+        let mut state = self.lock();
+        state.owed.entry(id.clone()).or_insert(Owed { change_seq: 0, within: Vec::new(), waits: true });
+        drop(state);
+        self.failed(id, None)
+    }
+
+    /// Where the work is asked for from where a walk would ask from its top:
+    /// none, or, while folders are owed a key, all of it in a way that leaves
+    /// the change open.
+    pub fn from_the_top(&self) -> Option<String> {
+        (!self.lock().owed.is_empty()).then(|| FROM_THE_TOP.to_owned())
+    }
+
+    /// Nothing else is left to do, and folders are still owed a key. Each is
+    /// looked at once more, and given another if that can be done now. Else it
+    /// is set aside as that look had it, which puts the key it had before back,
+    /// and it is given new ones at a later look, as anything set aside.
+    pub fn last_try(&self) -> LastTry {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if state.refused {
+            return LastTry::default();
+        }
+        let untried: Vec<String> =
+            state.owed.keys().filter(|id| !state.last_tries.contains_key(*id)).cloned().collect();
+        if !untried.is_empty() {
+            state.look_again(untried, 1);
+            return LastTry { look: true, freeze: Vec::new() };
+        }
+        // One in another of them goes with it.
+        let tops = || {
+            state.owed.iter().filter(|(_, owed)| !owed.within.iter().any(|id| state.owed.contains_key(id)))
+        };
+        if tops().any(|(_, owed)| owed.waits) {
+            return LastTry::default();
+        }
+        let freeze =
+            tops().map(|(id, owed)| ItemAt { id: id.clone(), change_seq: owed.change_seq }).collect();
+        LastTry { look: false, freeze }
+    }
+
+    /// What the server did with [`LastTry::freeze`]: those it set aside, and
+    /// those that changed since the look (`stale`), looked at once more.
+    /// Whether the walk goes on: not when one is neither, or changed again.
+    /// Nothing of this says that an item opens for nobody.
+    pub fn set_aside_last(&self, asked: Vec<ItemAt>, done: Vec<String>, stale: Vec<String>) -> bool {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        for id in &done {
+            state.is_aside(id);
+        }
+        let left: Vec<String> =
+            asked.into_iter().map(|item| item.id).filter(|id| !done.contains(id)).collect();
+        if left.iter().any(|id| !stale.contains(id) || state.last_tries.get(id) != Some(&1)) {
+            return false;
+        }
+        state.look_again(left, 2);
         true
     }
 
@@ -376,6 +505,9 @@ impl WalkLooks {
     pub fn set_aside(&self, results: Vec<SetAsideResult>) -> Vec<ItemAt> {
         let mut state = self.lock();
         state.moved |= results.iter().any(|result| result.done);
+        for result in results.iter().filter(|result| result.done) {
+            state.is_aside(&result.id);
+        }
         results
             .into_iter()
             .filter(|result| result.done && state.sure.contains(&result.id))
@@ -439,6 +571,7 @@ impl WalkLooks {
         let mut state = self.lock();
         for id in ids {
             state.again.remove(&id);
+            state.owed.remove(&id);
         }
     }
 

@@ -414,6 +414,73 @@ class KeptFamilyTest {
         assertFalse(server.node(deep).frozen)
     }
 
+    /* The folder given a dead key, its other one refused each time it is sent, and nothing left in it once that began. */
+    private fun emptied() {
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.rekeyedElsewhere(family.rootId, sub, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        server.refuses = setOf(sub)
+        server.beforeRotationSend = { ids -> if (sub in ids) server.purgeAs(deep) }
+    }
+
+    /*
+     * Such a folder is given a key once more, then set aside with the one it had, and the change ends; a later look gives it new
+     * ones. Nothing offers to delete it for good: that look never said it opens for nobody. Fails if the change is ended without it,
+     * or is left open for ever.
+     */
+    @Test
+    fun aFolderThatCantHaveAnotherKeyIsSetAsideWithTheOneItHad() {
+        val before = server.node(sub).keyEpoch
+        emptied()
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!))
+        assertEquals(2, server.rotationBatches.count { sub in it })
+        assertEquals(listOf(listOf(sub)), server.freezes)
+        assertFalse(server.running(family.rootId))
+        assertTrue(server.node(sub).frozen)
+        assertEquals(before, server.node(sub).keyEpoch)
+        assertFalse(phone.vault.opensNowhere(com.hushos.app.data.drive.NodeView.from(server.node(sub).json())))
+        server.refuses = emptySet()
+        look(after = KeptLooks.LONG_REST)
+        assertFalse(server.node(sub).frozen)
+        assertEquals("Trips", server.record(sub).name)
+    }
+
+    /*
+     * The server doesn't set it aside: the walk stops and the change stays open, the key the folder had before with it. One that
+     * changed since the look is looked at once more. Fails if the walk asks for work in a way that ends the change.
+     */
+    @Test fun theChangeStaysOpenForAFolderThatChangedSinceTheLook() = notSetAside("stale", asked = 2)
+    @Test fun theChangeStaysOpenForAFolderTheServerDoesntHaveInIt() = notSetAside("not-found", asked = 1)
+    @Test fun theChangeStaysOpenForAFolderWhoseOwnIsntReady() = notSetAside("parent-not-ready", asked = 1)
+    private fun notSetAside(answer: String, asked: Int) {
+        emptied()
+        server.freezeAnswer = answer
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!) }
+        assertTrue(server.running(family.rootId))
+        assertTrue(server.node(sub).previous != null)
+        assertEquals(asked, server.freezes.size)
+    }
+
+    /* The same for a member's phone, which may set nothing aside. */
+    @Test
+    fun theChangeStaysOpenForAFolderAMembersPhoneFound() {
+        emptied()
+        server.holds = { false }
+        val target = accepted().areas.single().walkTarget()!!
+        var pages = 0
+        val routes = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            if (path.last() == "work" && ++pages == 3) server.purgeAs(deep)
+            routes?.invoke(method, path, query, body)
+        }
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        assertTrue(pages >= 3)
+        assertTrue(server.running(family.rootId))
+        assertTrue(server.node(sub).previous != null)
+    }
+
     /*
      * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
      * goes past it, sets nothing aside, and leaves the change open for a manager's.

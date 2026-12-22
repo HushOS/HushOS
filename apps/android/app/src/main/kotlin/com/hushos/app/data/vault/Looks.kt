@@ -45,6 +45,9 @@ internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: UL
     /* A folder nothing here opens, of which the walk has no row. */
     fun shut(folderId: String) { walk.failed(folderId, null) }
 
+    /* The same for a folder in a family's change: owed a key before the change may end. */
+    fun owes(folderId: String) { walk.shut(folderId) }
+
     fun parts(node: NodeView): LookedParts? = walk.parts(node.id, (node.changeSeq ?: 0).toULong())
 
     override fun close() = walk.close()
@@ -120,6 +123,23 @@ internal fun Vault.setOwnItemAside(look: WalkLook): Boolean {
     if (own.keyEpoch >= look.targetEpoch) return false
     look.ownAside = setAside(listOf(ItemAt(own.id, (own.changeSeq ?: 0).toULong())), look.rootId, look.workspaceId).firstOrNull()?.done == true
     return look.ownAside
+}
+
+/*
+ * Nothing else is left to do in a family's change, and folders are still owed a key: each is looked at once more, and given another
+ * if that can be done now, else set aside with the key it had before (the core's `last_try`). False when the server takes neither:
+ * the walk stops, and the change stays open. Never said to open nowhere for it, so nothing offers to delete it.
+ */
+internal fun Vault.lastTry(look: WalkLook, checkStop: () -> Unit): Boolean {
+    val last = look.walk.lastTry()
+    if (last.look) { takeLooks(look, checkStop); return true }
+    if (last.freeze.isEmpty()) return false
+    val results = api.freezeNodes(look.workspaceId, look.rootId, last.freeze.map { it.id to it.changeSeq })
+    fun with(status: String) = results.filter { it.status == status }.map { it.id }
+    if (with("ok").any { it.equals(look.rootId, ignoreCase = true) }) look.ownAside = true
+    if (!look.walk.setAsideLast(last.freeze, with("ok"), with("stale"))) return false
+    if (look.walk.wanted()) takeLooks(look, checkStop)
+    return true
 }
 
 /* Each row after the folder it is in. */
