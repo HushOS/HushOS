@@ -557,11 +557,11 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
 
     /* What a manager is told of shares a repair left off (the web's endingWords). Fails on any word that differs. */
     @Test func theEndingWordsNameTheItemsOrSaySome() {
-        let again = "Share them again if you still need them."
+        let again = "If someone loses access, share with them again."
         #expect(FamilySharingWords.ending(folder: "Family", names: []) == nil)
-        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach"]) == "The shares of “Beach” in “Family” will end. \(again)")
-        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach", "Tax", "Beach"]) == "The shares of “Beach” and “Tax” in “Family” will end. \(again)")
-        #expect(FamilySharingWords.ending(folder: nil, names: ["A", "B", "C"]) == "The shares of “A”, “B” and “C” will end. \(again)")
+        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach"]) == "Some shares of “Beach” in “Family” will end. \(again)")
+        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach", "Tax", "Beach"]) == "Some shares of “Beach” and “Tax” in “Family” will end. \(again)")
+        #expect(FamilySharingWords.ending(folder: nil, names: ["A", "B", "C"]) == "Some shares of “A”, “B” and “C” will end. \(again)")
         #expect(FamilySharingWords.ending(folder: "Family", names: ["A", "B", "C", "D"]) == "Some shares in “Family” will end. \(again)")
         #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach", nil]) == "Some shares in “Family” will end. \(again)")
         #expect(FamilySharingWords.ending(folder: nil, names: [nil]) == "Some shares will end. \(again)")
@@ -887,7 +887,7 @@ extension OnFakeDrive {
                 _ = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
                 Issue.record("said as nothing")
             } catch let partly as FamilySharesUnlisted {
-                #expect(partly.localizedDescription == "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it.")
+                #expect(partly.localizedDescription == "Shared, but it may end by itself later. Share it again to fix that.")
             }
             #expect(m.server.lock.withLock { m.server.manage.linkPosts }.count == 1)
         }
@@ -2650,7 +2650,7 @@ extension OnFakeDrive {
             let unlisted = try await cleaned.granting { target, version in
                 _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version)
             }
-            #expect(unlisted?.localizedDescription == "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it.")
+            #expect(unlisted?.localizedDescription == "Shared, but it may end by itself later. Share it again to fix that.")
             #expect(m.server.node(cleaned.item.id) != nil, "the shared copy was deleted")
             // The 401 suspended the session; signed in as it was again, the share is there.
             SessionVerdicts.lift(SessionVerdicts.suspensions(vault.api.session), vault.api.session)
@@ -3033,9 +3033,9 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             let elsewhere = "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
             for (code, words) in [("member", "They’re in your family, so they can already open this."),
-                                  ("shared-by-other", "Someone else in your family already shared this with them. Only they can change it, or a family manager can end it."),
-                                  ("too-many-shares", "This item is shared with as many people as it can be. Stop sharing with someone to add another."),
-                                  ("too-many-links", "This item has as many links as it can have. Stop a link to make another.")] {
+                                  ("shared-by-other", "Someone in your family already shared this with them. Only they or a family manager can change it."),
+                                  ("too-many-shares", "It’s shared with as many people as it can be. Stop sharing with someone first."),
+                                  ("too-many-links", "This has as many links as it can have. Turn one off first.")] {
                 m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": code, "message": "Refused."]) }
                 do {
                     _ = try await m.phone.vault.api.createShare(nodeId: m.family.fileId, body: ["workspaceId": elsewhere], kept: DriveAPI.Dispatch())

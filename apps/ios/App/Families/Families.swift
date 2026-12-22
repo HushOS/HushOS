@@ -968,6 +968,8 @@ extension DriveStore {
                 if endsSession(error) { report(error) }
                 return
             }
+            // A key change that landed may have started a folder's tags again empty: said, as every kept call's end is.
+            await sayKeptEnds(session)
             let rekeyed = done?.values.contains { $0.contains { if case .rekeyed = $0 { true } else { false } } } ?? false
             if rekeyed {
                 await refreshFamily(summary, session: session)

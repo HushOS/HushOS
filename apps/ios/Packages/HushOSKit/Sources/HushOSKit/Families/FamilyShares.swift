@@ -32,16 +32,16 @@ public enum FamilySharingWords {
     public static let narrowTitle = "Change who can share?"
     public static let narrowBody = "Shares and links this setting no longer allows end now."
     public static let endTitle = "End this share?"
-    public static let endBody = "They can no longer open it. Copies they already saved stay with them."
+    public static let endBody = "They can’t open it any more. Copies they saved stay with them."
     /* A share made whose digest couldn't be added to the folder's list: the share stands, and the next key change may end it. */
-    public static let unlisted = "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it."
+    public static let unlisted = "Shared, but it may end by itself later. Share it again to fix that."
     /* A share ended whose digest couldn't be taken off the folder's list yet: kept on this phone and tried again. */
-    public static let endUnlisted = "Ended, but your family’s list of shares didn’t update yet. HushOS tries again the next time it checks your family."
+    public static let endUnlisted = "Ended, but your family’s list still shows it. HushOS tries again by itself."
     /* The server's 409 `member` and `shared-by-other`. */
     public static let member = "They’re in your family, so they can already open this."
-    public static let tooManyShares = "This item is shared with as many people as it can be. Stop sharing with someone to add another."
-    public static let tooManyLinks = "This item has as many links as it can have. Stop a link to make another."
-    public static let sharedByOther = "Someone else in your family already shared this with them. Only they can change it, or a family manager can end it."
+    public static let tooManyShares = "It’s shared with as many people as it can be. Stop sharing with someone first."
+    public static let tooManyLinks = "This has as many links as it can have. Turn one off first."
+    public static let sharedByOther = "Someone in your family already shared this with them. Only they or a family manager can change it."
 
     /* What a key change's walk did with a folder's shares, for the manager running it. */
     public static func carried(_ report: FamilyCarryTotals) -> [String] {
@@ -74,12 +74,12 @@ public enum FamilySharingWords {
     public static func ending(folder: String?, names: [String?]) -> String? {
         guard !names.isEmpty else { return nil }
         let place = folder.map { " in “\($0)”" } ?? ""
-        let again = "Share them again if you still need them."
+        let again = "If someone loses access, share with them again."
         var known: [String] = []
         for case let name? in names where !known.contains(name) { known.append(name) }
         if known.isEmpty || names.contains(where: { $0 == nil }) || known.count > 3 { return "Some shares\(place) will end. \(again)" }
         let listed = known.count == 1 ? "“\(known[0])”" : known.dropLast().map { "“\($0)”" }.joined(separator: ", ") + " and “\(known.last!)”"
-        return "The shares of \(listed)\(place) will end. \(again)"
+        return "Some shares of \(listed)\(place) will end. \(again)"
     }
 
     /* The setting's name for each value. */
@@ -364,7 +364,7 @@ struct FamilySharesMarks: Sendable {
     }
 
     /* The core's SeenList, `records` included: what lets a later check judge a removed person's shares. */
-    private struct Seen: Codable {
+    private struct Seen: Codable, Equatable {
         let rosterVersion: UInt64
         let listVersion: UInt64
         let digest: String
@@ -372,6 +372,15 @@ struct FamilySharesMarks: Sendable {
         init(_ seen: SeenList) { (rosterVersion, listVersion, digest, records) = (seen.rosterVersion, seen.listVersion, seen.digest, seen.records) }
         var seen: SeenList { SeenList(rosterVersion: rosterVersion, listVersion: listVersion, digest: digest, records: records) }
     }
+
+    /* A mark kept beside a roster call until it lands (KeptCall). */
+    struct Stored: Codable, Equatable {
+        private let seen: [Seen]
+        private let documentVersion: UInt64?
+        init(_ mark: FamilySharesMark) { (seen, documentVersion) = (mark.seen.map(Seen.init), mark.documentVersion) }
+        var mark: FamilySharesMark { FamilySharesMark(seen: seen.map(\.seen), documentVersion: documentVersion) }
+    }
+
     private var file: URL? {
         guard FamilyRecords.valid(userId.lowercased()) else { return nil }
         return folder.appendingPathComponent("\(userId.lowercased()).family-shares.json")

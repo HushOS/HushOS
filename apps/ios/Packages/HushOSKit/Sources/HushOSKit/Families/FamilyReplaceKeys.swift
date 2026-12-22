@@ -23,6 +23,15 @@ extension FamilySync {
     private func replaceKeysInTurn(_ summary: GroupSummary, workspaceId: String) async throws -> RoleEnd {
         let me = userId.lowercased()
         do {
+            // One kept for this folder goes first, and landing it is this change made: a second would give the folder new keys twice.
+            for kept in try records.outboxList(userId: userId, groupId: summary.id) {
+                switch try await sendKept(summary.id, outboxId: kept.outboxId, entry: kept.entry, only: .rotation(workspaceId: workspaceId), saysLater: true) {
+                case .landed: return .landed
+                case .pending(let words): return .pending(words)
+                case .wiped: return .wiped
+                default: continue
+                }
+            }
             for _ in 0 ..< 3 {
                 let staged = try await stageCall(summary) { view, revision, kems in
                     guard view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("members") }) else {
@@ -40,11 +49,7 @@ extension FamilySync {
                 case .waiting: return .waiting(ManageWords.earlierWaiting(summary.name))
                 case .call(let call):
                     switch try await sendKept(summary.id, outboxId: call.outboxId, entry: call.entry, only: nil) {
-                    case .landed:
-                        // The folder's list as the call wrote it again: this device's mark of it moves on once the call landed. One
-                        // that can't be kept takes nothing back: the keys are replaced.
-                        for carried in call.carries { if let mark = carried.mark { try? await vault.keepMark(carried.workspaceId, mark) } }
-                        return .landed
+                    case .landed: return .landed
                     case .pending(let words): return .pending(words)
                     case .refused(let words): return .refused(words)
                     case .wiped: return .wiped
@@ -71,8 +76,12 @@ extension FamilySync {
         }
     }
 
-    /* What the call re-keys the folder from, read afresh: never kept, since each answer says the folder moved. */
-    func areaRotation(_ groupId: String, workspaceId: String) async throws -> AreaRotation {
+    /*
+     * What the call re-keys the folder from, read afresh: never kept, since each answer says the folder moved. `kinds`: those
+     * the call carries or the server names beyond the ones this phone knows; one left out would be refused `document-stale`
+     * at every send.
+     */
+    func areaRotation(_ groupId: String, workspaceId: String, kinds: Set<String> = []) async throws -> AreaRotation {
         // The list first: one written out of turn is written again now, so the call vouches for the top folder's shares by
         // it, and its mark is read after. The core never refuses the call over the list: what it can't vouch for ends.
         await vault.settleList(workspaceId)
@@ -80,7 +89,7 @@ extension FamilySync {
         // Drawn after the top folder is read: the target is above every epoch the folder carries.
         let target = try await vault.familyEpoch(workspaceId)
         var documents: [ServedDocument] = []
-        for kind in [FamilySharingWords.documentKind, "tags"].sorted() {
+        for kind in kinds.union(Self.documentKinds).sorted() {
             guard let document = try await vault.api.document(workspaceId: workspaceId, kind: kind) else { continue }
             documents.append(ServedDocument(kind: document.kind, version: try document.listVersion, envelope: try base64urlDecode(value: document.envelope)))
         }

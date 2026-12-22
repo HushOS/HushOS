@@ -297,13 +297,13 @@ extension FamilyRecords {
 
     private var lockPathForOutbox: String { folder.appendingPathComponent(".lock").path }
 
-    /* Keeps a staged call before it is sent. */
-    func outboxPut(userId: String, groupId: String, outboxId: String, entry: String) throws {
+    /* Keeps a call before it is sent: a staged one, or one built again over its own entry, with what goes with it in one write. */
+    func outboxPut(userId: String, groupId: String, outboxId: String, _ call: KeptCall) throws {
         guard let url = outboxFile(userId, groupId, outboxId) else { throw GuardError.unsaved }
         Unbacked.folder(folder)
         try underLock {
             try FileManager.default.createDirectory(at: outboxFolder, withIntermediateDirectories: true)
-            do { try Data(entry.utf8).write(to: url, options: .atomic) } catch { throw GuardError.unsaved }
+            do { try call.file().write(to: url, options: .atomic) } catch { throw GuardError.unsaved }
         }
     }
 
@@ -367,6 +367,13 @@ extension FamilyRecords {
         outboxFile(userId, groupId, person)?.deletingPathExtension().appendingPathExtension("confirmed")
     }
 
+    /* One kept call with what goes with it; nil when it isn't kept. One that can't be read throws. */
+    func outboxKept(userId: String, groupId: String, outboxId: String) throws -> KeptCall? {
+        guard let url = outboxFile(userId, groupId, outboxId), FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let data = try? Data(contentsOf: url), let kept = KeptCall(file: data) else { throw GuardError.unreadable }
+        return kept
+    }
+
     /* Every entry of the family kept for this account, oldest first. A folder or entry that can't be read throws. */
     func outboxList(userId: String, groupId: String) throws -> [(outboxId: String, entry: String)] {
         guard Self.valid(userId.lowercased()), Self.valid(groupId) else { return [] }
@@ -375,11 +382,11 @@ extension FamilyRecords {
         var out: [(Date, String, String)] = []
         for url in names where url.lastPathComponent.hasPrefix(prefix) && url.pathExtension == "call" {
             let outboxId = String(url.deletingPathExtension().lastPathComponent.dropFirst(prefix.count))
-            guard Self.valid(outboxId), let data = try? Data(contentsOf: url), let entry = String(data: data, encoding: .utf8) else {
+            guard Self.valid(outboxId), let data = try? Data(contentsOf: url), let kept = KeptCall(file: data) else {
                 throw GuardError.unreadable
             }
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            out.append((date, outboxId, entry))
+            out.append((date, outboxId, kept.entry))
         }
         return out.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { ($0.1, $0.2) }
     }
@@ -448,11 +455,12 @@ extension FamilyRecords {
      * What a kept call that was let go of came to, while it is still to be said (Codex #285): kept from before its entry
      * is deleted until a screen of the same account has said it, so a relaunch, a reset or a page that stopped waiting
      * loses none. Only the ends that have words (`ManageWords.resumed`): a refusal, or an admission or role change that
-     * another change overtook. One per outbox id, so an entry that comes back after a crash is said once.
+     * another change overtook, and the documents a key change that landed carried on empty. One per outbox id, so an entry
+     * that comes back after a crash is said once.
      */
     struct UnsaidEnd: Codable, Sendable, Equatable {
         let outboxId: String
-        /* "refused", "admit" (an overtaken admission), "member" (an overtaken role change) or "areas" (an overtaken new folder). */
+        /* "refused", "admit" (an overtaken admission), "member" (an overtaken role change), "areas" (an overtaken new folder) or "cleared" (landed, a document started again empty). */
         let kind: String
         let words: String?
         let userId: String?
@@ -468,6 +476,11 @@ extension FamilyRecords {
             }
         }
 
+        /* A call that landed carrying `documents` on empty, in the words to say. */
+        init(outboxId: String, cleared words: String) {
+            (self.outboxId, kind, self.words, userId) = (outboxId.lowercased(), "cleared", words, nil)
+        }
+
         /* The end and route it was kept from, or nil for one this build can't read. */
         var said: (end: CallEnd, route: ChainRoute?)? {
             switch kind {
@@ -475,6 +488,7 @@ extension FamilyRecords {
             case "admit": return userId.map { (.stale, .admit(userId: $0)) }
             case "member": return userId.map { (.stale, .member(userId: $0)) }
             case "areas": return (.stale, .areas)
+            case "cleared": return (.landed, nil)
             default: return nil
             }
         }
