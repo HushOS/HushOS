@@ -225,7 +225,7 @@ fun TagManagerSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Uni
                     }
                 }
                 if (registry.tags.isEmpty() && (ws != null || state.tagsRead)) item(key = "none:$key") {
-                    Text(if (ws == null) "No tags yet. Tags group items across folders." else "No tags in this folder yet.", color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
+                    Text(if (ws == null) "No tags yet" else "No tags in this folder yet.", color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
                 }
                 items(registry.tags, key = { "$key:${it.id}" }) { tag ->
                     val count = registry.nodesWith(tag.id).size
@@ -244,7 +244,7 @@ fun TagManagerSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Uni
                 }
             }
             if (places.isEmpty()) item(key = "note") {
-                Text("Tags are only for you: people you share with never see them.",
+                Text("Only you see your tags.",
                     style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(24.dp))
             }
         }
@@ -266,7 +266,7 @@ fun TagManagerSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Uni
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Remove “${tag.name}”?") },
-            text = { Text("The tag comes off ${if (count == 1) "1 item" else "$count items"} and leaves ${if (ws == null) "your list" else "the family’s list"}. The items themselves aren’t touched.") },
+            text = { Text("The tag comes off ${if (count == 1) "1 item" else "$count items"} and leaves ${if (ws == null) "your list" else "the family’s list"}.") },
             confirmButton = { TextButton(onClick = { deleting = null; model.editTags(ws) { it.remove(tag.id) } }) { Text("Remove tag", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
@@ -499,9 +499,9 @@ private fun RestoreProblemBanner(problem: RestoreProblem, retry: () -> Unit, dis
     val shape = RoundedCornerShape(16.dp)
     val why = if (problem.offline) " because the connection dropped. Try again once you’re back online." else ". " + (problem.failed.firstOrNull()?.second ?: "Try again.")
     val failedLine = (if (problem.failed.size == 1) "“${problem.failed[0].first.item.name}” couldn’t be restored" else "${problem.failed.size} items couldn’t be restored") + why
-    val movedLine = problem.moved.firstOrNull()?.let { (item, folder, top) ->
-        if (problem.moved.size == 1) "“${item.name}” went back to $top, because its folder${folder?.let { " “$it”" } ?: ""} is still in the Trash."
-        else "${problem.moved.size} items went back to ${TrashWords.one(problem.moved.map { it.third })}, because their folders are still in the Trash."
+    val movedLine = problem.moved.firstOrNull()?.let { (item, _, top) ->
+        if (problem.moved.size == 1) "“${item.name}” went back to $top: its folder is still in the Trash."
+        else "${problem.moved.size} items went back to ${TrashWords.one(problem.moved.map { it.third })}: their folders are still in the Trash."
     }
     Column(
         Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2).fillMaxWidth()

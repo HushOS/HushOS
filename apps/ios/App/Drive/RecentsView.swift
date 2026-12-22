@@ -651,11 +651,7 @@ struct TagManagerSheet: View {
             .sheet(item: $picking) { placed in
                 NavigationStack {
                     Form {
-                        Section {
-                            ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
-                        } footer: {
-                            if placed.place.workspace == nil { Text("Shown on the tag everywhere, only to you.").foregroundStyle(Alpine.inkMuted) }
-                        }
+                        ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
                     }
                     .alpineGrouped()
                     .navigationTitle("Custom colour")
@@ -688,7 +684,7 @@ struct TagManagerSheet: View {
                 if let placed = removing {
                     let count = store.registry(in: placed.place.workspace).nodes(with: placed.tag.id).count
                     let list = placed.place.workspace == nil ? "your list" : "the family’s list"
-                    Text("It comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list). The items themselves aren’t touched.")
+                    Text("The tag comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list).")
                 }
             }
         }
@@ -709,13 +705,13 @@ struct TagManagerSheet: View {
                 }
                 .alpineRow()
             }
-            if tags.isEmpty, store.tagsRead(in: place.workspace) { Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow() }
+            if tags.isEmpty, store.tagsRead(in: place.workspace) { Text("No tags yet").foregroundStyle(Alpine.inkMuted).alpineRow() }
             ForEach(tags) { tag in row(PlacedTag(place: place, tag: tag)) }
         } header: {
             if titled { Text(place.title) }
         } footer: {
             if place.workspace == nil {
-                Text("Tags are only for you: people you share with never see them. Tap a dot for its colour. Swipe a tag to rename or remove it.").foregroundStyle(Alpine.inkMuted)
+                Text("Only you see your tags.").foregroundStyle(Alpine.inkMuted)
             } else if !place.writable {
                 Text("These tags can’t be changed on this phone right now.").foregroundStyle(Alpine.inkMuted)
             }
@@ -825,7 +821,7 @@ struct OnThisPhoneView: View {
     }
 
     private var note: some View {
-        Text("\(total)\nThese open without a connection.")
+        Text(total)
             .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
     }
 
@@ -1090,14 +1086,14 @@ private struct RestoreProblemBanner: View {
         return "\(problem.failed.count) items couldn’t be restored" + why
     }
 
-    /* "“Budget 2025.xlsx” went back to Files, because its folder “Drafts” is still in the Trash." */
+    /* "“Budget 2025.xlsx” went back to Files: its folder is still in the Trash." */
     private var movedLine: String? {
         guard let first = problem.moved.first else { return nil }
         if problem.moved.count == 1 {
-            return "“\(first.item.name)” went back to \(first.top), because its folder" + (first.folder.map { " “\($0)”" } ?? "") + " is still in the Trash."
+            return "“\(first.item.name)” went back to \(first.top): its folder is still in the Trash."
         }
         let top = Set(problem.moved.map(\.top)).count == 1 ? first.top : "their family folders"
-        return "\(problem.moved.count) items went back to \(top), because their folders are still in the Trash."
+        return "\(problem.moved.count) items went back to \(top): their folders are still in the Trash."
     }
 }
 

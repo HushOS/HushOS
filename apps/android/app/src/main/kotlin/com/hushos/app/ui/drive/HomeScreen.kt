@@ -412,8 +412,7 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
             if (words.isNotEmpty() && hits.isEmpty()) item(key = "none") {
                 EmptyState(
                     "No results for “${query.trim()}”",
-                    if (model.searchesEverything()) "Check the spelling, or try fewer words."
-                    else "Only folders you’ve opened on this phone were searched.",
+                    if (model.searchesEverything()) null else "Only folders you’ve opened on this phone were searched.",
                     modifier = Modifier.padding(top = 64.dp),
                 ) { if (filter != TypeFilter.ALL) TextButton(onClick = { filter = TypeFilter.ALL }) { Text("Search all types") } }
             }
@@ -472,7 +471,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (held == null) item(key = "about") {
-                Text("${keptTotal(state)}\nThese open without a connection.",
+                Text(keptTotal(state),
                     style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S2))
             }
             if (held == null) items(state.keptFolders, key = { "folder-" + it.key.text }) { kept ->
@@ -520,7 +519,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removingFolder = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${kept.name}” and everything in it stay in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null; model.notify("Removed “${kept.name}” from this phone. It’s still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removingFolder = null }) { Text("Cancel") } },
         )
     }
@@ -529,7 +528,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removing = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${entry.name}” stays in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null; model.notify("Removed from this phone. It’s still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }

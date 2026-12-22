@@ -512,8 +512,7 @@ struct FolderView: View {
 
     @ViewBuilder private var emptyState: some View {
         if searching {
-            EmptyStateView(title: "No results for “\(query)”",
-                           message: "Check the spelling, or try fewer words.")
+            EmptyStateView(title: "No results for “\(query)”")
         } else if let tag = filteredOutTag {
             EmptyStateView(title: "Nothing tagged \(tag.name)")
         } else if !can.upload {

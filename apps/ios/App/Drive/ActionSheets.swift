@@ -131,7 +131,7 @@ struct MovePicker: View {
             return "Everyone in \(family.family) will be able to open \(items.count == 1 ? "it" : "them") there."
         }
         if let mount = store.mounts.first(where: { mount in trail.contains { $0.id == mount.root?.id } }), let root = mount.root {
-            return "Everyone who can open “\(root.name)” will be able to open it there."
+            return "Everyone who can open “\(root.name)” will be able to open it."
         }
         guard let shared = store.sharedAncestor(from: at), let who = store.whoCanOpen(shared) else { return nil }
         // Already shared the same way: nothing new to say.
@@ -202,7 +202,7 @@ struct MovePicker: View {
                     }
                     if across, !refused {
                         // What a move to another drive leaves behind, said before it starts (the web's Move dialog).
-                        Text("Only the current version of each file moves.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                        Text("Only the current version of each file moves. Earlier versions are deleted.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                             .multilineTextAlignment(.center)
                     }
                     Button {
@@ -317,7 +317,7 @@ struct SendCopySheet: View {
                 VStack(spacing: Alpine.Space.s3) {
                     FileMark(item: item, box: 52)
                     Text("Preparing a copy…").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                    Text("Whoever you send it to can open it without HushOS.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    Text("Whoever gets it can open it without HushOS.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                         .multilineTextAlignment(.center)
                     ProgressView(value: store.opening[item.ref] ?? 0).tint(Alpine.primary)
                     Button { dismiss() } label: { Text("Cancel").frame(maxWidth: .infinity) }.buttonStyle(SecondaryCapsuleStyle())
@@ -377,7 +377,7 @@ struct VersionsSheet: View {
         _shown = State(initialValue: item)
     }
 
-    static let retention = "When you replace a file, the version it replaced stays here for 30 days."
+    static let retention = "Older versions stay here for 30 days."
 
     private var current: VersionListView? { versions.first(where: \.current) }
 
@@ -401,7 +401,7 @@ struct VersionsSheet: View {
                 if loaded {
                     Section {
                         if earlier.isEmpty {
-                            Text("No earlier version. When you replace this file, the old one waits here for 30 days.")
+                            Text("Older versions stay here for 30 days.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.vertical, Alpine.Space.s2).alpineRow()
                         }
                         ForEach(earlier) { version in
@@ -517,7 +517,7 @@ struct VersionsSheet: View {
         Task {
             if let restored = await store.restoreVersion(version, of: shown) {
                 shown = restored
-                store.notify("Earlier version restored. The one it replaced is now the earlier version.")
+                store.notify("Earlier version restored.")
             }
             await load()
             restoring = nil
@@ -834,7 +834,7 @@ struct ItemTagsSheet: View {
                 Section {
                     if loaded && shown.isEmpty {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                            Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow()
+                            Text("No tags yet").foregroundStyle(Alpine.inkMuted).alpineRow()
                         } else {
                             Button { create() } label: {
                                 Label("Add “\(query.trimmingCharacters(in: .whitespaces))”", systemImage: "plus").foregroundStyle(Alpine.primary)
@@ -864,15 +864,13 @@ struct ItemTagsSheet: View {
                         .alpineRow()
                     }
                 } footer: {
-                    if workspace == nil { Text("Only you see your tags. People you share with don’t.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+                    if workspace == nil { Text("Only you see your tags.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
                 }
                 Section {
                     Button { managing = true } label: {
                         HStack { Text("Manage tags").foregroundStyle(Alpine.primary); Spacer(); Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted) }
                     }
                     .alpineRow()
-                } footer: {
-                    if workspace == nil { Text("Rename, recolour or remove a tag from your whole list.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
                 }
             }
             .listStyle(.insetGrouped)

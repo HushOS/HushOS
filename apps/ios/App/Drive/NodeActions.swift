@@ -567,7 +567,7 @@ enum OpenIn {
             if !interaction.presentOpenInMenu(from: anchor, in: top.view, animated: true) {
                 controller = nil
                 // Android's words: no app here takes this type, so the copy goes somewhere else.
-                store.notify("No app on this iPhone opens “\(item.name)”. Send a copy to open it somewhere else.", undo: {
+                store.notify("No app here opens “\(item.name)”. Send a copy instead.", undo: {
                     TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
                 }, actionLabel: "Send a copy")
             }

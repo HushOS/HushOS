@@ -179,7 +179,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
 
     clashes.firstOrNull { it.uri !in answers }?.let { asked ->
         val left = clashes.filter { it.uri !in answers && it != asked }
-        ClashDialog(asked, left, asked.folderName, model.freeName(asked.name, claimed[asked.folderId].orEmpty()),
+        ClashDialog(asked, left, asked.folderName,
             cancel = { model.uploadAnswered(skipped(clashes)); clashes = emptyList(); answers = emptyMap() },
         ) { choice, forAll ->
             // Keep both takes the next free name in that folder, so two copies never get the same one.
@@ -322,16 +322,16 @@ private fun KeepBothDialog(entries: List<KeepEntry>, names: Map<Uri, String>, ta
     )
 }
 
-/* One name clash: Replace, Keep both or Skip, each saying what it does, and whether to do the same for the rest. */
+/* One name clash: Replace, Keep both (the next step has the name) or Skip, and whether to do the same for the rest. */
 @Composable
-private fun ClashDialog(clash: DriveViewModel.Clash, others: List<DriveViewModel.Clash>, folderName: String, freeName: String, cancel: () -> Unit, decide: (DriveViewModel.Conflict, Boolean) -> Unit) {
+private fun ClashDialog(clash: DriveViewModel.Clash, others: List<DriveViewModel.Clash>, folderName: String, cancel: () -> Unit, decide: (DriveViewModel.Conflict, Boolean) -> Unit) {
     // Saved, so a fold or a rotation keeps the answer being given (the choice and the box, no names).
     var choice by rememberSaveable(clash.uri) { mutableStateOf(DriveViewModel.Conflict.REPLACE) }
     var same by rememberSaveable(clash.uri) { mutableStateOf(true) }
     val options = listOf(
-        Triple(DriveViewModel.Conflict.REPLACE, "Replace", "Keeps the old one as an earlier version"),
-        Triple(DriveViewModel.Conflict.KEEP_BOTH, "Keep both", "Adds this one as “$freeName”"),
-        Triple(DriveViewModel.Conflict.SKIP, "Skip", "Leaves the one here as it is"),
+        DriveViewModel.Conflict.REPLACE to "Replace",
+        DriveViewModel.Conflict.KEEP_BOTH to "Keep both",
+        DriveViewModel.Conflict.SKIP to "Skip",
     )
     AlertDialog(
         onDismissRequest = cancel,
@@ -340,15 +340,12 @@ private fun ClashDialog(clash: DriveViewModel.Clash, others: List<DriveViewModel
             Column {
                 // Which folder, as the web says it: a folder upload asks about files at every depth.
                 Text("In “$folderName”", modifier = Modifier.padding(bottom = 8.dp))
-                for ((value, label, detail) in options) Row(
+                for ((value, label) in options) Row(
                     Modifier.fillMaxWidth().selectable(selected = choice == value, role = Role.RadioButton) { choice = value }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = choice == value, onClick = null)
-                    Column(Modifier.padding(start = 12.dp)) {
-                        Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (choice == value) FontWeight.Medium else null)
-                        Text(detail, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
-                    }
+                    Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (choice == value) FontWeight.Medium else null, modifier = Modifier.padding(start = 12.dp))
                 }
                 if (others.isNotEmpty()) {
                     HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Alpine.colors.divider)

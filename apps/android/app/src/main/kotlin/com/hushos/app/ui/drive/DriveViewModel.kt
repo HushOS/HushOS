@@ -433,7 +433,7 @@ data class RestoreProblem(
  * refreshed after every write, plus thumbnails decrypted once and kept.
  */
 /* A write that didn't happen for want of a connection. */
-private const val OFFLINE_WRITE = "You’re offline, so that didn’t happen. Try again once you’re connected."
+private const val OFFLINE_WRITE = "You’re offline. Try again once you’re connected."
 
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
 private const val FAMILY_TAG_WALK = 200
@@ -808,7 +808,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 }
                 // A kept folder whose share stopped: its job removed the copies; the app says so.
                 newlyLanded.filter { it.outputData.getBoolean("unshared", false) || it.outputData.getString("unshared") != null }.map(nameOf).forEach { name ->
-                    notifyUntilRead("“$name” is no longer shared with you, so it was removed from this phone.")
+                    notifyUntilRead("“$name” is no longer shared with you, so this phone removed it.")
                 }
                 // Its own coroutine: the next queue update must not cancel the refresh halfway.
                 if (newlyLanded.isNotEmpty()) viewModelScope.launch { afterLanding(newlyLanded) }
@@ -1934,7 +1934,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (gone.isEmpty()) return
         withContext(Dispatchers.IO) { gone.forEach { Offline.forgetFolder(context, it.key) } }
         refreshOffline()
-        notifyUntilRead(if (gone.size == 1) "“${gone[0].name}” is no longer shared with you, so it was removed from this phone." else "${gone.size} folders are no longer shared with you, so they were removed from this phone.")
+        notifyUntilRead(if (gone.size == 1) "“${gone[0].name}” is no longer shared with you, so this phone removed it." else "${gone.size} folders are no longer shared with you, so this phone removed them.")
     }
 
     /* The app came to the front: changes are picked up now rather than at the next tick. */
@@ -2212,11 +2212,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             is com.hushos.app.data.platform.AppLinkResult.Refused -> when (val reason = result.reason) {
                 is com.hushos.app.data.platform.AppLinkRefusal.OtherServer ->
-                    notify("That link is for another HushOS server (${reason.host}). This phone is signed in to ${hostOf(origin)}.")
+                    notify("That link is for another HushOS server (${reason.host}).")
                 // Billing, pricing, the operator console, the website: said, never opened from here,
                 // so the app holds no way to a page that sells plans (store payment rules).
                 com.hushos.app.data.platform.AppLinkRefusal.WebOnly -> notify("That page is only on the web.", action = "OK") {}
-                com.hushos.app.data.platform.AppLinkRefusal.Malformed -> notify("That link isn’t complete. Ask for it again, or copy the whole link.")
+                com.hushos.app.data.platform.AppLinkRefusal.Malformed -> notify("That link isn’t complete. Ask for a new one.")
                 com.hushos.app.data.platform.AppLinkRefusal.Unsupported -> notify("That isn’t a HushOS link.")
             }
         }
@@ -2479,7 +2479,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // be signed out never refuses it.
         if (state.first { it.gate != Gate.CHECKING && !it.sessionPending }.gate == Gate.SIGNED_IN) {
             val who = state.value.user?.email?.ifEmpty { null }
-            notifyUntilRead("You’re signed in${who?.let { " as $it" }.orEmpty()}. To create another account, sign out, then open the link again.")
+            notifyUntilRead("You’re signed in${who?.let { " as $it" }.orEmpty()}. Sign out to create another account.")
             return@launch
         }
         // Checked again against the server restored meanwhile (a link that started the app was first read against the
@@ -2488,7 +2488,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val verify = when (val parsed = com.hushos.app.data.platform.AppLinks.parse(link, origin)) {
             is com.hushos.app.data.platform.AppLinkResult.Open -> (parsed.link as? com.hushos.app.data.platform.AppLink.Register)?.verify
             is com.hushos.app.data.platform.AppLinkResult.Refused -> (parsed.reason as? com.hushos.app.data.platform.AppLinkRefusal.OtherServer)?.let {
-                notifyUntilRead("That link is for another HushOS server (${it.host}). This phone uses ${hostOf(origin)}.")
+                notifyUntilRead("That link is for another HushOS server (${it.host}).")
                 return@launch
             }
         } ?: return@launch
@@ -3633,7 +3633,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * no preview yet"; Android has no viewer, so it says no app opens it and offers Send a copy
      * (the file is already here, so the share sheet opens at once).
      */
-    fun noApp(name: String, uri: Uri, mime: String?) = notify("No app on this phone opens “$name”. Send a copy to open it somewhere else.", action = "Send a copy") {
+    fun noApp(name: String, uri: Uri, mime: String?) = notify("No app here opens “$name”. Send a copy instead.", action = "Send a copy") {
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType(mime ?: "*/*").putExtra(android.content.Intent.EXTRA_STREAM, uri)
             .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { context.startActivity(shareChooser(context, send, name).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -3775,7 +3775,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* What a viewer page says when its file couldn't be read, in the words an open says. */
     fun viewerFailure(error: Throwable): String = when {
         error is com.hushos.app.ui.viewers.ViewerRefused -> error.message ?: com.hushos.core.toolFailedMessage()
-        state.value.unreachable -> "You’re offline. Files you keep on this phone open without a connection."
+        state.value.unreachable -> "You’re offline. Files kept on this phone still open."
         else -> "Check your connection and try again."
     }
 
@@ -4559,7 +4559,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val ok = write(root, { reason = it }) { vault -> vault.copyAcross(item.id, root, name) { fraction -> progress(ticket, fraction) } }
             finish(ticket, failed = !ok, message = reason)
         }
-        if (items.size == 1) notify("Saving a copy of “${items[0].name}”. It shows up in Files as it copies.")
+        if (items.size == 1) notify("Saving a copy of “${items[0].name}”")
     }
 
     /* The same, from a link someone opened here: read through the link, uploaded under this account's keys. */
@@ -4568,7 +4568,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val taken = (io { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toSet()
         val ticket = begin("copy", item.name)
         var reason: String? = null
-        notify("Saving a copy of “${item.name}”. It shows up in Files as it copies.")
+        notify("Saving a copy of “${item.name}”")
         val ok = write(root, { reason = it }) { vault -> vault.saveFromLink(link, item, root, freeName(item.name, taken)) }
         finish(ticket, failed = !ok, message = reason)
     }
@@ -4714,7 +4714,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         when {
             place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
             !left -> notify("Trash emptied")
-            !state.value.unreachable -> notify("Some items are still in the Trash. Try Empty Trash again.")
+            !state.value.unreachable -> notify("Some items are still in the Trash. Try again.")
         }
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }
@@ -4788,7 +4788,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             try {
                 val top = kotlinx.coroutines.withTimeoutOrNull(TOP_FOLDER_MS) { state.first { vault !== from || it.rootId != null } }?.rootId
                 if (vault !== from) return@launch
-                if (top == null) { notify("Your files didn’t open, so nothing was added. Try again once they have."); return@launch }
+                if (top == null) { notify("Your files didn’t open, so nothing was added. Try again."); return@launch }
                 added = true
                 add(top)
             } finally {
@@ -4817,8 +4817,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         internal fun notice(): String? = listOfNotNull(
             when (unreplaced.size) {
                 0 -> null
-                1 -> "“${unreplaced[0]}” wasn’t replaced: it changed since you chose. Add it again to choose what to do."
-                else -> "${unreplaced.size} files weren’t replaced: they changed since you chose. Add them again to choose what to do."
+                1 -> "“${unreplaced[0]}” changed, so it wasn’t replaced. Add it again to choose."
+                else -> "${unreplaced.size} files changed, so they weren’t replaced. Add them again to choose."
             },
             when (renamed.size) {
                 0 -> null
@@ -5303,7 +5303,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         // A failure is said on a notice, not an alert: the row it came from is still there to try again.
         if (!ok && !quiet && !state.value.unreachable) notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}")
-        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files you keep on this phone open without a connection.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
+        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         return if (ok) FileProvider.getUriForFile(context, "${context.packageName}.shared", file) to item else null
     }
 
@@ -5344,4 +5344,4 @@ fun freshest(asked: Opened, held: Opened?): Opened =
     if (held == null || held.id != asked.id || !held.node.workspaceId.equals(asked.node.workspaceId, ignoreCase = true) || held.node.olderThan(asked.node)) asked else held
 
 /* A family share or link made whose digest the folder's list of shares didn't take: it stands, but a key change would end it. */
-internal const val FAMILY_UNLISTED = "Shared, but your family’s list of shares didn’t update, so a key change may end it. Share it again to fix it."
+internal const val FAMILY_UNLISTED = "Shared, but it may end by itself later. Share it again to fix that."

@@ -155,9 +155,7 @@ struct SearchView: View {
     private var noResults: some View {
         EmptyStateView(
             title: "No results for “\(query.trimmingCharacters(in: .whitespaces))”",
-            message: store.catalogueReady
-                ? "Check the spelling, or try fewer words."
-                : "Only folders you’ve opened on this phone were searched."
+            message: store.catalogueReady ? nil : "Only folders you’ve opened on this phone were searched."
         ) {
             if filter != .all {
                 Button("Search all types") { filter = .all }.font(.body.weight(.semibold)).foregroundStyle(Alpine.primary)
