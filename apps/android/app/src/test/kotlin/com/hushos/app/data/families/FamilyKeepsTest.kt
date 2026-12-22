@@ -275,6 +275,7 @@ class FamilyKeepsTest {
     fun aFailedKeepTakesNothingWhileTheListCannotBeTold() {
         val mine = server.file(server.root, "mine.txt", "one".toByteArray())
         val docs = server.folder(server.root, "Docs")
+        val other = server.file(docs, "other.txt", "two".toByteArray())
         val phone = vault().also { it.buildCatalogue() }
         keepReadable(app, phone.resolve(mine), "older".toByteArray())
         phone.startKept()
@@ -291,7 +292,6 @@ class FamilyKeepsTest {
         }
         Offline.rememberFolder(app, phone.resolve(docs))
         // Nor is a list begun that names one file and says of the others that they aren't kept.
-        val other = server.file(docs, "other.txt", "two".toByteArray())
         assertThrows(KeptUnsure::class.java) { keepReadable(app, phone.resolve(other), "other".toByteArray()) }
         File(app.filesDir, "offline/$other").deleteRecursively()
         phone.startKept()
@@ -363,6 +363,49 @@ class FamilyKeepsTest {
         assertEquals(listOf("newer", "rome"), bytes())
     }
 
+    /*
+     * A share ended: every version of a file sealed from it goes, one a stop left unnamed too. Not one that was kept anew since the
+     * shares were asked for, nothing while the list can't be told, and nothing is said to be gone that couldn't be deleted.
+     */
+    @Test
+    fun anEndedShareTakesEveryVersionButNothingKeptSince() {
+        val (plan, letter, stuck) = listOf("Plan.txt", "Letter.txt", "Stuck.txt").map { name -> server.file(server.graceRoot, name, name.toByteArray()).also(server::shareWithMe) }
+        server.pinGrace()
+        val phone = vault().also { it.buildCatalogue() }
+        fun keepShared(id: String) = phone.keepDownloaded(phone.mountShares().first { it.root?.id == id }.root!!)
+        for (id in listOf(plan, letter, stuck)) keepShared(id)
+        val kept = Offline.entries(app)
+        server.newVersion(letter, "anew".toByteArray())
+        keepShared(letter)
+        val before = KeptLists.sealed(app)!!.list
+        server.newVersion(plan, "newer".toByteArray())
+        keepShared(plan)
+        // As a stop before the list named it leaves it.
+        KeptLists.change(app) { before }
+        newProcess()
+        fun objects() = File(app.filesDir, "kept").walk().count { it.name == "object" }
+        fun ended() = Offline.forgetUnshared(app, emptyList(), kept)
+
+        val list = File(app.filesDir, "kept/list")
+        val good = list.readBytes()
+        list.writeBytes(ByteArray(good.size))
+        newProcess()
+        assertEquals(emptyList<String>() to 3, ended() to objects())
+        list.writeBytes(good)
+        newProcess()
+        assertEquals(listOf("Plan.txt"), Offline.forgetUnshared(app, emptyList(), kept.filter { it.id != stuck }))
+        val folder = Offline.sealedFolder(app, entry(stuck)!!)
+        assertTrue(folder.setWritable(false))
+        assertEquals(emptyList<String>(), ended())
+        assertNotNull(entry(stuck))
+        assertTrue(folder.setWritable(true))
+        assertEquals(listOf("Stuck.txt"), ended())
+        newProcess()
+        vault().startKept()
+        assertEquals(listOf(letter) to 1, Offline.entries(app).map { it.id } to objects())
+        assertEquals("anew", text(letter))
+    }
+
     /* A folder is removed and one of its files can't be: it is still kept, with that file, until both can go. */
     @Test
     fun aFolderWhoseFileCouldntGoIsStillKept() {
@@ -373,11 +416,26 @@ class FamilyKeepsTest {
         val folder = Offline.folders(app).single()
         val sealed = Offline.sealedFolder(app, entry(mine)!!)
         assertTrue(sealed.setWritable(false))
-        assertThrows(KeptUnsure::class.java) { Offline.forgetFolder(app, folder.key) }
+        assertFalse(Offline.forgetFolder(app, folder.key))
         assertTrue(sealed.setWritable(true))
         assertEquals(listOf(docs) to listOf(mine), Offline.folders(app).map { it.id } to Offline.entries(app).map { it.id })
         Offline.forgetFolder(app, folder.key)
         assertEquals(emptyList<String>() to emptyList<String>(), Offline.folders(app).map { it.id } to Offline.entries(app).map { it.id })
+        assertEquals(emptyList<String>(), bytes())
+    }
+
+    /* A family's file went to the Trash and can't be deleted from this phone: its job isn't told it left, and takes it at the next run. */
+    @Test
+    fun aJobWhoseFileCouldntGoRunsAgain() {
+        keep(family.fileId)
+        server.trash(family.fileId)
+        val sealed = Offline.sealedFolder(app, entry(family.fileId)!!)
+        assertTrue(sealed.setWritable(false))
+        assertThrows(Unreachable::class.java) { keep(family.fileId) }
+        assertNotNull(entry(family.fileId))
+        assertTrue(sealed.setWritable(true))
+        keep(family.fileId)
+        assertNull(entry(family.fileId))
         assertEquals(emptyList<String>(), bytes())
     }
 

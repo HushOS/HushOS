@@ -55,13 +55,12 @@ internal fun Vault.mayJudge(index: AreaIndex, seq: Int): Boolean =
 
 /*
  * What is kept as `key` deleted on this reading's word, the rule asked again with the record as it is now, under the lock a
- * family's removal, its refusal and every record take: a newer keep meanwhile stays.
+ * family's removal, its refusal and every record take: a newer keep meanwhile stays. False when it is still kept.
  */
 internal fun Vault.forgetByFeed(index: AreaIndex, key: Offline.Key, folder: Boolean): Boolean = synchronized(familyCopiesLock) {
     val seq = (if (folder) Offline.folder(context, key)?.seq else Offline.entry(context, key)?.seq) ?: return true
     if (!mayJudge(index, seq)) return false
     if (folder) Offline.forgetFolder(context, key) else Offline.forget(context, key)
-    true
 }
 
 /*

@@ -909,6 +909,37 @@ import Testing
         }
     }
 
+    /*
+     * A share ended: every version of a file sealed from it goes, one a stop left unnamed too. Not one that was kept anew since the
+     * shares were asked for, nothing while the list can't be told, and nothing is said to be gone that couldn't be deleted.
+     */
+    @Test func anEndedShareTakesEveryVersionButNothingKeptSince() throws {
+        try onPhone { phone in
+            let old = try phone.place(), again = try phone.place(), stuck = try phone.place()
+            for (place, text) in [(old, "old"), (again, "again"), (stuck, "stuck")] { try phone.keep(place, text) }
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let before = Offline.Kept()
+            try phone.put(try phone.place(old.nodeId), "newer")
+            let anew = try phone.place(again.nodeId)
+            try phone.keep(anew, "anew")
+            let version = phone.store().folder(stuck).path
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
+            func ended() -> [String] { Offline.forgetUnshared(own: UUID().uuidString.lowercased(), shared: [], among: before).map(\.id) }
+
+            let list = phone.path("list"), good = try Data(contentsOf: list), files = phone.files()
+            try Data(count: good.count).write(to: list)
+            #expect(ended().isEmpty && phone.files() == files)
+            try good.write(to: list)
+            #expect(ended() == [old.nodeId])
+            #expect(Offline.isKept(Offline.KeptID(id: stuck.nodeId, workspaceId: stuck.workspaceId)), "said of a file that is still here")
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
+            #expect(ended() == [stuck.nodeId])
+            _ = try phone.store().recover(try phone.key())
+            #expect(try phone.named() == [anew])
+            #expect(phone.files() == ["card", "kept-key", "list", "object"])
+        }
+    }
+
     /* The app signed out while the Files extension held the kept key: files put back since open with it no more. */
     @Test func aKeyWhoseFileIsGoneIsLetGoOf() throws {
         try onPhone { phone in

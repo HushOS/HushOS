@@ -191,17 +191,18 @@ object Offline {
         if (earlier != now) writeFolders(context, list.filterNot(key::names) + now)
     }
 
-    /* A kept folder off the phone: every file that came with it, then its record and their failures. A file that couldn't go is still kept with it. */
-    fun forgetFolder(context: Context, key: Key) = synchronized(LOCK) {
+    /* A kept folder off the phone: every file that came with it, then its record and their failures. False when a file couldn't go: it is still kept with it. */
+    fun forgetFolder(context: Context, key: Key): Boolean = removing {
         val brought = recorded(context).filter(key::brought)
         // All at once: the list is written once for them, not once for each.
         removeSealed(context, brought)
         dropReadable(context, brought)
-        for (entry in brought) if (!entry.sealed) forget(context, entry.key)
+        for (entry in brought) if (!entry.sealed && !forget(context, entry.key)) return@removing false
         val list = recordedFolders(context)
         if (list.any(key::names)) writeFolders(context, list.filterNot(key::names))
         val failures = failures(context)
         if (failures.any(key::brought)) writeFailures(context, failures.filterNot(key::brought))
+        true
     }
 
     /* Files of kept folders that couldn't be kept, beside the folders' record. */
@@ -411,15 +412,29 @@ object Offline {
     /*
      * A kept file off the phone: its record, and every version of it here, recorded or not. The record first, on the disk before
      * the rest: cut short, it never comes back by itself, and what is left of it goes at the next start (`dropUnnamed`).
+     * False when it couldn't go: it is still kept.
      */
-    fun forget(context: Context, key: Key) = synchronized(LOCK) {
+    fun forget(context: Context, key: Key): Boolean = removing {
         // Its entry couldn't go with it, and would bring it back.
-        if (!isKnown(context)) return@synchronized
+        if (!isKnown(context)) return@removing false
         removeSealed(context, recorded(context).filter(key::names))
         val list = recorded(context)
         if (list.any(key::names)) write(context, list.filterNot(key::names), atOnce = true)
         folderOf(context, key)?.deleteRecursively()
-        Unit
+        true
+    }
+
+    /* A disk that didn't answer, or an account that left meanwhile, is no more than a removal that didn't happen: whoever asked may ask again. */
+    private fun removing(work: () -> Boolean): Boolean = synchronized(LOCK) { try { work() } catch (_: java.io.IOException) { false } }
+
+    /*
+     * What was kept out of shares that ended: `folders` and `files` as they were before the shares were asked for, so what was
+     * kept since, or kept anew, stays. The names of what went.
+     */
+    fun forgetUnshared(context: Context, folders: List<Folder>, files: List<Entry>): List<String> = synchronized(LOCK) {
+        val foldersNow = folders(context).toSet()
+        val now = entries(context).toSet()
+        folders.filter { it in foldersNow && forgetFolder(context, it.key) }.map { it.name } + files.filter { it in now && forget(context, it.key) }.map { it.name }
     }
 
     /*

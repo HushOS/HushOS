@@ -2090,10 +2090,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) {
                 // Asked of the last session, whose files went with it: the one signed in since loses nothing by its answers.
                 if (vault !== from) return@withContext emptyList()
-                val foldersNow = Offline.folders(context).toSet()
-                val now = Offline.entries(context).toSet()
-                val left = folders.filter { it in foldersNow }.onEach { Offline.forgetFolder(context, it.key) }.map { it.name }
-                left + files.filter { it in now }.onEach { Offline.forget(context, it.key) }.map { it.name }
+                Offline.forgetUnshared(context, folders, files)
             }
         }
         // Signed out while they were removed: the next person isn't told what the last one had.

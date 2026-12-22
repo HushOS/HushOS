@@ -1190,7 +1190,7 @@ final class DriveStore {
     func refreshMounts() async -> SharesLook? {
         guard let session = beginSession() else { return nil }
         // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
-        let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
+        let kept = Offline.Kept()
         let copies = TemporaryCopies.shareCopies()
         var look: SharesLook?
         do {
@@ -1237,7 +1237,7 @@ final class DriveStore {
     struct SharesLook {
         let session: Session
         let mounts: [ShareMount]
-        let kept: Set<Offline.KeptID>
+        let kept: Offline.Kept
         let copies: Set<NodeRef>
     }
 
