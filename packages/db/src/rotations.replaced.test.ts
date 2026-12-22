@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { generateKey, sealVersion } from '@hushos/crypto/drive';
-import { count, eq, sql } from 'drizzle-orm';
+import { count, eq, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import {
@@ -14,6 +14,7 @@ import {
     driveOf,
     garbage,
     holdKey,
+    repairPassed,
     rowOf,
     type Account,
     type Item,
@@ -77,11 +78,12 @@ type Rotated = Omit<
  * A key change from `root` down, and one person's batch of one item. `drawn`: to an epoch from before,
  * so that an item made since has a key as new already and is only wrapped again.
  */
-async function change(root: Item, drawn?: number) {
+async function change(root: Item, drawn?: number, how: { repair?: boolean; by?: string } = {}) {
     const started = await rotations.startRotation({
         workspaceId: family.workspaceId,
         nodeId: root.id,
-        startedBy: manager.userId,
+        startedBy: how.by ?? manager.userId,
+        repair: how.repair,
     });
     if (started.status !== 'ok') throw new Error(started.status);
     const targetEpoch = drawn ?? started.rotation.targetEpoch;
@@ -232,6 +234,114 @@ const manage = (userId: string) =>
         .set({ roles: ['members'] })
         .where(eq(groupMemberships.userId, userId));
 const used = async () => (await drive.getStorage(family.workspaceId))!.used;
+
+/* A change that a manager's device starts to put something back in. */
+const repairOf = (root: Item) => change(root, undefined, { repair: true });
+const until = async () =>
+    (await db.select().from(driveRotations).where(isNull(driveRotations.finishedAt)))[0]!
+        .repairUntil;
+
+describe('putting something back', () => {
+    test('goes in before anything another device sends', async () => {
+        const file = await family.file(top, 'Will');
+        const lost = await throughAll(file, carol.userId, 'sendUnreadable');
+        const run = await repairOf(file);
+        expect((await run.sendUnreadable(lost.item, lost.top, carol.userId)).status).toBe('repair');
+        const back = await run.putBack(lost.item, lost.top);
+        expect(back.status).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        expect(await reads(back.now)).toBe(1000);
+        expect(await nameOf(back.now)).toBe('Will');
+    });
+
+    test('left half done is anybody’s to finish ten minutes after its last batch', async () => {
+        const folder = await family.folder(top, 'Papers');
+        const file = await family.file(folder, 'Will');
+        const start = await change(top);
+        const root = await start.send(top, area, manager.userId);
+        const outer = await start.send(folder, root.now, manager.userId);
+        const lost = await start.sendUnreadable(file, outer.now, carol.userId);
+        expect(await start.finish()).toBe(true);
+        // What is kept is of the file: the folder above it may be the one whose keys change.
+        const run = await repairOf(folder);
+        expect(await until()).not.toBeNull();
+        await db.update(driveRotations).set({ repairUntil: new Date(Date.now() + 60_000) });
+        const opened = await run.send(outer.now, root.now, manager.userId);
+        expect((await until())!.getTime()).toBeGreaterThan(Date.now() + 9 * 60_000);
+        // Asked for again and again, it is no longer theirs for that.
+        const stays = await until();
+        await db.update(driveRotations).set({ walkedAt: new Date(0) });
+        await rotations.listRotationWork(run);
+        expect(await until()).toEqual(stays);
+        const turn = () => run.sendUnreadable(lost.now, opened.now, carol.userId);
+        expect((await turn()).status).toBe('repair');
+        await repairPassed();
+        expect((await turn()).status).toBe('ok');
+        // For good: no batch after that makes it theirs again.
+        expect((await until())!.getTime()).toBeLessThan(Date.now());
+        expect(await run.finish()).toBe(true);
+        // What it replaced first is kept still, for the next look.
+        expect((await rows()).parts).toBeGreaterThan(0);
+    });
+
+    test('left before anything went back ends by itself: the next change starts, by anybody', async () => {
+        const file = await family.file(top, 'Will');
+        const lost = await throughAll(file, carol.userId, 'sendUnreadable');
+        const other = await family.file(lost.top, 'Other');
+        await db.transaction((tx) =>
+            rekeyDue(tx, [{ workspaceId: family.workspaceId, nodeId: other.id }]),
+        );
+        const all = async () => [await rowOf(file.id), await rows(), await family.replaced()];
+        const before = await all();
+        const run = await repairOf(file);
+        const next = () =>
+            rotations.startRotation({
+                workspaceId: family.workspaceId,
+                nodeId: other.id,
+                startedBy: carol.userId,
+            });
+        expect((await next()).status).toBe('active');
+        await repairPassed();
+        expect(await rotations.getRotation(family.workspaceId, file.id)).toBeNull();
+        expect((await run.putBack(lost.item, lost.top)).status).toBe('not-found');
+        expect((await next()).status).toBe('ok');
+        expect(await until()).toBeNull();
+        // The item, and all that is kept of it, as before: the next look starts from the same.
+        expect(await all()).toEqual(before);
+    });
+
+    test('holds up no other change: one a manager starts and leaves, a member finishes at once', async () => {
+        const file = await family.file(top, 'Will');
+        const { item, top: now } = await throughAll(file, carol.userId);
+        expect((await rows()).parts).toBeGreaterThan(0);
+        const run = await change(file);
+        const sent = await run.send(item, now, carol.userId);
+        expect([sent.status, await run.finish()]).toEqual(['ok', true]);
+    });
+
+    test('is a manager’s to begin, and only where something is kept', async () => {
+        const file = await family.file(top, 'Will');
+        const { top: now } = await throughAll(file, carol.userId);
+        const other = await family.file(now, 'Other');
+        const start = (nodeId: string, startedBy: string) =>
+            rotations.startRotation({
+                workspaceId: family.workspaceId,
+                nodeId,
+                startedBy,
+                repair: true,
+            });
+        // Also of an item whose new keys are owed, which anybody may start the change of.
+        await db.transaction((tx) =>
+            rekeyDue(tx, [{ workspaceId: family.workspaceId, nodeId: file.id }]),
+        );
+        expect(await start(file.id, carol.userId)).toEqual({ status: 'forbidden' });
+        expect(
+            await db.select().from(driveRotations).where(isNull(driveRotations.finishedAt)),
+        ).toEqual([]);
+        expect((await start(other.id, manager.userId)).status).toBe('ok');
+        expect(await until()).toBeNull();
+    });
+});
 
 describe('a member’s batch', () => {
     test('that nothing opens: the file comes back once a manager’s device looks, however late', async () => {

@@ -34,6 +34,7 @@ import { mayDelete } from './deletes';
 import {
     dropKept,
     dropReplaced,
+    hasReplacedIn,
     inFrozen,
     isFrozen,
     isHolder,
@@ -286,6 +287,17 @@ async function recordShareEvents(
     if (events.length) await tx.insert(driveShareEvents).values(events);
 }
 
+/*
+ * Whether a rotation still runs. A repair (`repairUntil`) whose time is past with nothing re-keyed ended
+ * by itself: what it was to put back may open for nobody else, so that only a manager's device could
+ * walk it, and it would hold up every later change. startRotationIn stamps it as the next one starts.
+ */
+export const rotationRuns = () => sql`(
+    ${driveRotations.finishedAt} is null
+    and (${driveRotations.repairUntil} is null or ${driveRotations.repairUntil} > ${new Date()}
+         or exists (select 1 from drive_nodes top where top.id = ${driveRotations.nodeId}
+                    and top.key_epoch >= ${driveRotations.targetEpoch})))`;
+
 /* The rotation running in a workspace, if any. */
 export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
     const [row] = await tx
@@ -295,9 +307,10 @@ export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
             targetEpoch: driveRotations.targetEpoch,
             walkedAt: driveRotations.walkedAt,
             frozen: driveRotations.frozen,
+            repairUntil: driveRotations.repairUntil,
         })
         .from(driveRotations)
-        .where(and(eq(driveRotations.workspaceId, workspaceId), isNull(driveRotations.finishedAt)));
+        .where(and(eq(driveRotations.workspaceId, workspaceId), rotationRuns()));
     return row ?? null;
 }
 
@@ -331,12 +344,25 @@ export async function rotationAsked(tx: Tx, workspaceId: string, rootId: string)
         })
         .where(rotationOf(workspaceId, rootId));
 }
+/*
+ * How long a repair (driveRotations, `repairUntil`) is the managers' after it started or a batch of it
+ * landed. Asks don't move it: a device that lands nothing keeps nobody waiting longer.
+ */
+export const REPAIR_MS = 10 * 60_000;
+export const inRepair = (rotation: { repairUntil: Date | null }) =>
+    rotation.repairUntil !== null && rotation.repairUntil.getTime() > Date.now();
+
 /* A batch of a key change landed: it is being walked, and asks count from here. */
-export async function rotationLanded(tx: Tx, workspaceId: string, rootId: string) {
+export async function rotationLanded(
+    tx: Tx,
+    workspaceId: string,
+    rotation: { nodeId: string; repairUntil: Date | null },
+) {
+    const repair = inRepair(rotation) ? { repairUntil: new Date(Date.now() + REPAIR_MS) } : {};
     await tx
         .update(driveRotations)
-        .set({ walkedAt: new Date(), walkAsks: 0 })
-        .where(rotationOf(workspaceId, rootId));
+        .set({ walkedAt: new Date(), walkAsks: 0, ...repair })
+        .where(rotationOf(workspaceId, rotation.nodeId));
 }
 const rotationOf = (workspaceId: string, rootId: string) =>
     and(
@@ -4517,10 +4543,8 @@ export async function purgeNode(input: {
         )
             return { status: 'forbidden' as const };
         if (input.expired) {
-            const { rows } = await tx.execute<{ waits: boolean }>(
-                sql`select ${input.nodeId}::uuid in (${withReplaced(sql`${input.workspaceId}::uuid`)}) as waits`,
-            );
-            if (rows[0]!.waits) return { status: 'waits' as const };
+            if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
+                return { status: 'waits' as const };
         }
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
         return { status: 'ok' as const };
@@ -4986,7 +5010,10 @@ export async function discardSupersededVersions(workspaceId: string, deleter: st
     return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
 }
 
-/* Whether a version's record is among what keepReplaced kept: the clean-up and a new version's (publishUpload) pass it over, as purgeExpiredTrash does. */
+/*
+ * Whether a version's record is among what keepReplaced kept: the clean-up and a new version
+ * (publishUpload) pass it over, as purgeExpiredTrash does.
+ */
 const toCompare = (version: SQL) => sql`exists (
     select 1 from drive_replaced_parts p
     where p.node_id = ${version}.node_id and p.version_id = ${version}.id)`;

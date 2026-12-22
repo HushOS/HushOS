@@ -1085,11 +1085,15 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/rotation',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema, frozen: t.Optional(t.Boolean()) }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        frozen: t.Optional(t.Boolean()),
+                        repair: t.Optional(t.Boolean()),
+                    }),
                     response: { 200: startRotationResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.startRotation(user.id, body.workspaceId, params.id, body.frozen),
+                    drive.startRotation(user.id, body.workspaceId, params.id, body),
             )
             .get(
                 '/drive/nodes/:id/rotation/work',

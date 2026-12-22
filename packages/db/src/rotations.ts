@@ -5,6 +5,8 @@ import {
     LOW_EPOCH_MAX,
     SHARE_ENVELOPE_BYTES,
     activeRotation,
+    inRepair,
+    REPAIR_MS,
     changeable,
     currentSigningKey,
     lockWorkspace,
@@ -30,6 +32,7 @@ import {
     dropKeptNames,
     dropReplacedKeys,
     hasKeptKey,
+    hasReplacedIn,
     inFrozen,
     isFrozen,
     isHolder,
@@ -108,6 +111,12 @@ export type StartRotationInput = {
      * work, frozen as it is. Started any other way on one, a change has nothing to do, and finishes.
      */
     frozen?: boolean;
+    /*
+     * Started by a manager's device to put back what a key change replaced, in the item or in it: the
+     * change is the managers' until `repairUntil` (driveRotations), so that the batch that puts it back
+     * is the first. Anybody else asking is refused. Where nothing is kept, it is an ordinary change.
+     */
+    repair?: boolean;
 };
 export async function startRotation(input: StartRotationInput) {
     return db.transaction((tx) => startRotationIn(tx, input));
@@ -119,6 +128,8 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
     });
     const chain = await walk(tx, input.nodeId);
     if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
+    const holder = await isHolder(tx, input.workspaceId, input.startedBy);
+    if (input.repair && !holder) return { status: 'forbidden' as const };
     const active = await activeRotation(tx, input.workspaceId);
     if (active) return { status: 'active' as const, rotation: active };
     let targetEpoch: number;
@@ -153,12 +164,23 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
             return { status: 'stale' as const };
         targetEpoch = input.targetEpoch;
     }
-    const frozen =
-        input.frozen === true && (await isHolder(tx, input.workspaceId, input.startedBy));
+    // One that ended by itself, for good (rotationRuns).
+    await tx
+        .update(driveRotations)
+        .set({ finishedAt: new Date() })
+        .where(
+            and(
+                eq(driveRotations.workspaceId, input.workspaceId),
+                isNull(driveRotations.finishedAt),
+            ),
+        );
+    const repair =
+        input.repair === true && (await hasReplacedIn(tx, input.workspaceId, input.nodeId));
     const [rotation] = await tx
         .insert(driveRotations)
         .values({
-            frozen,
+            frozen: input.frozen === true && holder,
+            repairUntil: repair ? new Date(Date.now() + REPAIR_MS) : null,
             workspaceId: input.workspaceId,
             nodeId: input.nodeId,
             targetEpoch,
@@ -664,7 +686,9 @@ export type RotateOutcome =
     | 'bad-signature'
     | 'unsupported'
     /* A group area's top folder, which only its roster re-keys (docs/groups-design.md 2.10). */
-    | 'forbidden';
+    | 'forbidden'
+    /* A manager's device is putting something back in this change, which is the managers' until then. */
+    | 'repair';
 
 /* A record as the row holds it now: its envelope's signer and signature, and any origin kept. */
 type StoredRecord = {
@@ -870,6 +894,8 @@ export async function rotateNodeIn(
     const rotation = await activeRotation(tx, input.workspaceId);
     if (!rotation || rotation.nodeId !== input.rootId || rotation.targetEpoch !== input.targetEpoch)
         return 'not-found';
+    const holder = await isHolder(tx, input.workspaceId, input.userId);
+    if (!holder && inRepair(rotation)) return 'repair';
     const [node] = await tx
         .select()
         .from(driveNodes)
@@ -911,7 +937,6 @@ export async function rotateNodeIn(
     }
     // Frozen since the work was read, or in something that is: its keys stay as they are.
     if (await inFrozen(tx, item.id, root && rotation.frozen ? item.id : null)) return 'stale';
-    const holder = await isHolder(tx, input.workspaceId, input.userId);
     const again = item.rotated?.againAt ?? null;
     if (again !== null) {
         const [counter] = await tx
@@ -961,7 +986,7 @@ export async function rotateNodeIn(
                 changeSeq,
             })
             .where(eq(driveNodes.id, item.id));
-        await rotationLanded(tx, input.workspaceId, input.rootId);
+        await rotationLanded(tx, input.workspaceId, rotation);
         return 'ok';
     }
     const rotated = item.rotated!;
@@ -1439,7 +1464,7 @@ export async function rotateNodeIn(
                 sql`${driveLinks.keyEpoch} < ${epoch}`,
             ),
         );
-    await rotationLanded(tx, input.workspaceId, input.rootId);
+    await rotationLanded(tx, input.workspaceId, rotation);
     return 'ok';
 }
 

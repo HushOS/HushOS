@@ -17,6 +17,7 @@ import {
     driveObjects,
     driveReplacedKeys,
     driveReplacedParts,
+    driveRotations,
     fileVersions,
     workspaceKeys,
 } from '../src/schema';
@@ -522,3 +523,7 @@ export function driveOf(workspaceId: string, owner: string) {
         confirm,
     };
 }
+
+/* The ten minutes in which a change that puts something back is the managers' are over. */
+export const repairPassed = () =>
+    db.update(driveRotations).set({ repairUntil: new Date(Date.now() - 1000) });

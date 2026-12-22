@@ -3633,8 +3633,8 @@ export async function startRotation(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    /* The owner's device opened this frozen item, and gives it new keys (StartRotationInput). */
-    thaw = false,
+    /* The owner's or a manager's device alone says so, and what it means is with StartRotationInput. */
+    { frozen: thaw, repair }: { frozen?: boolean; repair?: boolean } = {},
 ) {
     await requireMember(userId, workspaceId);
     // A group's area keys move through its rosters: only a `members` holder starts a rotation
@@ -3651,6 +3651,7 @@ export async function startRotation(
         nodeId,
         startedBy: userId,
         frozen: thaw,
+        repair,
     });
     switch (result.status) {
         case 'not-found':
@@ -3658,6 +3659,8 @@ export async function startRotation(
         // Only a caller-drawn target (a group area's rotation) can be stale; none is passed here.
         case 'stale':
             throw stale();
+        case 'forbidden':
+            throw forbidden('Only someone who manages the family can do that.');
         case 'active':
             if (result.rotation.nodeId === nodeId)
                 return {
@@ -3667,11 +3670,7 @@ export async function startRotation(
                         targetEpoch: result.rotation.targetEpoch,
                     },
                 };
-            throw new DriveError(
-                'rotating',
-                'This drive is being updated. Try again in a moment.',
-                409,
-            );
+            throw rotatingElsewhere();
         case 'ok':
             return {
                 rotation: {
@@ -3681,6 +3680,15 @@ export async function startRotation(
                 },
             };
     }
+}
+
+function rotatingElsewhere(data?: { results: { id: string; status: string }[] }) {
+    return new DriveError(
+        'rotating',
+        'This drive is being updated. Try again in a moment.',
+        409,
+        data,
+    );
 }
 
 const CURSOR = /^(\d{1,3}):([0-9a-f-]{36})$/;
@@ -3894,6 +3902,9 @@ export async function rotateNodes(
     // Each node is its own transaction: the ones before a refused one stand, and say so.
     if (results.some((result) => result.status === 'bad-signature'))
         throw badSignature({ results });
+    // A manager's device is putting something back in this change: anybody's again when it is done, or
+    // left it.
+    if (results.some((result) => result.status === 'repair')) throw rotatingElsewhere({ results });
     // A record signed in a form this server does not take there (a legacy re-seal of a re-keyed
     // record, or a family folder's record re-signed as the walker's): an older client.
     if (results.some((result) => result.status === 'unsupported'))

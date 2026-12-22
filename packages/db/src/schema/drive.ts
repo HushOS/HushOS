@@ -1215,6 +1215,11 @@ export const driveRotations = pgTable(
          */
         walkedAt: timestamp('walked_at', { withTimezone: true }).notNull().defaultNow(),
         walkAsks: smallint('walk_asks').notNull().default(0),
+        /*
+         * A manager's device started it to put back what a key change replaced (StartRotationInput):
+         * until then only managers' batches are taken. Null, or past: an ordinary one, for good.
+         */
+        repairUntil: timestamp('repair_until', { withTimezone: true }),
         finishedAt: timestamp('finished_at', { withTimezone: true }),
     },
     (table) => [

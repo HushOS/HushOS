@@ -579,6 +579,14 @@ describe('familyWalks', () => {
         await settle();
         expect(h.walks).toBe(1);
 
+        // One a manager's device left with something half put back is anybody's.
+        const left = harness();
+        const rotation = { id: 'run-2', nodeId: 'item', targetEpoch: 41, startedBy: 'u2' };
+        const open = { ...state, view: { ...state.view, rotation: { ...rotation, left: true } } };
+        left.walks.pending('u1', GROUP, [open as never], { manager: false });
+        await settle();
+        expect(left.h.walks).toBe(1);
+
         const managed = harness();
         managed.h.syncAnswer = () => Promise.resolve([item]);
         managed.h.outcomes.push(cutOff);

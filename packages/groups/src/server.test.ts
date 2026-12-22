@@ -2092,6 +2092,32 @@ describe('the review rules', () => {
         });
     });
 
+    test('a key change a manager’s device left half way is said to be anybody’s, and only then', async () => {
+        const { fam } = await withHolder();
+        const [root] = await db
+            .select()
+            .from(driveNodes)
+            .where(and(eq(driveNodes.workspaceId, fam.areaId), isNull(driveNodes.parentId)));
+        const started = await rotationsRepository.startRotation({
+            workspaceId: fam.areaId,
+            nodeId: root!.id,
+            startedBy: fam.organizer.userId,
+        });
+        expect(started.status).toBe('ok');
+        const listed = async (repairUntil: Date | null) => {
+            await db.update(driveRotations).set({ repairUntil });
+            const [space] = await groups.spaces(fam.organizer.userId);
+            return space!.areas.find((area) => area.workspaceId === fam.areaId)!.rotation;
+        };
+        const past = new Date(Date.now() - 1);
+        expect(await listed(null)).not.toHaveProperty('left');
+        expect(await listed(new Date(Date.now() + 60_000))).not.toHaveProperty('left');
+        // Over by itself with nothing changed yet, else there to be finished.
+        expect(await listed(past)).toBeNull();
+        await db.update(driveRotations).set({ targetEpoch: root!.keyEpoch });
+        expect(await listed(past)).toMatchObject({ left: true });
+    });
+
     test('a removal closes a Drive rotation that re-keyed nothing, rather than wait on it', async () => {
         const { fam, holder } = await withHolder();
         const [root] = await db

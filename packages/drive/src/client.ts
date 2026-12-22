@@ -3816,7 +3816,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return 'unopened' as const;
         };
         if (options.view) {
-            const result = await rekeyItem(ws, node.id, node.frozen).catch(stopped);
+            const result = await rekeyItem(ws, node.id, {
+                ...(node.frozen ? { frozen: true } : {}),
+                repair: true,
+            }).catch(stopped);
             return result === 'top' ? 'refused' : result;
         }
         try {
@@ -4642,14 +4645,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function rekeyItem(
         ws: string,
         nodeId: string,
-        /* A frozen item a look found opens (rotate's). */
-        frozen = false,
+        /* `frozen`: a look found that it opens (rotate's). `repair`: to put back what a key change replaced. */
+        started: { frozen?: true; repair?: true } = {},
     ): Promise<'rekeyed' | 'top' | 'busy'> {
         let rotation: Awaited<ReturnType<DriveApi['startRotation']>>['rotation'];
         try {
-            ({ rotation } = await (frozen
-                ? api.startRotation(ws, nodeId, { frozen })
-                : api.startRotation(ws, nodeId)));
+            ({ rotation } = await api.startRotation(ws, nodeId, started));
         } catch (error) {
             if (error instanceof DriveApiError && error.code === 'forbidden') return 'top';
             if (error instanceof DriveApiError && error.status === 409) return 'busy';

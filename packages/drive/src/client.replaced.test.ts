@@ -16,6 +16,7 @@ import {
     partsOf,
     putPart,
     recordRowsOf,
+    repairPassed,
     rowOf,
 } from '../../db/test/kept-device';
 import { family, type Family } from '../test/family';
@@ -430,6 +431,63 @@ describe('a repair', () => {
         // Kept all the same: another device, or this one opened again, puts it back.
         await passOf(await opened());
         expect(await opensFile(file)).toBe(true);
+    });
+
+    test('goes in first, however early another device sends its batch', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(file);
+        await f.theirs.rotates(file.id);
+        await endsWithoutManager();
+        const browser = await opened();
+        const refusals: string[] = [];
+        browser.hooks.beforeBatch = () =>
+            f.theirs.rotates(file.id).catch((error: Error) => void refusals.push(error.message));
+        expect(await passOf(browser)).toEqual(settled({ restored: 1 }));
+        expect(refusals).toEqual(['repair']);
+        expect(await opensFile(file)).toBe(true);
+    });
+
+    test('that never gets to send its batch is started a few times, and then left', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(file);
+        await f.theirs.rotates(file.id);
+        await endsWithoutManager();
+        const browser = await opened();
+        browser.hooks.beforeBatch = () => {
+            throw new TypeError('The network is gone.');
+        };
+        for (let round = 1; round <= REPAIRS; round++) {
+            await expect(passOf(browser)).rejects.toThrow('The network is gone.');
+            await repairPassed();
+        }
+        const last = await passOf(browser);
+        // Remembered as it is: not even looked at again until something of it changes.
+        expect([...last.leftAt.keys()]).toEqual([file.id]);
+        expect(asked(browser, 'start')).toHaveLength(REPAIRS);
+        expect(await partsOf(file.id)).toHaveLength(2);
+    });
+
+    test('left half way is refused to a member’s browser, which finishes it later', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        await f.theirs.rotates(plans.id, {
+            key: generateKey(),
+            under: await topKey(),
+            name: 'Hers',
+        });
+        await endsWithoutManager();
+        const browser = await opened();
+        let sent = 0;
+        browser.hooks.beforeBatch = () => {
+            if (sent++) throw new TypeError('The network is gone.');
+        };
+        await expect(passOf(browser)).rejects.toThrow('The network is gone.');
+        await expect(endsWithoutManager()).rejects.toMatchObject({ code: 'rotating', status: 409 });
+        await repairPassed();
+        await endsWithoutManager();
+        await passOf(await opened());
+        expect(await f.reads(plans, file)).toEqual(['Plans', 'Will']);
+        expect(await partsOf(file.id)).toHaveLength(0);
     });
 
     test('that isn’t right after its key change either is told to nobody, and looked at again', async () => {

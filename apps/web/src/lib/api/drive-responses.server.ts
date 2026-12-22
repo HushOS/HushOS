@@ -139,6 +139,7 @@ const rotation = t.Object({
     targetEpoch: t.Integer(),
     // A family folder's (route 25): who started it, null for a roster's own.
     startedBy: t.Optional(t.Nullable(t.String())),
+    left: t.Optional(t.Boolean()),
 });
 
 const role = t.Union([t.Literal('viewer'), t.Literal('editor')]);
@@ -912,7 +913,7 @@ export const startRotationResponse = t.Object({ rotation });
 
 /*
  * POST /drive/nodes/:id/rotation/nodes: each node's outcome, in order. A reply holding
- * `bad-signature` or `unsupported` is refused as an error instead; the type keeps them.
+ * `bad-signature`, `unsupported` or `repair` is refused as an error instead; the type keeps them.
  */
 export const rotateNodesResponse = t.Object({
     results: t.Array(
@@ -927,6 +928,7 @@ export const rotateNodesResponse = t.Object({
                 t.Literal('bad-signature'),
                 t.Literal('unsupported'),
                 t.Literal('forbidden'),
+                t.Literal('repair'),
             ]),
         }),
     ),

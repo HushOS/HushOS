@@ -163,6 +163,11 @@ export type RotationView = {
     targetEpoch: number;
     /* In a family folder's view (route 25): who started it, null for a roster's own. */
     startedBy?: string | null;
+    /*
+     * A manager's device started it to put something back, for ten minutes the managers' alone, and
+     * those have passed without a batch: anybody's to finish.
+     */
+    left?: boolean;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -592,7 +597,8 @@ export type RotateOutcome =
     | 'bad-signature'
     | 'unsupported'
     /* A group area's top folder, which only its roster re-keys (docs/groups-design.md 2.10). */
-    | 'forbidden';
+    | 'forbidden'
+    | 'repair';
 
 export type Listing = {
     folder: NodeView;
@@ -1301,11 +1307,14 @@ export interface DriveApi {
     ): Promise<{ document: DocumentView }>;
     shareChanges(shareId: string, cursor?: string): Promise<ShareChangeFeed>;
     /* Rotation: start (or learn of the one running), fetch a batch of work, apply it. */
-    /* `frozen`: this device opened that frozen item, which is the change's work then (a holder's alone). */
+    /*
+     * `frozen`: this device opened that frozen item, which is the change's work then. `repair`: to put back
+     * what a key change replaced. Both a holder's alone (StartRotationInput in packages/db/src/rotations.ts).
+     */
     startRotation(
         workspaceId: string,
         nodeId: string,
-        options?: { frozen?: boolean },
+        options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;

@@ -386,8 +386,11 @@ export async function family() {
         const api = {
             children: (_ws: string, id: string, after?: string) =>
                 asked('children', [id], server.listChildren(by, ws, id, after)),
-            startRotation: (_ws: string, id: string, options?: { frozen?: boolean }) =>
-                asked('start', [id], server.startRotation(by, ws, id, options?.frozen === true)),
+            startRotation: (
+                _ws: string,
+                id: string,
+                options?: { frozen?: boolean; repair?: boolean },
+            ) => asked('start', [id], server.startRotation(by, ws, id, options)),
             rotationWork: async (_ws: string, id: string, after?: string | null) => {
                 await hooks.beforeWork();
                 return asked('work', [id], server.rotationWork(by, ws, id, after));

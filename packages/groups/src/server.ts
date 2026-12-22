@@ -2789,6 +2789,10 @@ export async function spaces(userId: string) {
                       // Who started it (null: a roster's own): their device, or a manager's,
                       // walks an item's key change that stopped (lib/groups/walks.ts).
                       startedBy: area.rotation.startedBy,
+                      // A manager's device started it to put something back, and has left it: anybody's.
+                      ...(area.rotation.repairUntil && area.rotation.repairUntil <= new Date()
+                          ? { left: true }
+                          : {}),
                   }
                 : null,
             grant: area.grant

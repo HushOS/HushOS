@@ -7,9 +7,10 @@
 -- "workspaces", deleting the family folder, the family or the drive itself. An account's deletion leaves a
 -- family's rows, as it leaves the family's files: the ids in "signer", "origin_signer" and "replaced_by"
 -- are plain ones.
--- Only adds: the release before this one neither reads nor writes these tables, and runs on beside it.
--- Locks: SHARE ROW EXCLUSIVE on "drive_nodes" and "workspaces" for a moment, for the references. Nothing
--- is read there. lock_timeout bounds the wait behind a long transaction.
+-- "repair_until" is null for every change but one a manager's device started to put something back.
+-- Only adds: the release before this one neither reads nor writes any of it, and runs on beside it.
+-- Locks: SHARE ROW EXCLUSIVE on "drive_nodes" and "workspaces" for a moment, for the references, and
+-- ACCESS EXCLUSIVE on "drive_rotations" for its column. Nothing is read or rewritten there. lock_timeout bounds the wait behind a long transaction.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 CREATE TABLE "drive_replaced_keys" (
 	"node_id" uuid,
@@ -67,4 +68,5 @@ ALTER TABLE "drive_replaced_keys" ADD CONSTRAINT "drive_replaced_keys_node_id_dr
 ALTER TABLE "drive_replaced_keys" ADD CONSTRAINT "drive_replaced_keys_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "drive_replaced_parts" ADD CONSTRAINT "drive_replaced_parts_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "drive_replaced_parts" ADD CONSTRAINT "drive_replaced_parts_node_id_drive_nodes_id_fkey" FOREIGN KEY ("node_id") REFERENCES "drive_nodes"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "drive_replaced_steps" ADD CONSTRAINT "drive_replaced_steps_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;
+ALTER TABLE "drive_replaced_steps" ADD CONSTRAINT "drive_replaced_steps_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "drive_rotations" ADD COLUMN "repair_until" timestamp with time zone;

@@ -430,6 +430,14 @@ export const withReplaced = (inWorkspaces: SQL) => sql`
     )
     select id from up`;
 
+/* Whether anything keepReplaced kept is of the item or of something in it, in the Trash too. */
+export async function hasReplacedIn(tx: Tx, workspaceId: string, nodeId: string) {
+    const { rows } = await tx.execute<{ has: boolean }>(
+        sql`select ${nodeId}::uuid in (${withReplaced(sql`${workspaceId}::uuid`)}) as has`,
+    );
+    return rows[0]!.has;
+}
+
 /*
  * An item just given a new key by a key change (never one only wrapped again): its kept names are
  * under a key it no longer has, and go. Its kept keys stay until the change finishes: what is still

@@ -213,11 +213,7 @@ async function browser(
         children: (_ws: string, id: string, after?: string) =>
             asked('children', id, server.listChildren(owner.userId, ws, id, after)),
         startRotation: (_ws: string, id: string, options?: { frozen?: boolean }) =>
-            asked(
-                'start',
-                id,
-                server.startRotation(owner.userId, ws, id, options?.frozen === true),
-            ),
+            asked('start', id, server.startRotation(owner.userId, ws, id, options)),
         rotationWork: (_ws: string, id: string, after?: string | null) =>
             asked('work', after ?? 'top', server.rotationWork(owner.userId, ws, id, after)),
         kept: (_ws: string, ask: { after?: string; item?: string }) =>
