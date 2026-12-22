@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encode } from '../primitives/keys';
 import { checkedHashes, chunkHash, contentRoot } from './content-root';
 import {
@@ -254,9 +254,66 @@ describe('the version envelope', () => {
 /* A checked list of any parts at all, as somebody with the file's key could have it signed. */
 async function listOf(parts: Uint8Array[]) {
     const hashes = new Uint8Array(Buffer.concat(await Promise.all(parts.map(chunkHash))));
-    const object = { objectId, contentNonce, objectBytes: 2 * CHUNK_SIZE };
+    const object = {
+        objectId,
+        contentNonce,
+        objectBytes: parts.length === 1 ? parts[0]!.length : 2 * CHUNK_SIZE,
+    };
     return checkedHashes(object, hashes, await contentRoot(object, hashes));
 }
+
+/*
+ * A caller that fills its buffer again while the hash is awaited: `buffer` becomes `next` once the bytes
+ * were hashed. Both are sealed with the file's key, so what was never checked would open.
+ */
+async function reused<T>(buffer: Uint8Array, next: Uint8Array, open: () => Promise<T>) {
+    const real = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (name, data) => {
+        const hash = await real(name, data);
+        buffer.set(next);
+        return hash;
+    });
+    try {
+        const opened = await open();
+        expect(same(buffer, next)).toBe(true);
+        return opened;
+    } finally {
+        spy.mockRestore();
+    }
+}
+
+describe('a buffer the caller uses again', () => {
+    it('gives the chunk that was checked, not the one that came after it', async () => {
+        const { chunk, parts } = await store(10, null);
+        const list = await listOf([parts[0]!]);
+        const at = { ...chunk, index: 0 };
+        const other = new Uint8Array(chunkPlaintextLength(signedContentLength(10, 0), 0)).fill(7);
+        const next = await encryptSignedChunk(other, contentKey, contentNonce, at);
+        const buffer = parts[0]!.slice();
+        const opened = await reused(buffer, next, () =>
+            decryptSignedChunk(buffer, list, contentKey, contentNonce, at),
+        );
+        expect(opened[0]).toBe(1);
+    });
+
+    it('gives the thumbnail that was checked, not the one that came after it', async () => {
+        const ctx = { workspaceId, objectId };
+        const { parts, version } = await store(10, new Uint8Array(500).fill(9));
+        const next = parts[0]!.slice();
+        const { sealed } = await encryptSignedThumbnail(
+            new Uint8Array(500).fill(8),
+            contentKey,
+            contentNonce,
+            { ...ctx, plaintextSize: 10 },
+        );
+        next.set(sealed, next.length - sealed.length);
+        const buffer = parts[0]!.slice();
+        const opened = await reused(buffer, next, () =>
+            decryptSignedThumbnail(buffer, version, contentNonce, ctx),
+        );
+        expect(opened).toEqual(new Uint8Array(500).fill(9));
+    });
+});
 
 describe('a chunk', () => {
     it('opens only as the chunk it was sealed as', async () => {

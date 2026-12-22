@@ -126,6 +126,17 @@ test.each(named(cases.kept))('locked again: %s', async (_, { row, nodeKey, trust
     expect(await keptIntegrity(served, bytes(nodeKey), by)).toEqual(expected);
 });
 
+/* One read off the wire is opened first and checked after: both have to be about the same bytes. */
+test('a record locked again is judged as it was when it was asked about', async () => {
+    const { row, nodeKey, trust } = cases.kept.find((at) => at.name === 'a name, listed')!;
+    const [signed, origin] = [recordOf(row.signed), originOf(row.origin)];
+    const served = { ...row, signed, signature: bytes(row.signature), origin } as RekeyedRow;
+    const by = { rekeyer: trusted(trust!.rekeyer), origin: trusted(trust!.origin) };
+    const asked = keptIntegrity(served, bytes(nodeKey), by);
+    for (const buffer of [signed.envelope, origin.envelope, origin.keyEnvelope]) buffer.fill(0);
+    expect(await asked).toEqual({ origin: 'verified', rekeyer: 'verified', bound: true });
+});
+
 test.each(cases.writers.map((one) => [one.served, one.is] as const))(
     'a writer served as %s',
     (served, is) => {

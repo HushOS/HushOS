@@ -287,7 +287,14 @@ export async function keptIntegrity(
     nodeKey: Uint8Array | null,
     trust: { rekeyer: TrustedWriter | null; origin: TrustedWriter | null } | null,
 ): Promise<OriginVerdicts> {
-    const { signed, writer, signature, origin, form, proofs } = row;
+    const { writer, signature, form, proofs } = row;
+    // It is opened first and checked after an await, so both go by the same copy of it.
+    const signed: SignedRecord = { ...row.signed, envelope: row.signed.envelope.slice() };
+    const origin: KeptOrigin = {
+        ...row.origin,
+        envelope: row.origin.envelope.slice(),
+        keyEnvelope: row.origin.keyEnvelope.slice(),
+    };
     if (isNewer(signed)) return { origin: 'newer-app', rekeyer: 'newer-app', bound: null };
     if (!nodeKey || !trust) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };
     const asked = (whose: 'rekeyer' | 'origin'): Asked =>

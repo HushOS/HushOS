@@ -173,14 +173,19 @@ export async function encryptSignedChunk(
  * A chunk opened, once it is the one its writer stored: a part that isn't in
  * the checked list, whoever sealed it, is refused before it is decrypted. The
  * last one may come with the thumbnail behind it.
+ *
+ * The hash is awaited, so it is a copy that is hashed and opened: a caller may
+ * fill its buffer with the next part meanwhile. The copy is a small part of
+ * what the hash costs.
  */
 export async function decryptSignedChunk(
-    ciphertext: Uint8Array,
+    fetched: Uint8Array,
     hashes: CheckedHashes,
     contentKey: Uint8Array,
     contentNonce: Uint8Array,
     ctx: SignedChunkContext,
 ) {
+    const ciphertext = fetched.slice();
     await sodium.ready;
     try {
         if (!(await hashes.holds(ctx.index, ciphertext))) throw new CryptoError('Invalid chunk.');
@@ -246,6 +251,7 @@ export async function encryptSignedThumbnail(
 /*
  * The thumbnail at the end of `fetched`, held to the hash in the version's
  * envelope before it is opened: whoever has the file's key could seal another.
+ * A copy, as in decryptSignedChunk.
  */
 export async function decryptSignedThumbnail(
     fetched: Uint8Array,
@@ -253,11 +259,11 @@ export async function decryptSignedThumbnail(
     contentNonce: Uint8Array,
     ctx: Omit<SignedThumbnailContext, 'plaintextSize'>,
 ) {
-    await sodium.ready;
     const damaged = new CryptoError('This thumbnail could not be decrypted. It may be damaged.');
     const length = trailerLength(version.thumbnailBytes);
     if (!version.thumbnailHash || length === 0 || fetched.length < length) throw damaged;
-    const sealed = fetched.subarray(fetched.length - length);
+    const sealed = fetched.slice(fetched.length - length);
+    await sodium.ready;
     const found = await chunkHash(sealed);
     if (!found.every((byte, at) => byte === version.thumbnailHash![at])) throw damaged;
     const { aad, nonce } = thumbnailSeal(
