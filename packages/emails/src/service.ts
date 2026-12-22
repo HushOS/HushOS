@@ -259,9 +259,9 @@ const securitySubjects: Record<SecurityNoticeKind, (when: string) => string> = {
         `Your password was reset with your recovery phrase · ${when} · HushOS`,
     'account-key-rotated': (when) => `Your account key was rotated · ${when} · HushOS`,
     'step-failed': (when) =>
-        `Someone signed in with your password but did not pass the second step · ${when} · HushOS`,
+        `Someone used your password but didn’t pass the second step · ${when} · HushOS`,
     'change-step-failed': (when) =>
-        `Someone tried to change your account and did not pass the second step · ${when} · HushOS`,
+        `Someone tried to change your account but didn’t pass the second step · ${when} · HushOS`,
     'totp-frozen': (when) =>
         `Your authenticator app is paused on devices HushOS doesn’t recognise · ${when} · HushOS`,
     'two-step-key-added': (when) => `A passkey or security key was added · ${when} · HushOS`,

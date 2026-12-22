@@ -1387,7 +1387,7 @@ describe('what the account hears and keeps of wrong answers', () => {
         expect(atSignIn).toMatchObject({
             to: who.email,
             subject: expect.stringMatching(
-                /^Someone signed in with your password but did not pass the second step · .* UTC · HushOS$/,
+                /^Someone used your password but didn’t pass the second step · .* UTC · HushOS$/,
             ),
         });
         expect(atSignIn!.text).toContain('Nobody got in.');
@@ -1410,11 +1410,11 @@ describe('what the account hears and keeps of wrong answers', () => {
         expect(atChange).toMatchObject({
             to: who.email,
             subject: expect.stringMatching(
-                /^Someone tried to change your account and did not pass the second step · .* UTC · HushOS$/,
+                /^Someone tried to change your account but didn’t pass the second step · .* UTC · HushOS$/,
             ),
         });
         expect(atChange!.text).toContain(
-            'Someone signed in to your account tried to change it and did not pass the second step.',
+            'Someone tried to change your account but didn’t pass the second step.',
         );
         expect(atChange!.text).toContain(
             'If this wasn’t you, check your devices and change your password.',

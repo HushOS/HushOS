@@ -193,18 +193,16 @@ const copy: Record<
         action: 'Review your account',
     },
     'step-failed': {
-        preview: 'Someone signed in with your HushOS password but did not pass the second step.',
-        heading: 'Someone signed in with your password but did not pass the second step.',
+        preview: 'Someone used your HushOS password but didn’t pass the second step.',
+        heading: 'Someone used your password but didn’t pass the second step.',
         body: 'Your password was right, and the second step was answered wrongly several times in a row. Nobody got in.',
         facts: [['When', '{{when}}']],
         foot: 'If this wasn’t you, change your password.',
         action: 'Review your account',
     },
     'change-step-failed': {
-        preview:
-            'Someone signed in to your HushOS account tried to change it and did not pass the second step.',
-        heading:
-            'Someone signed in to your account tried to change it and did not pass the second step.',
+        preview: 'Someone tried to change your HushOS account but didn’t pass the second step.',
+        heading: 'Someone tried to change your account but didn’t pass the second step.',
         body: 'A device that is signed in to your account confirmed your password, then answered the second step wrongly several times in a row. Nothing was changed.',
         facts: [['When', '{{when}}']],
         foot: 'If this wasn’t you, check your devices and change your password.',
