@@ -1,0 +1,34 @@
+e2e/typed-early.spec.ts
+  s_4677cab5ae2f49::t_03cd934b22a231 55,86
+  s_4677cab5ae2f49::t_a2f21af5840f12 1-2,87-133
+e2e/csp.spec.ts
+  s_4677cab5ae2f49::t_df9ed6fca72e15 33-37,39-44,63-69,71-83,99,101-105
+apps/web/server/csp.ts
+  s_4677cab5ae2f49::t_a913aa20dce353 3-11,65-67
+apps/web/src/content/security.mdx
+  s_4677cab5ae2f49::t_b7c69f7185541f 689
+apps/web/src/router.tsx
+  s_4677cab5ae2f49::t_d2647868beeb57 11-12
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_233a1ca8103469 870
+apps/web/src/routes/__root.tsx
+  s_4677cab5ae2f49::t_eac319ec320823 12,213-220,250
+apps/web/server/plugins/security-headers.ts
+  s_4677cab5ae2f49::t_0d7723afdcfae9 16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e4e3e343d37a985a12acbfb0772ad2d91b0ed38",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
