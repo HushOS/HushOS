@@ -3353,7 +3353,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const served = created.nodes.find((node) => node.id === folder.id);
                 if (!served || served.workspaceId !== ws)
                     throw new Error(
-                        'HushOS answered with a different item than the one written. Nothing was kept.',
+                        'HushOS answered with a different item. Refresh to see what was saved.',
                     );
                 const { idSeed: _seed, ...own } = folder;
                 return {

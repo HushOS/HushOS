@@ -419,7 +419,7 @@ describe('a folder this client created', () => {
             nodes: [node('another-folder', dest.id)],
         })) as unknown as DriveApi['createFolders'];
         await expect(client.createFolderPath(dest, ['Again'])).rejects.toThrow(
-            /different item than the one written/,
+            /different item\. Refresh to see what was saved/,
         );
     });
 });
