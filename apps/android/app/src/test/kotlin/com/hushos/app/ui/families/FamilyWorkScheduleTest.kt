@@ -222,6 +222,29 @@ class FamilyWorkScheduleTest {
     }
 
     /*
+     * Someone ends a share on another device, and its key change is over before this phone's next check: no check sees one
+     * running, and the member list stays. Fails if the family page then goes on showing the ended share, or if checks that
+     * find nothing new read the list again.
+     */
+    @Test
+    fun aKeyChangeOverBetweenTwoChecksHasTheSharesReadAgain() {
+        family.storePin(family.pin(family.mayaManages()))
+        val app = RuntimeEnvironment.getApplication()
+        val model = FamiliesModel(Host(Vault(app, DriveApi(Shared.session(app)!!))))
+        fun check(): com.hushos.app.data.families.FamilyView {
+            runBlocking { model.refreshFamilies(force = true) }
+            return (model.states.getValue(family.groupId) as FamilyState.Accepted).view
+        }
+        val before = check()
+        assertEquals("nothing changed", before.sharesAsOf, check().sharesAsOf)
+        family.areaChangeSeq++
+        val after = check()
+        assertTrue("a check saw it running", (before.areas + after.areas).none { it.rotating })
+        assertEquals(before.rosterDigest, after.rosterDigest)
+        assertTrue("the ended share stays on the page", before.sharesAsOf != after.sharesAsOf)
+    }
+
+    /*
      * A manager's list of what is shared outside the family, read as a key change starts and again as it ends: the first read is
      * answered last, still with a share the change ended meanwhile. Fails if it puts that share back on the page, with its End;
      * if "End this share?" about it stays open once it is off the list; or if a 401 the first read hears is dropped with its list.

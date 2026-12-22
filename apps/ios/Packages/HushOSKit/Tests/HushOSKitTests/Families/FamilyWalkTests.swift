@@ -72,6 +72,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * Someone ends a share on another device, and its key change is over before this phone's next check: no check sees one
+         * running, and the member list stays. Fails if the family page then goes on showing the ended share, or if checks that
+         * find nothing new read the list again.
+         */
+        @Test func aKeyChangeOverBetweenTwoChecksHasTheSharesReadAgain() async throws {
+            let (family, server, _) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            func check() async throws -> FamilyView {
+                guard case .accepted(let view) = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "not accepted") }
+                return view
+            }
+            let before = try await check()
+            #expect(try await check().sharesAsOf == before.sharesAsOf, "nothing changed")
+            server.lock.withLock { server.areaChangeSeq += 1 }
+            let after = try await check()
+            #expect(!(before.areas + after.areas).contains(where: \.rotating), "a check saw it running")
+            #expect(before.rosterDigest == after.rosterDigest)
+            #expect(before.sharesAsOf != after.sharesAsOf, "the ended share stays on the page")
+        }
+
+        /*
          * One file in a later format than this app reads and one that is damaged: every other item gets its new key, those two are
          * never sent, and the walk says it isn't finished. Fails if either stops the rest, or if a row this app can't
          * read is sealed again as its own format because its bytes happened to open.

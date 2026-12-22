@@ -131,6 +131,8 @@ class FamilyFixture(val server: FakeDrive) {
         .put("granterUserId", creator.id).put("rosterVersion", 2).put("rosterDigest", rosterDigest(r2.statement)).put("envelope", base64urlEncode(grant))
     /* The key change route 25 names in the folder: its run id, from the top folder, to this epoch. */
     @Volatile var run: Triple<String, String, Long>? = null
+    /* Route 25's `changeSeq` for the folder: a test moves it as the server does for each item given new keys. */
+    @Volatile var areaChangeSeq = 1
     /* GET /drive/workspaces/:id/grants of the family folder: its shares and links by item (none unless a test sets them). */
     @Volatile var grants: () -> JSONObject = { JSONObject().put("shares", JSONArray()).put("links", JSONArray()) }
     /* Route 29's top folder's shares, as rotation work serves them (whole, with their records): none unless a test sets them. */
@@ -395,7 +397,7 @@ class FamilyFixture(val server: FakeDrive) {
                 .apply {
                     if (!notMember) put(JSONObject().put("space", JSONObject().put("kind", "group").put("groupId", groupId).put("name", "Lindqvist family"))
                         .put("areas", JSONArray().apply {
-                            if (areaListed) put(JSONObject().put("workspaceId", workspaceId).put("idSeed", area.seed).put("workspaceKeyVersion", areaVersion).put("changeSeq", 1)
+                            if (areaListed) put(JSONObject().put("workspaceId", workspaceId).put("idSeed", area.seed).put("workspaceKeyVersion", areaVersion).put("changeSeq", areaChangeSeq)
                                 .put("root", server.node(servedRootId ?: rootId).json())
                                 .put("rotation", run?.takeIf { server.running(it.second) }?.let { (id, node, target) -> JSONObject().put("id", id).put("nodeId", node).put("targetEpoch", target) } ?: JSONObject.NULL)
                                 .put("selfGrant", selfGrant?.takeIf { it.optLong("workspaceKeyVersion") == areaVersion } ?: JSONObject.NULL)
