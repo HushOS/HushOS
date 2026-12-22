@@ -1,6 +1,6 @@
 # Family folders, opening fast
 
-Step 7 of `docs/fast-open-design.md`: a family folder opens as fast as the person's own drive does. Rules 1 to 9 of that note apply unchanged; this note adds what a family needs on top. Traced on main at #630 (2026-12-16). Nothing here is built.
+Step 7 of `docs/fast-open-design.md`: a family folder opens as fast as the person's own drive does. Rules 1 to 9 of that note apply unchanged; this note adds what a family needs on top. Traced on main at #630 (2026-12-16), and again at #787 (2026-12-22). No client draws a family folder from the device yet; what has landed since the first trace is said where it belongs, and line numbers that moved are given as function names.
 
 ## 1. Today
 
@@ -8,12 +8,12 @@ No client draws a family folder from the device. Every client waits for the fami
 
 **iPhone and Mac** (the kit under `apps/ios/Packages/HushOSKit/Sources/HushOSKit/`, the app under `apps/ios/App/`):
 
-- The family pass runs after the own `sync()` (`Drive/DriveStore.swift:2553–2558`).
+- The family pass runs after the own `sync()` (`Drive/DriveStore.swift`).
 - Opening a family folder:
-    1. A family check, if the last one is more than three minutes old (`Families/Families.swift:655`).
-    2. The own `sync` (`DriveStore.swift:1392–1399`). The device-first path there serves only the own drive.
+    1. A family check, if the last one is more than three minutes old (`Families/Families.swift`).
+    2. The own `sync` (`DriveStore.refresh(folder:)`). The device-first path there serves only the own drive.
     3. A listing from the server.
-- A check (`FamilySync.swift:718`) runs one family after another, every step in order:
+- A check (`FamilySync.check`) runs one family after another, every step in order:
     - `GET /groups`;
     - route 5 pages;
     - route 25 (once per pass);
@@ -34,28 +34,30 @@ No client draws a family folder from the device. Every client waits for the fami
 
 - Storage:
     - The family index is held in memory only, pulled from cursor 0 at every launch (`Vault+FamilyIndex.swift:4–73`).
-    - The mirror keeps one workspace (`Vault+Catalogue.swift:556–561`).
+    - The mirror keeps one workspace; the index says so itself (`Vault+FamilyIndex.swift`, its first comment).
+    - Files kept offline from a family are in a store of their own, listed without a connection by name and without a mark (`Drive/OfflineFamilies.swift`; sealed in #783 and #787, `docs/phone-lock-design.md`). That list is not the folder: it holds only what was kept.
     - Area keys are held in memory.
-- `pullArea` doesn't take `withFeedTurn`, though `Vault+Catalogue.swift:35` says family pulls do.
+- `pullArea` doesn't take `withFeedTurn`, though the comment on `withFeedTurn` says family pulls do. A kept copy's look pulls the same feed since, so there are two callers.
 - There are no signposts for families.
 
 **Android** (under `apps/android/app/src/main/kotlin/com/hushos/app/`):
 
-- The family pass runs after the own catalogue (`ui/drive/DriveViewModel.kt:1533–1561`).
+- The family pass runs after the own catalogue (`DriveViewModel.indexFamilies`).
 - A folder tap:
-    1. The same check if the last one is older than 180 s (`FamiliesModel.kt:2055`).
-    2. Server pages (`data/vault/Vault.kt:2266–2292`).
+    1. The same check if the last one is older than 180 s (`FamiliesModel.refreshFolder`).
+    2. Server pages.
     3. Serial opens, two per row.
 - `Batch.kt:122` refuses families.
 - `AreaIndex` is held in memory and starts from cursor 0.
-- The mirror keeps one workspace (`Catalogue.kt:350`). Its `nodes` and `purged` tables are keyed by `id` alone (`Mirror.kt:30–44`).
+- The mirror keeps one workspace. Its `nodes` and `purged` tables are keyed by `id` alone (`Mirror.kt`, `onCreate` and `onOpen`).
 - There are no trace sections for families.
 
 **Web**:
 
 - `FamiliesGate` waits for `/drive/capabilities` (`families-gate.tsx:12–33`).
 - Route 2.
-- The family sync (`lib/groups/sync.ts:573`), in order:
+- The family sync (`syncLocked` in `lib/groups/sync.ts`), in order:
+    - the settings;
     - route 5;
     - routes 25 and 6 together;
     - `groupOpenArea`;
@@ -63,19 +65,34 @@ No client draws a family folder from the device. Every client waits for the fami
     - the root;
     - `settlePin`.
 
-    That is at least three round trips in a row.
+    That is at least four round trips in a row, after route 2 and before the folder's own.
 
-- After a reload, a folder below the top adds one listing per area tried (`spaces.ts:643–653`).
-- A family client waits for `openIdentity()` (`packages/drive/src/client.ts:1030`). Only then does the workspace's IndexedDB mirror answer.
-- Records are judged in the keyed worker (`groupVerify`). The signature pool refuses them (`verifyPreflight`, `packages/crypto/src/session.ts:1364`).
+- After a reload, a folder below the top adds one listing per area tried (`areaOf` in `lib/families/spaces.ts`).
+- A family client waits for `openIdentity()` (`open` in `packages/drive/src/client.ts`). Only then does the workspace's IndexedDB mirror answer: a family folder has had its own copy on the device all along, and it is the keys that come late.
+- The write gate (rule 9) covers family clients as it does the own drive: once a client built its catalogue from the device's copy, no write to that workspace leaves before its feed is at the head. So on the web a row from the device already can't be written from, whatever this note adds.
+- Records are judged in the keyed worker (`groupVerify`). The signature pool refuses them (`verifyPreflight` in `packages/crypto/src/session.ts`).
 
 **Writes.** Each family create draws an epoch:
 
 - iPhone: `Vault+Epochs.swift:14`.
-- Android: `Vault.kt:488–498`.
-- Web folders: `client.ts:2256–2267`.
+- Android: `Vault.kt`.
+- Web folders: `folderEpochs` in `client.ts`.
 
-The web upload queue pools up to 200 epochs per workspace, families included, and nothing invalidates the pool (`packages/drive/src/transfers.ts:755–778`).
+The web upload queue pools up to 200 epochs per workspace, families included, and nothing invalidates the pool (`takeEpoch` in `packages/drive/src/transfers.ts`).
+
+### The web's numbers before (2026-12-22, main at #786)
+
+First rows after a reload, from the start of the page load. Chromium, a production build, 150 ms latency, medians of 5 to 7. The Mac was busy with other work and the test server spoke HTTP/1.1, so read these as sizes, not as ranges to hold a change to. The rows are empty folders, on a drive and a family folder of about 11,000 items each.
+
+| Folder opened                                | Own drive                                | Family folder                      |
+| -------------------------------------------- | ---------------------------------------- | ---------------------------------- |
+| 1,000 items                                  | 488 ms, only the session check before it | **2,865 ms**, 10 requests in a row |
+| 1,000 items, while the family had only those | 536 ms, the same                         | 1,542 ms, 6 in a row               |
+| 10,000 items in one folder                   | 1,539 ms                                 | **7,300 ms**, 25 in a row          |
+| The top folder, from Home with the app open  | 84 ms, no request                        | **1,071 ms**, 2 to 4 in a row      |
+
+- The two times for 1,000 items differ by `areaOf`: asked before the client has read its copy, it doesn't know the folder and lists it from the server, a page at a time. A small tree is read in time, a large one isn't.
+- A folder of 10,000 is slow on the own drive too. `localListing` answers only once every child is open, so nothing shows until 10,000 rows are, or the server's 20 pages are in. That isn't a family's matter and isn't part of this note.
 
 ## 2. Goal and targets
 
@@ -102,12 +119,12 @@ The device ledger has no write functions at all. It needs no identity and holds 
 - **Several workspaces per store.**
     - The iPhone's mirror is already keyed by `(workspace_id, id)`.
     - Android's needs a migration to the same key, with every lookup, tombstone and purge scoped by workspace.
-    - Thumbnails, keyed by version id on both phones (`Mirror.swift:50`, `Mirror.kt:244–268`), become scoped by workspace too, and existing entries are evicted.
+    - Thumbnails say whose they are on both phones, and a removed family's go by workspace (built, #645).
     - A build clears only workspaces that are neither the own nor in the inventory.
     - Family pulls move onto the crate's `Feed`, one per workspace: they resume from their cursor and take the feed turn.
 - **An inventory** per account of the workspaces proven to be a family's: the id derived under the family, and a grant that checked. The records are not proof: older Apple records hold unproven hints, and the web writes roster areas before route 25 proves them. An entry stays until its cleanup has finished. Sign-out, wipes and route 2 reconciliation all work from it.
 - **The kept area key.** It uses the seal the device record already has (`crates/hushos-core/src/account/device_record.rs`: a key derived from the account root, bound to the account, the family and the store), under a store name of its own, with the workspace and the key version bound in. No new construction. It is written only after the settlement of 3.3. A root rotation makes it unreadable, and that family waits for its sync once.
-- **What is stored.** A versioned schema of the node as the server serves it: envelopes, epochs, suites, signatures and signers, re-key records, nested versions. Absent and null are kept distinct, because `signedNodeOf` reads a missing signature as unsigned. Nothing that was opened or decorated is stored. `AreaState` and `DriveNode` carry plaintext, and today's mirror stores whatever it is handed (`packages/drive/src/mirror.ts:136–150`).
+- **What is stored.** A versioned schema of the node as the server serves it: envelopes, epochs, suites, signatures and signers, re-key records, nested versions. Absent and null are kept distinct, because `signedNodeOf` reads a missing signature as unsigned. Since #679 and #743 a row can also be `frozen` (set aside in a key change because nothing opened it) and its name or a version `unopened`, and the feed says whether the server kept replaced envelopes (`kept`): all of it is stored as served, and a device row that doesn't open says nothing until the live ledger has looked, since that look needs the server. Nothing that was opened or decorated is stored. `AreaState` and `DriveNode` carry plaintext, and today's mirror stores whatever it is handed (`packages/drive/src/mirror.ts`).
 - **Who wrote it: the members' keys and names.** The member list is kept encrypted today, but it isn't enough for the marks.
     - **What the list can do.** It names each member's Ed25519 key in full, and that is what signs a file or folder today. So a row signed with the key the list names can be checked from the list alone (`group_writer_trust` and `groupWriterTrust` with no `served` or `links`; both sides have a test). It has only the digest of a member's ML-DSA key.
     - **What is missing** is held in memory only, on every client:
@@ -124,17 +141,18 @@ The device ledger has no write functions at all. It needs no identity and holds 
         - an accepted roster showing this account left;
         - a new invitation accepted after the old membership ended, once route 5 or the roster establishes it.
 
-        Route 2 alone can't establish a removal, because an old invitation status can arrive after admission. A family held as active that route 2 shows as `accepted` stops drawing and is asked about on its own. Today `sync.ts:585–586` returns `waiting` without a roster check. Admission starts the family afresh.
+        Route 2 alone can't establish a removal, because an old invitation status can arrive after admission. A family held as active that route 2 shows as `accepted` is synced as a member's, and is wiped only when the accepted roster shows this account left (built on the web, #646). It stops drawing meanwhile. Admission starts the family afresh.
 
     - **Trust, per family:** `ok` or `suspended` (a fork, an older or split chain). Only a later settled acceptance clears it.
     - **A leave intent, per family**, written before the request is sent. While it stands, nothing draws.
         - A definitive refusal clears the intent and nothing else.
         - Otherwise it stands until a removal is established, or until a sync begun after the request was answered or given up on accepts a roster with this account active.
-        - The preview, the billing step and the leave run in separate transactions (`packages/db/src/groups.ts:2232–2254`), so a leave can still land after such a sync. The worst case is one more launch drawing the old snapshot, the residual a removal heard late already has.
+        - The preview, the billing step and the leave run in separate transactions (`packages/db/src/groups.ts`), so a leave can still land after such a sync. The worst case is one more launch drawing the old snapshot, the residual a removal heard late already has.
+        - The iPhone writes such a mark before it sends a leave (`Offline.leaving`), for the notice about kept files only. Nothing checks it before drawing.
     - **Per workspace:** `retired`; `cleanup pending`; and a durable `confirmed` mark (3.2, 3.3).
 - **Cleanup:** the kept key first, then rows, thumbnails, view and inventory entry. It is retried until done and never reported as finished before then.
     - A removal cleans every workspace of the family; a retirement cleans only its own.
-    - Each workspace carries a **store generation**, kept on the device and raised before cleanup begins. (3.3's acceptance generation is another thing: in memory, one per attempt.) Every write into the store, thumbnails included, checks the account's and the workspace's store generations in the same transaction, serialized against cleanup. Today a thumbnail fetch can land after a wipe, and on iOS after sign-out too (`Vault+Catalogue.swift:870–879`).
+    - Each workspace carries a **store generation**, kept on the device and raised before cleanup begins. (3.3's acceptance generation is another thing: in memory, one per attempt.) Every write into the store, thumbnails included, checks the account's and the workspace's store generations in the same transaction, serialized against cleanup. Since #645 what was fetched before a sign-out or a removal is refused under the wipe's own lock or transaction, on every client, and the web binds each store to the session it began in (#661). What is missing is the generation per workspace, kept across a restart.
     - The guard and join evidence stay, as today. Sign-out deletes everything.
 
 ### 3.2 Opening the device ledger
@@ -158,9 +176,10 @@ If any step fails, the family waits for the sync, as today.
 
 On the web:
 
+- One client, two answers. The client draws from its mirror as soon as the device keys are in the worker, and the write gate keeps every write until the feed is at the head. The device ledger is needed for keys and for what a removed member may still open, not to stop writes.
 - The family list comes from the inventory.
-- `FamiliesGate` and `FamilySpaceScope` (`family-space.tsx:58–98`) take a provisional path, with capabilities kept from the last session.
-- A folder below the top is found in the admitted workspaces' snapshots, and its chain up to that workspace's root is checked. Today `areaOf` opens clients and lists from the server until it finds the folder (`spaces.ts:639–653`).
+- `FamiliesGate` and `FamilySpaceScope` (`family-space.tsx`) take a provisional path, with capabilities kept from the last session.
+- A folder below the top is found in the admitted workspaces' snapshots, and its chain up to that workspace's root is checked. Today `areaOf` opens clients and lists from the server until it finds the folder.
 
 **The snapshot is frozen.** The device ledger reads the store once, before any pull of that workspace starts, and never again:
 
@@ -171,7 +190,7 @@ Thumbnails drawn before confirmation come only from the store's cached ones. Not
 
 A pull's pages are written to the store for the live ledger, but they are not eligible for a later launch's snapshot. Both phones' mirrors and the web's overwrite rows in place, so the durable `confirmed` mark carries this: a pull clears it in the same transaction as its first page's write, and it is set again in the transaction that records the head, once the workspace is confirmed (3.3). A launch draws only a workspace whose mark is set. So pages from a pull that later failed, or that ran across a removal, never reach a device draw; the cost is that the next launch waits for that family's sync.
 
-The feed should also check membership inside its own transaction, not before it (`packages/drive/src/server.ts:3311–3314`).
+The feed should also check membership inside its own transaction, not before it (`changes` in `packages/drive/src/server.ts`; still so at #787).
 
 ### 3.3 Confirming, and when the sync answers
 
@@ -203,25 +222,25 @@ Then:
 - The device ledger's part for that workspace is dropped and its keys zeroed.
 - The live ledger makes a fresh opening plan over all of the store's rows, unchanged rows included. A feed that brought nothing new still leaves every row opened live.
 - Rows act from then on, as the own drive's do under rule 9.
-- Until then, device rows are inert. The family client's `ready` waits on the web; today it covers the own drive only (`client.ts:1251–1270`).
+- Until then, device rows are inert. The family client's `ready` waits on the web; today it covers the own drive only (`readyNow` in `client.ts`).
 - The family feed runs whether or not IndexedDB or the catalogue is ready.
 
 **A row restored from an older copy of the store,** beside a current cursor, is a residual the own drive shares. What the server refuses on such a row:
 
-- a new child must name the parent's current key epoch (`packages/db/src/drive.ts:1027`, `:2085`);
+- a new child must name the parent's current key epoch (`packages/db/src/drive.ts`);
 - a rename or a new version must name the current metadata or version;
-- a share or link is checked against the node's own epoch (`:1324–1336`) but not its version, so a name and contents changed under the same epoch would pass. A move into a shared folder has the same gap. **In a family folder, every action that takes a row's content somewhere else (a move, share, link or copy) will name the row's change sequence, and the server will refuse a mismatch.** This server change also closes the same gap in the own drive.
-- **moves and restores to the top rewrap a key, so in a family folder the server will require the item's `keyEpoch` and check it atomically.** It is optional today, the phones don't send it, and a restore to the top has no such check (`:1143–1205`, `:1501–1533`). This server change and the phones sending the epoch come before any device draw.
-- trash takes ids alone (`:4563–4588`): it trashes the current item, whatever name the row showed.
+- a share or link was checked against the node's own epoch but not its version, so a name and contents changed under the same epoch would have passed. **Every share and link names the row's change sequence, and the server refuses a mismatch** (built, #654, in every drive). A move, a restore to the top and a rename name it when the key they wrap was opened from that very row; without it the server keeps what they replace (#679). It stays optional on the wire, since the phone apps up to 1.15.0 don't send it. A copy names the version it copies, not the row.
+- **moves and restores to the top rewrap a key, so they name the item's `keyEpoch` and the server checks it atomically** (built, #654; every client sends it since 1.15.1). A request without one is still taken. In a family folder it becomes required before the phones draw from the device; the web needs nothing more, since its gate holds the write.
+- trash takes ids alone: it trashes the current item, whatever name the row showed.
 
 When the sync answers:
 
 - **Re-keyed since** (someone else removed): the new grant replaces the kept key.
 - **This account removed:** `removed`, rows withdrawn, cleanup.
-    - On the web, route 2 omissions are reconciled against the union of records, inventory, live clients and pending removals. Each omitted family is asked about on its own (route 5, from 0 without a record), as the phones do (`FamilySync.swift:510–552`). Today `syncAll` walks only route 2's list.
-    - A feed 404 alone settles nothing: an active member without a self-grant, a retired folder and a removed member all get it (`packages/drive/src/server.ts:399–402`). It withdraws that workspace's rows and asks the group routes.
+    - On the web, route 2 omissions are reconciled against the union of records, inventory, live clients and pending removals. Each omitted family is asked about on its own (route 5, from 0 without a record), as the phones do. Built on the web too (#646, `heldFamilies` and `askUnlisted`), but from the records, the open clients and the pin's mirrors: there is no inventory to work from yet.
+    - A feed 404 alone settles nothing: an active member without a self-grant, a retired folder and a removed member all get it (`requireMember` in `packages/drive/src/server.ts`). It withdraws that workspace's rows and asks the group routes.
 - **A folder retired on the chain:** `retired`, its rows withdrawn, its cleanup.
-- **Fork, an older or split chain:** `suspended`, rows withdrawn, store kept. On the web these refusals are carried apart from network failures; today a repeated split is a generic failure that keeps the screen (`spaces.ts:352–356`).
+- **Fork, an older or split chain:** `suspended`, rows withdrawn, store kept. On the web these refusals are carried apart from network failures; today a repeated split is a generic failure that keeps the screen, and what a refusal withdraws from search is remembered for the tab only (`refused` in `spaces.ts`).
 - **401, 403, sign-out:** rule 9, unchanged.
 
 **What a removed member can see.** The device ledger opens only the launch's snapshot, so nothing fetched after a removal is opened with device keys. What else a removed member could read is unchanged by this note (`groups-threat-model.md` 3.5, including its withheld-removal residual).
@@ -230,10 +249,11 @@ When the sync answers:
 
 A new core call, `AreaLedger::open_batch`, serves both ledgers. The generic batch resolver doesn't reproduce `open_listed_node`: it takes the current parent key without the exact epoch check, opens previous envelopes as plain node keys, and skips roots (`batch.rs:299–398`). So:
 
-- **Cache hits first.** A row whose key the ledger already holds at that epoch is taken as the serial path takes it, with the extra area-version condition for roots (`area_ledger.rs:1058–1097`).
+- **Cache hits first.** A row whose key the ledger already holds at that epoch is taken as the serial path takes it, with the extra area-version condition for roots (`open_listed_node` in `area_ledger.rs`).
 - **Waves by depth.** For a miss, the parent is resolved by the ledger's own resolver (current, previous, pending, previous-root, with the exact epoch), and only after the parent was admitted.
 - **In parallel:** only the key unwrap and the metadata open.
 - **Admission in batch order:** the root and previous-root rules run serially. A key that opened is kept even when its metadata didn't open.
+- **Kept envelopes and frozen rows stay out of the batch.** Looking for another key that opens an item (`judge_look`, `put_back_kept`, #735 and #743) asks the server and may write, so it is the live ledger's, row by row, as today.
 - **Holding it to that:** fixtures for mid-rotation roots, pending keys, failed metadata, interrupted batches, cached nodes with unavailable parents, and roots reopened under another area version. They run against the TS twin and the `area_ledger` fuzz target.
 
 The apps drop their family refusals (`Vault+Batch.swift:69`, `Batch.kt:122`).
@@ -278,7 +298,7 @@ The epoch is a number the family accepts up to its counter (`epochWasAllocated`,
 - Family **uploads** pool on every client, as the web's already do.
 - Family **folders** draw at the write.
 - A pool carries a generation, so a refill that lands after the pool was dropped is discarded. It is dropped on a write version change, on leaving, and on `rotating`.
-- The comment at `client.ts:2256` and step 7 of the fast-open note are corrected: the reason is liveness, not keys.
+- The comment on `folderEpochs` and step 7 of the fast-open note are corrected: the reason is liveness, not keys.
 - Server tests: a pooled epoch from before a finished roster rotation lands under the re-keyed root; the same with an old `parentKeyEpoch` answers `stale`.
 
 ## 4. Threats and invariants
@@ -299,29 +319,33 @@ Residuals:
 
 ## 5. Order of the work
 
-Client parity: each PR changes the web, the iPhone with the Mac, and Android, with the core where it applies.
+The web goes first: it already has a copy of each family folder and the write gate, so only the keys come late there. The core's part follows, then the phones, whose files are being changed by the sealed kept files (`docs/phone-lock-design.md`). So most of these PRs change one client; what the others get, and when, is said in each.
 
-1. **Marks and the numbers before.**
-    - Marks: `open:family-rows` and `open:family-ready` on the web; `Family rows` and `Build family index` signposts; Android `Trace` sections and `HushOS.open` lines.
-    - Data: a test family with a 2,000-item folder and the 10,021-item tree.
-    - Cases, measured apart: a reopen; a launch into a family folder; a cold check, a warm one, and one with a missing self-grant.
-    - Places: the iPhone 16 Pro; the Mac, by a new interval in `FamilyEnumerator` (today's `List folder` is the own drive's enumerator); Chromium against a production build; the Android emulator.
-    - Also the own drive's first rows with families present.
-2. **Server preconditions:**
-    - the item's `keyEpoch` sent by every client on moves and restores, including the web's restore to the top, which drops it today (`client.ts:4181–4194`, `api.ts:684–688`), and then required in family folders;
-    - the feed checking membership in its own transaction.
+**Alone, in any order.** Each is worth having without the rest.
 
-    Two changes go out on their own and nothing here waits for them: moves, shares, links and copies naming the change sequence (the own drive has the same gap today), and epoch pools for uploads on the phones (3.6).
+1. **The server's feed** checks membership in the transaction that reads the page.
+2. **Marks and the numbers before,** on the web: `open:family-rows` and `open:family-ready`, and this note.
+3. **The history check when two marks merge** (3.2), in `packages/crypto` and the core together, since both have the gap: `settlePin`, `mergePin` and `merge_pin`.
+4. **The pooled epochs** of the web's upload queue (3.6).
 
-3. **Family state on the device:** the per-family and per-workspace state, the inventory, the web's route 2 reconciliation, refusals carried apart, generations, and the self-grant before the feed. All of it is worth having without fast open, with tests before any device draw.
-4. **Core:**
-    - the kept key under the device record's seal;
-    - the guard check against the record;
-    - the device ledger;
-    - `AreaLedger::open_batch`, with the TS twin, fixtures and fuzz.
-5. **The store:** the Android migration, scoped thumbnails, the schema, kept keys, the members' keys and names for the marks (3.1), family pulls on `Feed`. Nothing draws from it yet.
-6. **Draw from the device** (3.2, 3.3), with batches on the phones and the web's provisional gates. This is the change that should be felt.
-7. **The numbers after**, written here. The web's pool for family records (3.5) is decided from them.
+**The web.**
+
+5. **Family state on the device:** the inventory, `suspended` and removed kept across a restart, refusals carried apart from failures, store generations, acceptance generations, and the self-grant after settlement. With tests, and before any device draw.
+6. **The kept keys:** the area key, and the members' keys and names for the marks (3.1), sealed and wiped with the family. One PR with 7 if 5 and this turn out small, since keys nothing uses are hard to review alone.
+7. **The draw from the device** (3.2, 3.3): the device ledger in the worker, the provisional gates, the sidebar from the inventory. This is the change that should be felt. Then the numbers again, written here; the pool for family records (3.5) is decided from them.
+
+**The core,** after 7 has shown the shape holds, and after identity v3's seals and lists, which change the same signature checks:
+
+8. the kept keys under the device record's seal, the guard check against the record, and the device ledger;
+9. `AreaLedger::open_batch`, with the TypeScript twin, fixtures and fuzz.
+
+**The phones,** after the sealed kept files are in:
+
+10. **The store:** the Android migration, the schema, the inventory and states, the kept keys and the members' keys and names, family pulls on `Feed`. Nothing draws from it yet. `Family rows` and `Build family index` signposts and Android's `Trace` sections come with it, for the numbers before.
+11. **The draw from the device,** with batches, on the iPhone and Android together. The server requires `keyEpoch` in family folders before this one is released. That turns away moves and restores from phone apps up to 1.15.0, so the owner hears of it first.
+12. **The numbers after,** written here.
+
+Measured apart on the phones: a reopen; a launch into a family folder; a cold check, a warm one, and one with a missing self-grant; the own drive's first rows with families present. On the iPhone 16 Pro and the Android emulator; the Mac by an interval in `FamilyEnumerator`.
 
 ## 6. Decided
 
