@@ -68,7 +68,8 @@ async function deleteForever(id: string) {
     await ok(drive.trashNode({ workspaceId: owner.workspaceId, nodeId: id, writer: owner.userId }));
     await ok(drive.purgeNode({ workspaceId: owner.workspaceId, nodeId: id, writer: owner.userId }));
     while (await drive.purgeDescendants());
-    while (await drive.deleteExpiredTombstones(0));
+    // Past their window by either clock: `purged_at` is this machine's, now() the database's.
+    while (await drive.deleteExpiredTombstones(-1));
 }
 
 /*
