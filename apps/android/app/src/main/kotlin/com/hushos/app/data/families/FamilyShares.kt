@@ -736,7 +736,7 @@ internal fun Vault.catchUpFamily(groupId: String) {
     sync.sync(summary)
 }
 
-private fun Vault.familyUserIdOrNull(): String? = runCatching { api.session.userId.lowercase() }.getOrNull()
+internal fun Vault.familyUserIdOrNull(): String? = runCatching { api.session.userId.lowercase() }.getOrNull()
 
 /*
  * A share or link this account made here, put on the folder's list as an entry for its item and recipient, replacing any

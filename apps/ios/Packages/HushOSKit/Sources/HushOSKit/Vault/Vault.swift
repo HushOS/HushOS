@@ -231,6 +231,12 @@ public actor Vault {
     var keptSaid: [String: KeptSaid] = [:]
     /* Items set aside that a look here found nothing opens, at the change number each had then (Vault+Looks). */
     var shutHere: [NodeRef: UInt64] = [:]
+    /* What this phone keeps of the backup record, as last read or written here (Vault+Backup). */
+    var backupHeld: BackupKept?
+    /* This device's id in the account, in place of the keychain's: a test's own. */
+    var backupDeviceId: String?
+    /* A yes is written right after the share it is for, so a look in between finds the share alone: the rest before the second. */
+    var backupRest: Duration = .seconds(5)
     /* How long a walk rests when the server has had too many looks from this account (429). */
     var lookRest: Duration = .seconds(10)
     var keptWalks: [String: KeptWalk] = [:]

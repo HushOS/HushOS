@@ -584,6 +584,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var familyJudge: FamilySync? = null
     /* This session's family sync: one per vault, so one per session in this process. */
     val families: FamilySync by lazy { FamilySync(this) }
+    /* The `backup` record: where this account's devices back photos up to, and who may see them there. */
+    val backup: Backup by lazy { Backup(this) }
     /*
      * A transfer job's own family sync (FamilyUploads): it accepts the family into this vault's ledger as the app's does,
      * but never sweeps family copies (the app's are not its to judge). Only a job's vault takes this one.
@@ -2664,7 +2666,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * included), so the children open under the keys their new envelopes are wrapped in. Parents first. Above a share's root
      * the keys are the granter's: those stay closed, and a row the page can't open keeps the one held.
      */
-    private fun openFolder(page: com.hushos.app.data.drive.Listing, ws: String) {
+    internal fun openFolder(page: com.hushos.app.data.drive.Listing, ws: String) {
         var pending = page.ancestors.filter { it.workspaceId == ws }
         repeat(pending.size) { pending = pending.filter { runCatching { open(it, replace = true) }.isFailure } }
         runCatching { open(page.folder, replace = true) }.onFailure {
