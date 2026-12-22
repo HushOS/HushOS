@@ -268,6 +268,9 @@ export const opaqueLoginAttempts = pgTable(
         credentialVersion: integer('credential_version'),
         profileVersion: smallint('profile_version').notNull(),
         serverState: text('server_state').notNull(),
+        // The id of the seal key of the server that started this (docs/opaque-auth-design.md,
+        // "The password envelope at rest"): a finish under another setup seals nothing.
+        sealKeyId: bytea('seal_key_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     },
@@ -306,6 +309,9 @@ export const accountEnrollments = pgTable(
         verifiedAt: timestamp('verified_at', { withTimezone: true }),
         // What the person came for (a plan, a referral), carried until the account exists.
         intent: jsonb().$type<SignupIntent>(),
+        // The seal key's id of the server that started the sign-up, as on a sign-in's attempt;
+        // empty once servers with two setups have.
+        sealKeyId: bytea('seal_key_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     },
@@ -383,6 +389,8 @@ export const accountRecoveryAttempts = pgTable(
             .notNull()
             .references(() => accountEnrollments.id, { onDelete: 'cascade' }),
         credentialVersion: integer('credential_version').notNull(),
+        // As on a sign-in's attempt.
+        sealKeyId: bytea('seal_key_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     },

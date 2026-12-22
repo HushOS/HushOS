@@ -3,7 +3,7 @@ import {
     deriveAccountKeySealKey,
     sealWrappedAccountKey,
 } from '@hushos/crypto/account-key-seal/server';
-import { KEY_STRETCHING, OPAQUE_IDENTIFIERS } from '@hushos/crypto';
+import { createCryptoSession, KEY_STRETCHING, OPAQUE_IDENTIFIERS } from '@hushos/crypto';
 import { client, server as opaque } from '@hushos/crypto/server';
 import { deriveTwoStepKey } from '@hushos/crypto/two-step/server';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -109,6 +109,38 @@ async function changePassword(who: Account, to: string) {
     return { shown: challenge.envelope, sent };
 }
 
+const SIGN_UP_PASSWORD = 'long enough words';
+/* A sign-up with the keys the web's own worker makes, the email confirmed by its link. */
+async function signUp() {
+    const email = `${randomBytes(6).toString('hex')}@hush.example`;
+    await edge.call('POST', '/register/email', { email });
+    const { text } = edge.verifications.at(-1)!;
+    const opened = await edge.call('POST', '/register/verify', {
+        token: /#verify=([A-Za-z0-9_-]{43})/.exec(text)![1],
+    });
+    const enrollment = opened.enrollment!;
+    const session = createCryptoSession();
+    let id = 0;
+    const own = (operation: string, input: unknown) =>
+        session.handle({ id: ++id, operation, input } as Parameters<typeof session.handle>[0]);
+    const started = await edge.call(
+        'POST',
+        '/register/start',
+        await own('registerStart', { password: SIGN_UP_PASSWORD }),
+        { enrollment },
+    );
+    const details = (await own('registerFinish', started.body)) as { envelope: unknown };
+    const reply = await edge.call(
+        'POST',
+        '/register/finish',
+        { name: 'Maya', ...details },
+        { enrollment },
+    );
+    expect(reply.status).toBe(200);
+    const who: Account = { userId: reply.body.user.id, email, phrase: '' };
+    return { who, sent: details.envelope };
+}
+
 const sealKey = async (setup: string) =>
     deriveAccountKeySealKey(new Uint8Array(Buffer.from(setup, 'base64url')));
 
@@ -191,6 +223,75 @@ describe('sealing stored account keys', () => {
         const envelope = await envelopeOf(who, 'another password entirely');
         expect(envelope).toMatchObject({ envelopeVersion: 1, credentialVersion: 2 });
         expect(Buffer.from(envelope.encryptedKey, 'base64url')).toHaveLength(48);
+    }, 60_000);
+});
+
+describe('a start on one server, a finish on another with a wrong setup', () => {
+    /* Two servers on one database, both up for half an hour. The accounts belong to `right`. */
+    let right: Edge;
+    let wrong: Edge;
+    let who: Account;
+    let sent: ReturnType<typeof asSent>;
+    beforeEach(async () => {
+        right = edge;
+        who = await right.account();
+        sent = asSent(await stored(who));
+        vi.resetModules();
+        wrong = await loadEdge({ OPAQUE_SERVER_SETUP: opaque.createSetup() });
+        wrong.startsOn(right);
+        up = HALF_HOUR;
+        edge = wrong;
+    });
+    afterEach(async () => {
+        await wrong.closeDatabase();
+        edge = right;
+    });
+
+    /* Nothing sealed; and the server the password belongs to lets the person in, and seals it. */
+    async function kept(person: Account, password: string, envelope: unknown) {
+        expect(await plain(person)).toBe(true);
+        edge = right;
+        expect(await envelopeOf(person, password)).toEqual(envelope);
+        expect(await plain(person)).toBe(false);
+        expect(await envelopeOf(person, password)).toEqual(envelope);
+    }
+
+    test('a sign-in leaves the row as it is', async () => {
+        expect(await envelopeOf(who)).toEqual(sent);
+        await kept(who, PASSWORD, sent);
+    }, 60_000);
+
+    test('a password change is stored plain', async () => {
+        const change = await changePassword(who, 'another password entirely');
+        await kept(who, 'another password entirely', change.sent);
+    }, 60_000);
+
+    test('a reset is stored plain', async () => {
+        const { reply } = await edge.reset(who, who.phrase, 'another password entirely');
+        expect(reply.status).toBe(200);
+        await kept(who, 'another password entirely', asSent(await stored(who)));
+    }, 60_000);
+
+    test('a sign-up is stored plain', async () => {
+        const made = await signUp();
+        await kept(made.who, SIGN_UP_PASSWORD, made.sent);
+    }, 60_000);
+
+    test('and with one server, or two with one setup, each is sealed at once', async () => {
+        edge = right;
+        const made = await signUp();
+        expect(await plain(made.who)).toBe(false);
+        expect(await envelopeOf(made.who, SIGN_UP_PASSWORD)).toEqual(made.sent);
+    }, 60_000);
+
+    test('what a server from before started seals nothing', async () => {
+        edge = right;
+        const { proof } = await edge.passwordProof('/login/start', { email: who.email });
+        // It names the columns it knows, and this isn't one.
+        await run('update opaque_login_attempts set seal_key_id = null', []);
+        expect((await edge.call('POST', '/login/finish', proof)).status).toBe(200);
+        await edge.quiet();
+        expect(await plain(who)).toBe(true);
     }, 60_000);
 });
 

@@ -185,6 +185,20 @@ export async function getEnrollment(enrollmentTokenHash: Buffer) {
     return enrollment ?? null;
 }
 
+/*
+ * Notes the seal key's id of the server that starts a sign-up. An enrollment is started as often
+ * as its tabs ask: once servers with two setups have, which of them made the record is unknown,
+ * and the id stays empty.
+ */
+export async function noteRegistrationStart(enrollmentId: string, sealKeyId: Buffer) {
+    await db
+        .update(accountEnrollments)
+        .set({
+            sealKeyId: sql`case when coalesce(${accountEnrollments.sealKeyId}, ${sealKeyId}) = ${sealKeyId} then ${sealKeyId} else ''::bytea end`,
+        })
+        .where(eq(accountEnrollments.id, enrollmentId));
+}
+
 export async function registerAccount(input: {
     enrollmentTokenHash: Buffer;
     initialQuotaBytes: bigint;

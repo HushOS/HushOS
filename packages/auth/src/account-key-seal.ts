@@ -23,6 +23,10 @@ import { AuthError } from './tokens';
  * made or has just accepted: where a device stores a new password, and at a password sign-in for
  * a row that is still plain. So a wrong OPAQUE_SERVER_SETUP can't take a key from someone the
  * right one would let in. No other account's row is ever touched.
+ *
+ * Each of these is two requests, and with two processes the second may reach one with another
+ * setup, which OPAQUE's finish doesn't notice. So the start keeps its seal key's id with the
+ * attempt, and a finish seals only under that same key.
  */
 
 type StoredKey = typeof accountKeys.$inferSelect;
@@ -49,27 +53,44 @@ function ownKey() {
     return sealKey;
 }
 
+/* What a start keeps with its attempt: which setup it answered under. No secret. */
+export const sealKeyId = async () => (await ownKey()).id;
+
+/* This server's key, if it may seal what an attempt started under `startedUnder` ends in. */
+async function keyToSeal(startedUnder: Buffer | null) {
+    if (!settled() || !startedUnder) return null;
+    const own = await ownKey();
+    return own.id.equals(startedUnder) ? own : null;
+}
+
 /* The columns a checked envelope is stored as, beside the password record that came with it. */
 export async function envelopeToStore(
+    startedUnder: Buffer | null,
     userId: string,
     credentialVersion: number,
     envelope: { wrappingSalt: Buffer; wrappingNonce: Buffer; encryptedKey: Buffer },
 ) {
-    if (!settled()) return { ...envelope, envelopeVersion: 1 };
+    const own = await keyToSeal(startedUnder);
+    if (!own) return { ...envelope, envelopeVersion: 1 };
     const sealed = await sealWrappedAccountKey({
         wrapped: envelope.encryptedKey,
         userId,
         credentialVersion,
-        with: await ownKey(),
+        with: own,
     });
     return { ...envelope, envelopeVersion: 2, encryptedKey: Buffer.from(sealed) };
 }
 
 /* Seals a row that is still plain. Only for an account whose password OPAQUE has just accepted. */
-export async function sealAfterSignIn(key: StoredKey) {
-    if (!settled() || key.encryptedKey.length !== WRAPPED_ACCOUNT_KEY_BYTES) return;
-    const { encryptedKey } = await envelopeToStore(key.userId, key.credentialVersion, key);
-    await accountKeysRepository.storeSealedAccountKey(key, encryptedKey);
+export async function sealAfterSignIn(startedUnder: Buffer | null, key: StoredKey) {
+    if (key.encryptedKey.length !== WRAPPED_ACCOUNT_KEY_BYTES) return;
+    const { envelopeVersion, encryptedKey } = await envelopeToStore(
+        startedUnder,
+        key.userId,
+        key.credentialVersion,
+        key,
+    );
+    if (envelopeVersion === 2) await accountKeysRepository.storeSealedAccountKey(key, encryptedKey);
 }
 
 const REFUSALS = {

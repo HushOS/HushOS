@@ -84,6 +84,8 @@ stored = 0x01 || keyId || nonce(24) || XChaCha20-Poly1305-IETF(encryptedKey, sea
 
 So a wrong setup pasted in can't take a key from anyone the right one would let in: it accepts none of their passwords, and no sign-in touches another account's row. An account nobody signs in to keeps its plain row until someone does.
 
+Each of these is a start and a finish, and behind a load balancer the finish can reach a process with another setup. OPAQUE doesn't notice: it checks the finish against the state the start saved. So the start keeps its seal key's id with the attempt (`seal_key_id`; on a sign-up, with the enrollment), and the finish seals only if that is its own key's id. Otherwise a new password's envelope is stored plain, and a sign-in leaves the row as it is. An enrollment started under two setups, or an attempt with no id, seals nothing.
+
 A process seals nothing until it has been up for 30 minutes, so a rolling update has ended by then and one taken back at once leaves nothing sealed. A password changed on it before that is stored plain, and sealed at the next sign-in.
 
 **A setup lost or wrong.** A row under another key, or one that doesn't open, is answered 503 before a session or a second step is made, and left as it is. At its first readiness check (`/api/ready`) each web process logs how many accounts are sealed under a setup it doesn't have. A process that finds no setup, in its environment or the database, in a database that has accounts, refuses to make one.

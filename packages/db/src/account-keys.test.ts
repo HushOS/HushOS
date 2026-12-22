@@ -5,7 +5,8 @@ import { registered } from '../test/accounts';
 import { closeDatabase, resetDatabase } from '../test/helpers';
 import { ensureServerSetup, getAccountKey, storeSealedAccountKey } from './account-keys';
 import { db } from './client';
-import { accountKeys, serverSecrets } from './schema';
+import { noteRegistrationStart } from './auth';
+import { accountEnrollments, accountKeys, serverSecrets } from './schema';
 
 beforeEach(resetDatabase);
 afterAll(closeDatabase);
@@ -33,6 +34,30 @@ test('a sealed key replaces only the row it was made from', async () => {
     expect(await storeSealedAccountKey((await getAccountKey(user.id, 2))!, sealed)).toBe(true);
     expect(await keyOf(user.id)).toMatchObject({ encryptedKey: sealed, envelopeVersion: 2 });
     expect((await keyOf(other.user.id)).encryptedKey).toHaveLength(48);
+});
+
+test('a sign-up started under two setups is no longer any one’s', async () => {
+    const [enrollment] = await db
+        .insert(accountEnrollments)
+        .values({
+            email: 'new@hush.example',
+            normalizedEmail: 'new@hush.example',
+            verificationTokenHash: randomBytes(32),
+            expiresAt: new Date(Date.now() + 60_000),
+        })
+        .returning();
+    const [one, other] = [randomBytes(8), randomBytes(8)];
+    const startedUnder = async (id: Buffer) => {
+        await noteRegistrationStart(enrollment!.id, id);
+        const [row] = await db.select().from(accountEnrollments);
+        return row!.sealKeyId;
+    };
+    expect(await startedUnder(one)).toEqual(one);
+    expect(await startedUnder(one)).toEqual(one);
+    // From here on nobody knows which of the two made the record a finish brings.
+    expect(await startedUnder(other)).toHaveLength(0);
+    expect(await startedUnder(other)).toHaveLength(0);
+    expect(await startedUnder(one)).toHaveLength(0);
 });
 
 describe('the server setup kept in the database', () => {

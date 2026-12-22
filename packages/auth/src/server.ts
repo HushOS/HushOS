@@ -62,7 +62,7 @@ import {
     takeTry,
     triesLeft,
 } from './signup-code';
-import { envelopeFromStore, envelopeToStore, sealAfterSignIn } from './account-key-seal';
+import { envelopeFromStore, envelopeToStore, sealAfterSignIn, sealKeyId } from './account-key-seal';
 
 import {
     ENVELOPE_VERSION,
@@ -194,7 +194,8 @@ async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: B
 /*
  * Consumes a password proof a signed-in session made (`boundAttemptHolds` has every check)
  * and throws `failure` unless it holds. A proof that holds takes its start off the
- * unfinished count.
+ * unfinished count. Answers the seal key's id the start kept
+ * (account-key-seal.ts); of its callers only the password change stores a key and uses it.
  */
 export async function consumeBoundAttempt(
     purpose: BoundPurpose,
@@ -215,8 +216,9 @@ export async function consumeBoundAttempt(
         },
         proof.finishLoginRequest,
     );
-    if (!holds) throw failure();
+    if (!attempt || !holds) throw failure();
     await authRepository.releaseRateLimit(hash(`auth:security:unfinished:${user.id}`));
+    return attempt.sealKeyId;
 }
 
 const INTENT_VALUE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -455,19 +457,18 @@ export async function startRegistration(
     );
     await ready;
     const setup = await serverSetup();
+    let response;
     try {
-        return {
-            ...server.createRegistrationResponse({
-                serverSetup: setup,
-                userIdentifier: enrollment.id,
-                registrationRequest,
-            }),
-            userId: enrollment.id,
-            profileVersion: OPAQUE_PROFILE_VERSION,
-        };
+        response = server.createRegistrationResponse({
+            serverSetup: setup,
+            userIdentifier: enrollment.id,
+            registrationRequest,
+        });
     } catch {
         throw new AuthError('Could not start registration. Please try again.');
     }
+    await authRepository.noteRegistrationStart(enrollment.id, await sealKeyId());
+    return { ...response, userId: enrollment.id, profileVersion: OPAQUE_PROFILE_VERSION };
 }
 
 function decodeField(value: string, length: number) {
@@ -528,11 +529,16 @@ export async function finishRegistration(
         registrationRecord: input.registrationRecord,
         profileVersion: OPAQUE_PROFILE_VERSION,
         serverSetupId: config().serverSetupId,
-        envelope: await envelopeToStore(enrollment.id, input.envelope.credentialVersion, {
-            wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
-            wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
-            encryptedKey: decodeField(input.envelope.encryptedKey, 48),
-        }),
+        envelope: await envelopeToStore(
+            enrollment.sealKeyId,
+            enrollment.id,
+            input.envelope.credentialVersion,
+            {
+                wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
+                wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
+                encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+            },
+        ),
     });
     if (result.status === 'exists')
         throw new AuthError('An account already uses this email. Please sign in.', 409);
@@ -602,6 +608,7 @@ export async function startLogin(
         credentialVersion: credential?.version ?? null,
         profileVersion: OPAQUE_PROFILE_VERSION,
         serverState: response.serverLoginState,
+        sealKeyId: await sealKeyId(),
         purpose: binding?.purpose ?? 'login',
         sessionTokenHash: binding?.sessionTokenHash ?? null,
         expiresAt: new Date(Date.now() + 5 * 60_000),
@@ -665,8 +672,8 @@ export async function finishLogin(
     );
     if (!held) throw failure();
     await envelopeFromStore(held);
-    // OPAQUE has accepted this account's password under this setup, which is what sealing asks.
-    afterReply(sealAfterSignIn(held), (error) =>
+    // OPAQUE has accepted this account's password, under the setup the start had.
+    afterReply(sealAfterSignIn(attempt.sealKeyId, held), (error) =>
         serverLog.error({
             message: 'A stored account key could not be sealed after a sign-in.',
             failure: error instanceof Error ? error.name : typeof error,
@@ -1878,6 +1885,7 @@ export async function startRecovery(
         userId: credential.userId,
         enrollmentId: enrollment.id,
         credentialVersion: credential.version,
+        sealKeyId: await sealKeyId(),
         expiresAt: new Date(Date.now() + 5 * 60_000),
     });
     return {
@@ -1954,11 +1962,16 @@ export async function finishRecovery(
         serverSetupId: config().serverSetupId,
         envelope: {
             keyVersion: input.envelope.keyVersion,
-            ...(await envelopeToStore(attempt.userId, input.envelope.credentialVersion, {
-                wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
-                wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
-                encryptedKey: decodeField(input.envelope.encryptedKey, 48),
-            })),
+            ...(await envelopeToStore(
+                attempt.sealKeyId,
+                attempt.userId,
+                input.envelope.credentialVersion,
+                {
+                    wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
+                    wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
+                    encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+                },
+            )),
         },
         recovery: decodeRecovery(
             input.recovery,
@@ -2380,7 +2393,7 @@ export async function finishSecurityChange(
     );
     const failure = () =>
         new AuthError('Account security could not be changed. Sign in again and retry.', 409);
-    await consumeBoundAttempt(input.action, user, token, input, failure);
+    const startedUnder = await consumeBoundAttempt(input.action, user, token, input, failure);
     // The replacement registration record must parse before anything is stored.
     try {
         const { startLoginRequest } = client.startLogin({ password: randomToken() });
@@ -2429,7 +2442,7 @@ export async function finishSecurityChange(
             registrationRecord: input.registrationRecord,
             envelope: {
                 keyVersion,
-                ...(await envelopeToStore(user.id, input.envelope.credentialVersion, {
+                ...(await envelopeToStore(startedUnder, user.id, input.envelope.credentialVersion, {
                     wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
                     wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
                     encryptedKey: decodeField(input.envelope.encryptedKey, 48),
