@@ -1,0 +1,51 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_94780b930b87d7::t_6731bed63d9ea1 373,1300,1389,2533,2829,2943,3061,3840,3877,3884-3885,3890-3891,3901
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_94780b930b87d7::t_261921c95713df 200-201,635,638,842,852
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_94780b930b87d7::t_3426f87288d0c3 399-400
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_94780b930b87d7::t_384bcfc8dd3c26 426,800,1944,2222,2226,2477,2486,3551,3700,4484,4493,4639,4710,4739-4740,5225,5266
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_94780b930b87d7::t_6233572edf1ca8 520,529
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_94780b930b87d7::t_c5aba2c3a88474 289,298,302,513,568,655,712,735,744,1038
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_94780b930b87d7::t_6f7a60d3e5803a 502,582,614,648,796,817,854,902,922,927,974,1023,1144,1273-1274,1327-1330,1332,1493,1519
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_94780b930b87d7::t_c6801c86f95ef9 292,352
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  s_94780b930b87d7::t_5b77d3481f8892 566
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_94780b930b87d7::t_88c2ab5022429e 338,361
+apps/ios/App/Drive/ActionSheets.swift
+  s_94780b930b87d7::t_da5b40020d6516 134,205,320,380,404,520,837,867
+apps/ios/App/Drive/DriveStore.swift
+  s_94780b930b87d7::t_c058b670739dc9 1359-1360,2107,2117,2335
+apps/ios/App/Drive/NodeActions.swift
+  s_94780b930b87d7::t_9d3ea2fbea772f 575
+apps/ios/App/Drive/RecentsView.swift
+  s_94780b930b87d7::t_d002b618aafad7 916,919
+apps/ios/App/Sharing/Received.swift
+  s_94780b930b87d7::t_2ec7db4e2c11ed 147,384,552,604,626,629,646,821-822
+apps/ios/App/Sharing/Sharing.swift
+  s_94780b930b87d7::t_0acdf52858aaae 259,339,355,479,821,836,842,860,954,1058,1229
+apps/ios/App/Viewers/Viewer.swift
+  s_94780b930b87d7::t_63b71dfab70af8 267,520
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6c8cf7f6a84ed2632a42795f3a9bf2edac051bf",
+  "prompts": {},
+  "sessions": {
+    "s_94780b930b87d7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad6ef8de9a643d255",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
