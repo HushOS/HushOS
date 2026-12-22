@@ -492,6 +492,7 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
         heard()
     }
     if (!newKeys) return if (putsBack) Repaired.LOOK else left()
+    // Not one the change ended by setting aside, whose name is as it was.
     val rekeyed = try {
         if (!family) !rekey(RekeyTop(node, thawing || node.frozen)).aside else when (rekeyFamilyItem(ws, item.node.id, thawing)) {
             Rekey.REKEYED -> true

@@ -166,6 +166,31 @@ class LooksTest {
     }
 
     /*
+     * A folder this phone had open got new keys on another device, and its name doesn't open since. What is in it can still have
+     * its own keys changed here. Fails if the key this phone held is taken for the folder's: the change would never end.
+     */
+    @Test
+    fun anItemInAFolderHeldFromBeforeAndNamelessSinceGetsNewKeys() {
+        val top = server.folder(server.root, "Top")
+        val sub = server.folder(top, "Sub")
+        for (folder in listOf(server.root, top, sub)) vault.listChildren(folder)
+        val item = vault.item(sub)!!
+        val target = server.node(top).keyEpoch + 100
+        server.startRun(top, target)
+        server.rekeyedElsewhere(top, top)
+        server.finishedElsewhere(top)
+        server.node(top).metadataEnvelope = noise(300)
+        server.node(top).metadataUnopened = true
+        server.touch(top)
+        server.epochsPast(target)
+        assertFalse(vault.rotate(item).aside)
+        assertTrue(server.node(sub).keyEpoch > target)
+        assertEquals(target, server.node(sub).parentKeyEpoch)
+        assertFalse(server.running(sub))
+        assertEquals("Sub", server.record(sub).name)
+    }
+
+    /*
      * The change's own item opens for nobody, on a phone that knows it only as owed: set aside in one turn, the change is found
      * ended in the next, and is said to have set it aside. Fails if it is said to have its new keys.
      */

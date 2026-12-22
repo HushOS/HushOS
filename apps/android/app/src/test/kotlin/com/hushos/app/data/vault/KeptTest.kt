@@ -397,7 +397,34 @@ class KeptTest {
         assertTrue(server.node(f).keyEpoch > epoch)
         assertEquals(listOf("f.txt"), names(f))
         assertEquals(listOf(f to carol), restored.map { it.nodeId to it.by })
+        assertFalse(server.requests.any { it.endsWith("/metadata") })
         assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * The same, but the key is gone again as the change begins, so the change leaves the item as it was: nothing is said to be
+     * back. Fails if it is said once the change ended, whatever that came to: its name is still written over.
+     */
+    @Test
+    fun anItemItsChangeSetsAsideAgainIsNotSaidToBeBack() {
+        val epoch = server.node(f).keyEpoch
+        server.renamedBy(carol, f, null)
+        server.movedBy(carol, f, b, Wrapped.Garbage)
+        server.node(f).frozen = true
+        server.extraRoutes = { method, path, _, _ ->
+            if (method == "POST" && path.last() == "rotation" && shelf.keys[f] != null) {
+                shelf.keys.remove(f)
+                shelf.names.remove(f)
+                server.node(f).keyEnvelope = base64urlEncode(randomBytes(72u))
+                server.touch(f)
+            }
+            null
+        }
+        assertEquals(emptyList<RestoredItem>(), look())
+        assertEquals(setOf(f to true), server.starts.toSet())
+        assertFalse(server.running(f))
+        assertEquals(listOf(listOf(f)), server.freezes)
+        assertEquals(epoch, server.node(f).keyEpoch)
     }
 
     /*

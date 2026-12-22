@@ -417,8 +417,32 @@ extension OnFakeDrive {
         for _ in 0 ..< 2 { restored += await look(b.vault, shelf, in: server.workspace) }
         #expect(server.nodes[server.f]?.frozen != true && server.nodes[server.f]?.keyEpoch == 2)
         #expect(try server.record(server.f) == "f.txt")
+        #expect(b.sent.bodies("metadata").isEmpty)
         #expect(restored == [RestoredItem(ref: NodeRef(workspaceId: server.workspace, nodeId: server.f), by: Self.carol)])
         try isWhole(server, shelf)
+    }
+
+    /*
+     * The same, but the key is gone again as the change begins, so the change leaves the item as it was: nothing is said to be
+     * back. Fails if it is said once the change ended, whatever that came to: its name is still written over.
+     */
+    @Test func anItemItsChangeSetsAsideAgainIsNotSaidToBeBack() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        try server.renamedBy(Self.carol, server.f, to: nil)
+        try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
+        try server.mark(server.f) { $0.frozen = true }
+        let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+        server.intercept = { method, path, _ in
+            guard method == "POST", path.last == "rotation", shelf.keys[server.f] != nil else { return nil }
+            (shelf.keys[server.f], shelf.names[server.f]) = (nil, nil)
+            try server.mark(server.f) { $0 = $0.at(epoch: $0.keyEpoch, parentKeyEpoch: $0.parentKeyEpoch, keyEnvelope: noise); $0.frozen = true }
+            return nil
+        }
+        #expect(await look(b.vault, shelf, in: server.workspace).isEmpty)
+        #expect(server.starts.contains { $0.id == server.f && $0.frozen } && server.running.isEmpty)
+        #expect(server.freezes == [[server.f]])
+        #expect(server.nodes[server.f]?.keyEpoch == 1)
     }
 
     /*
