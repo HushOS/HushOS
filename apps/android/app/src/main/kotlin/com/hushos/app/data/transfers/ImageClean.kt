@@ -11,6 +11,7 @@ import com.hushos.core.imageConvertLimits
 import com.hushos.core.imageConvertedName
 import com.hushos.core.toolFailedMessage
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 
 /*
  * Sharing a photo without where it was taken (docs/editing-design.md, "As built: cleaned share copies"), as the web's
@@ -364,13 +365,16 @@ object ImageClean {
                                after: (outcome: Result<T>, closed: Boolean) -> Unit, send: (onSend: () -> Unit) -> T): T {
         val sheet = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val stillOn = { sheet?.isActive != false }
-        return scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        val seen = scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 val outcome = kotlinx.coroutines.withContext(io) { runCatching { grant(cleaned, stillOn, send) } }
                 after(outcome, !stillOn())
                 outcome
             }
-        }.await().getOrThrow()
+        }.await()
+        // An outcome already there is handed over by `await` without a look at the caller's cancel: a closed sheet has had it in `after`.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        return seen.getOrThrow()
     }
 
     /* A definite refusal: the server answered, and made nothing. */

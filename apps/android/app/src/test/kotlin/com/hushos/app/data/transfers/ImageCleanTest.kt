@@ -255,11 +255,12 @@ class ImageCleanTest {
     /*
      * The sheet closes while the share is on its way: one whose request is out is seen through, its outcome said and its copy
      * left with whom it was shared; one not sent yet is stopped and its copy goes. Fails if the result is lost with the sheet,
-     * which would delete what someone was just given.
+     * which would delete what someone was just given, or if the closed sheet is told it as an open one would be. Unconfined runs
+     * the share in place, so its outcome is always there before the caller waits for it; on IO it usually isn't.
      */
     @Test
     fun aSheetClosedOnceTheRequestIsOutNeverTakesTheCopyAway() = runBlocking {
-        for (sent in listOf(true, false)) {
+        for (io in listOf(kotlinx.coroutines.Dispatchers.Unconfined, kotlinx.coroutines.Dispatchers.IO)) for (sent in listOf(true, false)) {
             val drive = FakeDrive(opened("photo", "quadrants.jpg"))
             val cleaned = clean(drive, ImageClean.Mode.COPY)
             val scope = kotlinx.coroutines.CoroutineScope(Job())
@@ -267,14 +268,14 @@ class ImageCleanTest {
             val sheet = kotlinx.coroutines.CoroutineScope(Job())
             var got: String? = null
             val press = sheet.launch {
-                got = ImageClean.seeThrough(scope, kotlinx.coroutines.Dispatchers.IO, cleaned, after = { outcome, closed -> heard += outcome to closed }) { onSend ->
+                got = ImageClean.seeThrough(scope, io, cleaned, after = { outcome, closed -> heard += outcome to closed }) { onSend ->
                     if (sent) { onSend(); sheet.coroutineContext[Job]!!.cancel() } else { sheet.coroutineContext[Job]!!.cancel(); onSend() }
                     "made"
                 }
             }
             press.join()
             scope.coroutineContext[Job]!!.children.forEach { it.join() }
-            assertEquals("the closed sheet hears nothing", null, got)
+            assertEquals("the closed sheet hears nothing ($io, sent: $sent)", null, got)
             val (outcome, closed) = heard.single()
             assertTrue(closed)
             if (sent) {
