@@ -50,6 +50,7 @@ import {
     accountIdentities,
     driveKeptKeys,
     driveKeptNames,
+    driveKeptSteps,
     driveLinks,
     driveNodes,
     driveObjects,
@@ -1351,8 +1352,8 @@ export type Frozen = { id: string; status: FreezeOutcome; changeSeq?: number };
  * Sets aside items whose key opens under nothing, so the change closes around them (kept.ts, isFrozen;
  * docs/drive-design.md, "Items that don't open in a key change"). The server can't tell that it doesn't
  * open: it takes the word of the owner's device (a manager's), which had every kept key to try, for the
- * item as it is (`changeSeq`), in a folder that has its new key. Nothing is lost if that was wrong. The
- * envelope is kept with the path above it, so that the keys it may open under are there for later.
+ * item as it is (`changeSeq`), in a folder that has its new key. Nothing is lost if that was wrong. Every
+ * envelope it has is kept with the path above it, so that the keys it may open under are there for later.
  */
 export async function freezeNodes(input: {
     workspaceId: string;
@@ -1409,6 +1410,26 @@ async function freezeNodeIn(
      */
     const [before] = await tx.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
     if (before!.prevKeyEnvelope) {
+        /*
+         * The one it had from this change stays as a step, with the path above it: a cut look freezes
+         * without being sure, and it may have been good. Then what was made in the folder since is
+         * under that key alone, and names it. Never a kept key of the folder's own: every app refuses
+         * a page with one from a later epoch than its item's.
+         */
+        const above = chain.ancestors.map((ancestor) => ancestor.id);
+        await keepSteps(tx, workspaceId, nodeId, above);
+        await tx
+            .insert(driveKeptSteps)
+            .values({
+                workspaceId,
+                nodeId,
+                keyEpoch: before!.keyEpoch,
+                keyEnvelope: before!.keyEnvelope!,
+                parentId: before!.parentId,
+                parentKeyEpoch: before!.parentKeyEpoch,
+                previous: false,
+            })
+            .onConflictDoNothing();
         /*
          * With the name it had, where a member's batch replaced that too: in its place, if nothing was
          * written over it since. Else the present name stays, and the one from before is kept beside

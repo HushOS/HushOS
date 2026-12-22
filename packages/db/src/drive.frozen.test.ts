@@ -1033,6 +1033,32 @@ describe('a folder given a dead key by a batch', () => {
         expect((await rowOf(child.id)).prevKeyEnvelope).toEqual(before);
     });
 
+    test('frozen by a cut look though her key was good: what was made under it since still opens', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const run = await start(folder, from);
+        const theirs = await run.rekey(from, top, { by: carol.userId });
+        const made = await folder.folder(theirs, 'Made since', carol.userId);
+        const other = await folder.folder(theirs, 'Moved since', owner.userId);
+        expect(await statusOf(folder.move(other, theirs, carol.userId))).toBe('ok');
+        expect(await run.freeze(from)).toBe('ok');
+        const row = await rowOf(from.id);
+        expect([row.keyEpoch, row.prevKeyEnvelope]).toEqual([from.epoch, null]);
+        // One in there deleted forever, with a key kept under that one: the others need it still.
+        const at = { workspaceId: folder.workspaceId, nodeId: other.id, writer: owner.userId };
+        expect(await statusOf(drive.trashNode(at))).toBe('ok');
+        expect(await statusOf(drive.purgeNode(at))).toBe('ok');
+        // Its own label names the key the freeze took out of the folder, and nothing else has it.
+        expect(await judged(folder, [made], { topKey: top.key })).toEqual([rekey]);
+        expect(await run.finish()).toBe(true);
+        // It goes with the freeze: new keys for all of it.
+        const thaw = await start(folder, from, { thaw: true });
+        const now = await thaw.rekey(from, top);
+        await thaw.rekey(made, now);
+        expect(await thaw.finish()).toBe(true);
+        expect(await db.$count(driveKeptSteps)).toBe(0);
+    });
+
     test('renamed after her batch, then frozen: the later name stays, and the one from before is kept beside it', async () => {
         const { folder, top, from, run, theirs } = await deadWithChild();
         const version = (await rowOf(from.id)).metadataVersion;
@@ -1197,6 +1223,76 @@ describe('a folder given a dead key by a batch', () => {
         const epoch = await next(folder);
         await run.rekey(from, top, { epoch, sent: { againAt: epoch } });
         expect((await live()).revokedAt).not.toBeNull();
+    });
+
+    test('frozen as it is, a share still opens with the key it has again; new keys take it along and end a link', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const guest = await account();
+        const granted = {
+            workspaceId: folder.workspaceId,
+            nodeId: from.id,
+            granterUserId: owner.userId,
+            keyEpoch: from.epoch,
+        };
+        const hers = randomBytes(4565);
+        const [share] = await db
+            .insert(driveShares)
+            .values({
+                ...granted,
+                granteeUserId: guest.userId,
+                role: 'viewer',
+                shareEnvelope: hers,
+            })
+            .returning();
+        const [link] = await db
+            .insert(driveLinks)
+            .values({
+                ...granted,
+                tokenHash: randomBytes(32),
+                linkEnvelope: randomBytes(72),
+                linkSalt: randomBytes(16),
+                secretEnvelope: randomBytes(136),
+                hasPassword: false,
+            })
+            .returning();
+        const run = await start(folder, from);
+        // A member’s app seals the share again under the new key, and under the one before it.
+        const sent = {
+            shares: [{ id: share!.id, shareEnvelope: randomBytes(4565), prevShareEnvelope: hers }],
+            links: [
+                { id: link!.id, linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(136) },
+            ],
+        };
+        const theirs = await run.send(from, top, {
+            by: carol.userId,
+            envelope: garbage(),
+            sent,
+        });
+        expect(theirs.status).toBe('ok');
+        expect(await run.freeze(from)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        // The one that opens the key the folder has again outlives the change; a link has only one seal.
+        const served = async () =>
+            (await drive.listSharesForGrantee(guest.userId)).find(({ id }) => id === share!.id);
+        expect(await served()).toMatchObject({
+            prevShareEnvelope: hers,
+            prevKeyEpoch: (await rowOf(from.id)).keyEpoch,
+        });
+        const linkNow = async () =>
+            (await db.select().from(driveLinks).where(eq(driveLinks.id, link!.id)))[0]!;
+        expect(await linkNow()).toMatchObject({ keyEpoch: run.targetEpoch, revokedAt: null });
+        // New keys take the share along. The link’s secret opens under neither key: it ends.
+        const thaw = await start(folder, from, { thaw: true });
+        await thaw.rekey(from, top, {
+            sent: {
+                shares: [{ id: share!.id, shareEnvelope: randomBytes(4565) }],
+                unsealableLinks: [link!.id],
+            },
+        });
+        expect(await thaw.finish()).toBe(true);
+        expect(await served()).toMatchObject({ keyEpoch: thaw.targetEpoch });
+        expect((await linkNow()).revokedAt).not.toBeNull();
     });
 
     test('is never the way in a personal drive, where only the owner sends batches', async () => {

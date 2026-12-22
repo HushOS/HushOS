@@ -299,16 +299,16 @@ export async function dropKept(
 ) {
     if (!nodeIds.length) return;
     const but = settled ? sql`and not (${HELD})` : sql``;
-    const gone = await tx.execute<StepRef>(sql`
+    const gone = await tx.execute<StepRef & { node_id: string; frozen: boolean }>(sql`
         with names as (
             delete from drive_kept_names k using drive_nodes n
             where n.id = k.node_id and k.node_id = any(${uuids(nodeIds)}) ${but}
         )
         delete from drive_kept_keys k using drive_nodes n
         where n.id = k.node_id and k.node_id = any(${uuids(nodeIds)}) ${but}
-        returning k.parent_id, k.parent_key_epoch
+        returning k.parent_id, k.parent_key_epoch, k.node_id, k.frozen
     `);
-    await dropSteps(tx, workspaceId, gone.rows);
+    await dropSteps(tx, workspaceId, await withOwnSteps(tx, workspaceId, gone.rows));
 }
 
 /*
@@ -337,13 +337,26 @@ export async function dropKeptNames(tx: Tx, nodeId: string, hold = false) {
 
 /* As a key change finishes, with the previous envelopes: the kept keys of the items it re-keyed, but a frozen one's. */
 export async function dropReplacedKeys(tx: Tx, workspaceId: string, nodeIds: readonly string[]) {
-    const gone = await tx.execute<StepRef>(sql`
+    const gone = await tx.execute<StepRef & { node_id: string; frozen: boolean }>(sql`
         delete from drive_kept_keys k using drive_nodes n
         where n.id = k.node_id and k.node_id = any(${uuids(nodeIds)}) and k.key_epoch < n.key_epoch
           and not (${HELD}) and not ${isFrozen('n')}
-        returning k.parent_id, k.parent_key_epoch
+        returning k.parent_id, k.parent_key_epoch, k.node_id, k.frozen
     `);
-    await dropSteps(tx, workspaceId, gone.rows);
+    await dropSteps(tx, workspaceId, await withOwnSteps(tx, workspaceId, gone.rows));
+}
+/* And with a freeze, the steps of the item itself: a key a freeze took out of it is one (freezeNodeIn). */
+async function withOwnSteps(
+    tx: Tx,
+    workspaceId: string,
+    gone: readonly (StepRef & { node_id: string; frozen: boolean })[],
+): Promise<StepRef[]> {
+    const thawed = gone.filter((row) => row.frozen).map((row) => row.node_id);
+    if (!thawed.length) return [...gone];
+    const own = await tx.execute<StepRef>(sql`
+        select distinct node_id as parent_id, key_epoch as parent_key_epoch from drive_kept_steps
+        where workspace_id = ${workspaceId} and node_id = any(${uuids(thawed)})`);
+    return [...gone, ...own.rows];
 }
 
 /*
@@ -356,7 +369,8 @@ type StepRef = { parent_id: string; parent_key_epoch: number };
 
 /*
  * The steps that only dropped keys led through. `freed` is all that can be reached from them;
- * `needed`, the part of it that another kept key, or a step outside it, still leads to. Worked out
+ * `needed`, the part of it that another kept key, or a step outside it, still leads to, and what a
+ * folder still frozen has: what is in there may name a key of it that is nowhere else. Worked out
  * as a whole rather than step by step: folders moved into each other at different times can
  * lead round in a circle, which counting references would never free.
  */
@@ -383,6 +397,8 @@ async function dropSteps(tx: Tx, workspaceId: string, refs: readonly StepRef[]) 
             select f.node_id, f.key_epoch from freed f
             where exists (select 1 from drive_kept_keys k
                           where k.parent_id = f.node_id and k.parent_key_epoch = f.key_epoch)
+               or exists (select 1 from drive_kept_keys k
+                          where k.node_id = f.node_id and k.frozen)
                or exists (select 1 from drive_kept_steps s
                           where s.parent_id = f.node_id and s.parent_key_epoch = f.key_epoch
                             and not exists (select 1 from freed o where o.node_id = s.node_id
