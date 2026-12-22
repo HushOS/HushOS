@@ -26,6 +26,7 @@ import {
     type ShareRecordInput,
 } from './family-shares';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
+import { SIZES } from '@hushos/crypto/sizes';
 import { dropKept, inFrozen, isFrozen, isHolder, keepKey, keepName, maySaveFrom } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { heldObjectCondition } from './reports';
@@ -59,6 +60,7 @@ import {
     workspaces,
     workspaceDocuments,
 } from './schema';
+import { bytes } from './schema/bytes';
 
 /*
  * The Drive tree, as docs/drive-design.md fixes it. Every write is one
@@ -2008,7 +2010,7 @@ async function adjustStorage(tx: Tx, workspaceId: string, used: bigint, reserved
 
 /* The version envelope's length follows the object's suite: the key alone (1), or the key with the sizes (2 and 3). */
 export function envelopeLengthFor(contentSuite: number) {
-    return contentSuite === 1 ? 72 : 84;
+    return SIZES.versionEnvelope[contentSuite === 1 ? 1 : 3];
 }
 
 /*
@@ -4847,7 +4849,7 @@ export async function authorizeUpload(userId: string, workspaceId: string, uploa
  * 1, 2 or 3 left from before grants nothing and is shown to nobody but its
  * granter, whose next upgrade pass re-seals it, or who revokes it.
  */
-export const SHARE_ENVELOPE_BYTES = 4565;
+export const SHARE_ENVELOPE_BYTES = SIZES.share[4];
 
 /*
  * The most shares, and links, not yet ended that one item may have: what a key change
@@ -4863,8 +4865,8 @@ export const MAX_SHARES_PER_NODE = 1000;
 export const MAX_LINKS_PER_NODE = 1000;
 const servedShare = sql`octet_length(${driveShares.shareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`;
 
-/* A share's suite, told apart by length: 72 bytes is 1, 1160 is 2 (hybrid), 1256 is 3 (signed), 4565 is 4 (hybrid signature). */
-const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when 72 then 1 when 1160 then 2 when 1256 then 3 else 4 end`;
+/* A share's suite, told apart by length (SIZES.share): 2 is hybrid, 3 signed, 4 has the hybrid signature. */
+const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when ${bytes(SIZES.share[1])} then 1 when ${bytes(SIZES.share[2])} then 2 when ${bytes(SIZES.share[3])} then 3 else 4 end`;
 
 /*
  * Someone's public identity as a share shows it (docs/identity-pq-design.md):

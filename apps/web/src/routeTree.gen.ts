@@ -79,8 +79,7 @@ import { Route as AuthenticatedAppSettingsStorageRouteImport } from './routes/_a
 import { Route as AuthenticatedAppDriveAdminAffiliatesRouteImport } from './routes/_authenticated/app/_drive/admin.affiliates'
 import { Route as AuthenticatedAppDriveDriveIndexRouteImport } from './routes/_authenticated/app/_drive/drive/index'
 import { Route as AuthenticatedAppDriveFamiliesIndexRouteImport } from './routes/_authenticated/app/_drive/families/index'
-import { Route as AuthenticatedAppDriveFamilyIndexRouteImport } from './routes/_authenticated/app/_drive/family/index'
-import { Route as AuthenticatedAppDriveFamilyFoldersRouteRouteImport } from './routes/_authenticated/app/_drive/family/folders/route'
+import { Route as AuthenticatedAppDriveFamilyPageRouteRouteImport } from './routes/_authenticated/app/_drive/family/_page/route'
 import { Route as AuthenticatedAppDriveTagsIndexRouteImport } from './routes/_authenticated/app/_drive/tags.index'
 import { Route as AuthenticatedAppDriveTagsTagIdRouteImport } from './routes/_authenticated/app/_drive/tags.$tagId'
 import { Route as AuthenticatedAppAdminAccountsIndexRouteImport } from './routes/_authenticated/app/admin/accounts/index'
@@ -92,8 +91,11 @@ import { Route as AuthenticatedAppDriveAdminReportsReportIdRouteImport } from '.
 import { Route as AuthenticatedAppDriveDriveFFolderIdRouteImport } from './routes/_authenticated/app/_drive/drive/f.$folderId'
 import { Route as AuthenticatedAppDriveFamiliesGroupIdIndexRouteImport } from './routes/_authenticated/app/_drive/families/$groupId/index'
 import { Route as AuthenticatedAppDriveFamiliesGroupIdJoinRouteImport } from './routes/_authenticated/app/_drive/families/$groupId/join'
-import { Route as AuthenticatedAppDriveFamilyFoldersIndexRouteImport } from './routes/_authenticated/app/_drive/family/folders/index'
+import { Route as AuthenticatedAppDriveFamilyPageIndexRouteImport } from './routes/_authenticated/app/_drive/family/_page/index'
+import { Route as AuthenticatedAppDriveFamilyPagePlanRouteImport } from './routes/_authenticated/app/_drive/family/_page/plan'
+import { Route as AuthenticatedAppDriveFamilyPageSharingRouteImport } from './routes/_authenticated/app/_drive/family/_page/sharing'
 import { Route as AuthenticatedAppDriveFamilyFoldersFolderIdRouteImport } from './routes/_authenticated/app/_drive/family/folders/$folderId'
+import { Route as AuthenticatedAppDriveFamilyPageFoldersIndexRouteImport } from './routes/_authenticated/app/_drive/family/_page/folders/index'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -470,16 +472,9 @@ const AuthenticatedAppDriveFamiliesIndexRoute =
     path: '/',
     getParentRoute: () => AuthenticatedAppDriveFamiliesRouteRoute,
   } as any)
-const AuthenticatedAppDriveFamilyIndexRoute =
-  AuthenticatedAppDriveFamilyIndexRouteImport.update({
-    id: '/',
-    path: '/',
-    getParentRoute: () => AuthenticatedAppDriveFamilyRouteRoute,
-  } as any)
-const AuthenticatedAppDriveFamilyFoldersRouteRoute =
-  AuthenticatedAppDriveFamilyFoldersRouteRouteImport.update({
-    id: '/folders',
-    path: '/folders',
+const AuthenticatedAppDriveFamilyPageRouteRoute =
+  AuthenticatedAppDriveFamilyPageRouteRouteImport.update({
+    id: '/_page',
     getParentRoute: () => AuthenticatedAppDriveFamilyRouteRoute,
   } as any)
 const AuthenticatedAppDriveTagsIndexRoute =
@@ -548,17 +543,35 @@ const AuthenticatedAppDriveFamiliesGroupIdJoinRoute =
     path: '/$groupId/join',
     getParentRoute: () => AuthenticatedAppDriveFamiliesRouteRoute,
   } as any)
-const AuthenticatedAppDriveFamilyFoldersIndexRoute =
-  AuthenticatedAppDriveFamilyFoldersIndexRouteImport.update({
+const AuthenticatedAppDriveFamilyPageIndexRoute =
+  AuthenticatedAppDriveFamilyPageIndexRouteImport.update({
     id: '/',
     path: '/',
-    getParentRoute: () => AuthenticatedAppDriveFamilyFoldersRouteRoute,
+    getParentRoute: () => AuthenticatedAppDriveFamilyPageRouteRoute,
+  } as any)
+const AuthenticatedAppDriveFamilyPagePlanRoute =
+  AuthenticatedAppDriveFamilyPagePlanRouteImport.update({
+    id: '/plan',
+    path: '/plan',
+    getParentRoute: () => AuthenticatedAppDriveFamilyPageRouteRoute,
+  } as any)
+const AuthenticatedAppDriveFamilyPageSharingRoute =
+  AuthenticatedAppDriveFamilyPageSharingRouteImport.update({
+    id: '/sharing',
+    path: '/sharing',
+    getParentRoute: () => AuthenticatedAppDriveFamilyPageRouteRoute,
   } as any)
 const AuthenticatedAppDriveFamilyFoldersFolderIdRoute =
   AuthenticatedAppDriveFamilyFoldersFolderIdRouteImport.update({
-    id: '/$folderId',
-    path: '/$folderId',
-    getParentRoute: () => AuthenticatedAppDriveFamilyFoldersRouteRoute,
+    id: '/folders/$folderId',
+    path: '/folders/$folderId',
+    getParentRoute: () => AuthenticatedAppDriveFamilyRouteRoute,
+  } as any)
+const AuthenticatedAppDriveFamilyPageFoldersIndexRoute =
+  AuthenticatedAppDriveFamilyPageFoldersIndexRouteImport.update({
+    id: '/folders/',
+    path: '/folders/',
+    getParentRoute: () => AuthenticatedAppDriveFamilyPageRouteRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -627,14 +640,12 @@ export interface FileRoutesByFullPath {
   '/app/': typeof AuthenticatedAppDriveIndexRoute
   '/app/admin/': typeof AuthenticatedAppAdminIndexRoute
   '/app/settings/': typeof AuthenticatedAppSettingsIndexRoute
-  '/app/family/folders': typeof AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
-  '/app/family/': typeof AuthenticatedAppDriveFamilyIndexRoute
   '/app/tags/': typeof AuthenticatedAppDriveTagsIndexRoute
   '/app/admin/accounts/': typeof AuthenticatedAppAdminAccountsIndexRoute
   '/app/admin/reports/': typeof AuthenticatedAppAdminReportsIndexRoute
@@ -642,9 +653,12 @@ export interface FileRoutesByFullPath {
   '/app/admin/reports/$reportId': typeof AuthenticatedAppDriveAdminReportsReportIdRoute
   '/app/drive/f/$folderId': typeof AuthenticatedAppDriveDriveFFolderIdRoute
   '/app/families/$groupId/join': typeof AuthenticatedAppDriveFamiliesGroupIdJoinRoute
+  '/app/family/plan': typeof AuthenticatedAppDriveFamilyPagePlanRoute
+  '/app/family/sharing': typeof AuthenticatedAppDriveFamilyPageSharingRoute
   '/app/family/folders/$folderId': typeof AuthenticatedAppDriveFamilyFoldersFolderIdRoute
   '/app/families/$groupId/': typeof AuthenticatedAppDriveFamiliesGroupIdIndexRoute
-  '/app/family/folders/': typeof AuthenticatedAppDriveFamilyFoldersIndexRoute
+  '/app/family/': typeof AuthenticatedAppDriveFamilyPageIndexRoute
+  '/app/family/folders/': typeof AuthenticatedAppDriveFamilyPageFoldersIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -691,6 +705,7 @@ export interface FileRoutesByTo {
   '/app/billing': typeof AuthenticatedAppBillingRoute
   '/app/recovery-key': typeof AuthenticatedAppRecoveryKeyRoute
   '/setup/recovery-key': typeof AuthenticatedSetupRecoveryKeyRoute
+  '/app/family': typeof AuthenticatedAppDriveFamilyPageIndexRoute
   '/app/contacts': typeof AuthenticatedAppDriveContactsRoute
   '/app/recent': typeof AuthenticatedAppDriveRecentRoute
   '/app/referrals': typeof AuthenticatedAppDriveReferralsRoute
@@ -712,7 +727,6 @@ export interface FileRoutesByTo {
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families': typeof AuthenticatedAppDriveFamiliesIndexRoute
-  '/app/family': typeof AuthenticatedAppDriveFamilyIndexRoute
   '/app/tags': typeof AuthenticatedAppDriveTagsIndexRoute
   '/app/admin/accounts': typeof AuthenticatedAppAdminAccountsIndexRoute
   '/app/admin/reports': typeof AuthenticatedAppAdminReportsIndexRoute
@@ -720,9 +734,11 @@ export interface FileRoutesByTo {
   '/app/admin/reports/$reportId': typeof AuthenticatedAppDriveAdminReportsReportIdRoute
   '/app/drive/f/$folderId': typeof AuthenticatedAppDriveDriveFFolderIdRoute
   '/app/families/$groupId/join': typeof AuthenticatedAppDriveFamiliesGroupIdJoinRoute
+  '/app/family/plan': typeof AuthenticatedAppDriveFamilyPagePlanRoute
+  '/app/family/sharing': typeof AuthenticatedAppDriveFamilyPageSharingRoute
   '/app/family/folders/$folderId': typeof AuthenticatedAppDriveFamilyFoldersFolderIdRoute
   '/app/families/$groupId': typeof AuthenticatedAppDriveFamiliesGroupIdIndexRoute
-  '/app/family/folders': typeof AuthenticatedAppDriveFamilyFoldersIndexRoute
+  '/app/family/folders': typeof AuthenticatedAppDriveFamilyPageFoldersIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -793,14 +809,13 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/': typeof AuthenticatedAppDriveIndexRoute
   '/_authenticated/app/admin/': typeof AuthenticatedAppAdminIndexRoute
   '/_authenticated/app/settings/': typeof AuthenticatedAppSettingsIndexRoute
-  '/_authenticated/app/_drive/family/folders': typeof AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren
+  '/_authenticated/app/_drive/family/_page': typeof AuthenticatedAppDriveFamilyPageRouteRouteWithChildren
   '/_authenticated/app/_drive/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/_authenticated/app/_drive/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/_authenticated/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
   '/_authenticated/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/_authenticated/app/_drive/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/_authenticated/app/_drive/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
-  '/_authenticated/app/_drive/family/': typeof AuthenticatedAppDriveFamilyIndexRoute
   '/_authenticated/app/_drive/tags/': typeof AuthenticatedAppDriveTagsIndexRoute
   '/_authenticated/app/admin/accounts/': typeof AuthenticatedAppAdminAccountsIndexRoute
   '/_authenticated/app/admin/reports/': typeof AuthenticatedAppAdminReportsIndexRoute
@@ -808,9 +823,12 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/admin/reports/$reportId': typeof AuthenticatedAppDriveAdminReportsReportIdRoute
   '/_authenticated/app/_drive/drive/f/$folderId': typeof AuthenticatedAppDriveDriveFFolderIdRoute
   '/_authenticated/app/_drive/families/$groupId/join': typeof AuthenticatedAppDriveFamiliesGroupIdJoinRoute
+  '/_authenticated/app/_drive/family/_page/plan': typeof AuthenticatedAppDriveFamilyPagePlanRoute
+  '/_authenticated/app/_drive/family/_page/sharing': typeof AuthenticatedAppDriveFamilyPageSharingRoute
   '/_authenticated/app/_drive/family/folders/$folderId': typeof AuthenticatedAppDriveFamilyFoldersFolderIdRoute
   '/_authenticated/app/_drive/families/$groupId/': typeof AuthenticatedAppDriveFamiliesGroupIdIndexRoute
-  '/_authenticated/app/_drive/family/folders/': typeof AuthenticatedAppDriveFamilyFoldersIndexRoute
+  '/_authenticated/app/_drive/family/_page/': typeof AuthenticatedAppDriveFamilyPageIndexRoute
+  '/_authenticated/app/_drive/family/_page/folders/': typeof AuthenticatedAppDriveFamilyPageFoldersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -880,14 +898,12 @@ export interface FileRouteTypes {
     | '/app/'
     | '/app/admin/'
     | '/app/settings/'
-    | '/app/family/folders'
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
     | '/app/settings/security/recovery-phrase'
     | '/app/drive/'
     | '/app/families/'
-    | '/app/family/'
     | '/app/tags/'
     | '/app/admin/accounts/'
     | '/app/admin/reports/'
@@ -895,8 +911,11 @@ export interface FileRouteTypes {
     | '/app/admin/reports/$reportId'
     | '/app/drive/f/$folderId'
     | '/app/families/$groupId/join'
+    | '/app/family/plan'
+    | '/app/family/sharing'
     | '/app/family/folders/$folderId'
     | '/app/families/$groupId/'
+    | '/app/family/'
     | '/app/family/folders/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -944,6 +963,7 @@ export interface FileRouteTypes {
     | '/app/billing'
     | '/app/recovery-key'
     | '/setup/recovery-key'
+    | '/app/family'
     | '/app/contacts'
     | '/app/recent'
     | '/app/referrals'
@@ -965,7 +985,6 @@ export interface FileRouteTypes {
     | '/app/settings/security/recovery-phrase'
     | '/app/drive'
     | '/app/families'
-    | '/app/family'
     | '/app/tags'
     | '/app/admin/accounts'
     | '/app/admin/reports'
@@ -973,6 +992,8 @@ export interface FileRouteTypes {
     | '/app/admin/reports/$reportId'
     | '/app/drive/f/$folderId'
     | '/app/families/$groupId/join'
+    | '/app/family/plan'
+    | '/app/family/sharing'
     | '/app/family/folders/$folderId'
     | '/app/families/$groupId'
     | '/app/family/folders'
@@ -1045,14 +1066,13 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/'
     | '/_authenticated/app/admin/'
     | '/_authenticated/app/settings/'
-    | '/_authenticated/app/_drive/family/folders'
+    | '/_authenticated/app/_drive/family/_page'
     | '/_authenticated/app/_drive/admin/affiliates'
     | '/_authenticated/app/_drive/tags/$tagId'
     | '/_authenticated/app/admin/accounts/$accountId'
     | '/_authenticated/app/settings/security/recovery-phrase'
     | '/_authenticated/app/_drive/drive/'
     | '/_authenticated/app/_drive/families/'
-    | '/_authenticated/app/_drive/family/'
     | '/_authenticated/app/_drive/tags/'
     | '/_authenticated/app/admin/accounts/'
     | '/_authenticated/app/admin/reports/'
@@ -1060,9 +1080,12 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/admin/reports/$reportId'
     | '/_authenticated/app/_drive/drive/f/$folderId'
     | '/_authenticated/app/_drive/families/$groupId/join'
+    | '/_authenticated/app/_drive/family/_page/plan'
+    | '/_authenticated/app/_drive/family/_page/sharing'
     | '/_authenticated/app/_drive/family/folders/$folderId'
     | '/_authenticated/app/_drive/families/$groupId/'
-    | '/_authenticated/app/_drive/family/folders/'
+    | '/_authenticated/app/_drive/family/_page/'
+    | '/_authenticated/app/_drive/family/_page/folders/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1596,18 +1619,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppDriveFamiliesIndexRouteImport
       parentRoute: typeof AuthenticatedAppDriveFamiliesRouteRoute
     }
-    '/_authenticated/app/_drive/family/': {
-      id: '/_authenticated/app/_drive/family/'
-      path: '/'
-      fullPath: '/app/family/'
-      preLoaderRoute: typeof AuthenticatedAppDriveFamilyIndexRouteImport
-      parentRoute: typeof AuthenticatedAppDriveFamilyRouteRoute
-    }
-    '/_authenticated/app/_drive/family/folders': {
-      id: '/_authenticated/app/_drive/family/folders'
-      path: '/folders'
-      fullPath: '/app/family/folders'
-      preLoaderRoute: typeof AuthenticatedAppDriveFamilyFoldersRouteRouteImport
+    '/_authenticated/app/_drive/family/_page': {
+      id: '/_authenticated/app/_drive/family/_page'
+      path: ''
+      fullPath: '/app/family'
+      preLoaderRoute: typeof AuthenticatedAppDriveFamilyPageRouteRouteImport
       parentRoute: typeof AuthenticatedAppDriveFamilyRouteRoute
     }
     '/_authenticated/app/_drive/tags/': {
@@ -1687,19 +1703,40 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppDriveFamiliesGroupIdJoinRouteImport
       parentRoute: typeof AuthenticatedAppDriveFamiliesRouteRoute
     }
-    '/_authenticated/app/_drive/family/folders/': {
-      id: '/_authenticated/app/_drive/family/folders/'
+    '/_authenticated/app/_drive/family/_page/': {
+      id: '/_authenticated/app/_drive/family/_page/'
       path: '/'
-      fullPath: '/app/family/folders/'
-      preLoaderRoute: typeof AuthenticatedAppDriveFamilyFoldersIndexRouteImport
-      parentRoute: typeof AuthenticatedAppDriveFamilyFoldersRouteRoute
+      fullPath: '/app/family/'
+      preLoaderRoute: typeof AuthenticatedAppDriveFamilyPageIndexRouteImport
+      parentRoute: typeof AuthenticatedAppDriveFamilyPageRouteRoute
+    }
+    '/_authenticated/app/_drive/family/_page/plan': {
+      id: '/_authenticated/app/_drive/family/_page/plan'
+      path: '/plan'
+      fullPath: '/app/family/plan'
+      preLoaderRoute: typeof AuthenticatedAppDriveFamilyPagePlanRouteImport
+      parentRoute: typeof AuthenticatedAppDriveFamilyPageRouteRoute
+    }
+    '/_authenticated/app/_drive/family/_page/sharing': {
+      id: '/_authenticated/app/_drive/family/_page/sharing'
+      path: '/sharing'
+      fullPath: '/app/family/sharing'
+      preLoaderRoute: typeof AuthenticatedAppDriveFamilyPageSharingRouteImport
+      parentRoute: typeof AuthenticatedAppDriveFamilyPageRouteRoute
     }
     '/_authenticated/app/_drive/family/folders/$folderId': {
       id: '/_authenticated/app/_drive/family/folders/$folderId'
-      path: '/$folderId'
+      path: '/folders/$folderId'
       fullPath: '/app/family/folders/$folderId'
       preLoaderRoute: typeof AuthenticatedAppDriveFamilyFoldersFolderIdRouteImport
-      parentRoute: typeof AuthenticatedAppDriveFamilyFoldersRouteRoute
+      parentRoute: typeof AuthenticatedAppDriveFamilyRouteRoute
+    }
+    '/_authenticated/app/_drive/family/_page/folders/': {
+      id: '/_authenticated/app/_drive/family/_page/folders/'
+      path: '/folders'
+      fullPath: '/app/family/folders/'
+      preLoaderRoute: typeof AuthenticatedAppDriveFamilyPageFoldersIndexRouteImport
+      parentRoute: typeof AuthenticatedAppDriveFamilyPageRouteRoute
     }
   }
 }
@@ -1791,35 +1828,41 @@ const AuthenticatedAppDriveFamiliesRouteRouteWithChildren =
     AuthenticatedAppDriveFamiliesRouteRouteChildren,
   )
 
-interface AuthenticatedAppDriveFamilyFoldersRouteRouteChildren {
-  AuthenticatedAppDriveFamilyFoldersFolderIdRoute: typeof AuthenticatedAppDriveFamilyFoldersFolderIdRoute
-  AuthenticatedAppDriveFamilyFoldersIndexRoute: typeof AuthenticatedAppDriveFamilyFoldersIndexRoute
+interface AuthenticatedAppDriveFamilyPageRouteRouteChildren {
+  AuthenticatedAppDriveFamilyPagePlanRoute: typeof AuthenticatedAppDriveFamilyPagePlanRoute
+  AuthenticatedAppDriveFamilyPageSharingRoute: typeof AuthenticatedAppDriveFamilyPageSharingRoute
+  AuthenticatedAppDriveFamilyPageIndexRoute: typeof AuthenticatedAppDriveFamilyPageIndexRoute
+  AuthenticatedAppDriveFamilyPageFoldersIndexRoute: typeof AuthenticatedAppDriveFamilyPageFoldersIndexRoute
 }
 
-const AuthenticatedAppDriveFamilyFoldersRouteRouteChildren: AuthenticatedAppDriveFamilyFoldersRouteRouteChildren =
+const AuthenticatedAppDriveFamilyPageRouteRouteChildren: AuthenticatedAppDriveFamilyPageRouteRouteChildren =
   {
-    AuthenticatedAppDriveFamilyFoldersFolderIdRoute:
-      AuthenticatedAppDriveFamilyFoldersFolderIdRoute,
-    AuthenticatedAppDriveFamilyFoldersIndexRoute:
-      AuthenticatedAppDriveFamilyFoldersIndexRoute,
+    AuthenticatedAppDriveFamilyPagePlanRoute:
+      AuthenticatedAppDriveFamilyPagePlanRoute,
+    AuthenticatedAppDriveFamilyPageSharingRoute:
+      AuthenticatedAppDriveFamilyPageSharingRoute,
+    AuthenticatedAppDriveFamilyPageIndexRoute:
+      AuthenticatedAppDriveFamilyPageIndexRoute,
+    AuthenticatedAppDriveFamilyPageFoldersIndexRoute:
+      AuthenticatedAppDriveFamilyPageFoldersIndexRoute,
   }
 
-const AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren =
-  AuthenticatedAppDriveFamilyFoldersRouteRoute._addFileChildren(
-    AuthenticatedAppDriveFamilyFoldersRouteRouteChildren,
+const AuthenticatedAppDriveFamilyPageRouteRouteWithChildren =
+  AuthenticatedAppDriveFamilyPageRouteRoute._addFileChildren(
+    AuthenticatedAppDriveFamilyPageRouteRouteChildren,
   )
 
 interface AuthenticatedAppDriveFamilyRouteRouteChildren {
-  AuthenticatedAppDriveFamilyFoldersRouteRoute: typeof AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren
-  AuthenticatedAppDriveFamilyIndexRoute: typeof AuthenticatedAppDriveFamilyIndexRoute
+  AuthenticatedAppDriveFamilyPageRouteRoute: typeof AuthenticatedAppDriveFamilyPageRouteRouteWithChildren
+  AuthenticatedAppDriveFamilyFoldersFolderIdRoute: typeof AuthenticatedAppDriveFamilyFoldersFolderIdRoute
 }
 
 const AuthenticatedAppDriveFamilyRouteRouteChildren: AuthenticatedAppDriveFamilyRouteRouteChildren =
   {
-    AuthenticatedAppDriveFamilyFoldersRouteRoute:
-      AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren,
-    AuthenticatedAppDriveFamilyIndexRoute:
-      AuthenticatedAppDriveFamilyIndexRoute,
+    AuthenticatedAppDriveFamilyPageRouteRoute:
+      AuthenticatedAppDriveFamilyPageRouteRouteWithChildren,
+    AuthenticatedAppDriveFamilyFoldersFolderIdRoute:
+      AuthenticatedAppDriveFamilyFoldersFolderIdRoute,
   }
 
 const AuthenticatedAppDriveFamilyRouteRouteWithChildren =

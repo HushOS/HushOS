@@ -1,7 +1,7 @@
 import type { SharingPolicy } from '@hushos/crypto';
 import type { ShareRecordView } from '@hushos/drive/api';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { Setting, SettingsGroup } from '@/components/account/settings';
 import { stageFailure } from '@/components/families/members';
 import { PendingLabel, Spinner } from '@/components/shared/motion';
@@ -25,7 +25,7 @@ import {
 import { toast } from '@/components/ui/toast';
 import { clientFor, driveError } from '@/lib/drive/drive';
 import { afterFamilyChange, familyContext } from '@/lib/families/families';
-import { carriedWords, onFamilyCarried } from '@/lib/families/family-sharing';
+import { carriedWords, lastCarried, onFamilyCarried } from '@/lib/families/family-sharing';
 import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { groupsApi } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
@@ -34,14 +34,14 @@ import { cue } from '@/lib/platform/sounds';
 
 /*
  * Sharing from the family's folders (docs/family-sharing-design.md): the
- * family's managers choose who may share outside the family (Off, Managers,
- * Everyone), as a member list change like a role change; everyone sees the
+ * family's managers choose who may share outside the family (No one,
+ * Managers, Everyone), as a member list change like a role change; everyone sees the
  * setting. Managers also see every share and link made from the family's
  * folders, and can end any of them.
  */
 
 export const SHARING_CHOICES: { value: SharingPolicy; label: string }[] = [
-    { value: 'off', label: 'Off' },
+    { value: 'off', label: 'No one' },
     { value: 'managers', label: 'Managers' },
     { value: 'everyone', label: 'Everyone' },
 ];
@@ -50,6 +50,25 @@ const RANK: Record<SharingPolicy, number> = { off: 0, managers: 1, everyone: 2 }
 /* Whether moving the setting from `from` to `to` ends shares or links: any narrowing does. */
 export function narrows(from: SharingPolicy, to: SharingPolicy) {
     return RANK[to] < RANK[from];
+}
+
+/*
+ * What this tab's key changes did with the family's shares, for the manager who ran them:
+ * on Sharing, and on People, where removing someone starts one.
+ */
+export function CarriedShares({ groupId }: { groupId: string }) {
+    const report = useSyncExternalStore(
+        onFamilyCarried,
+        () => lastCarried(groupId),
+        () => null,
+    );
+    const words = report && carriedWords(report);
+    if (!words) return null;
+    return (
+        <p className="pb-3 text-sm text-muted-foreground" data-family-carried>
+            {words}
+        </p>
+    );
 }
 
 export function FamilySharing({
@@ -75,15 +94,6 @@ export function FamilySharing({
     // The choice being sent: what the setting shows, locked, until the member list is read again.
     const [sending, setSending] = useState<SharingPolicy | null>(null);
     const busy = sending !== null;
-    // What the last key change on this device did with the family's shares, for the manager who ran it.
-    const [carried, setCarried] = useState<string | null>(null);
-    useEffect(
-        () =>
-            onFamilyCarried((id, report) => {
-                if (id === groupId) setCarried(carriedWords(report));
-            }),
-        [groupId],
-    );
 
     async function change(next: SharingPolicy) {
         setSending(next);
@@ -115,13 +125,13 @@ export function FamilySharing({
         if (narrows(sharing, next)) setAsking(next);
         else void change(next);
     };
-    const label = SHARING_CHOICES.find((choice) => choice.value === sharing)?.label ?? 'Off';
+    const label = SHARING_CHOICES.find((choice) => choice.value === sharing)?.label ?? 'No one';
 
     return (
         <>
-            <SettingsGroup title="Sharing">
+            <SettingsGroup>
                 <Setting
-                    label="Who can share"
+                    label="Who can share outside the family"
                     data={{ 'data-family-sharing': sharing }}
                     below={
                         manager && unknownPolicies ? (
@@ -141,7 +151,7 @@ export function FamilySharing({
                             >
                                 <SelectTrigger
                                     className="h-9 w-[148px] pointer-coarse:h-11"
-                                    aria-label="Who can share"
+                                    aria-label="Who can share outside the family"
                                     aria-busy={busy}
                                 >
                                     <SelectValue />
@@ -161,11 +171,7 @@ export function FamilySharing({
                         <span className="font-semibold">{label}</span>
                     )}
                 </Setting>
-                {carried && (
-                    <p className="pb-3 text-sm text-muted-foreground" data-family-carried>
-                        {carried}
-                    </p>
-                )}
+                <CarriedShares groupId={groupId} />
             </SettingsGroup>
             {manager && <SharedOutside userId={userId} groupId={groupId} />}
             <AlertDialog

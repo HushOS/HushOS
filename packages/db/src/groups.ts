@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SIZES } from '@hushos/crypto/sizes';
 import { billingEnv } from '@hushos/env/billing';
 import {
     and,
@@ -961,7 +962,8 @@ async function applyRotation(tx: Tx, groupId: string, uploader: string, rotation
         .from(driveNodes)
         .where(and(eq(driveNodes.workspaceId, rotation.workspaceId), isNull(driveNodes.parentId)));
     if (!root || root.id !== rotation.root.id) invalid('rotation-root');
-    if (rotation.previousRootKeyEnvelope.length !== 72) invalid('rotation-root-previous');
+    if (rotation.previousRootKeyEnvelope.length !== SIZES.keyEnvelope)
+        invalid('rotation-root-previous');
     /*
      * The rotator's own wrap of the new key first: the Drive writes below check, under
      * the area's lock, that the writer holds the area (requireStillWriter), and a holder
@@ -3243,7 +3245,7 @@ export async function replacePreviousRoot(input: {
     rotationId: string;
     envelope: Buffer;
 }): Promise<PreviousRootResult> {
-    if (input.envelope.length !== 72) return { status: 'area' };
+    if (input.envelope.length !== SIZES.keyEnvelope) return { status: 'area' };
     return answering<PreviousRootResult>(
         () =>
             db.transaction(async (tx) => {

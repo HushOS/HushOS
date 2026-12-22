@@ -87,11 +87,9 @@ describe('Check it’s Maya', () => {
     test('They don’t match saves nothing, and Remove asks before it removes anything', async () => {
         open();
         fireEvent.click(await screen.findByRole('button', { name: 'They don’t match' }));
-        expect(screen.getByText(/These don’t match\. Check Maya’s email address/)).toBeVisible();
+        expect(screen.getByText(/These don’t match\. Check Maya’s email with them/)).toBeVisible();
         expect(
-            screen.getByText(
-                /remove Maya for now and add them again once they do\. To stop sharing something with Maya, open Share on it\.$/,
-            ),
+            screen.getByText(/remove Maya for now, and stop sharing from Share on each item\.$/),
         ).toBeVisible();
         // Laid out as the changed-account notice is: in the dialog's footer, Done last in order,
         // so a phone stacks it on top at full width and a wide screen keeps it at the right.

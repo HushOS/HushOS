@@ -1,6 +1,4 @@
-import { Accordion as AccordionPrimitive } from '@base-ui/react/accordion';
 import { cn } from 'cn';
-import { ChevronDownIcon } from 'lucide-react';
 import { useId, useState, type ComponentProps, type ReactNode } from 'react';
 import { Input } from '@/components/ui/input';
 import { SECRET_FIELD } from '@/components/auth/password-input';
@@ -99,50 +97,10 @@ export function SettingsGroup({
 }
 
 /*
- * A group folded away under its title (Advanced, a family's technical details): the whole
- * heading row is the button, with a chevron at the action column's edge that turns when
- * it opens. Closed until pressed, and nothing remembers it. The title starts where the
- * other titles do and the chevron ends where the actions do. Open, the row looks as it
- * did closed: no fill. Under the pointer its words and chevron take the accent, and the
- * ring is for the keyboard only.
- */
-export function SettingsDisclosure({
-    title,
-    children,
-    data,
-}: {
-    title: string;
-    children: ReactNode;
-    /* `data-*` attributes for the group, which tests and verification find it by. */
-    data?: Record<`data-${string}`, string | boolean>;
-}) {
-    return (
-        <AccordionPrimitive.Root className="flex flex-col">
-            {/* The panel is the region, named by its trigger (Base UI): no section of our own around it. */}
-            <AccordionPrimitive.Item value="open" className="flex flex-col" {...data}>
-                {/* oxlint-disable-next-line jsx-a11y/heading-has-content -- the trigger below is its content */}
-                <AccordionPrimitive.Header render={<h2 />} className="flex">
-                    <AccordionPrimitive.Trigger className="group/disclosure flex min-h-11 flex-1 cursor-pointer items-center justify-between gap-4 rounded-md text-left text-lg font-bold tracking-[-0.01em] outline-none hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid focus-visible:outline-ring">
-                        {title}
-                        <ChevronDownIcon
-                            aria-hidden="true"
-                            className="size-4 shrink-0 text-muted-foreground transition-transform group-hover/disclosure:text-primary group-aria-expanded/disclosure:rotate-180 motion-reduce:transition-none"
-                        />
-                    </AccordionPrimitive.Trigger>
-                </AccordionPrimitive.Header>
-                {/* Kept mounted while folded: a row in it may be mid-work (a family folder's keys being replaced), and unmounting would drop what it is doing. */}
-                <AccordionPrimitive.Panel keepMounted className="flex flex-col">
-                    {children}
-                </AccordionPrimitive.Panel>
-            </AccordionPrimitive.Item>
-        </AccordionPrimitive.Root>
-    );
-}
-
-/*
  * One row: label, what it is now, and its actions. Rows, and groups, are told apart by
  * their spacing, not by rules. The label column fits the longest fixed label ("Member
- * list version") on one line; a long name wraps.
+ * list version") on one line; a long name wraps. A page whose labels are longer sets
+ * `--setting-label` around its rows.
  *
  * The actions are one column down the whole page: every row's end at the same right
  * edge, centred on the row, each a 36px button (44px for a finger) with the same gap.
@@ -194,7 +152,7 @@ export function Setting({
                             'text-sm font-semibold wrap-break-word',
                             bare
                                 ? 'min-w-0 flex-1'
-                                : 'w-full @[22rem]/row:w-34 @[22rem]/row:shrink-0',
+                                : 'w-full @[22rem]/row:w-(--setting-label,8.5rem) @[22rem]/row:shrink-0',
                         )}
                     >
                         {label}
@@ -205,7 +163,8 @@ export function Setting({
                         className={cn(
                             'min-w-0 max-w-full flex-1 basis-36 text-[15px] @[22rem]/row:min-w-min @[22rem]/row:basis-20',
                             // Without a label its words still start where the other values do.
-                            label === undefined && '@[22rem]/row:ml-40',
+                            label === undefined &&
+                                '@[22rem]/row:ml-[calc(var(--setting-label,8.5rem)+1.5rem)]',
                             // A box of its own: in the line of text it would sit on its baseline, lower.
                             '[&>.font-mono]:block',
                             // Under its label it is a line of its own, as tall as one with a button.
@@ -223,7 +182,11 @@ export function Setting({
                     {action}
                 </div>
             </div>
-            {below && <div className="@[22rem]/row:pl-40">{below}</div>}
+            {below && (
+                <div className="@[22rem]/row:pl-[calc(var(--setting-label,8.5rem)+1.5rem)]">
+                    {below}
+                </div>
+            )}
         </div>
     );
 }

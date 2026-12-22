@@ -1,15 +1,26 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate } from '@tanstack/react-router';
-import { ArrowLeftIcon, PencilIcon, RotateCcwIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
+import { cn } from 'cn';
+import {
+    EllipsisIcon,
+    FileTextIcon,
+    FolderPlusIcon,
+    LogOutIcon,
+    PencilIcon,
+    RotateCcwIcon,
+    Trash2Icon,
+    UserPlusIcon,
+} from 'lucide-react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
+import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { CheckingLine, ForkAlert, NoticeList } from '@/components/families/family-alerts';
 import { FamilyPlan, FamilyStorage, useFamilyPlanGate } from '@/components/families/family-billing';
-import { FamilySharing } from '@/components/families/family-sharing';
+import { CarriedShares, FamilySharing } from '@/components/families/family-sharing';
+import { KEY_CHANGE_POLL_MS } from '@/components/families/family-space';
 import { InviteDialog } from '@/components/families/invite-dialog';
-import { RenameFamilyDialog } from '@/components/families/rename-dialog';
-import { FolderKeys, KeyChangeNotice } from '@/components/families/key-changes';
+import { KeyChangeNotice } from '@/components/families/key-changes';
+import { LeaveDialog } from '@/components/families/leave-dialog';
 import {
     ChangedMembers,
     InvitationList,
@@ -17,28 +28,25 @@ import {
     PendingList,
     notificationIsFor,
 } from '@/components/families/members';
-import { PendingLabel } from '@/components/shared/motion';
+import { NewFamilyFolderDialog } from '@/components/families/new-folder-dialog';
+import { RenameFamilyDialog } from '@/components/families/rename-dialog';
+import { TechnicalDetailsDialog } from '@/components/families/technical-details';
+import { SettingsPage } from '@/components/account/settings';
 import { PageHeader } from '@/components/shared/page-header';
-import { Setting, SettingsDisclosure, SettingsPage } from '@/components/account/settings';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { PersonAvatar } from '@/components/shared/person-avatar';
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import {
-    AlertDialog,
-    AlertDialogCancel,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
-import { toast } from '@/components/ui/toast';
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
-    afterMembershipChange,
     canManage,
-    familiesQueryOptions,
     familiesSyncQueryOptions,
-    familyContext,
     familyQueryOptions,
     firstName,
     firstNames,
@@ -47,23 +55,20 @@ import {
     pendingQueryOptions,
     useFamilySync,
     waitingOn,
+    type FamilyDetail,
 } from '@/lib/families/families';
-import { GroupApiError, groupsApi, lapsedPlansIn } from '@/lib/groups/api';
-import { familySynced } from '@/lib/families/families-keys';
-import type { GroupNotice } from '@/lib/groups/context';
-import { errorCopy, leftDueCopy } from '@/lib/groups/copy';
-import { wipeGroup } from '@/lib/groups/sync';
 import {
     familyBillingQueryOptions,
-    lapsedEndsWords,
-    lapsedPlanShown,
     paymentNeedsYou,
     placesOf,
+    planTabShown,
 } from '@/lib/families/family-billing';
-import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
 import { leaveBlocker } from '@/lib/families/family-leave';
 import { useFamilyWork } from '@/lib/families/family-work';
-import { cue } from '@/lib/platform/sounds';
+import type { GroupSummary } from '@/lib/groups/api';
+import type { GroupNotice } from '@/lib/groups/context';
+import { errorCopy, leftDueCopy, leftWho } from '@/lib/groups/copy';
+import { authError } from '@/lib/platform/form';
 
 /*
  * The app-wide pass's notices with this page's own. Each reports separate events (whichever
@@ -94,31 +99,39 @@ function organizerOf(
     return organizer && organizer.userId !== userId ? firstName(organizer.name) : null;
 }
 
-/* While a key change walks one of the family's folders, the family is checked again this often. */
-const KEY_CHANGE_POLL_MS = 15_000;
+/* The family's tabs, each at an address of its own; People keeps the one the page always had. */
+export type FamilyTab = 'folders' | 'people' | 'sharing' | 'plan';
+const TABS = [
+    { tab: 'folders', to: '/app/family/folders', label: 'Folders' },
+    { tab: 'people', to: '/app/family', label: 'People' },
+    { tab: 'sharing', to: '/app/family/sharing', label: 'Sharing' },
+    { tab: 'plan', to: '/app/family/plan', label: 'Plan and storage' },
+] as const;
 
 /*
- * One family: its plan (where plans are sold, "Choose a plan" comes before
- * anything else), who waits to join, the members, open invitations, Billing,
- * and leaving.
- * The member list is synced on this device first (after the outbox), and a
- * list shown differently is the hard warning. The family's folders are its
- * space (/app/family/folders), which the family's item in the sidebar opens. It is
- * /app/family (Account → Family) for the family the account is in: the
- * route picks the family; `appNotices` are the app-wide pass's notices, shown
- * here too, since that pass empties the outbox before this page syncs.
+ * One family (docs/families-shared-pool.md 7.2): its name, its menu, and its tabs. The member
+ * list is synced on this device first (after the outbox), and a list shown differently is the
+ * hard warning. What concerns the whole family is said above every tab: its checks and warnings,
+ * a member whose account changed, a key change under way, and who waits to join. `appNotices`
+ * are the app-wide pass's notices, shown here too, since that pass empties the outbox before
+ * this page syncs. The route picks the family and the tab; `children` is the tab's own content,
+ * which reads the family from `useFamilyPage`.
  */
 export function FamilyPage({
-    groupId,
-    checkoutId,
+    summary,
+    families,
+    tab,
     appNotices = [],
     letIn,
     letInGroup,
     onLetInOpened,
+    children,
 }: {
-    groupId: string;
-    /* Back from Polar's checkout: a plan is on its way. */
-    checkoutId?: string;
+    /* The family this account is active in. */
+    summary: GroupSummary;
+    /* Every family in this account's list: a notice may name another. */
+    families: readonly GroupSummary[];
+    tab: FamilyTab;
     appNotices?: readonly GroupNotice[];
     /* From a "waiting to join" notification: whose Let them in opens (an account id, or `next`). */
     letIn?: string;
@@ -126,11 +139,12 @@ export function FamilyPage({
     letInGroup?: string;
     /* The notification's ask was answered (opened, or nobody of that id waits): forget it. */
     onLetInOpened?: () => void;
+    children: ReactNode;
 }) {
     const navigate = useNavigate();
     const { userId } = useDrive();
-    const families = useQuery(familiesQueryOptions(userId));
-    const summary = families.data?.find((family) => family.id === groupId);
+    const groupId = summary.id;
+    const family = summary.name;
     // A notification about another family than this one (an older family's, say): nothing opens.
     const elsewhere = letIn !== undefined && !notificationIsFor(groupId, letInGroup);
     useEffect(() => {
@@ -138,10 +152,7 @@ export function FamilyPage({
         // Once per notification.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [elsewhere]);
-    const detail = useQuery({
-        ...familyQueryOptions(userId, groupId),
-        enabled: summary?.state === 'active',
-    });
+    const detail = useQuery(familyQueryOptions(userId, groupId));
     const sync = useFamilySync(userId, groupId, summary, { pollWhileWalking: KEY_CHANGE_POLL_MS });
     // The app-wide pass the Drive runtime runs (read here, never started): folders this family's
     // member list names that aren't its own are asked after it, so their owner has been opened.
@@ -150,118 +161,184 @@ export function FamilyPage({
         ...foreignListingsQueryOptions(userId, groupId, pass.dataUpdatedAt),
         enabled: sync.data?.result.status === 'accepted' && pass.data !== undefined,
     });
+    // Who is in it is asked again once its member list has moved past the answer held here: another
+    // manager let someone in or removed them while this page stayed open.
+    const listed = detail.data?.head.version;
+    const checked = sync.data?.result.status === 'accepted' ? sync.data.result.view : null;
+    const newest = Math.max(summary.rosterVersion, checked?.rosterVersion ?? 0);
+    const { refetch: askAgain } = detail;
+    useEffect(() => {
+        if (listed !== undefined && listed < newest) void askAgain();
+    }, [listed, newest, askAgain]);
     const work = useFamilyWork(groupId);
-    const manager = summary?.state === 'active' && canManage(summary.roles);
+    const manager = canManage(summary.roles);
     const pending = useQuery({
         ...pendingQueryOptions(userId, groupId),
         enabled: manager,
         // Someone who accepts while this page is open turns up without a reload.
         refetchInterval: 10_000,
     });
-    const invitations = useQuery({
-        ...invitationsQueryOptions(userId, groupId),
-        enabled: manager,
-        // An invitation someone accepts leaves this list for Waiting to join.
-        refetchInterval: 10_000,
-    });
     const [inviting, setInviting] = useState(false);
+    const [making, setMaking] = useState(false);
     const [leaving, setLeaving] = useState(false);
     const [renaming, setRenaming] = useState(false);
-    // Inviting waits for a plan where plans are sold: nobody could be let in without one.
-    const plan = useFamilyPlanGate(userId, groupId, summary?.state === 'active');
+    const [technical, setTechnical] = useState(false);
+    // Inviting waits for a plan where plans are sold: nobody could be let in without one. So does a
+    // new family folder: the pool is empty until it is paid.
+    const plan = useFamilyPlanGate(userId, groupId);
+    const billing = useQuery(familyBillingQueryOptions(userId, groupId));
 
-    if (families.isPending) return <SkeletonRows rows={3} />;
-    if (families.isError)
-        return (
-            <EmptyState title="This family couldn’t be opened" body={errorCopy(families.error)}>
-                <Button variant="outline" onClick={() => void families.refetch()}>
-                    <RotateCcwIcon />
-                    Try again
-                </Button>
-            </EmptyState>
-        );
-    if (!summary)
-        return (
-            <EmptyState
-                title="You’re not in this family"
-                body="It may have ended, or someone removed you."
-            >
-                <Link to="/app/family" className="text-sm font-semibold text-primary underline">
-                    Family
-                </Link>
-            </EmptyState>
-        );
-    // Accepted but not let in yet: the join screen is where that goes on.
-    if (summary.state === 'accepted')
-        return <Navigate to="/app/families/$groupId/join" params={{ groupId }} replace />;
-
-    const family = summary.name;
-    const names = firstNames(detail.data);
     const result = sync.data?.result;
     // Let in, but this device holds nothing of the family yet: the join screen joins it.
     if (result?.status === 'unchecked')
         return <Navigate to="/app/families/$groupId/join" params={{ groupId }} replace />;
+    // Nothing for this person in Plan and storage (no plan, or none sold): People, where a plan is chosen.
+    const planTab = planTabShown(billing.data);
+    if (tab === 'plan' && billing.data && !planTab) return <Navigate to="/app/family" replace />;
+
+    const names = firstNames(detail.data);
     const view = result?.status === 'accepted' ? result.view : null;
     const areas = result?.status === 'accepted' ? result.areas : [];
     const markLeft = detail.data?.due?.markLeft ?? [];
     const ownWrong = view ? view.ownEntryWrongAt.length > 0 : false;
     const ownBehind = view ? view.ownEntryBehindAt.length > 0 : false;
     const activeCount = detail.data?.members.filter((member) => member.state === 'active').length;
-    const seats = placesOf(detail.data?.seats, plan.summary);
-    // Known up front from the member list: Leave family is disabled with the reason, rather than
+    // Known up front from the member list: Leave family is off with the reason, rather than
     // offered and refused. The server still decides (an unsealed manager or the payer), and its
     // refusal shows in the dialog.
     const cantLeave = detail.data ? leaveBlocker(userId, detail.data.members) : null;
     // One blue button on the page (6.1): Let them in, or a changed member's Continue, while either
-    // waits; Invite someone otherwise.
+    // waits; the tab's own (New family folder, Invite someone) otherwise.
     // The sidebar's family item counts the same (waitingOn).
-    const waiting =
-        waitingOn({
-            userId,
-            manager,
-            pending: pending.data ?? [],
-            members: detail.data?.members ?? [],
-            needsCheck: work.needsCheck,
-        }) > 0;
-    // Under Members, the list's last step: Invite someone, with the places taken beside it. One
-    // source with Billing (placesOf); without a plan, "Choose a plan" says it and nobody is invited.
-    const invite = manager && !plan.waiting;
-    const places = seats && !plan.waiting ? `${seats.used} of ${seats.limit} places taken.` : null;
+    const waiting = waitingOn({
+        userId,
+        manager,
+        pending: pending.data ?? [],
+        members: detail.data?.members ?? [],
+        needsCheck: work.needsCheck,
+    });
+    // Without a plan, "Choose a plan" on People says it, and nobody is invited and no folder made.
+    const offered = manager && !plan.waiting;
+    const page: FamilyPageState = {
+        userId,
+        groupId,
+        family,
+        summary,
+        manager,
+        detail,
+        names,
+        sync,
+        needsCheck: work.needsCheck,
+        plan,
+    };
 
     return (
-        <SettingsPage className="flex-1">
-            {/* Who is in the family; its folders are one click away, here and from the sidebar's family item. */}
+        <SettingsPage className="flex-1" data-family-tab={tab}>
             <PageHeader
+                // Beside the title, not in it: a title is read as its words alone.
+                back={<PersonAvatar name={family} seed={groupId} className="mr-2" />}
                 title={family}
-                back={
-                    // Up to the family's folders, where Family settings and the sidebar's family item lead from.
-                    <Link
-                        to="/app/family/folders"
-                        aria-label="Family folders"
-                        className={cn(
-                            buttonVariants({ variant: 'ghost', size: 'icon' }),
-                            '-ml-2.5',
-                        )}
+            >
+                {tab === 'folders' && offered && view && (
+                    <Button
+                        variant={waiting > 0 ? 'outline' : 'default'}
+                        onClick={() => setMaking(true)}
                     >
-                        <ArrowLeftIcon />
-                    </Link>
-                }
-                titleAction={
-                    manager && (
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Rename family"
-                            onClick={() => setRenaming(true)}
-                        >
-                            <PencilIcon />
-                        </Button>
-                    )
-                }
-            />
+                        <FolderPlusIcon />
+                        New family folder
+                    </Button>
+                )}
+                {tab === 'people' && offered && (
+                    <Button
+                        // Outline while you must fix a failed payment (Billing's button is the blue
+                        // one), or while someone waits to be let in or back in.
+                        variant={
+                            paymentNeedsYou(plan.summary) || waiting > 0 ? 'outline' : 'default'
+                        }
+                        onClick={() => setInviting(true)}
+                    >
+                        <UserPlusIcon />
+                        Invite someone
+                    </Button>
+                )}
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Family menu"
+                                // Over the rows' own menus, which hang into the gutter.
+                                className="sm:-mr-3"
+                            />
+                        }
+                    >
+                        <EllipsisIcon className="size-5" aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-64">
+                        <DropdownMenuGroup>
+                            {manager && (
+                                <DropdownMenuItem onClick={() => setRenaming(true)}>
+                                    <PencilIcon aria-hidden="true" />
+                                    Rename family
+                                </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                                render={<Link to="/app/trash" search={{ view: 'family' }} />}
+                            >
+                                <Trash2Icon aria-hidden="true" />
+                                Family Trash
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setTechnical(true)}>
+                                <FileTextIcon aria-hidden="true" />
+                                Technical details
+                            </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                            {/*
+                             * Off, it still takes focus (Base UI) and its reason is part of its
+                             * name, so the keyboard and a screen reader reach why; and the reason
+                             * keeps its full colour, which a faded item's would not.
+                             */}
+                            <DropdownMenuItem
+                                variant={cantLeave ? 'default' : 'destructive'}
+                                disabled={!detail.data || cantLeave !== null}
+                                className="items-start data-disabled:opacity-100"
+                                onClick={() => setLeaving(true)}
+                            >
+                                <LogOutIcon
+                                    aria-hidden="true"
+                                    className="mt-0.5 group-data-disabled/dropdown-menu-item:opacity-50"
+                                />
+                                <span className="flex min-w-0 flex-col gap-0.5">
+                                    <span className="group-data-disabled/dropdown-menu-item:opacity-50">
+                                        Leave family
+                                    </span>{' '}
+                                    {cantLeave && (
+                                        <span
+                                            id="leave-blocked"
+                                            className="text-[13px] text-muted-foreground"
+                                        >
+                                            {cantLeave}
+                                        </span>
+                                    )}
+                                </span>
+                            </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </PageHeader>
+            <Tabs family={family} tab={tab} plan={planTab} />
 
-            {/* One column, as Account's: every section a heading, then rows told apart by spacing. */}
-            <div className="flex flex-col gap-9 px-5 sm:px-8">
+            {/* Spaced by what is in it, so it takes no room when nothing is. */}
+            <div
+                className={cn(
+                    'flex flex-col px-5 *:mt-6 sm:px-8',
+                    // The folders are a list from edge to edge, with no heading to space it off.
+                    tab === 'folders' && 'has-[>div:not(:empty)]:pb-5 has-[>section]:pb-5',
+                )}
+            >
                 <div className="flex flex-col gap-2 empty:hidden">
                     {sync.isPlaceholderData && result?.status === 'accepted' && (
                         <CheckingLine family={family} />
@@ -277,13 +354,18 @@ export function FamilyPage({
                         <Alert variant="warning">
                             <AlertTitle>Couldn’t check {family}</AlertTitle>
                             <AlertDescription>{errorCopy(sync.error, { family })}</AlertDescription>
+                            <AlertAction>
+                                <Button variant="outline" onClick={() => void sync.refetch()}>
+                                    Try again
+                                </Button>
+                            </AlertAction>
                         </Alert>
                     )}
                     {result?.status === 'wiped' && (
                         <Alert variant="warning">
                             <AlertTitle>You’re not in {family} any more</AlertTitle>
                             <AlertDescription>
-                                What this device kept of the family has been cleared.
+                                What this device kept of it is cleared.
                             </AlertDescription>
                         </Alert>
                     )}
@@ -291,16 +373,15 @@ export function FamilyPage({
                         <Alert variant="warning" data-own-entry="wrong">
                             <AlertTitle>{family} has your account wrong on this device</AlertTitle>
                             <AlertDescription>
-                                Ask someone who manages the family to check it’s you, from the
-                                family’s page.
+                                Ask someone who manages the family to check it’s you.
                             </AlertDescription>
                         </Alert>
                     )}
                     {!ownWrong && ownBehind && (
                         <Alert variant="info" data-own-entry="behind">
                             <AlertDescription>
-                                {family} still has your account as it was before you updated it. A
-                                manager’s device catches up the next time they open the family.
+                                {family} still has your old account. That updates the next time a
+                                manager opens the family.
                             </AlertDescription>
                         </Alert>
                     )}
@@ -317,13 +398,16 @@ export function FamilyPage({
                     )}
                     {markLeft.length > 0 && (
                         <Alert variant="warning" data-left-due>
-                            <AlertTitle>{leftDueCopy({ userIds: markLeft }, { names })}</AlertTitle>
+                            <AlertTitle>
+                                {leftWho({ userIds: markLeft }, { names })} left the family
+                            </AlertTitle>
                             <AlertDescription>
+                                Until that’s finished, nobody can join and roles can’t change.{' '}
                                 {manager
                                     ? work.running
-                                        ? 'HushOS is finishing it on this device now.'
-                                        : 'HushOS finishes it on this device the next time it checks the family.'
-                                    : 'A manager’s device finishes it the next time they open the family.'}
+                                        ? 'HushOS is finishing it now.'
+                                        : 'HushOS tries again by itself.'
+                                    : 'It finishes the next time a manager opens the family.'}
                             </AlertDescription>
                         </Alert>
                     )}
@@ -343,9 +427,7 @@ export function FamilyPage({
                                 ...(foreign.data ?? []),
                             ])}
                             nameOf={(id) =>
-                                id === groupId
-                                    ? family
-                                    : families.data?.find((at) => at.id === id)?.name
+                                id === groupId ? family : families.find((at) => at.id === id)?.name
                             }
                             personOf={(id) => {
                                 const waiting = pending.data?.find((at) => at.userId === id);
@@ -354,35 +436,14 @@ export function FamilyPage({
                         />
                     )}
                 </div>
-
-                <FamilyPlan
-                    place="top"
-                    userId={userId}
-                    groupId={groupId}
-                    family={family}
-                    roles={summary.roles}
-                    checkoutId={checkoutId}
-                    onCheckoutSeen={() =>
-                        void navigate({ to: '/app/family', search: {}, replace: true })
-                    }
-                />
-
-                {detail.isPending && (
-                    <div className="-mx-5 sm:-mx-8">
-                        <SkeletonRows rows={2} />
-                    </div>
-                )}
-                {detail.isError && (
-                    <EmptyState
-                        title="This family couldn’t be opened"
-                        body={errorCopy(detail.error, { family })}
-                    >
-                        <Button variant="outline" onClick={() => void detail.refetch()}>
-                            <RotateCcwIcon />
-                            Try again
-                        </Button>
-                    </EmptyState>
-                )}
+                {/* The sidebar's count, said as it changes: a status, so it never cuts into what is being read. */}
+                <output className="sr-only mt-0!" data-family-waiting-notice>
+                    {waiting === 0
+                        ? ''
+                        : waiting === 1
+                          ? 'Someone is waiting for you'
+                          : `${waiting} people are waiting for you`}
+                </output>
                 {manager && pending.data && (
                     <PendingList
                         userId={userId}
@@ -398,150 +459,16 @@ export function FamilyPage({
                                 ? leftDueCopy({ userIds: markLeft }, { names })
                                 : null
                         }
+                        onChoosePlan={() => {
+                            const plans = document.getElementById('choose-plan');
+                            if (plans) plans.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            else void navigate({ to: '/app/family', hash: 'choose-plan' });
+                        }}
                     />
                 )}
-                {detail.data && (
-                    <MemberList
-                        userId={userId}
-                        groupId={groupId}
-                        family={family}
-                        members={detail.data.members}
-                        view={view}
-                        manager={manager}
-                        names={names}
-                        needsCheck={work.needsCheck}
-                        checking={sync.isPlaceholderData}
-                        footer={
-                            (invite || places) && (
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-3">
-                                    {invite && (
-                                        <Button
-                                            // Outline while you must fix a failed payment (Billing's
-                                            // button is the blue one), or while someone waits to be
-                                            // let in or back in.
-                                            variant={
-                                                paymentNeedsYou(plan.summary) || waiting
-                                                    ? 'outline'
-                                                    : 'default'
-                                            }
-                                            onClick={() => setInviting(true)}
-                                        >
-                                            Invite someone
-                                        </Button>
-                                    )}
-                                    {places && (
-                                        <p className="text-sm text-muted-foreground" data-places>
-                                            {places}
-                                        </p>
-                                    )}
-                                </div>
-                            )
-                        }
-                    />
-                )}
-                {manager && invitations.data && (
-                    <InvitationList
-                        userId={userId}
-                        groupId={groupId}
-                        invitations={invitations.data}
-                        members={detail.data?.members ?? []}
-                    />
-                )}
-
-                <FamilyPlan
-                    place="bottom"
-                    userId={userId}
-                    groupId={groupId}
-                    family={family}
-                    roles={summary.roles}
-                    onCheckoutSeen={() => undefined}
-                />
-                <FamilyStorage userId={userId} groupId={groupId} family={family} />
-                {view && summary.state === 'active' && (
-                    <FamilySharing
-                        userId={userId}
-                        groupId={groupId}
-                        family={family}
-                        manager={manager}
-                        sharing={view.policies.sharing}
-                        checking={sync.isPlaceholderData || sync.isError || sync.isPaused}
-                        unknownPolicies={view.unknownPolicies}
-                    />
-                )}
-
-                {/* Rarely needed, so folded away. */}
-                <SettingsDisclosure title="Technical details and leaving">
-                    <>
-                        {view ? (
-                            <>
-                                <Setting label="Member list version">
-                                    <span className="tabular-nums">{view.rosterVersion}</span>
-                                </Setting>
-                                <Setting label="Member list digest">
-                                    <span className="font-mono text-sm break-all">
-                                        {view.rosterDigest}
-                                    </span>
-                                </Setting>
-                                <Setting label="Family key version">
-                                    <span className="tabular-nums">{view.groupKeyVersion}</span>
-                                </Setting>
-                                <Setting
-                                    label="Family folders"
-                                    below={
-                                        <FolderKeys
-                                            userId={userId}
-                                            groupId={groupId}
-                                            family={family}
-                                            areas={areas}
-                                            manager={manager}
-                                        />
-                                    }
-                                >
-                                    <span className="tabular-nums">
-                                        {Object.keys(view.areas).length}
-                                    </span>
-                                </Setting>
-                                {view.deadBranches.length > 0 && (
-                                    <Setting label="Dropped changes">
-                                        {view.deadBranches
-                                            .map(
-                                                (branch) =>
-                                                    `version ${branch.version} by ${names[branch.signerUserId] ?? 'a former manager'}`,
-                                            )
-                                            .join(', ')}
-                                    </Setting>
-                                )}
-                            </>
-                        ) : (
-                            <Setting label="Member list">
-                                <span className="text-muted-foreground">
-                                    Not checked on this device yet.
-                                </span>
-                            </Setting>
-                        )}
-                        <Setting
-                            label="Leaving"
-                            action={
-                                <Button
-                                    variant="destructive-outline"
-                                    disabled={!detail.data || cantLeave !== null}
-                                    aria-describedby={cantLeave ? 'leave-blocked' : undefined}
-                                    onClick={() => setLeaving(true)}
-                                >
-                                    Leave family
-                                </Button>
-                            }
-                        >
-                            {/* Why it can't be pressed, read on the way to it: a disabled button can't take focus. What leaving costs is the confirmation's to say. */}
-                            {cantLeave && (
-                                <span id="leave-blocked" className="text-muted-foreground">
-                                    {cantLeave}
-                                </span>
-                            )}
-                        </Setting>
-                    </>
-                </SettingsDisclosure>
             </div>
+
+            <FamilyPageContext.Provider value={page}>{children}</FamilyPageContext.Provider>
 
             {manager && renaming && (
                 <RenameFamilyDialog
@@ -561,6 +488,26 @@ export function FamilyPage({
                     onOpenChange={setInviting}
                 />
             )}
+            {manager && (
+                <NewFamilyFolderDialog
+                    userId={userId}
+                    groupId={groupId}
+                    family={family}
+                    open={making}
+                    onOpenChange={setMaking}
+                />
+            )}
+            <TechnicalDetailsDialog
+                userId={userId}
+                groupId={groupId}
+                family={family}
+                view={view}
+                areas={areas}
+                manager={manager}
+                names={names}
+                open={technical}
+                onOpenChange={setTechnical}
+            />
             <LeaveDialog
                 userId={userId}
                 groupId={groupId}
@@ -573,125 +520,219 @@ export function FamilyPage({
     );
 }
 
-/* Leaving (route 20): asked once. This device then forgets the family; the settings pin stays a mark. */
-function LeaveDialog({
-    userId,
-    groupId,
-    family,
-    alone,
-    open,
-    onOpenChange,
-}: {
+/*
+ * Links, as Shared's and Trash's tabs are, so each opens in a new window and Back works. Four of
+ * them are wider than a small phone: the row scrolls sideways, and the open one is brought into view.
+ */
+function Tabs({ family, tab, plan }: { family: string; tab: FamilyTab; plan: boolean }) {
+    const row = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const at = row.current;
+        if (!at) return;
+        // As it gets its width, too: the page is laid out only once the drive has opened. The row
+        // alone is moved: scrollIntoView would move the page with it.
+        const shown = new ResizeObserver(() => {
+            const open = at.querySelector<HTMLElement>('[aria-selected="true"]');
+            if (open) at.scrollLeft = open.offsetLeft - (at.clientWidth - open.clientWidth) / 2;
+        });
+        shown.observe(at);
+        return () => shown.disconnect();
+    }, [tab, plan]);
+    return (
+        <div
+            ref={row}
+            role="tablist"
+            aria-label={family}
+            className="relative -mt-3 flex shrink-0 gap-6 overflow-x-auto border-b border-rule px-5 [scrollbar-width:none] sm:gap-7 sm:px-8"
+        >
+            {TABS.filter((at) => at.tab !== 'plan' || plan || tab === 'plan').map((at) => (
+                <Link
+                    key={at.tab}
+                    to={at.to}
+                    role="tab"
+                    aria-selected={at.tab === tab}
+                    className={cn(
+                        'flex h-11 shrink-0 items-center border-b-2 text-[15px] font-semibold whitespace-nowrap transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring',
+                        at.tab === tab
+                            ? 'border-primary text-foreground'
+                            : 'border-transparent text-muted-foreground hover:text-foreground',
+                    )}
+                >
+                    {at.label}
+                </Link>
+            ))}
+        </div>
+    );
+}
+
+type FamilyPageState = {
     userId: string;
     groupId: string;
     family: string;
-    alone: boolean;
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-}) {
-    const queryClient = useQueryClient();
+    summary: GroupSummary;
+    manager: boolean;
+    detail: UseQueryResult<FamilyDetail>;
+    /* First names by user id. */
+    names: Record<string, string>;
+    sync: ReturnType<typeof useFamilySync>;
+    needsCheck: readonly string[];
+    plan: ReturnType<typeof useFamilyPlanGate>;
+};
+const FamilyPageContext = createContext<FamilyPageState | null>(null);
+/* The family a tab is about, as its page read it: what the page asks, its tabs never ask again. */
+export function useFamilyPage() {
+    const page = useContext(FamilyPageContext);
+    if (!page) throw new Error('useFamilyPage must be used inside a FamilyPage.');
+    return page;
+}
+
+/* A tab's sections: a heading each, then rows told apart by their spacing, as Account's. */
+function Sections({ children }: { children: ReactNode }) {
+    return <div className="flex flex-col gap-9 px-5 pt-6 pb-10 sm:px-8">{children}</div>;
+}
+
+/*
+ * Who is in the family: its members, the places they take, and open invitations. Where plans are
+ * sold and there is none, "Choose a plan" comes first: nobody can be let in before it.
+ */
+export function FamilyPeople({ checkoutId }: { checkoutId?: string }) {
     const navigate = useNavigate();
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
-    // While their files draw from this family's pool, what leaving does to them
-    // (docs/families-shared-pool.md 3.4): back on the allowance they have on their own, and
-    // over it, readable but closed to uploads. Nothing is deleted.
-    const storage = useQuery(storageQueryOptions);
-    const own = storage.data?.pool?.groupId === groupId ? storage.data.own : null;
-    const over = own !== null && BigInt(own.usedBytes) > BigInt(own.allowanceBytes);
-    const billing = useQuery(familyBillingQueryOptions(userId, groupId));
-    const planShown = lapsedPlanShown(billing.data, { userId, you: true });
-    // The plans the server named when the leave asked (`ends-lapsed`): said, and confirmed by id.
-    const [asked, setAsked] = useState<{ line: string; ids: string[] } | null>(null);
-    const planLine =
-        asked?.line ?? (planShown ? lapsedEndsWords(family, [planShown], { you: true }) : null);
-    const ownLine = !own
-        ? null
-        : over
-          ? `Your files take ${formatSpace(own.usedBytes)}. After you leave you have ${formatQuota(own.allowanceBytes)} of your own: you’ll be able to open and download everything, but not upload, until you make room or choose a plan.`
-          : `Your files take ${formatSpace(own.usedBytes)}. After you leave they count against the ${formatQuota(own.allowanceBytes)} you have of your own.`;
-
-    async function leave() {
-        setBusy(true);
-        setError('');
-        try {
-            await groupsApi.leave(groupId, { endsLapsed: asked?.ids ?? planShown?.ids ?? [] });
-            // This device forgets the family (chain, keys, records, outbox, folder mirrors); the
-            // settings pin stays as a mark (D7). Its folders' clients go with it.
-            const ctx = familyContext(userId);
-            const wiped = await ctx.lock(groupId, () => wipeGroup(ctx, groupId)).catch(() => false);
-            familySynced(groupId, { status: 'wiped' });
-            cue('close');
-            // The leave landed either way; a wipe that failed is said, not hidden behind it.
-            if (wiped)
-                toast.add({
-                    type: 'success',
-                    title: `You left ${family}`,
-                    description:
-                        own && over
-                            ? `Your files take more than the ${formatQuota(own.allowanceBytes)} you have of your own, so uploads are off until you make room or choose a plan.`
-                            : undefined,
-                });
-            else
-                toast.add({
-                    type: 'error',
-                    title: `You left ${family}, but this device kept some of it`,
-                    description:
-                        'HushOS couldn’t clear the family’s keys and saved records on this device. Lock or sign out to clear them.',
-                });
-            onOpenChange(false);
-            await afterMembershipChange(queryClient, userId);
-            await navigate({ to: '/app/drive', replace: true });
-        } catch (cause) {
-            // A plan the page didn't show (or one since): said now, and the next press ends it.
-            if (cause instanceof GroupApiError && cause.code === 'ends-lapsed') {
-                const plans = lapsedPlansIn(cause.data);
-                setAsked({
-                    line: lapsedEndsWords(family, plans, { you: true }),
-                    ids: plans.map((plan) => plan.id),
-                });
-                return;
-            }
-            cue('error');
-            setError(errorCopy(cause, { family }));
-        } finally {
-            setBusy(false);
-        }
-    }
-
+    const { userId, groupId, family, summary, manager, detail, names, sync, needsCheck, plan } =
+        useFamilyPage();
+    const invitations = useQuery({
+        ...invitationsQueryOptions(userId, groupId),
+        enabled: manager,
+        // An invitation someone accepts leaves this list for Waiting to join.
+        refetchInterval: 10_000,
+    });
+    const result = sync.data?.result;
+    // One source with Billing (placesOf); without a plan, "Choose a plan" says it.
+    const seats = placesOf(detail.data?.seats, plan.summary);
+    const places = seats && !plan.waiting ? `${seats.used} of ${seats.limit} places taken.` : null;
     return (
-        <AlertDialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-            <AlertDialogContent>
-                <AlertDialogHeader>
-                    <AlertDialogTitle>Leave {family}?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                        {alone
-                            ? `You’re the only one in ${family}, so leaving ends it and you lose the family folders.`
-                            : 'You’ll lose the family folders.'}
-                    </AlertDialogDescription>
-                </AlertDialogHeader>
-                {ownLine && (
-                    <p className="text-sm" data-leave-storage={over ? 'over' : 'fits'}>
-                        {ownLine}
-                    </p>
-                )}
-                {planLine && (
-                    <p className="text-sm" data-leave-plan-ends>
-                        {planLine}
-                    </p>
-                )}
-                {error && (
-                    <p role="alert" className="text-sm text-destructive">
-                        {error}
-                    </p>
-                )}
-                <AlertDialogFooter>
-                    <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-                    <Button variant="destructive" disabled={busy} onClick={() => void leave()}>
-                        <PendingLabel pending={busy} idle="Leave family" busy="Leaving" />
+        <Sections>
+            <FamilyPlan
+                place="top"
+                userId={userId}
+                groupId={groupId}
+                family={family}
+                roles={summary.roles}
+                // Back from Polar's checkout: a plan is on its way.
+                checkoutId={checkoutId}
+                onCheckoutSeen={() =>
+                    void navigate({ to: '/app/family', search: {}, replace: true })
+                }
+            />
+            {detail.isPending && (
+                <div className="-mx-5 sm:-mx-8">
+                    <SkeletonRows rows={2} />
+                </div>
+            )}
+            {detail.isError && (
+                <EmptyState
+                    title="This family couldn’t be opened"
+                    body={errorCopy(detail.error, { family })}
+                >
+                    <Button variant="outline" onClick={() => void detail.refetch()}>
+                        <RotateCcwIcon />
+                        Try again
                     </Button>
-                </AlertDialogFooter>
-            </AlertDialogContent>
-        </AlertDialog>
+                </EmptyState>
+            )}
+            {detail.data && (
+                <MemberList
+                    userId={userId}
+                    groupId={groupId}
+                    family={family}
+                    members={detail.data.members}
+                    view={result?.status === 'accepted' ? result.view : null}
+                    manager={manager}
+                    names={names}
+                    needsCheck={needsCheck}
+                    checking={sync.isPlaceholderData}
+                    footer={
+                        <div className="flex flex-col gap-1 pt-3 empty:hidden">
+                            {places && (
+                                <p className="text-sm text-muted-foreground" data-places>
+                                    {places}
+                                </p>
+                            )}
+                            <CarriedShares groupId={groupId} />
+                        </div>
+                    }
+                />
+            )}
+            {manager && invitations.data && (
+                <InvitationList
+                    userId={userId}
+                    groupId={groupId}
+                    invitations={invitations.data}
+                    members={detail.data?.members ?? []}
+                />
+            )}
+        </Sections>
+    );
+}
+
+/* Who may share from the family's folders and, for its managers, everything shared outside it. */
+export function FamilySharingTab() {
+    const { userId, groupId, family, manager, sync } = useFamilyPage();
+    const result = sync.data?.result;
+    if (sync.isPending) return <SkeletonRows rows={2} />;
+    // Not checked here: the page says why, above.
+    if (result?.status !== 'accepted') return null;
+    return (
+        <Sections>
+            <FamilySharing
+                userId={userId}
+                groupId={groupId}
+                family={family}
+                manager={manager}
+                sharing={result.view.policies.sharing}
+                checking={sync.isPlaceholderData || sync.isError || sync.isPaused}
+                unknownPolicies={result.view.unknownPolicies}
+            />
+        </Sections>
+    );
+}
+
+/*
+ * Billing, for whoever holds it, and the family's storage. A plan is chosen on People, which is
+ * what letting anyone in waits for. What is wrong with the one there is (a payment, an end, a
+ * charge the bank holds) is said there and here, beside the rows it sends them to.
+ */
+export function FamilyPlanTab() {
+    const { userId, groupId, family, summary } = useFamilyPage();
+    const billing = useQuery(familyBillingQueryOptions(userId, groupId));
+    if (billing.isPending) return <SkeletonRows rows={3} />;
+    if (!billing.data)
+        return (
+            <EmptyState title="This page couldn’t be opened" body={authError(billing.error)}>
+                <Button variant="outline" onClick={() => void billing.refetch()}>
+                    <RotateCcwIcon />
+                    Try again
+                </Button>
+            </EmptyState>
+        );
+    return (
+        <Sections>
+            <FamilyPlan
+                place="top"
+                userId={userId}
+                groupId={groupId}
+                family={family}
+                roles={summary.roles}
+                onCheckoutSeen={() => undefined}
+            />
+            <FamilyPlan
+                place="bottom"
+                userId={userId}
+                groupId={groupId}
+                family={family}
+                roles={summary.roles}
+                onCheckoutSeen={() => undefined}
+            />
+            <FamilyStorage userId={userId} groupId={groupId} />
+        </Sections>
     );
 }

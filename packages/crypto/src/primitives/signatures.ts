@@ -14,7 +14,8 @@ import {
 } from '../drive/drive';
 import { CryptoError } from './errors';
 import { decode, encode } from './keys';
-import { ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_SIGNATURE_BYTES, mlDsaSign, mlDsaVerify } from './pq';
+import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES, mlDsaSign, mlDsaVerify } from './pq';
+import { SIZES } from './sizes';
 
 /*
  * What a signature in HushOS covers, as docs/integrity-design.md fixes it.
@@ -27,8 +28,8 @@ import { ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_SIGNATURE_BYTES, mlDsaSign, mlDsaVerify
  * check again on read and never rely on that.
  */
 
-export const SIGNATURE_BYTES = 64;
-export const SIGNING_PUBLIC_KEY_BYTES = 32;
+export const SIGNATURE_BYTES = SIZES.ed25519.signature;
+export const SIGNING_PUBLIC_KEY_BYTES = SIZES.ed25519.publicKey;
 /* libsodium's Ed25519 secret key: the 32-byte seed followed by the public key. */
 export const SIGNING_SECRET_KEY_BYTES = 64;
 /*
@@ -37,7 +38,7 @@ export const SIGNING_SECRET_KEY_BYTES = 64;
  * if both halves verify. It signs what decides whose keys to trust: the keys
  * statement, successions and shares. File and folder signatures stay Ed25519.
  */
-export const HYBRID_SIGNATURE_BYTES = SIGNATURE_BYTES + ML_DSA_SIGNATURE_BYTES; // 3373
+export const HYBRID_SIGNATURE_BYTES = SIZES.identity[2].hybridSignature;
 export const IDENTITY_SIGNATURE_CONTEXT = 'hushos/identity/v1';
 
 export type NodeKind = 'folder' | 'file';
@@ -482,7 +483,7 @@ async function successionFields(
         key(link.newEncryptionPublicKey, 32),
         key(link.newSigningPublicKey, SIGNING_PUBLIC_KEY_BYTES),
         key(link.newMlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
-        await digest(decode(link.newKemPublicKey, 1184)),
+        await digest(decode(link.newKemPublicKey, KEM_PUBLIC_KEY_BYTES)),
     ]);
 }
 
@@ -510,7 +511,7 @@ export async function keysStatement(keys: KeysStatement) {
         key(keys.encryptionPublicKey, 32),
         key(keys.signingPublicKey, SIGNING_PUBLIC_KEY_BYTES),
         key(keys.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
-        await digest(decode(keys.kemPublicKey, 1184)),
+        await digest(decode(keys.kemPublicKey, KEM_PUBLIC_KEY_BYTES)),
     ]);
 }
 
@@ -519,7 +520,7 @@ export type HybridSigningKey = { signingKey: Uint8Array; mlDsaSecretKey: Uint8Ar
 /* The two public halves it verifies under. */
 export type HybridPublicKey = { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
 
-/* Ed25519 || ML-DSA-65 over the same statement: 3373 bytes. */
+/* Ed25519 || ML-DSA-65 over the same statement: HYBRID_SIGNATURE_BYTES. */
 export async function signHybrid(message: Uint8Array, keys: HybridSigningKey) {
     const classical = await signStatement(message, keys.signingKey);
     const lattice = mlDsaSign(message, keys.mlDsaSecretKey, IDENTITY_SIGNATURE_CONTEXT);

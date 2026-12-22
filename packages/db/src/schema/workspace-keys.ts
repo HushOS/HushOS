@@ -1,3 +1,4 @@
+import { SIZES } from '@hushos/crypto/sizes';
 import { sql } from 'drizzle-orm';
 import {
     check,
@@ -10,6 +11,7 @@ import {
     timestamp,
     uuid,
 } from 'drizzle-orm/pg-core';
+import { bytes } from './bytes';
 import { bytea, users } from './auth';
 import { groupRosters, groups } from './groups';
 import { workspaces } from './workspaces';
@@ -102,7 +104,7 @@ export const areaGrants = pgTable(
         }),
         check(
             'area_grants_valid',
-            sql`${table.workspaceKeyVersion} >= 1 and ${table.granteeKeyVersion} >= 1 and ${table.rosterVersion} >= 1 and octet_length(${table.rosterDigest}) = 32 and octet_length(${table.envelope}) = 4565`,
+            sql`${table.workspaceKeyVersion} >= 1 and ${table.granteeKeyVersion} >= 1 and ${table.rosterVersion} >= 1 and octet_length(${table.rosterDigest}) = 32 and octet_length(${table.envelope}) = ${bytes(SIZES.group[1].areaGrant)}`,
         ),
     ],
 );

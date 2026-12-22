@@ -167,7 +167,12 @@ describe('an account with the step off, and one with it on', () => {
         // A password change: no step asked, every session ended, the new password signs in.
         const cookie = unlocked.session!;
         const changed = await changePassword(cookie, 'a new password entirely');
-        expect(changed).toEqual({ status: 200, body: { success: true }, session: null });
+        expect(changed).toEqual({
+            status: 200,
+            body: { success: true },
+            session: null,
+            enrollment: null,
+        });
         expect(await edge.db.select().from(edge.schema.sessions)).toHaveLength(0);
         expect((await edge.signIn(who)).status).toBe(401);
         const again = await edge.signIn(who, { password: 'a new password entirely' });
@@ -184,6 +189,7 @@ describe('an account with the step off, and one with it on', () => {
                 status: 200,
                 body: { success: true },
                 session: null,
+                enrollment: null,
             },
         );
         expect(await edge.db.select().from(edge.schema.users)).toHaveLength(0);

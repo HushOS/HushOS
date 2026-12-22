@@ -560,7 +560,7 @@ describe('putting several back', () => {
         state.waits = true;
         const { failed } = await restoreAll([row('beach', {}, ['Trips'])], place, run);
         expect((failed[0]!.error as Error).message).toBe(
-            'HushOS is finishing a key change for this folder. Try again in a moment.',
+            'This folder is being updated. Try again in a moment.',
         );
         expect(sent).toEqual([`family list root-${FAMILY}`]);
         // Back in its own place no key moves, so the key change holds nothing up.

@@ -28,6 +28,7 @@ import {
     checkRelease,
     getReleaseServerFn,
     mayReloadPublicPage,
+    MissingFile,
     reloadIfStale,
     setServedRelease,
     startReleaseChecks,
@@ -145,17 +146,28 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             description="The link may be out of date, or the page may have moved."
         />
     ),
-    errorComponent: ({ reset }) => (
-        <StatusPage
-            title="Something went wrong."
-            description="Nothing about your account changed. Try again, and if it keeps happening, reload the page."
-            action={
-                <Button onClick={reset} variant="outline">
-                    Try again
-                </Button>
-            }
-        />
-    ),
+    errorComponent: ({ error, reset }) =>
+        error instanceof MissingFile ? (
+            <StatusPage
+                title="This page didn’t load."
+                description="HushOS was updated, or the connection dropped. Reload to open it."
+                action={
+                    <Button onClick={() => window.location.reload()} variant="outline">
+                        Reload
+                    </Button>
+                }
+            />
+        ) : (
+            <StatusPage
+                title="Something went wrong."
+                description="Nothing about your account changed. Try again, and if it keeps happening, reload the page."
+                action={
+                    <Button onClick={reset} variant="outline">
+                        Try again
+                    </Button>
+                }
+            />
+        ),
 });
 
 function StatusPage({

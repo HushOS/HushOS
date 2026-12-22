@@ -1,5 +1,6 @@
 import type { SessionUser } from '@hushos/auth/protocol';
-import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
+import type { Enrollment } from '@hushos/auth/api';
+import { createFileRoute, Link, useHydrated, useLocation, useRouter } from '@tanstack/react-router';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useState } from 'react';
 import { z } from 'zod';
@@ -15,16 +16,11 @@ import { forgetSession } from '@/lib/auth/session';
 import { cue } from '@/lib/platform/sounds';
 import { signOut as signOutOfBrowser } from '@/lib/auth/sign-out';
 
-const signupFields = z
-    .object({
-        name: z.string().trim().min(1, 'Enter your name.').max(100),
-        password: newPasswordValue,
-        confirmPassword: z.string(),
-    })
-    .refine((value) => value.password === value.confirmPassword, {
-        message: 'The passwords don’t match.',
-        path: ['confirmPassword'],
-    });
+/* One password field: Show is beside it, so it can be read back instead of typed twice. */
+const signupFields = z.object({
+    name: z.string().trim().min(1, 'Enter your name.').max(100),
+    password: newPasswordValue,
+});
 
 export const Route = createFileRoute('/register/complete')({
     loader: () => getCurrentEnrollment(),
@@ -41,9 +37,37 @@ function CompletePage() {
         return <SignOutFirst user={user} onSignedOut={() => setSignedOut(true)} />;
     return (
         <VerifiedEmailStep initialEnrollment={initialEnrollment} purpose="register">
-            {(enrollment) => <CompleteForm enrollment={enrollment} />}
+            {(enrollment) => <ThisSignup enrollment={enrollment} />}
         </VerifiedEmailStep>
     );
+}
+
+/*
+ * One browser has one verified email for all its tabs. Each tab's history keeps which one is its
+ * own, from the code step or the link, and the server refuses to make the account for any other; when another
+ * tab has verified an address since, this one says so instead of going on with that one.
+ */
+function ThisSignup({ enrollment }: { enrollment: Enrollment }) {
+    const verified = useLocation({ select: ({ state }) => state.enrollmentId });
+    // The server renders without the tab's history: the page first shows what it was sent.
+    const hydrated = useHydrated();
+    const [changed, setChanged] = useState(false);
+    if (changed || (hydrated && verified && verified !== enrollment.id))
+        return (
+            <AuthLayout
+                title="Continued in another tab"
+                description="This sign-up was continued elsewhere. Start again to use this tab."
+            >
+                <AuthActions
+                    action={
+                        <Link to="/register" className={buttonVariants({ size: 'lg' })}>
+                            Start again
+                        </Link>
+                    }
+                />
+            </AuthLayout>
+        );
+    return <CompleteForm enrollment={enrollment} onChanged={() => setChanged(true)} />;
 }
 
 function SignOutFirst({ user, onSignedOut }: { user: SessionUser; onSignedOut: () => void }) {
@@ -68,9 +92,8 @@ function SignOutFirst({ user, onSignedOut }: { user: SessionUser; onSignedOut: (
             title="You’re already signed in"
             description={
                 <>
-                    You’re signed in as{' '}
                     <span className="font-semibold text-foreground">{user.name}</span> ({user.email}
-                    ).
+                    )
                 </>
             }
         >
@@ -93,26 +116,37 @@ function SignOutFirst({ user, onSignedOut }: { user: SessionUser; onSignedOut: (
     );
 }
 
-function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
+function CompleteForm({
+    enrollment,
+    onChanged,
+}: {
+    enrollment: Enrollment;
+    onChanged: () => void;
+}) {
     const router = useRouter();
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
     const form = useForm({
-        defaultValues: { name: '', password: '', confirmPassword: '' },
+        defaultValues: { name: '', password: '' },
         validationLogic: revalidateLogic(),
         validators: { onDynamic: signupFields },
         onSubmit: async ({ value }) => {
             setPending(true);
             setError('');
             try {
-                await authClient.register(enrollment.email, value.name, value.password);
+                await authClient.register(enrollment, value.name, value.password);
                 // Kept, and busy, until the recovery step replaces the form.
                 cue('success');
                 router.options.context.queryClient.clear();
-                await router.navigate({ to: '/setup/recovery-key', replace: true });
+                await router.navigate({
+                    to: '/setup/recovery-key',
+                    search: { reason: 'signup' },
+                    replace: true,
+                });
             } catch (cause) {
                 cue('error');
-                setError(authError(cause));
+                if ((cause as { code?: unknown }).code === 'enrollment-changed') onChanged();
+                else setError(authError(cause));
             } finally {
                 // Unmounted by now, unless the navigation came back here.
                 setPending(false);
@@ -121,7 +155,8 @@ function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
     });
     return (
         <AuthLayout
-            title="Set up your account"
+            step={3}
+            title="Your name and password"
             art="READY"
             description={
                 <>
@@ -183,24 +218,6 @@ function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
                                     />
                                 )}
                             </>
-                        )}
-                    </form.Field>
-                    <form.Field name="confirmPassword">
-                        {(field) => (
-                            <AuthInput
-                                label="Confirm password"
-                                id="confirmPassword"
-                                name={field.name}
-                                type="password"
-                                autoComplete="new-password"
-                                value={field.state.value}
-                                onChange={(event) => field.handleChange(event.target.value)}
-                                onBlur={field.handleBlur}
-                                errors={field.state.meta.errors}
-                                disabled={pending}
-                                required
-                                maxLength={PASSWORD_MAX_LENGTH}
-                            />
                         )}
                     </form.Field>
                     <AuthActions

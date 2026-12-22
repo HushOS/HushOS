@@ -8,6 +8,7 @@ import {
     kemDecapsulate,
     kemEncapsulate,
 } from '../primitives/pq';
+import { SIZES } from '../primitives/sizes';
 
 /*
  * A report hands an operator the key to what was reported, and nobody else:
@@ -30,9 +31,8 @@ import {
  */
 
 export const REPORT_KEY_BYTES = 32;
-export const REPORT_ENVELOPE_BYTES = 32 + 16 + REPORT_KEY_BYTES + 32; // ephemeral key, tag, key, digest
-export const HYBRID_REPORT_ENVELOPE_BYTES =
-    32 + KEM_CIPHERTEXT_BYTES + 24 + REPORT_KEY_BYTES + 32 + 16; // ephemeral key, ciphertext, nonce, key, digest, tag
+export const REPORT_ENVELOPE_BYTES = SIZES.report[1]; // ephemeral key, tag, key, digest
+export const HYBRID_REPORT_ENVELOPE_BYTES = SIZES.report[2]; // ephemeral key, ciphertext, nonce, key, digest, tag
 
 export type ReportSuite = 1 | 2;
 

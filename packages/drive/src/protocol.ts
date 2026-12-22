@@ -20,6 +20,7 @@ export {
 } from '@hushos/crypto/drive';
 export { LINK_KDF_VERSION, LINK_PASSWORD_MIN_LENGTH } from '@hushos/crypto/links';
 import { DOCUMENT_ENVELOPE_MAX_BYTES } from '@hushos/crypto/drive';
+import { SIZES } from '@hushos/crypto/sizes';
 
 /*
  * What one workspace may keep in sealed documents (docs/drive-design.md,
@@ -86,14 +87,13 @@ export const ROTATION_REQUEST_BYTES = 4 * 1024 * 1024;
 
 /*
  * A share envelope is suite 4 (an ephemeral X25519 key, ML-KEM-768 and the
- * granter's hybrid signature, docs/identity-pq-design.md), 4565 bytes, and
- * nothing else is written or served. Suites 1 (72 bytes), 2 (1160) and 3
- * (1256) no longer open on any client; their lengths are kept only so the
- * server can tell an outdated client to update rather than call its envelope
+ * granter's hybrid signature, docs/identity-pq-design.md), and nothing
+ * else is written or served. Suites 1, 2 and 3 no longer open on any client;
+ * their lengths are kept only so the server can tell an outdated client to update rather than call its envelope
  * malformed.
  */
 export const SHARE_SUITE = 4;
-export const SHARE_ENVELOPE_BYTES = 4565;
+export const SHARE_ENVELOPE_BYTES = SIZES.share[SHARE_SUITE];
 
 /*
  * The most shares, and links, not yet ended on all the top folders of one family together: a
@@ -102,7 +102,11 @@ export const SHARE_ENVELOPE_BYTES = 4565;
  */
 export const MAX_TOP_SHARES = 1000;
 export const MAX_TOP_LINKS = 1000;
-export const RETIRED_SHARE_ENVELOPE_BYTES: readonly number[] = [72, 1160, 1256];
+export const RETIRED_SHARE_ENVELOPE_BYTES: readonly number[] = [
+    SIZES.share[1],
+    SIZES.share[2],
+    SIZES.share[3],
+];
 export const THUMBNAIL_BATCH = 100;
 
 /* The name a client shows for the root; never stored, the root's metadata names it. */

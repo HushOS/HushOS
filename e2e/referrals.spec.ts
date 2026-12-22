@@ -34,15 +34,30 @@ test.afterAll(async () => {
     await inviter.context().close();
 });
 
-test('the invite page shows a link and a code, and nobody has joined yet', async () => {
+test('the invite page shows a link and a code to copy, and nobody has joined yet', async ({
+    browserName,
+}) => {
     await inviter.goto('/app/referrals', { waitUntil: 'networkidle' });
-    await expect(inviter.getByText(/^Give .* get /)).toBeVisible();
-    const link = await inviter.getByLabel('Your invite link').inputValue();
+    const signup = inviter.locator('[data-earned=signup]');
+    await expect(signup).toContainText('for each of you');
+    const link = await inviter.locator('[data-invite=link] .font-mono').innerText();
     expect(link).toMatch(/\/r\/[a-z2-9]{8}$/);
     code = /\/r\/([a-z2-9]{8})$/.exec(link.trim())![1]!;
     // The code people type is the one in the link.
-    await expect(inviter.getByRole('button', { name: 'Copy invite code' })).toHaveText(code);
-    await expect(inviter.locator('[data-earned=signup]')).toContainText('0 friends joined');
+    await expect(inviter.locator('[data-invite=code] .font-mono')).toHaveText(code);
+    await expect(signup).toContainText('Up to');
+    await expect(signup).toContainText('0 of 5 seats taken');
+    await expect(signup).not.toContainText('joined');
+
+    // Each button copies its own value, whole: the link opens by itself wherever it is pasted.
+    const reads = browserName !== 'webkit';
+    if (reads) await inviter.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const copied = () => inviter.evaluate(() => navigator.clipboard.readText());
+    await inviter.getByRole('button', { name: 'Copy link' }).click();
+    await expect(inviter.getByRole('button', { name: 'Copied' })).toBeVisible();
+    if (reads) expect(await copied()).toBe(`${new URL(inviter.url()).origin}/r/${code}`);
+    await inviter.getByRole('button', { name: 'Copy invite code' }).click();
+    if (reads) await expect.poll(copied).toBe(code);
 });
 
 test('someone who joins through the link gives both sides the bonus', async ({ browser }) => {
@@ -59,8 +74,8 @@ test('someone who joins through the link gives both sides the bonus', async ({ b
     expect(href).toBe(`/register?ref=${code}`);
     await joiner.goto(href!, { waitUntil: 'networkidle' });
     // A code the link filled in is shown open, so the person can see it was applied.
-    await expect(joiner.getByLabel('Code', { exact: true })).toBeVisible();
-    await expect(joiner.getByLabel('Code', { exact: true })).toHaveValue(code);
+    await expect(joiner.getByLabel('Invite code', { exact: true })).toBeVisible();
+    await expect(joiner.getByLabel('Invite code', { exact: true })).toHaveValue(code);
     // The sign-up flow from here is the ordinary one; the code rides along.
     await registerAccount(joiner, 'Jo Joiner', undefined, { viaCurrentPage: true });
     await expect(storageMeter(joiner).first()).toBeVisible({ timeout: 60_000 });
@@ -68,8 +83,14 @@ test('someone who joins through the link gives both sides the bonus', async ({ b
     await joiner.context().close();
 
     await inviter.goto('/app/referrals', { waitUntil: 'networkidle' });
-    await expect(inviter.locator('[data-earned=signup]')).toContainText('1 friend joined');
-    await expect(inviter.locator('[data-earned=signup]')).toContainText(/1 GB of/);
+    const signup = inviter.locator('[data-earned=signup]');
+    await expect(signup).toContainText('1 joined');
+    await expect(signup).toContainText(/1 of \d+ GB/);
+    // They take their seat the first time the inviter sees it, and are simply there after that.
+    await expect(signup.locator('[data-seat=new]')).toHaveCount(1);
+    await inviter.reload({ waitUntil: 'networkidle' });
+    await expect(signup.locator('[data-seat=taken]')).toHaveCount(1);
+    await expect(signup.locator('[data-seat=new]')).toHaveCount(0);
     await inviter.goto('/app/drive', { waitUntil: 'networkidle' });
     await expect(storageMeter(inviter).first()).toBeVisible({ timeout: 60_000 });
     expect(await quotaOf(inviter)).toBe(baseGB + 1);
@@ -79,24 +100,49 @@ test('someone who types the code at sign-up gets the bonus the same way', async 
     test.setTimeout(300_000);
     const typer = await (await newContext(browser)).newPage();
     await typer.goto('/register', { waitUntil: 'networkidle' });
-    // The code waits behind "Have a code?", so it never reads as a password or a sign-in code.
-    await expect(typer.getByLabel('Code', { exact: true })).toBeHidden();
-    await typer.getByRole('button', { name: 'Have a code?' }).click();
+    // The code waits behind "I have an invite code", so it never reads as a password or as the
+    // code from the email.
+    await expect(typer.getByLabel('Invite code', { exact: true })).toBeHidden();
+    await typer.getByRole('button', { name: 'I have an invite code' }).click();
     // A code nobody issued is refused before any email goes out.
-    await typer.getByLabel('Code', { exact: true }).fill('nobody-has-this');
+    await typer.getByLabel('Invite code', { exact: true }).fill('nobody-has-this');
     await typer.getByRole('textbox', { name: /^email/i }).fill('typo@hushos.local');
-    await typer.getByRole('checkbox').click();
     await typer.locator('form button[type=submit]').click();
     await expect(typer.getByText(/don’t recognise that code/)).toBeVisible();
-    // The helper ticks the consent box itself; hand it the form as it found it.
-    await typer.getByRole('checkbox').click();
-    await typer.getByLabel('Code', { exact: true }).fill(code);
+    await typer.getByLabel('Invite code', { exact: true }).fill(code);
     await registerAccount(typer, 'Ty Typer', undefined, { viaCurrentPage: true });
     await expect(storageMeter(typer).first()).toBeVisible({ timeout: 60_000 });
     expect(await quotaOf(typer)).toBe(baseGB + 1);
     await typer.context().close();
     await inviter.goto('/app/referrals', { waitUntil: 'networkidle' });
-    await expect(inviter.locator('[data-earned=signup]')).toContainText('2 friends joined');
+    await expect(inviter.locator('[data-earned=signup]')).toContainText('2 joined');
+});
+
+test('where a server gives nothing for an invite, the page promises nothing', async () => {
+    await inviter.route('**/api/billing/referrals', async (route) => {
+        const answer = await route.fetch();
+        const nothing = { count: 0, bytes: '0', bonusBytes: '0', capBytes: '0' };
+        const json = { ...(await answer.json()), joined: 0, signup: nothing, paid: nothing };
+        await route.fulfill({ response: answer, json });
+    });
+    await inviter.goto('/app/referrals', { waitUntil: 'networkidle' });
+    await expect(inviter.locator('[data-earned=signup]')).toContainText('None yet');
+    await expect(inviter.locator('[data-invite=code]')).toContainText(code);
+    await expect(inviter.getByText(/\d GB for|Up to|Space you earn/)).toHaveCount(0);
+    await inviter.unroute('**/api/billing/referrals');
+});
+
+test('where the browser refuses to copy, one click selects the whole address', async () => {
+    const url = 'https://drive.example:8443/r/abcdefgh';
+    await inviter.route('**/api/billing/referrals', async (route) => {
+        const answer = await route.fetch();
+        await route.fulfill({ response: answer, json: { ...(await answer.json()), url } });
+    });
+    await inviter.goto('/app/referrals', { waitUntil: 'networkidle' });
+    await inviter.locator('[data-invite=link] .font-mono').click();
+    // Without https:// an address with a port isn't a link to whoever it is pasted for.
+    expect(await inviter.evaluate(() => getSelection()?.toString())).toBe(url);
+    await inviter.unroute('**/api/billing/referrals');
 });
 
 test('an invite link that resolves to nobody says so and still offers sign-up', async ({

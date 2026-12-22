@@ -12,7 +12,7 @@ import {
     type RoadmapStatus,
 } from '@/content/roadmap';
 import type { CoverTone } from '@/lib/site/content';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
 
 /*

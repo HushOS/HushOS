@@ -19,6 +19,7 @@ use crate::primitives::pq::{ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_S
 use crate::primitives::signatures::{
     keys_statement, sign_hybrid, succession_statement, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES,
 };
+use crate::primitives::sizes::{IDENTITY_2_SUCCESSION_CONSENT, ML_KEM_768};
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use ml_kem::array::Array;
@@ -29,9 +30,9 @@ use std::fmt;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize as _, Zeroizing};
 
-pub(crate) const KEM_SEED_BYTES: usize = 64;
-pub(crate) const KEM_PUBLIC_KEY_BYTES: usize = 1184;
-pub(crate) const KEM_CIPHERTEXT_BYTES: usize = 1088;
+pub(crate) const KEM_SEED_BYTES: usize = ML_KEM_768.seed;
+pub(crate) const KEM_PUBLIC_KEY_BYTES: usize = ML_KEM_768.public_key;
+pub(crate) const KEM_CIPHERTEXT_BYTES: usize = ML_KEM_768.ciphertext;
 
 const ENCRYPTION_PURPOSE: &str = "encryption-private-wrap";
 const SIGNING_PURPOSE: &str = "signing-seed-wrap";
@@ -754,7 +755,7 @@ pub struct SuccessionLink {
 }
 
 /// The size of a link's consent: two hybrid signatures, the old identity's and the new one's.
-pub const SUCCESSION_CONSENT_BYTES: usize = 2 * HYBRID_SIGNATURE_BYTES;
+pub const SUCCESSION_CONSENT_BYTES: usize = IDENTITY_2_SUCCESSION_CONSENT;
 
 /// A new identity and the succession signature that vouches for it.
 #[derive(Debug, Clone)]

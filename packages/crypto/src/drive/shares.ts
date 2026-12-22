@@ -1,7 +1,6 @@
 import { CryptoError } from '../primitives/errors';
-import { KEM_CIPHERTEXT_BYTES } from '../primitives/pq';
+import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
 import {
-    HYBRID_SIGNATURE_BYTES,
     shareStatement,
     type HybridPublicKey,
     type HybridSigningKey,
@@ -13,6 +12,7 @@ import {
     type GranteeSecrets,
     type HybridSealKind,
 } from '../primitives/sealing';
+import { SIZES } from '../primitives/sizes';
 
 export type { GranteeKeys, GranteeSecrets };
 
@@ -38,9 +38,8 @@ export type { GranteeKeys, GranteeSecrets };
  * and 2 derived the body key from a static X25519 agreement. All are refused.
  */
 
-export const SIGNED_SHARE_ENVELOPE_BYTES =
-    32 + KEM_CIPHERTEXT_BYTES + 24 + 32 + 16 + HYBRID_SIGNATURE_BYTES; // 4565
 export const SHARE_SUITE = 4;
+export const SIGNED_SHARE_ENVELOPE_BYTES = SIZES.share[SHARE_SUITE];
 
 export type ShareSuite = 4;
 
@@ -115,7 +114,10 @@ export async function openShareKey(
     ctx: ShareContext,
 ) {
     shareSuite(envelope);
-    if (granter.signingPublicKey.length !== 32 || granter.mlDsaPublicKey.length !== 1952)
+    if (
+        granter.signingPublicKey.length !== 32 ||
+        granter.mlDsaPublicKey.length !== ML_DSA_PUBLIC_KEY_BYTES
+    )
         throw new CryptoError('This share needs the key of the person who shared it.');
     return openHybrid(envelope, 32, [granter], grantee, shareKind(ctx));
 }

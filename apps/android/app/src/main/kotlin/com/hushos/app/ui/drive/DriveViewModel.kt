@@ -138,7 +138,7 @@ data class TransferItem(
     val files: Pair<Int, Int>? = null,
     /* Queued and waiting for a network (or its next try); shown without a bar. */
     val waiting: Boolean = false,
-    /* A family upload waiting out a key change in its folder (KeyChangeWaits): its row says so. */
+    /* A family upload waiting out a key change in its folder (SaveRecord): its row says so. */
     val keyChange: Boolean = false,
     /* Stops a queued transfer; null for the ones that run in the app. */
     val cancel: (() -> Unit)? = null,
@@ -732,7 +732,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 com.hushos.app.data.transfers.FailedTransfers.changes) { infos, hidden, _, _ -> infos to hidden }.collectLatest { (infos, hidden) ->
                 lastInfos = infos
                 val records = com.hushos.app.data.transfers.FailedTransfers.of(context)
-                val waits = com.hushos.app.data.KeyChangeWaits.of(context)
                 val jobNames = com.hushos.app.data.transfers.JobNames.of(context)
                 // A job's name is the app's (JobNames), or a tag of an older version's job.
                 val names = withContext(Dispatchers.IO) { jobNames.all() }
@@ -759,6 +758,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     )
                 }
                 val shown = infos.filter { it.state != androidx.work.WorkInfo.State.CANCELLED && it.state != androidx.work.WorkInfo.State.FAILED && it.id !in hidden }
+                val keyChanges = withContext(Dispatchers.IO) { shown.filter { com.hushos.app.data.TransferQueue.waitsForKeyChange(context, it) }.mapTo(HashSet()) { it.id } }
                 val items = failedRows + shown.map { info ->
                     val tag = { prefix: String -> info.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix) }
                     val file = tag("file:")
@@ -769,7 +769,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         fraction = if (info.state == androidx.work.WorkInfo.State.SUCCEEDED) 1f else info.progress.getFloat("fraction", 0f),
                         done = finished, failed = failed,
                         waiting = info.state == androidx.work.WorkInfo.State.ENQUEUED || info.state == androidx.work.WorkInfo.State.BLOCKED,
-                        keyChange = waits.since(info.id.toString()) != null,
+                        keyChange = info.id in keyChanges,
                         cancel = if (finished) null else ({ com.hushos.app.data.TransferQueue.cancel(context, info.id, file) }),
                         message = if (failed) info.outputData.getString("message") ?: "The transfer failed." else null,
                         node = tag("node:"),
@@ -4738,7 +4738,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (ownDrive(folder) || family != null) {
                 // Queued: it waits for a network and finishes even if the app is closed; the panel shows it.
                 val job = com.hushos.app.data.TransferQueue.upload(context, staged.first, name, staged.third, folder, item.replacing?.id, family,
-                    pick?.from?.api?.session ?: Shared.session(context))
+                    pick?.from?.api?.session ?: Shared.session(context), item.replacing?.node?.currentVersion?.id)
                 if (item.replacing == null) pendingUploads.claim(job, folder, name)
                 if (name != item.name) pick?.renamed?.add(item.name to name)
                 // The queue moved the copy into its own folder; the one it was staged in is empty now.

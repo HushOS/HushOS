@@ -4,11 +4,13 @@ import * as auth from '@hushos/auth/server';
 import { authCookie, guardAuthMutation } from '@hushos/auth/http';
 import * as billing from '@hushos/billing/server';
 import * as growth from '@hushos/billing/growth';
+import { SIZES } from '@hushos/crypto/sizes';
 import { authRepository, growthRepository } from '@hushos/db';
 import { intentSchema } from '@/lib/auth/signup-intent';
 import { useLogger } from '@/lib/platform/server/logging.server';
 import {
     bytes32Schema,
+    bytesSchema,
     clientMethodsSchema,
     describeFailure,
     deviceRemovalSchema,
@@ -112,6 +114,8 @@ export const authApi = new Elysia()
                 intent: t.Optional(intentSchema),
                 // The phone apps' own sign-up: its link carries ?app=1, which only the apps open.
                 app: t.Optional(t.Boolean()),
+                // The web's: a page that can take the emailed code. Without it, the link alone.
+                code: t.Optional(t.Boolean()),
             }),
             response: { 200: emailSentResponse },
         },
@@ -121,8 +125,32 @@ export const authApi = new Elysia()
                 'register',
                 requestAddress(request),
                 body.intent,
-                { app: body.app },
+                { app: body.app, code: body.code },
             ),
+    )
+    // The code from that email, with the handle the asking tab was given: verifies as the link does.
+    .post(
+        '/auth/register/code',
+        {
+            body: t.Object({
+                email: emailSchema,
+                handle: t.String({ minLength: 75, maxLength: 75 }),
+                code: t.String({ pattern: '^[0-9]{6}$' }),
+            }),
+            response: { 200: verifiedEnrollmentResponse },
+        },
+        async ({ body, enrollmentToken: held, request, set }) => {
+            const { enrollment, enrollmentToken } = await auth.verifySignupCode(
+                body,
+                requestAddress(request),
+                held,
+            );
+            // None for a code this browser already used: sent late, its old cookie would take the
+            // place of what another tab has verified since.
+            if (enrollmentToken)
+                set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
+            return { enrollment };
+        },
     )
     .post(
         '/auth/register/verify',
@@ -143,17 +171,22 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/start',
         {
-            body: t.Object({ registrationRequest: opaqueMessage }),
+            body: t.Object({
+                registrationRequest: opaqueMessage,
+                // The enrollment the page was opened for. The phones name none, and never have to.
+                enrollmentId: t.Optional(uuidSchema),
+            }),
             response: { 200: registrationChallengeResponse },
         },
         ({ enrollmentToken, body }) =>
-            auth.startRegistration(enrollmentToken, body.registrationRequest),
+            auth.startRegistration(enrollmentToken, body.registrationRequest, body.enrollmentId),
     )
     .post(
         '/auth/register/finish',
         {
             body: t.Object({
                 name: t.String({ minLength: 1, maxLength: 200 }),
+                enrollmentId: t.Optional(uuidSchema),
                 registrationRecord: opaqueMessage,
                 envelope: envelopeSchema,
                 recovery: recoverySchema,
@@ -697,10 +730,8 @@ export const authApi = new Elysia()
             body: t.Object({
                 identity: identitySchema,
                 signature: hybridSignatureSchema,
-                // The successor's consent: two hybrid signatures, 6746 bytes.
-                consent: t.Optional(
-                    t.String({ minLength: 8995, maxLength: 8995, pattern: '^[A-Za-z0-9_-]+$' }),
-                ),
+                // The successor's consent: two hybrid signatures.
+                consent: t.Optional(bytesSchema(SIZES.identity[2].successionConsent)),
             }),
             response: { 200: successionResponse },
         },
@@ -715,11 +746,7 @@ export const authApi = new Elysia()
         {
             body: t.Object({
                 oldKeyVersion: t.Integer({ minimum: 1, maximum: 2147483646 }),
-                consent: t.String({
-                    minLength: 8995,
-                    maxLength: 8995,
-                    pattern: '^[A-Za-z0-9_-]+$',
-                }),
+                consent: bytesSchema(SIZES.identity[2].successionConsent),
             }),
             response: { 200: consentStoredResponse },
         },

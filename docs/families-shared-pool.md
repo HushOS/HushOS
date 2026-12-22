@@ -251,7 +251,7 @@ Not in a family:
 
 In a family:
 
-- Home, **My files**, **the family** (its avatar and name, opening `/app/family/folders`, the family's folders (`/app/s/<groupId>` until 2026-11-30), and active there and on Account → Family, which Family settings on the folders' page opens; a small still count while people wait to be let in or members wait to be checked, for those who manage it), Shared, Tags, Contacts, Trash. Until 2026-11-09 the family's name headed the sidebar under the brand, linking to Account → Family, with Family folders as a second item; the owner merged them. The family's item is where the switcher goes later.
+- Home, **My files**, **the family** (its avatar and name, opening `/app/family/folders`, the Folders tab of the family's page (`/app/s/<groupId>` until 2026-11-30), and active on every tab; a small still count while people wait to be let in or members wait to be checked, for those who manage it), Shared, Tags, Contacts, Trash. Until 2026-11-09 the family's name headed the sidebar under the brand, linking to Account → Family, with Family folders as a second item; the owner merged them. The family's item is where the switcher goes later.
 - **Trash** shows My files' Trash and the family folders' Trash as two lists of one screen: two tabs on the web (the family's is `/app/trash?view=family`), a segmented control on the phones (docs/folder-capabilities.md, Lists outside the folder screen).
 - **The storage meter** shows the pool everywhere, not only inside the family folders: "312 GB of 800 GB used" (the family's name in its accessible name only, since 2026-11-09: the family's item names it), and "The family's storage is full" when it is. With no live plan it shows the person's own allowance, labelled My files, as today.
 
@@ -259,7 +259,7 @@ With companies, later: the family's item becomes a switcher with "You" (the fami
 
 ### 7.2 Account → Family
 
-A new page, `/app/family`, linked from Account as **Family**:
+A new page, `/app/family`, linked from Account as **Family**. Since 2026-12-22 it is the People tab of one page with the family's folders (`/app/family/folders`), Sharing (`/app/family/sharing`) and Plan and storage (`/app/family/plan`); DESIGN.md, Families, says what is where.
 
 - **In a family:** today's family page (members, roles, invitations, pending admissions with the word check, the plan for those who manage it), with the per-member usage list (7.3) for managers, and Leave at the foot with the figures from 3.4.
 - **Not in a family:** what a family is, in two sentences, Create a family, and how invitations work ("Someone in a family invites you by email; you join from the link in it").

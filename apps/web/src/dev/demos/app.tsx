@@ -429,7 +429,7 @@ export function FamilyGlanceDemo() {
                     <div className="w-full">
                         <FamilyBody>
                             <FamilyPlan place="bottom" {...props} />
-                            <FamilyStorage userId={USER} groupId={GROUP} family={FAMILY} />
+                            <FamilyStorage userId={USER} groupId={GROUP} />
                         </FamilyBody>
                     </div>
                 </StubFamily>
@@ -581,7 +581,7 @@ export function FamilyBillingDemo() {
                                 roles={['organizer', 'billing']}
                                 onCheckoutSeen={() => {}}
                             />
-                            <FamilyStorage userId={USER} groupId={GROUP} family={FAMILY} />
+                            <FamilyStorage userId={USER} groupId={GROUP} />
                         </FamilyBody>
                     </div>
                 </StubFamily>

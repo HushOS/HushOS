@@ -1,0 +1,4 @@
+ALTER TABLE "account_enrollments" ADD COLUMN "code_handle_hash" bytea;--> statement-breakpoint
+ALTER TABLE "account_enrollments" ADD COLUMN "code_hash" bytea;--> statement-breakpoint
+ALTER TABLE "account_enrollments" ADD CONSTRAINT "account_enrollments_code_handle_hash_key" UNIQUE("code_handle_hash");--> statement-breakpoint
+ALTER TABLE "account_enrollments" ADD CONSTRAINT "account_enrollments_code_valid" CHECK (("code_handle_hash" is null and "code_hash" is null) or ("purpose" = 'register' and "code_handle_hash" is not null and octet_length("code_handle_hash") = 32 and ("code_hash" is null or octet_length("code_hash") = 32)));

@@ -186,7 +186,7 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
         if (!folder || folder.keyEpoch === node.parentKeyEpoch) return null;
         for (const key of keysOf(folder.id, folder.keyEpoch))
             try {
-                return await openNodeKey(decode(node.keyEnvelope, 72), key, {
+                return await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), key, {
                     workspaceId,
                     nodeId: node.id,
                     parentId: folder.id,
@@ -238,12 +238,12 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
         let keys = again ? dead : present;
         // Wrapped under its folder's present key with the label of the one before, as a released app
         // once did: it counts only if its name and every version open with what that gives (rule 9).
-        let relabeled = false;
+        let [relabeled, recoverable] = [false, false];
         if (!keys.length && node.parentId !== null) {
-            const folder = nodes.get(node.parentId);
-            const tried = await relabeledKey(node, folder);
-            if (tried && (await opensWhole(item, tried))) {
-                keys = [tried];
+            const found = await relabeledKey(node, nodes.get(node.parentId));
+            recoverable = found !== null;
+            if (found && (await opensWhole(item, found))) {
+                keys = [found];
                 relabeled = true;
             }
         }
@@ -258,10 +258,11 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
                 return { ...id, do: 'wait', for: 'key' };
             if (node.parentId === null) return { ...id, do: 'wait', for: 'folder' };
             const folder = nodes.get(node.parentId);
-            // Certain only once its folder's present key was tried as well, whatever epoch it names.
+            // Certain only once its folder's present key was tried as well, whatever epoch it names, and
+            // didn't open it: with its key there, a name or version that doesn't open is all that is wrong.
             const tried = folder !== undefined && keysOf(folder.id, folder.keyEpoch).length > 0;
             if (keysOf(node.parentId, node.parentKeyEpoch).length)
-                return { ...id, do: 'freeze', sure: whole && tried };
+                return { ...id, do: 'freeze', sure: whole && tried && !recoverable };
             // A folder of it with no key at that epoch says nothing of what is wrapped under it, but
             // where that key is past finding: the folder opens, at a later epoch, and all there ever
             // was to that one is here and was tried.

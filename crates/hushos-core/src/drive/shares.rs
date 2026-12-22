@@ -14,13 +14,14 @@ use crate::account::identity::{
     kem_decapsulate, kem_encapsulate, IdentityKeys, KEM_CIPHERTEXT_BYTES, KEM_PUBLIC_KEY_BYTES,
     KEM_SEED_BYTES,
 };
-use crate::primitives::bytes::{expect_len, random, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
+use crate::primitives::bytes::{expect_len, random, KEY_BYTES, NONCE_BYTES};
 use crate::primitives::envelope::{context, open_with_nonce, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::pq::{ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_SEED_BYTES};
 use crate::primitives::signatures::{
     digest, sign_hybrid, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES, MAX_SAFE_INTEGER,
 };
+use crate::primitives::sizes::{hybrid_seal_65, SHARE_4};
 use hkdf::Hkdf;
 use serde_json::json;
 use sha2::Digest as _;
@@ -29,8 +30,9 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 const SUITE: u32 = 4;
-const SIGNED_PART_BYTES: usize = 32 + KEM_CIPHERTEXT_BYTES + NONCE_BYTES + KEY_BYTES + TAG_BYTES;
-const SIGNED_SHARE_ENVELOPE_BYTES: usize = SIGNED_PART_BYTES + HYBRID_SIGNATURE_BYTES; // 4565
+const SIGNED_SHARE_ENVELOPE_BYTES: usize = SHARE_4;
+#[cfg(test)]
+const SIGNED_PART_BYTES: usize = SIGNED_SHARE_ENVELOPE_BYTES - HYBRID_SIGNATURE_BYTES;
 const SIGNED_SHARE_KEY_INFO: &[u8] = b"hushos/drive/share-key/v4";
 
 /// What binds a share to its node, epoch and the two people.
@@ -145,7 +147,7 @@ pub(crate) struct SealKind<'a> {
 
 /* An envelope's length for a payload of `payload_len` bytes. */
 pub(crate) const fn hybrid_seal_bytes(payload_len: usize) -> usize {
-    32 + KEM_CIPHERTEXT_BYTES + NONCE_BYTES + payload_len + TAG_BYTES + HYBRID_SIGNATURE_BYTES
+    hybrid_seal_65(payload_len)
 }
 
 /*

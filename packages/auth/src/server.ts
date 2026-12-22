@@ -6,11 +6,12 @@ import type {
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
-const HYBRID_SIGNATURE_BYTES = 3373;
+const HYBRID_SIGNATURE_BYTES = SIZES.identity[2].hybridSignature;
 /* A succession's consent: the old identity's hybrid signature, then the new one's. */
-const SUCCESSION_CONSENT_BYTES = 2 * HYBRID_SIGNATURE_BYTES;
+const SUCCESSION_CONSENT_BYTES = SIZES.identity[2].successionConsent;
 import { SETTINGS_MAX_BYTES, SETTINGS_PAD_STEP } from '@hushos/crypto/contacts';
 import {
     verifyRecoveryReset,
@@ -49,6 +50,17 @@ import {
 import { log as serverLog } from '@hushos/logging';
 import { boundAttemptHolds, type BoundPurpose } from './bound-attempt';
 import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
+import { clientNetwork } from './client-network';
+import {
+    codesOpen,
+    giveBack,
+    hashCode,
+    makeSignupCode,
+    readHandle,
+    SIGNUP_CODE_PATTERN,
+    takeTry,
+    triesLeft,
+} from './signup-code';
 
 import {
     ENVELOPE_VERSION,
@@ -105,11 +117,11 @@ export async function limitAuthMutation(address: string) {
         throw new AuthError('Too many requests. Please try again shortly.', 429);
 }
 
-// Outbound mail is the expensive, abusable resource: bound it per address and per hour.
+// Outbound mail is the expensive, abusable resource: bound it per client and per hour.
 async function limitEmailSend(address: string) {
     if (
         !(await authRepository.consumeRateLimit(
-            hash(`auth:email:address:${address}`),
+            hash(`auth:email:address:${clientNetwork(address)}`),
             20,
             60 * 60_000,
         )) ||
@@ -228,13 +240,26 @@ export async function requestRegistrationEmail(
      * Asked for by the phone apps' own sign-up: its link carries ?app=1, the only sign-up link the
      * apps claim (app-links.server.ts). A web sign-up's link stays in the browser even on a phone
      * with an app installed that can't finish it there.
+     *
+     * `code`: asked for by a page that can take the code in the same tab. The email then has one
+     * beside the link, and the answer a handle for that tab (signup-code.ts). Without it, as the
+     * phone apps and older pages ask, the email has the link alone, and always will: they have
+     * nowhere to type a code.
      */
-    { app = false }: { app?: boolean } = {},
-) {
+    { app = false, code: wantsCode = false }: { app?: boolean; code?: boolean } = {},
+): Promise<{ message: string; handle?: string }> {
     const normalizedEmail = normalizeEmail(email);
     await limitEmailSend(address);
     await limitEmail(purpose === 'recover' ? 'recover-email' : 'register', normalizedEmail);
-    const sent = { message: 'Check your inbox for a verification link.' };
+    // Decided before anything is looked up, and answered alike whoever has an account.
+    const signup =
+        purpose === 'register' && wantsCode && !app && (await codesOpen(normalizedEmail, address))
+            ? makeSignupCode(normalizedEmail)
+            : null;
+    const sent = {
+        message: 'Check your inbox for a verification link.',
+        ...(signup ? { handle: signup.handle } : {}),
+    };
     const failed = (error: unknown) =>
         new AuthError('Could not send the verification email. Please try again shortly.', 503, {
             cause: error,
@@ -264,7 +289,8 @@ export async function requestRegistrationEmail(
         email: normalizedEmail,
         normalizedEmail,
         verificationTokenHash: hash(token),
-        expiresAt: new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
+        ...signup?.stored,
+        expiresAt: signup?.expiresAt ?? new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
         intent: purpose === 'register' ? normalizeIntent(intent) : undefined,
     });
     try {
@@ -273,6 +299,7 @@ export async function requestRegistrationEmail(
             normalizedEmail,
             `${config().origin}/${purpose === 'register' ? 'register' : 'recover'}/complete${purpose === 'register' && app ? '?app=1' : ''}#verify=${token}`,
             purpose,
+            signup?.code,
         );
     } catch (error) {
         await authRepository.removeEnrollment(hash(token));
@@ -295,6 +322,75 @@ export async function verifyEmail(token: string) {
     return { enrollment, enrollmentToken };
 }
 
+/*
+ * The code from a sign-up's email, typed in the tab that asked for it (signup-code.ts). Nothing
+ * is counted until the handle proves an email was sent for it, so nobody spends a budget with
+ * made-up ones. Every refusal reads the same for an address that has an account, for which no
+ * code exists.
+ */
+export async function verifySignupCode(
+    input: { email: string; handle: string; code: string },
+    address = 'unknown',
+    /* The enrollment token the browser came with, if it has one. */
+    held: string | null = null,
+) {
+    const email = normalizeEmail(input.email);
+    if (!SIGNUP_CODE_PATTERN.test(input.code))
+        throw new AuthError('Enter the six digits from the email.', 400);
+    const handle = readHandle(input.handle, email);
+    if (!handle)
+        throw new AuthError(
+            'Codes don’t work right now. Open the link in the email instead.',
+            409,
+            {
+                code: 'code-unavailable',
+            },
+        );
+    const over = () =>
+        new AuthError('This code no longer works. Send a new one, or open the link.', 409, {
+            code: 'code-over',
+        });
+    /*
+     * Over for good, unless this very code is what the browser already verified: a duplicated
+     * tab, or a page back from the browser's cache, then goes on with it. Told by the handle,
+     * not by the address: an older sign-up for the same one is another sign-up. Its link opened
+     * here is not its code used (`codeHash` is still there). No new token: the browser has one.
+     */
+    const usedHere = async () => {
+        const enrollment =
+            held && TOKEN_PATTERN.test(held)
+                ? await authRepository.getEnrollment(hash(held))
+                : null;
+        if (enrollment?.codeHash !== null || !enrollment.codeHandleHash?.equals(handle.handleHash))
+            throw over();
+        const { id, purpose } = enrollment;
+        return { enrollment: { id, email: enrollment.email, purpose }, enrollmentToken: null };
+    };
+    if (handle.expired) return usedHere();
+    const taken = await takeTry(handle.handleHash, email, address);
+    if (taken === 'over') return usedHere();
+    if (taken === 'limited')
+        throw new AuthError('Too many wrong codes. Open the link in the email instead.', 429, {
+            code: 'code-limited',
+        });
+    const enrollmentToken = randomToken();
+    const result = await authRepository.verifyEnrollmentCode({
+        codeHandleHash: handle.handleHash,
+        codeHash: hashCode(handle.handleHash, email, input.code),
+        enrollmentTokenHash: hash(enrollmentToken),
+        expiresAt: new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
+    });
+    if (result.status === 'wrong')
+        throw (await triesLeft(handle.handleHash))
+            ? new AuthError('That isn’t the code. Check the newest email.', 400, {
+                  code: 'code-wrong',
+              })
+            : over();
+    await giveBack(taken);
+    if (result.status === 'used') return usedHere();
+    return { enrollment: result.enrollment, enrollmentToken };
+}
+
 /* The verified enrollment behind a token, if it exists and serves the given purpose. */
 export async function getEnrollment(
     enrollmentToken: string | null,
@@ -307,24 +403,38 @@ export async function getEnrollment(
         : null;
 }
 
+/*
+ * `named`: the enrollment the page asking was opened for. A browser has one enrollment cookie for
+ * all its tabs, so a second address verified in another tab replaces the first one's, and the
+ * first tab would make the account for an address it does not show. It is refused before anything
+ * it sent is looked at. The phone apps, and pages from before this, name none: a phone holds its
+ * enrollment's own token and sends no other.
+ */
 async function requireEnrollment(
     enrollmentToken: string | null,
     purpose: 'register' | 'recover',
     message: string,
+    named?: string,
 ) {
     const enrollment = await getEnrollment(enrollmentToken, purpose);
     if (!enrollmentToken || !enrollment) throw new AuthError(message, 401);
+    if (named !== undefined && named !== enrollment.id)
+        throw new AuthError('This sign-up was continued in another tab. Start again here.', 409, {
+            code: 'enrollment-changed',
+        });
     return { enrollment, token: enrollmentToken };
 }
 
 export async function startRegistration(
     enrollmentToken: string | null,
     registrationRequest: string,
+    enrollmentId?: string,
 ) {
     const { enrollment } = await requireEnrollment(
         enrollmentToken,
         'register',
         'Verify your email before creating an account.',
+        enrollmentId,
     );
     await ready;
     try {
@@ -358,12 +468,14 @@ export async function finishRegistration(
         recovery: RecoveryEnvelope;
         identity: IdentityEnvelope;
         workspace: { id: string; grant: WorkspaceKeyEnvelope };
+        enrollmentId?: string;
     },
 ) {
     const { enrollment, token } = await requireEnrollment(
         enrollmentToken,
         'register',
         'Your registration session expired. Verify your email again.',
+        input.enrollmentId,
     );
     const name = normalizeName(input.name);
     if (
@@ -1942,10 +2054,16 @@ function decodeIdentity(
     if (input.version === 1)
         return {
             ...common,
-            kemPublicKey: input.kem ? decodeField(input.kem.publicKey, 1184) : null,
+            kemPublicKey: input.kem
+                ? decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey)
+                : null,
             kemSeedNonce: input.kem ? decodeField(input.kem.seedNonce, 24) : null,
-            encryptedKemSeed: input.kem ? decodeField(input.kem.encryptedSeed, 80) : null,
-            kemSignature: input.kem?.signature ? decodeField(input.kem.signature, 64) : null,
+            encryptedKemSeed: input.kem
+                ? decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed)
+                : null,
+            kemSignature: input.kem?.signature
+                ? decodeField(input.kem.signature, SIZES.ed25519.signature)
+                : null,
             mlDsaPublicKey: null,
             mlDsaSeedNonce: null,
             encryptedMlDsaSeed: null,
@@ -1956,13 +2074,13 @@ function decodeIdentity(
     const identity = {
         ...common,
         version: 2 as const,
-        kemPublicKey: decodeField(input.kem.publicKey, 1184),
+        kemPublicKey: decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey),
         kemSeedNonce: decodeField(input.kem.seedNonce, 24),
-        encryptedKemSeed: decodeField(input.kem.encryptedSeed, 80),
+        encryptedKemSeed: decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed),
         kemSignature: null,
-        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, 1952),
+        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, SIZES.mlDsa[65].publicKey),
         mlDsaSeedNonce: decodeField(input.mlDsa.seedNonce, 24),
-        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, 48),
+        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, SIZES.mlDsa[65].wrappedSeed),
         keysSignature: decodeField(input.keysSignature, HYBRID_SIGNATURE_BYTES),
     };
     if (!authRepository.identityKeysHold(userId, identity))

@@ -6,6 +6,7 @@ import { useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { opensStill } from '@/components/drive/sharing/outgoing';
 import { PasswordInput } from '@/components/auth/password-input';
 import { toast } from '@/components/ui/toast';
 import { clientFor, driveError, driveKeys, formatDay } from '@/lib/drive/drive';
@@ -39,7 +40,9 @@ export function describeLink(link: LinkView) {
         link.useCount === 0
             ? 'Not opened yet'
             : `Opened ${link.useCount === 1 ? 'once' : `${link.useCount} times`}`,
-        link.expiresAt ? `ends ${longDate(link.expiresAt)}` : null,
+        link.expiresAt
+            ? `${opensStill(link) ? 'ends' : 'ended'} ${longDate(link.expiresAt)}`
+            : null,
         link.hasPassword ? 'password' : null,
     ]
         .filter(Boolean)
