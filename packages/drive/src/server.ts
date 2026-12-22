@@ -3753,8 +3753,9 @@ export async function lookAt(
 }
 
 /*
- * Whether files a device matched, or sent long ago, are really here (driveRepository.checkCopies), for
- * a member of the workspace. It reads and changes nothing.
+ * Whether files a device matched, or sent long ago, are really here (driveRepository.checkCopies): for
+ * a member of the workspace, or, in a folder they name, someone who may add to it through a share. It
+ * reads and changes nothing.
  */
 export type CopyAnswer = driveRepository.CopyAnswer;
 export async function checkCopies(
@@ -3767,13 +3768,14 @@ export async function checkCopies(
         throw new DriveError('invalid', `Send between 1 and ${MAX_COPIES_CHECK} files at a time.`);
     if (new Set(items.map((item) => item.id)).size !== items.length)
         throw new DriveError('invalid', 'An item is named twice.');
-    await requireMember(userId, workspaceId);
     const key = hashToken(`drive:copies-check:user:${userId}`);
     if (!(await authRepository.consumeRateLimit(key, COPIES_CHECKS_PER_MINUTE, 60_000)))
         throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
-    return {
-        results: await driveRepository.checkCopies({ workspaceId, within: within ?? null, items }),
-    };
+    const asked = { workspaceId, userId, within: within ?? null, items };
+    const results = await driveRepository.checkCopies(asked);
+    // As requireMember says it.
+    if (!results) throw new DriveError('not-found', 'This workspace does not exist.', 404);
+    return { results };
 }
 
 /* The owner's device checked these items and nothing is lost: what was kept for them goes. */

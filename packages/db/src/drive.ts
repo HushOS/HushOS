@@ -3662,14 +3662,18 @@ export async function getVersionsForDownload(workspaceId: string, versionIds: st
  * of the file is still here (docs/photos-design.md 3.5).
  *
  * - `there`: it is the file's current version, whole, and its stored file isn't known to be missing.
- * - `missing`: the same, but the stored file is gone (recordObjectAudit).
+ * - `missing`: the same, but the stored file is gone (recordObjectAudit), or no key opens the version
+ *   (`unopened`). Sent again, it is whole.
+ * - `set-aside`: it, or a folder above it, was set aside in a key change (isFrozen). Nobody can open
+ *   it, and nothing can be sent there, so sending it again doesn't help.
  * - `replaced`: the file is here with another version.
  * - `trashed`: it, or a folder above it, is in the Trash.
- * - `gone`: no such file in this workspace, or one that never finished uploading.
+ * - `gone`: no such file in this workspace, one that never finished uploading, or one that this
+ *   asker isn't told of.
  *
  * This is the server's word, not the bytes: enough to leave an upload out, never to remove a photo.
  */
-export type CopyState = 'there' | 'missing' | 'replaced' | 'trashed' | 'gone';
+export type CopyState = 'there' | 'missing' | 'set-aside' | 'replaced' | 'trashed' | 'gone';
 export type CopyAnswer = {
     id: string;
     state: CopyState;
@@ -3680,22 +3684,36 @@ export type CopyAnswer = {
      */
     placed: boolean;
 };
+/*
+ * For a member of the workspace. Anyone else is answered only about what is in `within`, a folder they
+ * may write to through a share: an item outside it is `gone`, like one that never was. Null for
+ * everybody else.
+ */
 export async function checkCopies(input: {
     workspaceId: string;
+    userId: string;
     within: string | null;
     items: readonly { id: string; versionId: string }[];
-}): Promise<CopyAnswer[]> {
-    const { workspaceId, within, items } = input;
+}): Promise<CopyAnswer[] | null> {
+    const { workspaceId, userId, within, items } = input;
     if (!items.length) return [];
     const ids = items.map((item) => item.id);
     // One snapshot: a share made while this reads is either in all of it or in none.
     return db.transaction(async (tx) => {
+        const member = await holdsWorkspace(tx, userId, workspaceId);
+        if (!member) {
+            const folder = within === null ? null : await walk(tx, within);
+            if (!folder || folder.purged || folder.node.workspace_id !== workspaceId) return null;
+            const access = await accessFor(tx, userId, folder);
+            if (!access || !atLeast(access.role, 'editor')) return null;
+        }
         const chains = await walkAll(tx, ids);
         const files = await tx
             .select({
                 id: driveNodes.id,
                 currentVersionId: driveNodes.currentVersionId,
                 status: fileVersions.status,
+                unopened: fileVersions.unopened,
                 objectStatus: driveObjects.status,
                 ownerKind: workspaces.ownerKind,
             })
@@ -3709,6 +3727,7 @@ export async function checkCopies(input: {
         const above = new Set(
             [...chains.values()].flatMap((chain) => (chain ? pathOf(chain) : [])),
         );
+        const setAside = await frozenAmong(tx, [...above]);
         const open = within === null ? await openItems(tx, [...above]) : new Set<string>();
         return items.map(({ id, versionId }): CopyAnswer => {
             const chain = chains.get(id);
@@ -3718,18 +3737,30 @@ export async function checkCopies(input: {
                 within === null
                     ? file.ownerKind === 'personal' && !pathOf(chain).some((at) => open.has(at))
                     : chain.ancestors.some((at) => at.id === within);
+            if (!member && !placed) return { id, state: 'gone', placed: false };
             const state = chain.trashed
                 ? 'trashed'
-                : file.currentVersionId !== versionId
-                  ? 'replaced'
-                  : file.objectStatus === 'missing'
-                    ? 'missing'
-                    : file.status === 'ready' && file.objectStatus === 'ready'
-                      ? 'there'
-                      : 'gone';
+                : pathOf(chain).some((at) => setAside.has(at))
+                  ? 'set-aside'
+                  : file.currentVersionId !== versionId
+                    ? 'replaced'
+                    : file.objectStatus === 'missing' || file.unopened
+                      ? 'missing'
+                      : file.status === 'ready' && file.objectStatus === 'ready'
+                        ? 'there'
+                        : 'gone';
             return { id, state, placed };
         });
     }, FEED_SNAPSHOT);
+}
+/* Which of these items are frozen themselves (kept.ts, isFrozen). */
+async function frozenAmong(tx: Tx, nodeIds: string[]) {
+    if (!nodeIds.length) return new Set<string>();
+    const found = await tx
+        .select({ id: driveNodes.id })
+        .from(driveNodes)
+        .where(and(inArray(driveNodes.id, nodeIds), isFrozen('drive_nodes')));
+    return new Set(found.map(({ id }) => id));
 }
 /* Which of these items are shared or have a link of their own, by CopyAnswer's rule. */
 async function openItems(tx: Tx, nodeIds: string[]) {

@@ -425,6 +425,7 @@ export const copiesCheckedResponse = t.Object({
             state: t.Union([
                 t.Literal('there'),
                 t.Literal('missing'),
+                t.Literal('set-aside'),
                 t.Literal('replaced'),
                 t.Literal('trashed'),
                 t.Literal('gone'),

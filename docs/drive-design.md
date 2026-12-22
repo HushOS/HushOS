@@ -1895,7 +1895,7 @@ Under `/api/drive/`:
     - `workspaces/:id/trash-batch`, `workspaces/:id/restore-batch`, `workspaces/:id/purge-batch`;
     - `workspaces/:id/documents/:kind`;
     - `workspaces/:id/kept` (cursor-paginated, or `?item=` for one alone), `workspaces/:id/kept/confirm`;
-    - `workspaces/:id/copies/check`: whether up to 200 files, each at a version the device names, are really here and in the right place (`docs/photos-design.md` 3.5). Members only, 120 requests a minute. It changes nothing.
+    - `workspaces/:id/copies/check`: whether up to 200 files, each at a version the device names, are really here and in the right place (`docs/photos-design.md` 3.5). For members, and for an editor of a shared folder about what is in the folder they name. 120 requests a minute. It changes nothing.
 - Nodes:
     - `nodes/:id/children` (cursor-paginated), `nodes` (create);
     - `nodes/:id/metadata`, `nodes/:id/parent`, `nodes/:id/copy`;

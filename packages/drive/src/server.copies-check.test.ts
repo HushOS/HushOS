@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { driveRepository } from '@hushos/db';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { db } from '../../db/src/client';
+import * as rotations from '../../db/src/rotations';
 import { closeDatabase, createTestFamily, resetDatabase } from '../../db/test/helpers';
 import { file, folder, link, member, root, share, type Account } from '../test/fixtures';
 import { COPIES_CHECKS_PER_MINUTE, MAX_COPIES_CHECK } from './protocol';
@@ -33,6 +34,26 @@ async function check(items: { id: string; versionId: string }[], within?: string
 async function one(item: Item, within?: string) {
     const [{ state, placed }] = (await check([at(item)], within)) as [server.CopyAnswer];
     return [state, placed];
+}
+
+/* An item set aside as a key change of its own went by. */
+async function setAside(id: string) {
+    const change = { workspaceId: owner.workspaceId, rootId: id, userId: owner.userId };
+    const started = await rotations.startRotation({
+        workspaceId: owner.workspaceId,
+        nodeId: id,
+        startedBy: owner.userId,
+    });
+    if (started.status !== 'ok') throw new Error(started.status);
+    const { targetEpoch } = started.rotation;
+    const { rows } = await db.$client.query<{ change_seq: string }>(
+        'select change_seq from drive_nodes where id = $1',
+        [id],
+    );
+    const nodes = [{ id, changeSeq: Number(rows[0]!.change_seq) }];
+    const [done] = await rotations.freezeNodes({ ...change, targetEpoch, nodes });
+    if (done!.status !== 'ok') throw new Error(done!.status);
+    expect(await rotations.finishRotation({ ...change, targetEpoch })).toBe(true);
 }
 
 describe('whether a copy is really here', () => {
@@ -71,6 +92,36 @@ describe('whether a copy is really here', () => {
         expect((await one(photo))[0]).toBe('trashed');
         await server.purgeNode(owner.userId, owner.workspaceId, photos.id);
         expect(await one(photo)).toEqual(['gone', false]);
+    });
+
+    test('a version no key opens is missing, and one that opens in its place is there', async () => {
+        const photo = await file(owner, photos);
+        await db.$client.query('update file_versions set unopened = true where id = $1', [
+            photo.currentVersionId,
+        ]);
+        expect(await one(photo)).toEqual(['missing', true]);
+        await db.$client.query('update file_versions set unopened = false');
+        expect(await one(photo)).toEqual(['there', true]);
+    });
+
+    test('what a key change set aside, and all in it, is neither there nor to be sent again', async () => {
+        const year = await folder(owner, photos);
+        const [inside, beside] = [await file(owner, year), await file(owner, photos)];
+        const lost = await file(owner, year);
+        await driveRepository.recordObjectAudit(lost.currentVersion!.objectId, 'missing');
+        await setAside(year.id);
+        const alone = await file(owner, top);
+        await setAside(alone.id);
+        expect(await one(inside)).toEqual(['set-aside', true]);
+        // Sending it again there would be refused, so it isn't `missing`.
+        expect(await one(lost)).toEqual(['set-aside', true]);
+        expect(await one(alone)).toEqual(['set-aside', true]);
+        expect(await one(beside)).toEqual(['there', true]);
+        // Until it has new keys.
+        await db.$client.query('update drive_nodes set key_epoch = key_epoch + 1 where id = $1', [
+            year.id,
+        ]);
+        expect(await one(inside)).toEqual(['there', true]);
     });
 
     test('someone else’s file is as unknown as one that never was', async () => {
@@ -127,6 +178,55 @@ describe('whether it is in the right place', () => {
         expect(await one(inAlbum, randomUUID())).toEqual(['there', false]);
         // The file itself isn't a folder it could be in.
         expect(await one(inAlbum, inAlbum.id)).toEqual(['there', false]);
+    });
+
+    test('in a folder someone else shared: only of what is in it, and only for who may add to it', async () => {
+        const friend = await member();
+        const album = await folder(owner, top);
+        const inner = await folder(owner, album);
+        const shareId = await share(owner, album, friend, 'editor');
+        const photo = await file(owner, inner);
+        const outside = await file(owner, photos);
+        const never = { id: randomUUID(), versionId: randomUUID() };
+        const ask = (within?: string, by = friend) =>
+            server
+                .checkCopies(by.userId, owner.workspaceId, {
+                    within,
+                    items: [at(photo), at(outside), never],
+                })
+                .then(({ results }) => results);
+        const inIt = [
+            { id: photo.id, state: 'there', placed: true },
+            // As one that never was: what else is in the drive is its owner's to know.
+            { id: outside.id, state: 'gone', placed: false },
+            { id: never.id, state: 'gone', placed: false },
+        ];
+        expect(await ask(album.id)).toEqual(inIt);
+        expect(await ask(inner.id)).toEqual(inIt);
+        await server.trashNode(owner.userId, owner.workspaceId, photo.id);
+        expect((await ask(album.id))[0]).toEqual({ id: photo.id, state: 'trashed', placed: true });
+
+        // No folder, one that isn't theirs, someone who may only look, and a share that ended.
+        const none = { code: 'not-found', status: 404 };
+        for (const within of [undefined, top.id, photos.id, randomUUID()])
+            await expect(ask(within)).rejects.toMatchObject(none);
+        const looker = await member();
+        await share(owner, album, looker, 'viewer');
+        await expect(ask(album.id, looker)).rejects.toMatchObject(none);
+        await server.revokeShare(owner.userId, owner.workspaceId, shareId);
+        await expect(ask(album.id)).rejects.toMatchObject(none);
+    });
+
+    test('a folder of another drive is no way in', async () => {
+        const friend = await member();
+        const theirTop = await root(friend);
+        const photo = await file(owner, photos);
+        await expect(
+            server.checkCopies(friend.userId, owner.workspaceId, {
+                within: theirTop.id,
+                items: [at(photo)],
+            }),
+        ).rejects.toMatchObject({ code: 'not-found', status: 404 });
     });
 
     test('a family’s folder is never private, and counts for itself', async () => {

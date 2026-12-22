@@ -214,11 +214,12 @@ export type ChangeFeed = {
 export type SeenChange = number;
 /*
  * What checkCopies says of one file. A photo may be left out only for `there` with `placed`; only
- * `missing` is a reason to send one again that this device sent before.
+ * `missing` is a reason to send one again that this device sent before. `set-aside` is not backed up
+ * either, and sending it again there would be refused: say so instead.
  */
 export type CopyCheck = {
     id: string;
-    state: 'there' | 'missing' | 'replaced' | 'trashed' | 'gone';
+    state: 'there' | 'missing' | 'set-aside' | 'replaced' | 'trashed' | 'gone';
     placed: boolean;
 };
 /*
@@ -1107,9 +1108,10 @@ export interface DriveApi {
     /*
      * Whether these files are really here, each at the version this device knows, asked before a photo
      * is left out of a backup because a fingerprint matched, or once a month of photos it sent
-     * (docs/photos-design.md 3.5). At most MAX_COPIES_CHECK, none twice; for members only. `within`:
-     * the folder others can open that the photo is meant for. Left out, `placed` asks whether nobody
-     * else can open the file. No answer, or an older server (404), is a no.
+     * (docs/photos-design.md 3.5). At most MAX_COPIES_CHECK, none twice. `within`: the folder others
+     * can open that the photo is meant for. Left out, `placed` asks whether nobody else can open the
+     * file, which only a member may ask. In a folder someone shared with this person, to edit, it has
+     * to be named, and what isn't in it is `gone`. No answer, or an older server (404), is a no.
      */
     checkCopies(
         workspaceId: string,
