@@ -1,0 +1,77 @@
+crates/hushos-core/src/drive/short_text.rs
+  s_d33dc31a7ae812::t_ac30feccbbfefd 1-65
+crates/hushos-core/src/primitives/sizes.rs
+  s_4677cab5ae2f49::t_537638be138280 97-107,181-187
+crates/hushos-core/fixtures/add-files-cases.json
+  s_d33dc31a7ae812::t_254eba3fc61f49 1-114
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_c28933f7a152a7 619-645,663,690
+crates/hushos-core/src/drive/add_files.rs
+  s_d33dc31a7ae812::t_636424c1cb3bec 1-891
+crates/hushos-core/src/drive/links.rs
+  s_4677cab5ae2f49::t_598497c7bd0b13 105-106
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_82083978056ce3 3,20
+crates/hushos-core/examples/add_files_fixtures.rs
+  s_d33dc31a7ae812::t_eccf44f909e207 1-108
+packages/crypto/src/primitives/sealing-v3.ts
+  s_4677cab5ae2f49::t_df30a2f49a402e 231-232
+crates/hushos-core/src/drive/drive.rs
+  s_4677cab5ae2f49::t_d1b1c1100df6c1 30,33,35-36,433,949,1017-1026,1031-1044
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_e4883450bb8e44 107-108,416-421
+crates/hushos-core/src/primitives/sealing_v3.rs
+  s_4677cab5ae2f49::t_7b782eb8942253 196-197
+crates/hushos-core/tests/add_files_fixtures.rs
+  s_d33dc31a7ae812::t_883c47b279529e 1-84
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_000e8216613ba6 62
+packages/crypto/src/drive/add-files-testkit.ts
+  s_d33dc31a7ae812::t_3d68664e1af05b 1-36
+packages/crypto/src/drive/short-text.ts
+  s_d33dc31a7ae812::t_82d540359b2ae8 1-56
+packages/crypto/src/drive/add-files.ts
+  s_d33dc31a7ae812::t_d2e29f0f198cca 1-483
+packages/crypto/src/drive/add-files-fixtures.test.ts
+  s_d33dc31a7ae812::t_ce1d39f460d631 1-80
+crates/hushos-core/fixtures/sizes.json
+  s_4677cab5ae2f49::t_69f5bb76994434 44-50
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_eab15d48ba142a 35
+packages/crypto/scripts/add-files-fixtures.ts
+  s_d33dc31a7ae812::t_0dc0479ce91cc3 1-92
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_d1f28151c3ac39 122-132
+package.json
+  s_4677cab5ae2f49::t_62464c4be56059 25,28
+packages/crypto/src/drive/add-files.test.ts
+  s_d33dc31a7ae812::t_27b9d28dca9420 1-381
+crates/hushos-core/fixtures/web-add-files.json
+  s_4677cab5ae2f49::t_b78f4ed885ea53 1-65
+packages/crypto/src/__fixtures__/core-add-files.json
+  s_4677cab5ae2f49::t_195b216866e611 1-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "634a6b19d43ad8b5c803ea0a2530e6bc1b929f5f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d33dc31a7ae812": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29f00-13a2-7d11-82e8-9f264f8314b2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
