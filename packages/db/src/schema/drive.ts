@@ -18,7 +18,7 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
-import { bytes } from './bytes';
+import { bytes, personSignature } from './bytes';
 import { bytea, users } from './auth';
 import { workspaces } from './workspaces';
 
@@ -625,7 +625,7 @@ export const driveShares = pgTable(
         check('drive_shares_not_self', sql`${table.granterUserId} <> ${table.granteeUserId}`),
         check(
             'drive_shares_record_valid',
-            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)}))`,
         ),
         check(
             'drive_shares_envelopes_valid',
@@ -684,7 +684,7 @@ export const driveLinks = pgTable(
         check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
             'drive_links_record_valid',
-            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)}))`,
         ),
         check(
             'drive_links_valid',

@@ -289,7 +289,8 @@ export async function storeTestIdentity(
     const b = (value: string) => Buffer.from(value, 'base64url');
     await db.insert(accountIdentities).values({
         userId,
-        version: 2,
+        // The larger keys are version 3's.
+        version: b(served.kemPublicKey).length === 1568 ? 3 : 2,
         keyVersion: served.keyVersion,
         wrappingSalt: randomBytes(32),
         encryptionPublicKey: b(served.encryptionPublicKey),

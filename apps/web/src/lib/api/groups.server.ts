@@ -1,7 +1,6 @@
 import '@/lib/server-only';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
-import { SIZES } from '@hushos/crypto/sizes';
 import { log as serverLog } from '@hushos/logging';
 import { CLIENT_HEADER, parseClientHeader } from '@hushos/drive/protocol';
 import * as groups from '@hushos/groups/server';
@@ -15,7 +14,6 @@ import {
     areaParams,
     areaSchema,
     b64Schema,
-    bytesSchema,
     describeFailure,
     emailSchema,
     endsLapsedSchema,
@@ -23,7 +21,10 @@ import {
     groupParams,
     groupRoleSchema,
     guards,
-    hybridSignatureSchema,
+    areaGrantSchema,
+    keySealSchema,
+    mlDsaPublicKeySchema,
+    personSignatureSchema,
     keyEnvelopeSchema,
     linkRolesQuery,
     memberParams,
@@ -81,13 +82,13 @@ export const groupsApi = new Elysia()
                         name: t.String({ minLength: 1, maxLength: 400 }),
                         groupKey: t.Object({
                             ed25519PublicKey: b64Schema(43),
-                            mlDsaPublicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
+                            mlDsaPublicKey: mlDsaPublicKeySchema,
                         }),
                         roster: signedStatementSchema,
-                        keySeal: t.Object({ envelope: bytesSchema(SIZES.group[1].keySeal) }),
+                        keySeal: t.Object({ envelope: keySealSchema }),
                         area: t.Object({
                             ...areaSchema.properties,
-                            grant: t.Object({ envelope: bytesSchema(SIZES.group[1].areaGrant) }),
+                            grant: t.Object({ envelope: areaGrantSchema }),
                         }),
                     }),
                     // 201, or 200 for a replay: each status is checked only against its own schema.
@@ -201,7 +202,7 @@ export const groupsApi = new Elysia()
                                 pattern: '^[A-Za-z0-9_-]+$',
                             }),
                         ),
-                        signature: t.Optional(hybridSignatureSchema),
+                        signature: t.Optional(personSignatureSchema),
                     }),
                     // Always 201: a 200 schema alone would leave the reply unchecked.
                     response: { 201: invitedResponse },

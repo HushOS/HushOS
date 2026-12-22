@@ -44,6 +44,7 @@ import {
 import {
     openV3,
     openV3Known,
+    sealedByV3,
     sealV3,
     type SealKem,
     type SealKindV3,
@@ -1052,6 +1053,46 @@ async function openInGroup(
     const { privateKey, kemSecretKey } = recipient;
     if (!kemSecretKey) throw new CryptoError(kind.v2.invalid);
     return openV3(envelope, payloadBytes, sealers, { privateKey, kemSecretKey }, kind.v2);
+}
+
+/*
+ * The server's check of a seal it stores and can't open: the one form the two people's keys ask for, by
+ * its length, signed by the sealer. `recipientKemBytes` is the length of the ML-KEM key the seal is for.
+ */
+export function groupKeySealHolds(
+    envelope: Uint8Array,
+    ctx: GroupKeySealContext,
+    sealer: HybridPublicKey,
+    recipientKemBytes: number,
+) {
+    return heldInGroup(envelope, GROUP_SEED_BYTES, sealer, recipientKemBytes, keySealKind(ctx));
+}
+export function areaGrantHolds(
+    envelope: Uint8Array,
+    ctx: AreaGrantContext,
+    sealer: HybridPublicKey,
+    recipientKemBytes: number,
+) {
+    return heldInGroup(envelope, 32, sealer, recipientKemBytes, areaGrantKind(ctx));
+}
+async function heldInGroup(
+    envelope: Uint8Array,
+    payloadBytes: number,
+    sealer: HybridPublicKey,
+    recipientKemBytes: number,
+    kind: GroupSealKind,
+) {
+    const smaller =
+        recipientKemBytes === SIZES.mlKem[768].publicKey &&
+        sealer.mlDsaPublicKey.length === SIZES.mlDsa[65].publicKey;
+    if (!smaller) return sealedByV3(envelope, payloadBytes, sealer, recipientKemBytes, kind.v2);
+    if (envelope.length !== hybridSealBytes(payloadBytes)) return false;
+    const signed = envelope.length - SIZES.identity[2].hybridSignature;
+    return verifyIdentitySignature(
+        await kind.v1.statement(envelope.subarray(0, signed)),
+        envelope.subarray(signed),
+        sealer,
+    );
 }
 
 /* The same for a payload the caller can tell by itself (openHybridKnown), whoever sealed it. */

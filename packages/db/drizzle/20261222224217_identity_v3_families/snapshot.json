@@ -1,0 +1,215 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "a3eebb50-79be-4ef7-838a-6af2bba64f5c",
+    "prevIds": ["2442ef8c-feca-4c79-8a3e-77d5b48c0152"],
+    "footprints": [
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "group_key_seals"],
+            "writes": ["s|ck|public.group_key_seals.group_key_seals_valid"],
+            "reads": [
+                "n|tbl|public.group_key_seals",
+                "n|sch|public",
+                "n|col|public.group_key_seals.group_key_version",
+                "n|col|public.group_key_seals.holder_key_version",
+                "n|col|public.group_key_seals.roster_version",
+                "n|col|public.group_key_seals.roster_digest",
+                "n|col|public.group_key_seals.envelope",
+                "e|col|public.group_key_seals.group_key_version",
+                "e|col|public.group_key_seals.holder_key_version",
+                "e|col|public.group_key_seals.roster_version",
+                "e|col|public.group_key_seals.roster_digest",
+                "e|col|public.group_key_seals.envelope"
+            ],
+            "sqlHash": "22625423edf62c01"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "group_key_successions"],
+            "writes": ["s|ck|public.group_key_successions.group_key_successions_lengths_valid"],
+            "reads": [
+                "n|tbl|public.group_key_successions",
+                "n|sch|public",
+                "n|col|public.group_key_successions.last_roster_digest",
+                "n|col|public.group_key_successions.digest",
+                "n|col|public.group_key_successions.new_ed25519_public_key",
+                "n|col|public.group_key_successions.new_ml_dsa_public_key",
+                "n|col|public.group_key_successions.statement",
+                "n|col|public.group_key_successions.ed25519_signature",
+                "n|col|public.group_key_successions.ml_dsa_signature",
+                "n|col|public.group_key_successions.signer_ml_dsa_public_key",
+                "n|col|public.group_key_successions.signer_signature",
+                "e|col|public.group_key_successions.last_roster_digest",
+                "e|col|public.group_key_successions.digest",
+                "e|col|public.group_key_successions.new_ed25519_public_key",
+                "e|col|public.group_key_successions.new_ml_dsa_public_key",
+                "e|col|public.group_key_successions.signer_ml_dsa_public_key",
+                "e|col|public.group_key_successions.statement",
+                "e|col|public.group_key_successions.ed25519_signature",
+                "e|col|public.group_key_successions.ml_dsa_signature",
+                "e|col|public.group_key_successions.signer_signature"
+            ],
+            "sqlHash": "3a9ff389c16063c5"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "group_rosters"],
+            "writes": ["s|ck|public.group_rosters.group_rosters_statement_valid"],
+            "reads": [
+                "n|tbl|public.group_rosters",
+                "n|sch|public",
+                "n|col|public.group_rosters.statement",
+                "n|col|public.group_rosters.ed25519_signature",
+                "n|col|public.group_rosters.ml_dsa_signature",
+                "n|col|public.group_rosters.signer_ml_dsa_public_key",
+                "n|col|public.group_rosters.signer_signature",
+                "e|col|public.group_rosters.statement",
+                "e|col|public.group_rosters.signer_ml_dsa_public_key",
+                "e|col|public.group_rosters.ed25519_signature",
+                "e|col|public.group_rosters.ml_dsa_signature",
+                "e|col|public.group_rosters.signer_signature"
+            ],
+            "sqlHash": "716f76fa8d654bf3"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "groups"],
+            "writes": ["s|ck|public.groups.groups_first_keys_valid"],
+            "reads": [
+                "n|tbl|public.groups",
+                "n|sch|public",
+                "n|col|public.groups.first_ed25519_public_key",
+                "n|col|public.groups.first_ml_dsa_public_key",
+                "e|col|public.groups.first_ed25519_public_key",
+                "e|col|public.groups.first_ml_dsa_public_key"
+            ],
+            "sqlHash": "4b77656f771f4d9f"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "area_grants"],
+            "writes": ["s|ck|public.area_grants.area_grants_valid"],
+            "reads": [
+                "n|tbl|public.area_grants",
+                "n|sch|public",
+                "n|col|public.area_grants.workspace_key_version",
+                "n|col|public.area_grants.grantee_key_version",
+                "n|col|public.area_grants.roster_version",
+                "n|col|public.area_grants.roster_digest",
+                "n|col|public.area_grants.envelope",
+                "e|col|public.area_grants.workspace_key_version",
+                "e|col|public.area_grants.grantee_key_version",
+                "e|col|public.area_grants.roster_version",
+                "e|col|public.area_grants.roster_digest",
+                "e|col|public.area_grants.envelope"
+            ],
+            "sqlHash": "106fd9f8a3d91f4b"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": ["s|ck|public.drive_links.drive_links_record_valid"],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.record",
+                "n|col|public.drive_links.record_signature",
+                "n|col|public.drive_links.record_ml_dsa_key",
+                "e|col|public.drive_links.record",
+                "e|col|public.drive_links.record_signature",
+                "e|col|public.drive_links.record_ml_dsa_key"
+            ],
+            "sqlHash": "69f0d48f39103174"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": ["s|ck|public.drive_shares.drive_shares_record_valid"],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.record",
+                "n|col|public.drive_shares.record_signature",
+                "n|col|public.drive_shares.record_ml_dsa_key",
+                "e|col|public.drive_shares.record",
+                "e|col|public.drive_shares.record_signature",
+                "e|col|public.drive_shares.record_ml_dsa_key"
+            ],
+            "sqlHash": "277a8df1b61fd74f"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "group_invitations"],
+            "writes": ["s|ck|public.group_invitations.group_invitations_statement_valid"],
+            "reads": [
+                "n|tbl|public.group_invitations",
+                "n|sch|public",
+                "n|col|public.group_invitations.statement",
+                "n|col|public.group_invitations.signature",
+                "e|col|public.group_invitations.statement",
+                "e|col|public.group_invitations.signature"
+            ],
+            "sqlHash": "84c2c8f644ffb380"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"group_key_seals\",\"group_key_seals_valid\"]",
+            "set": {
+                "value": "\"group_key_version\" >= 1 and \"holder_key_version\" >= 1 and \"roster_version\" >= 1 and octet_length(\"roster_digest\") = 32 and octet_length(\"envelope\") in (4597, 6395, 5915, 5077)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"group_key_successions\",\"group_key_successions_lengths_valid\"]",
+            "set": {
+                "value": "octet_length(\"last_roster_digest\") = 32 and octet_length(\"digest\") = 32 and octet_length(\"new_ed25519_public_key\") = 32 and octet_length(\"new_ml_dsa_public_key\") in (1952, 2592) and octet_length(\"statement\") between 1 and 16384 and octet_length(\"ed25519_signature\") = 64 and octet_length(\"ml_dsa_signature\") in (3309, 4627) and (octet_length(\"signer_ml_dsa_public_key\") = 1952 and octet_length(\"signer_signature\") = 3373 or octet_length(\"signer_ml_dsa_public_key\") = 2592 and octet_length(\"signer_signature\") = 4691)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"group_rosters\",\"group_rosters_statement_valid\"]",
+            "set": {
+                "value": "octet_length(\"statement\") between 1 and 4194304 and octet_length(\"ed25519_signature\") = 64 and octet_length(\"ml_dsa_signature\") in (3309, 4627) and (octet_length(\"signer_ml_dsa_public_key\") = 1952 and octet_length(\"signer_signature\") = 3373 or octet_length(\"signer_ml_dsa_public_key\") = 2592 and octet_length(\"signer_signature\") = 4691)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"groups\",\"groups_first_keys_valid\"]",
+            "set": {
+                "value": "octet_length(\"first_ed25519_public_key\") = 32 and octet_length(\"first_ml_dsa_public_key\") in (1952, 2592)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"area_grants\",\"area_grants_valid\"]",
+            "set": {
+                "value": "\"workspace_key_version\" >= 1 and \"grantee_key_version\" >= 1 and \"roster_version\" >= 1 and octet_length(\"roster_digest\") = 32 and octet_length(\"envelope\") in (4565, 6363, 5883, 5045)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_links\",\"drive_links_record_valid\"]",
+            "set": {
+                "value": "(\"record\" is null) = (\"record_signature\" is null) and (\"record\" is null) = (\"record_ml_dsa_key\" is null) and (\"record\" is null or (octet_length(\"record\") <= 1024 and (octet_length(\"record_ml_dsa_key\") = 1952 and octet_length(\"record_signature\") = 3373 or octet_length(\"record_ml_dsa_key\") = 2592 and octet_length(\"record_signature\") = 4691)))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_shares\",\"drive_shares_record_valid\"]",
+            "set": {
+                "value": "(\"record\" is null) = (\"record_signature\" is null) and (\"record\" is null) = (\"record_ml_dsa_key\" is null) and (\"record\" is null or (octet_length(\"record\") <= 1024 and (octet_length(\"record_ml_dsa_key\") = 1952 and octet_length(\"record_signature\") = 3373 or octet_length(\"record_ml_dsa_key\") = 2592 and octet_length(\"record_signature\") = 4691)))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"group_invitations\",\"group_invitations_statement_valid\"]",
+            "set": {
+                "value": "(\"statement\" is null) = (\"signature\" is null) and (\"statement\" is null or octet_length(\"statement\") between 1 and 1024) and (\"signature\" is null or octet_length(\"signature\") in (3373, 4691))"
+            }
+        }
+    ]
+}

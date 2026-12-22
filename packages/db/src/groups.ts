@@ -2983,7 +2983,7 @@ const identityFields = {
 };
 
 /*
- * Every version 2 identity each account has had, current first then the
+ * Every hybrid identity (version 2 or 3) each account has had, current first then the
  * replaced ones newest first, with the public halves only: what checkNextRoster
  * matches a changed entry against, and where a signer's ML-DSA keys come from.
  * Version 1 identities have no ML-DSA key and are never in a roster.
@@ -3006,7 +3006,7 @@ export async function identitiesOf(userIds: readonly string[]) {
         .select(identityFields)
         .from(accountIdentities)
         .where(
-            and(inArray(accountIdentities.userId, [...userIds]), eq(accountIdentities.version, 2)),
+            and(inArray(accountIdentities.userId, [...userIds]), gt(accountIdentities.version, 1)),
         );
     const earlier = await db
         .select({
@@ -3023,7 +3023,7 @@ export async function identitiesOf(userIds: readonly string[]) {
         .where(
             and(
                 inArray(accountIdentityHistory.userId, [...userIds]),
-                eq(accountIdentityHistory.version, 2),
+                gt(accountIdentityHistory.version, 1),
             ),
         )
         .orderBy(sql`${accountIdentityHistory.keyVersion} desc`);

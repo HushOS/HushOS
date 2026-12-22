@@ -48,7 +48,7 @@ Sizes come from the tables in `primitives/sizes.ts` and `sizes.rs`: a new suite 
 
 **"Shared with me"** has no cap (1,000 is the cap for one item), and each row repeats the whole public identity of whoever shared it. A thousand rows would grow by 2.4 MB for the seals and 3.1 MB for the keys, and the upgrade links would add 11 MB. So people are listed once beside the rows, each with their keys and link, and rows name them by id. Then a thousand shares from ten people are smaller than today, seals and all.
 
-**Request limits come from the same tables.** A full batch of 256 folder grants would be 2.2 MB, over today's 2 MiB (`GRANTS_BODY_BYTES`), so the batch becomes 128. Every other fixed limit in `packages/groups/src/protocol.ts` and `body-caps.ts` is worked out again from the table, with a test that a full batch fits.
+**Request limits come from the same tables.** A full batch of 256 folder grants would be 2.2 MB, over today's 2 MiB (`GRANTS_BODY_BYTES`). The batch stays at 256 all the same, and the limit grows to about 2.3 MiB: released apps send that many, and the server counts a full call by the same number, so a smaller one would turn them away before anything is switched on. Every other fixed limit in `packages/groups/src/protocol.ts` and `body-caps.ts` is worked out again from the table, with a test that a full batch fits.
 
 ## 2. Why "Verified" carries over
 
@@ -183,7 +183,7 @@ Every app in it is new by then, so each can check both kinds of signature. What 
 - **No screen may say otherwise.** Today none names a key or a strength. The phones tell the person who waits that a manager's device updates their account the next time it opens the family, and the web says the family still has their old account until then. Both stay true. Where the security page speaks of the larger keys once they are on, it has to name this exception in the same place.
 - **A member can be put back on their older keys,** by a server that lies and a manager who does it or presses Continue. An honest server refuses it. The other members' devices don't, for the reason in `docs/groups-design.md` 2.4: the same rule would stop false keys from being put right. Only the member's own device reports it, and no text may say that others would.
 - **Two managers upgrade at once:** the server takes one list and the other device makes its change again on top.
-- **Many people's keys may change at once.** A call carries at most 128 grants, half of today's, and a family may have 50 folders. So a call takes the new keys of two members, not five.
+- **Many people's keys may change at once.** A call carries at most 256 grants, as today, and a family may have 50 folders. So a call takes the new keys of five members, and eight need two.
 - **The family key** goes to ML-DSA-87 by itself, once every manager is on version 3 (below). A family made by a manager on version 3 starts with the larger key.
 
 #### How a family gets the larger key
@@ -245,7 +245,7 @@ An answer that got lost is no third case. The change is kept sealed on the devic
 - Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone. The folder key through a whole session, with the reader's identity upgraded in between: no test does that today.
 - A list, a mark and a guard kept by 1.16.0 that stopped at an upgraded manager's list: the new app goes on from them to the newest list.
 - The two pending changes and the invitation above. An invitation by a key the inviter replaced on purpose gives nothing.
-- A key change with 50 folders and eight members who all upgraded fits its calls.
+- A key change with 50 folders and eight members who all upgraded fits its calls, each full of the largest grants there are.
 - The family key's own change: it runs once every manager is on 3 and not before, not with somebody's leaving unmarked or a folder's key change running, and not with a manager's keys withheld. Two managers' devices at once, and one manager's two: one lands, the other takes it and makes none of its own. The answer lost, and the app closed halfway. A manager who was on 2 all along opens the family afterwards.
 
 ## 4. File and folder signatures

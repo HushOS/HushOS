@@ -3,8 +3,6 @@ import type { Client } from 'pg';
 import sodium from 'libsodium-wrappers';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
-    AREA_GRANT_BYTES,
-    GROUP_KEY_SEAL_BYTES,
     areaGrantStatement,
     groupKeySealStatement,
     rosterDigest,
@@ -23,7 +21,8 @@ import {
     type Rekeyed,
 } from '@hushos/crypto/signatures';
 import { driveRepository, groupsRepository, scopedId } from '@hushos/db';
-// The group core's test kit and area commitments: test-only, not package exports.
+import { SIZES } from '@hushos/crypto/sizes';
+// The group core's test kits, area commitments and seals: test-only, not package exports.
 import { areaKeyCommitment } from '../../crypto/src/groups/area-keys';
 import {
     groupIdFor,
@@ -32,6 +31,8 @@ import {
     type History,
     type Person,
 } from '../../crypto/src/groups/group-testkit';
+import { replaceKeys, upgrade } from '../../crypto/src/groups/family-v3-testkit';
+import { sealV3 } from '../../crypto/src/primitives/sealing-v3';
 import { db } from '../../db/src/client';
 import {
     accountIdentities,
@@ -79,6 +80,21 @@ export async function member(): Promise<Member> {
 export async function succeedIdentity(m: Member) {
     const old = m.who;
     const next = await person(old.n, old.keyVersion + 1, { userId: m.userId });
+    return moveTo(m, next, randomBytes(3373));
+}
+/* The upgrade to version 3 as the member's own device makes it, and the link both identities sign. */
+export async function upgradeIdentity(m: Member) {
+    const { next, link } = await upgrade(m.who);
+    await moveTo(m, next, Buffer.from(link.signature, 'base64url'));
+    return link;
+}
+/* Version 3 keys made anew by hand, and the link both sign. */
+export async function replaceIdentityV3(m: Member) {
+    const { next, link } = await replaceKeys(m.who);
+    await moveTo(m, next, Buffer.from(link.signature, 'base64url'));
+    return link;
+}
+async function moveTo(m: Member, next: Person, successionSignature: Buffer) {
     const [current] = await db
         .select()
         .from(accountIdentities)
@@ -92,7 +108,7 @@ export async function succeedIdentity(m: Member) {
         newSigningPublicKey: Buffer.from(next.served.signingPublicKey, 'base64url'),
         newKemPublicKey: Buffer.from(next.served.kemPublicKey, 'base64url'),
         newMlDsaPublicKey: Buffer.from(next.served.mlDsaPublicKey, 'base64url'),
-        successionSignature: randomBytes(3373),
+        successionSignature,
     });
     await db.delete(accountIdentities).where(eq(accountIdentities.userId, m.userId));
     await storeTestIdentity(m.userId, next.served);
@@ -108,12 +124,50 @@ export function wire(signed: SignedGroupStatement): SignedStatementWire {
     };
 }
 
+/* A seal in another form than the two people's keys ask for: signed and sized as one between these. */
+export type SealForm = { signer?: Person; recipient?: Person };
+export const onVersion3 = (who: Person) => who.kemPublicKey.length === SIZES.mlKem[1024].publicKey;
+
+/*
+ * What `by` sends `to`: version 1's envelope between two people on version 2 keys, version 2's as soon
+ * as one of them is on version 3. The fields signed are written out here, not taken from the code under test.
+ */
+async function sealBetween(
+    by: Person,
+    to: Person,
+    payloadBytes: number,
+    domain: string,
+    fields: (string | number)[],
+    versionOne: (sealed: Uint8Array) => Promise<Uint8Array>,
+    { signer = by, recipient = to }: SealForm,
+) {
+    if (onVersion3(signer) || onVersion3(recipient))
+        return sealV3(
+            randomBytes(payloadBytes),
+            {
+                encryptionPublicKey: Buffer.from(recipient.served.encryptionPublicKey, 'base64url'),
+                kemPublicKey: recipient.kemPublicKey,
+            },
+            signer.signer,
+            {
+                info: `${domain}/v2`,
+                fields: (dsa, kem) => [domain, 2, dsa, kem, ...fields],
+                invalid: 'invalid',
+                unsigned: 'unsigned',
+            },
+        );
+    // An ephemeral key, the ML-KEM-768 ciphertext, a nonce, and the payload with its tag.
+    const sealed = randomBytes(32 + 1088 + 24 + payloadBytes + 16);
+    return Buffer.concat([sealed, await signHybrid(await versionOne(sealed), signer.signer)]);
+}
+
 export async function sealWire(
     groupId: string,
     by: Person,
     holder: Person,
     at: { rosterVersion: number; rosterDigest: string },
     groupKeyVersion: number,
+    form: SealForm = {},
 ): Promise<SealWire> {
     const ctx = {
         groupId,
@@ -123,14 +177,29 @@ export async function sealWire(
         sealerUserId: by.userId,
         ...at,
     };
-    const sealed = randomBytes(GROUP_KEY_SEAL_BYTES - 3373);
-    const signature = await signHybrid(await groupKeySealStatement(ctx, sealed), by.signer);
+    const envelope = await sealBetween(
+        by,
+        holder,
+        64,
+        'hushos/group/key-seal',
+        [
+            groupId,
+            groupKeyVersion,
+            holder.userId,
+            holder.keyVersion,
+            by.userId,
+            at.rosterVersion,
+            at.rosterDigest,
+        ],
+        (sealed) => groupKeySealStatement(ctx, sealed),
+        form,
+    );
     return {
         groupKeyVersion,
         holderUserId: holder.userId,
         holderKeyVersion: holder.keyVersion,
         ...at,
-        envelope: b64(Buffer.concat([sealed, signature])),
+        envelope: b64(envelope),
     };
 }
 
@@ -141,6 +210,7 @@ export async function grantWire(
     by: Person,
     grantee: Person,
     at: { rosterVersion: number; rosterDigest: string },
+    form: SealForm = {},
 ): Promise<GrantWire> {
     const ctx = {
         groupId,
@@ -151,15 +221,31 @@ export async function grantWire(
         granterUserId: by.userId,
         ...at,
     };
-    const sealed = randomBytes(AREA_GRANT_BYTES - 3373);
-    const signature = await signHybrid(await areaGrantStatement(ctx, sealed), by.signer);
+    const envelope = await sealBetween(
+        by,
+        grantee,
+        32,
+        'hushos/group/area-grant',
+        [
+            groupId,
+            workspaceId,
+            workspaceKeyVersion,
+            grantee.userId,
+            grantee.keyVersion,
+            by.userId,
+            at.rosterVersion,
+            at.rosterDigest,
+        ],
+        (sealed) => areaGrantStatement(ctx, sealed),
+        form,
+    );
     return {
         workspaceId,
         workspaceKeyVersion,
         granteeUserId: grantee.userId,
         granteeKeyVersion: grantee.keyVersion,
         ...at,
-        envelope: b64(Buffer.concat([sealed, signature])),
+        envelope: b64(envelope),
     };
 }
 
@@ -317,15 +403,19 @@ export type Family = Awaited<ReturnType<typeof family>>;
  * role, its first area at version 1 with a root, the creator's seal and
  * grant. `h` is its history as the creator's client signs it.
  */
-export async function family(creator?: Member) {
+export async function family(creator?: Member, options: { groupKeySet?: GroupKeySet } = {}) {
     const organizer = creator ?? (await member());
-    const built = await familyBody(organizer);
+    const built = await familyBody(organizer, options);
     const created = await groups.createGroup(organizer.userId, built.body);
     return { ...built, created };
 }
 
 /* What a client sends to create a family (route 1), without sending it. */
-export async function familyBody(organizer: Member) {
+export type GroupKeySet = 'ml-dsa-65' | 'ml-dsa-87';
+export async function familyBody(
+    organizer: Member,
+    { groupKeySet }: { groupKeySet?: GroupKeySet } = {},
+) {
     const idSeed = b64(randomBytes(16));
     const groupId = await groupIdFor(organizer.userId, idSeed);
     const areaSeed = b64(randomBytes(16));
@@ -342,6 +432,7 @@ export async function familyBody(organizer: Member) {
         areas,
         areaKey: kitAreaKey,
         rootKey: kitRootKey,
+        groupKeySet: groupKeySet ?? (onVersion3(organizer.who) ? 'ml-dsa-87' : 'ml-dsa-65'),
     });
     const first = await h.roster(organizer.who, [organizer.who.entry(ORGANIZER)]);
     const at = { rosterVersion: 1, rosterDigest: await rosterDigest(first.statement) };
