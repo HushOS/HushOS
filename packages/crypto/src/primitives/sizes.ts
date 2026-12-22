@@ -150,6 +150,8 @@ export const SIZES = {
     keyEnvelope: sealed(KEY),
     /* A version's envelope by content suite: the content key, and from suite 2 on the file's size (8) and its thumbnail's (4). */
     versionEnvelope: { 1: sealed(KEY), 2: sealed(KEY + 8 + 4), 3: sealed(KEY + 8 + 4) },
+    /* Suite 4's adds the sealed thumbnail's hash and the chunk's size (4). Apart from the row above, whose lengths the database takes. */
+    versionEnvelopeV4: sealed(KEY + 8 + 4 + DIGEST + 4),
     /* What a file's record says of its bytes (drive/photo.ts), by the value's version: one length whatever it says. */
     photo: { 1: sealed(131) },
     /* What a writer signs a file's or a folder's records with, by the statement's version. */

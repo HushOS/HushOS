@@ -110,6 +110,9 @@ pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
 /// What a version's envelope seals from content suite 2 on: the content key, the file's size and its thumbnail's.
 pub(crate) const VERSION_RECORD: usize = KEY_BYTES + 8 + 4;
 pub(crate) const VERSION_ENVELOPE: usize = sealed(VERSION_RECORD);
+/// What suite 4's seals: that, the sealed thumbnail's hash and the chunk's size.
+pub(crate) const VERSION_RECORD_4: usize = VERSION_RECORD + 32 + 4;
+pub(crate) const VERSION_ENVELOPE_4: usize = sealed(VERSION_RECORD_4);
 
 /// What a file's record says of its bytes (drive/photo.rs), before it is sealed: one length whatever it says.
 pub(crate) const PHOTO_BODY: usize = 131;
@@ -198,6 +201,7 @@ mod tests {
                 },
                 "keyEnvelope": KEY_ENVELOPE,
                 "versionEnvelope": { "1": KEY_ENVELOPE, "2": VERSION_ENVELOPE, "3": VERSION_ENVELOPE },
+                "versionEnvelopeV4": VERSION_ENVELOPE_4,
                 "photo": { "1": PHOTO_1 },
                 "writerSignature": { "1": ED25519.signature },
             }),
