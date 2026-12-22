@@ -221,7 +221,15 @@ public actor DeviceAsk {
      * the method on no code is worked out at all: the one that counts is the other device's own,
      * drawn there, and nothing this phone could derive may stand in for it.
      */
-    public func poll() async throws -> State {
+    public func poll() async throws -> State { try await look() }
+
+    /*
+     * `late`: the server's refusal of a reveal that came too late, when this is the look after it.
+     * The request moved on between the look and the reveal: the other device pressed Deny, a newer
+     * request replaced it, or an earlier reveal whose answer was lost landed first. Where it stands
+     * now is the answer; the refusal itself is said only when the request is still open.
+     */
+    private func look(late: Error? = nil) async throws -> State {
         let reply = try await wire.send("GET", "/api/auth/approvals/\(requestId)", nil, token)
         switch approvalStatusReplyRead(status: reply.code, body: reply.text) {
         case .lost:
@@ -237,8 +245,9 @@ public actor DeviceAsk {
             case .opened, .revealed, .approved:
                 // The core reads none of these without the other device's value.
                 guard let approverKey else { throw Unanswered() }
+                if state == .opened, let late { throw late }
                 if turnsOn {
-                    if state == .opened { try await reveal() }
+                    if state == .opened, let late = try await reveal() { return try await look(late: late) }
                     return state == .approved ? .approved : .opened
                 }
                 let shown: String
@@ -246,23 +255,25 @@ public actor DeviceAsk {
                     shown = try deviceStepCode(step: step, approverKey: approverKey, nonce: nonce)
                     code = shown
                 }
-                if state == .opened { try await reveal() }
+                if state == .opened, let late = try await reveal() { return try await look(late: late) }
                 return state == .approved ? .approved : .code(shown)
             }
         }
     }
 
-    /* Once: marked before the request goes, so a second look that overlaps it never sends another; unmarked only when nothing says the server took it. */
-    private func reveal() async throws {
-        guard !revealed else { return }
+    /* Once: marked before the request goes, so a second look that overlaps it never sends another; unmarked only when nothing says the server took it.
+     * Answers the server's refusal when the request had moved on (409), for one more look (`look`). */
+    private func reveal() async throws -> Error? {
+        guard !revealed else { return nil }
         revealed = true
         do {
             let body = approvalRevealJson(stepToken: token, deviceSigningKey: step.deviceSigningKey, nonce: nonce)
             let reply = try await wire.send("POST", "/api/auth/approvals/\(requestId)/reveal", body, nil)
             switch approvalAckReplyRead(status: reply.code, body: reply.text) {
             case .done:
-                return
+                return nil
             case .refused(let refusal, let message):
+                if reply.status == 409 { return wire.refused(reply, refusal, message) }
                 // `device-mismatch` ended the request; any refusal here is the server's last word on this reveal.
                 throw wire.refused(reply, refusal, message)
             case .lost:

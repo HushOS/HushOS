@@ -216,6 +216,30 @@ describe('the device that asks', () => {
         expect(reveals).toBe(1);
     });
 
+    test('a reveal that finds an earlier one already there goes on with its code', async () => {
+        const server = relay();
+        const asked = await askAnotherDevice(server.api, {
+            stepToken: TOKEN,
+            purpose: 'login',
+            deviceSigningKey: (await deviceKey()).publicKey,
+        });
+        await openApproval(server.api, server.prompt());
+        // The first reveal's answer is lost, and it lands only after the next look said `opened`.
+        const real = { ...server.api };
+        let reveals = 0;
+        server.api.approvalReveal = async (...input) => {
+            if (reveals++ === 0) throw new Error('offline');
+            await real.approvalReveal(...input);
+            throw Object.assign(new Error('This request can’t be revealed now.'), { status: 409 });
+        };
+        await expect(asked.poll()).rejects.toThrow('offline');
+        const shown = await asked.poll();
+        expect(shown.state).toBe('code');
+        // The request has its key now: looked at again, nothing more is sent.
+        expect(await asked.poll()).toEqual(shown);
+        expect(reveals).toBe(2);
+    });
+
     test('a reveal refused for any other reason stays the server’s refusal', async () => {
         const server = relay();
         const asked = await askAnotherDevice(server.api, {
