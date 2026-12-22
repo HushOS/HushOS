@@ -1,0 +1,27 @@
+apps/web/src/lib/families/family-work.test.ts
+  s_4677cab5ae2f49::t_a63525f1c38506 11,16,36,40,59-72
+apps/web/src/lib/groups/delete-folder.test.ts
+  s_4677cab5ae2f49::t_51c2490b07d408 80-81
+apps/web/src/lib/groups/removal.test.ts
+  s_4677cab5ae2f49::t_b78efcf7a0ead3 6,530-575,662,667-668,724,726-736,739-751
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_9098efabfe6447 268
+apps/web/src/lib/groups/store.test.ts
+  s_4677cab5ae2f49::t_b182a04f4ce985 23,171-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3b530738150fbdb7120eba7ee6c4d0aba30139ec",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
