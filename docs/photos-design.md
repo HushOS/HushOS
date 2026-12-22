@@ -9,7 +9,7 @@ A design, with no code behind it yet. It covers six things on the web, the iPhon
 - cleaning what a photo gives away;
 - faces and object search, which are not in this round.
 
-Asked for by the owner on 2026-12-22. It reverses "Photos tab and photo backup: not planned" in `docs/proposed.md`. Read against the code at `0e23a1387` and against Apple's, Google's and the map projects' own pages the same week (section 15). Corrected the same day after two reviews (section 16). What no page confirmed is marked **unverified**. Figures marked **estimate** were worked out, not measured.
+Asked for by the owner on 2026-12-22. It reverses "Photos tab and photo backup: not planned" in `docs/proposed.md`. Read against the code at `0e23a1387` and against Apple's, Google's and the map projects' own pages the same week (section 15). Corrected the same day after two reviews (section 16). **The owner then saw the drawings and approved them with changes**; section 17 lists what changed and why, and the sections below already say it. What no page confirmed is marked **unverified**. Figures marked **estimate** were worked out, not measured.
 
 ## 1. The short answers
 
@@ -17,6 +17,8 @@ Asked for by the owner on 2026-12-22. It reverses "Photos tab and photo backup: 
 - **Android?** Yes, usually soon after a photo is taken on Wi-Fi. Reading the whole photo library needs Google's approval, which can take several weeks and holds up every other update meanwhile. The person can pick the Camera folder instead, which needs no approval, and the first release should start there if a test shows it gives the untouched file.
 - **Will it send photos twice, or delete a backup?** Deleting a photo on the phone never touches the backup. Repeats are found on the phone, by comparing contents inside sealed details. One narrow case can still send a photo twice (section 3.5); the Photos page then shows it once.
 - **Can HushOS remove photos from the phone to make room?** Later, on Android only, under one rule (section 3.7). Not on the iPhone: an app can't tell there whether it would delete a photo for other people too.
+- **Where do backed-up photos go?** Into any folder the person picks: their own, however deep, or a family's. Phones can share one. If others can open it, HushOS says who, and asks again when more people can (section 3.3).
+- **Can photos be shared without their details?** Yes, one photo, many, or an album. The people get a clean copy, which takes space, and HushOS never claims to have cleaned what it can't (section 7.3).
 - **What are albums?** Folders. No new kind of thing.
 - **Does search by place or the map send a location anywhere?** No. Names come from a table on the device, and the map is drawn from a file on the device. A location leaves only when someone presses Open in Maps.
 - **What new does the server learn?** No place, date, album name or camera. It does learn how many photos sit in each folder, and when a phone backs up. Section 9 lists it all.
@@ -77,8 +79,9 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 
 > **Back up photos**
 >
-> New photos and videos on this phone are saved to HushOS, encrypted. Only you can see them, not the rest of your family.
+> New photos and videos on this phone are saved to HushOS, encrypted.
 >
+> Where: **Photos** · Only you can see them
 > What to back up: **Everything** (iPhone) / **Camera** (Android)
 > Start from: **All photos** / Today
 > Videos: **On**
@@ -88,7 +91,7 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 >
 > **Turn on**
 
-- The family sentence shows only to family members.
+- **Where** says who can see the photos, always: "Only you can see them", or for a family's folder "Everyone in Lindqvist family will see new photos, with location and time." Section 3.3 has the rest.
 - **The size against the space left is shown before turning it on.** If it doesn't fit, the screen says so and offers Today, or a larger plan where one is sold. Finding out after 700 photos would be the worst first impression we could give.
 - iOS 27 gives each file's size directly. On iOS 26 the total is an estimate, and says "about".
 - **What to back up** lists the phone's albums or folders. On the iPhone, Everything leaves out Hidden. On Android it is the Camera folder the person picked, with **Add a folder** for more. With the photo permission the phone's other folders are listed too, off.
@@ -97,19 +100,81 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 
 ### 3.3 Where the photos go
 
-**My files → Photos → the phone's name → a folder per year.** For example Photos / Jamie's iPhone / 2026.
+**Any folder the person picks, then a folder per year inside it.** If they pick nothing: My files → Photos → 2026.
 
+- **Which folders:** any of theirs, however deep, or a family folder they can add to. Not a folder someone else shared with them: it is on that person's storage, and they can end the share at any time.
 - They are ordinary files and folders. They show in Files, on the web, in Finder on the Mac, and in an export. Nobody is locked into the Photos page.
-- Each phone has its own folder, so two phones never fight over one. The folder is followed by its id: rename it or move it, and the backup follows. Delete it, and backup stops and asks.
-- **Why years:** one folder of 50,000 is slow everywhere. The Mac took about 1.8 seconds to list 500 items. The cost is that the server, which can't read the folder's name, sees how many files each holds (decision 4).
-- The year is the year taken, by the photo's own clock. With no date in the file, it is the date the phone's library gives.
-- **Backup only ever goes into a folder nobody else can open.** Sharing a folder, or making a link to it, opens everything below it, and what is added later (`accessFor` and `authorizeLink` in `packages/db/src/drive.ts` look at every folder above a file). So a backup folder that is shared, or moved into a shared one, would show others each new photo without anyone deciding it.
-    - Before each upload starts **and again when it finishes**, nothing may be shared: not the folder it lands in, not any folder above it, **and not the file itself, when the upload is a new version of one**. An upload marked as backup is refused by the server otherwise, in the same transaction that would publish it, since an iPhone may finish one hours after the check on the phone.
-    - **A shared file never gets an automatic new version.** Someone may share one "(edited)" photo while its folder stays private. The next edit then goes up as a new private file, "IMG_4021 (edited 2).HEIC", and backup goes on. The people it was shared with keep seeing the edit they were given.
-    - When a folder is shared, backup pauses, keeps its place, and says: "Backup stopped. The folder Photos is shared, so new photos would be shared too." with **Use a private folder**. It doesn't start again by itself.
-    - Sharing such a folder says so first: "Jamie's iPhone backs up here. Sharing this folder shares the 41,210 photos in it and stops the backup."
-    - The server is trusted for the timing only. It can't share a folder by itself, since a share needs the folder's key, sealed by one of the person's own devices. It could hide from the phone a share that the person made on another device. Then the people the person chose would see new photos until the phone learns of it.
-- **Always the person's own space, never a family folder.** Family folders are read by everyone in the family, and a camera roll holds things nobody meant to show.
+- **Why years:** one folder of 50,000 is slow everywhere. The Mac took about 1.8 seconds to list 500 items. The cost is that the server, which can't read the folder's name, sees how many files each holds (decision 4). The year is the year taken, by the photo's own clock; with no date in the file, the date the phone's library gives.
+- **Phones that use one folder share its year folders.** There is no folder per phone. A phone keeps to the year folder it knows by id, or else finds one named "2026" after bringing its tree up to date. Two phones may both make one in the same minute. Both then stay, both are backup, and new photos go to the one with the lower id.
+
+**Kept by the folder's id.** Renaming the folder, or moving it inside My files or inside the same family folder, changes nothing for backup.
+
+Moving it **between My files and a family folder** is different: these have separate keys, so each file is encrypted and sent again, and the folder gets a new id. The app that makes the move writes the new place down for the person's other devices, and backup follows. The Move dialog says how much has to be sent again, and to a family: "Everyone in Lindqvist family will see the photos in it, and new ones."
+
+**Each phone picks its own folder.** What each picked is kept in one sealed record for the person's own devices: a new kind, `backup`, of the sealed workspace documents Drive already has (`docs/drive-design.md`), in My files. It holds, per device, its name, its folder or folders, and who the person has agreed may see them. Nobody else can open it, the family included. The change feed doesn't carry it, so a phone reads it at the start of each run and before it asks anything. A device's entry goes when backup is turned off there, on sign-out, and when the device is removed. A new phone starts with the folder the others use: "Where: Photos, also used by Maya's Pixel". If they use several, it starts with the one used last.
+
+**Phone albums to folders of their own.** In What to back up, each album has a **Where**: "Same as the rest", or another folder. One folder for everything stays the simple case, and nobody has to open this. The rules:
+
+| A photo                                                                 | Goes to                                                                   |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| in no album with its own folder                                         | the main folder                                                           |
+| in an album with its own folder                                         | that folder, instead of the main one                                      |
+| in an album whose folder others can open, while the main one is private | both, so there is always one that nobody else can delete. It counts twice |
+| in two albums with private folders of their own                         | the first of them in the list. Once is enough                             |
+| in two albums whose folders others can open                             | both. Each is there for its people                                        |
+
+- A photo put into such an album later is sent to that album's folder then, if others can open that folder. If it is private and the photo already is in a private folder, nothing is sent.
+- **Backup only ever adds.** Taking a photo out of an album, or choosing another folder, moves and removes nothing in HushOS. So a screenshot that already went to a family's folder stays there when Screenshots get a folder of their own later.
+- On Android, until it has the photo permission, the "albums" are the phone folders the person picks, and no photo is in two of them.
+
+#### A folder others can open
+
+**Allowed, and backup goes on.** Sharing a folder, or making a link to it, opens everything below it and whatever is added later (`accessFor` and `authorizeLink` in `packages/db/src/drive.ts` look at every folder above a file). So the person is told who will see new photos, at the moment they decide it:
+
+- **Choosing such a folder for backup:** "Sam will see new photos, with location and time." / "Anyone with the link will see new photos, with location and time." / "Everyone in Lindqvist family will see new photos, with location and time."
+- **Sharing or linking a folder that backup goes to,** or a folder above it, or moving it into a shared one: "Maya's iPhone backs up here. Sam will see new photos too."
+- Settings, Photos shows who can see new photos for as long as others can.
+
+Each yes is written into the sealed `backup` record as the people and links agreed to. That record is what the phone goes by.
+
+**The one rule for later: if somebody can open the folder whom the person hasn't said yes to, new photos wait and the person decides.**
+
+> **More people can see Summer**
+> Erik shared it with Sam. New photos are waiting.
+> **Keep backing up here** · **Choose another folder**
+
+- It covers what others do: a family manager lets someone in, a family member shares or links the folder or one above it, someone with editing rights moves it into a folder more people can open.
+- It also covers **the person's own older app**, which shares without saying that backup goes there. This is why the rule doesn't ask "was it somebody else?". It asks whether there was a yes. A share made in an up-to-date app has one, so it never asks. The phone needn't believe the server about who did it.
+- "Erik" can be named for a share or a link in a family folder, since its maker signs a record. Otherwise the card names only who was added.
+- Only that folder waits. Albums that go elsewhere go on. The phone shows a notification once.
+- Fewer people, another role or a new end date for a link never asks.
+- **What it doesn't do:** the new people can already open the photos that are there. The rule protects the ones to come.
+
+**How the phone learns of it, and how the gap is closed.** A share or a link moves the folder's change number, and a new family member is on the family's signed member list, so a phone that is awake sees it at its next sync. A sleeping iPhone may have 200 encrypted photos on their way. So the last word is the server's, in the same transaction that would make a photo visible:
+
+1. Each backup upload names the set the person said yes to: a digest over the ids of the people and links that may open the folder it lands in.
+2. The server works out the same from its own rows, for that folder and every one above it, when the upload begins **and again when it finishes**. If they differ, it publishes nothing and answers `audience-changed`. Sharing, linking, moving and letting someone in all take the folder's lock, as finishing an upload does (`nextChangeSeq`, `lockAreas`), so none can slip in between.
+3. The refused upload is kept, not thrown away. The phone reads who can open the folder. Nobody new: it finishes with the smaller set. Somebody new: it reads the sealed record again, since another of the person's devices may just have written a yes, and then asks.
+4. "Keep backing up here" finishes what was refused, with nothing sent twice. "Choose another folder" drops it and encrypts those photos for the new one.
+
+A yes is written before the share is made, so the phone never asks about a share the person was just told about. If the share then fails, the yes is taken back. It also goes when a share it was seen to cover ends. Otherwise a family member could share with the same person again next year, and nobody would be asked.
+
+**What this trusts the server for:** the timing. It could keep a new share from the phone, skip the check, or serve an older record with a yes that was taken back. It can't open the folder for anyone by itself, since that needs the folder's key from a device that has it, and whoever has that key could pass on the photos anyway.
+
+**A file with people of its own never gets an automatic new version.** Someone may share one "(edited)" photo directly. A yes for the folder isn't a yes for that. The next edit goes up as a new file, "IMG_4021 (edited 2).HEIC", without those people.
+
+#### The folder is gone
+
+| What happened                                                                                                                                           | What the phone says                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| It, or a folder above it, is in the Trash                                                                                                               | "Your backup folder is in the Trash. New photos are waiting." **Put it back** / **Choose another folder** |
+| It was deleted for good, or the person can't open it or add to it any more: the family folder was deleted, they left, were removed or may only look now | "Your backup folder is gone. New photos are waiting." **Choose another folder**                           |
+| No answer, or the family couldn't be checked                                                                                                            | Not gone. It waits and tries again                                                                        |
+| Another manager paused this person's changes in the family                                                                                              | It waits. "Another manager paused your changes in this family for now.", as elsewhere                     |
+
+**HushOS never picks another folder by itself,** and never makes a new Photos folder in place of the lost one. The server already refuses to finish an upload into a folder that is in the Trash, deleted or no longer theirs, so nothing lands there meanwhile.
+
+After choosing another folder, photos whose only copy was in the lost one count as not backed up. HushOS asks once: "1,204 photos on this phone aren't in HushOS." **Back up all** / **Only new ones**.
 
 ### 3.4 Originals, whole
 
@@ -118,11 +183,11 @@ What goes up is the file the phone holds, byte for byte: HEIC stays HEIC, RAW st
 - **Live Photos (iPhone)** are two files, a picture and a video. Both go up, each sealed details naming the other, and the Photos page shows one.
 - **Motion photos (Android)** are one file already.
 - **RAW with JPEG** is two files, shown as one the same way.
-- **Edited photos.** The original goes up, and the edited picture beside it as "IMG_4021 (edited).HEIC". A later edit makes a new version of the edited file only, unless that file is shared (section 3.3). **The original is never replaced**, since replaced versions go after 30 days. Android edits a file in place: when the bytes of a photo already backed up change, the changed one goes up as the "(edited)" file.
+- **Edited photos.** The original goes up, and the edited picture beside it as "IMG_4021 (edited).HEIC". A later edit makes a new version of the edited file only, unless that file is shared with people of its own (section 3.3). **The original is never replaced**, since replaced versions go after 30 days. Android edits a file in place: when the bytes of a photo already backed up change, the changed one goes up as the "(edited)" file.
 - **What isn't kept:** the steps of an edit. In Apple's Photos, Revert works on the phone, not on what comes back from HushOS.
 - **Photos that are only in iCloud** ("Optimise iPhone Storage"). HushOS asks Photos for each, which downloads it. One at a time, only under the chosen network, and the sealed copy leaves the phone as soon as it is sent. This may be the slowest part of a first backup. How fast Apple gives them out is **unverified** (E2).
-- **iCloud Shared Library:** two family members can both back up the same photo, each to their own space, counted twice. The two copies are sealed with different keys, so nothing can merge them, and we don't try.
-- **Android hides a photo's place** from an app without a separate permission. Backup asks for it in the same question, and reads the untouched original (`setRequireOriginal`, which fails rather than hand over an altered file). Android can also hand an app a converted video instead of the one stored; backup asks for the stored one. Without the permission, the file is backed up with the place blanked, and Backup says "Your phone is hiding where photos were taken." with a way to allow it. **The phone's list marks each photo sent blanked.** Allowing the place changes nothing in Android's own library, so nothing else would tell HushOS to look again. Once it is allowed, every marked photo is read again and its original goes up as a new version of the blanked one, not as an edit. If the blanked one is shared, it goes up as a new private file instead, so a place never reaches people who were given a photo without one.
+- **iCloud Shared Library:** two family members can both back up the same photo, each to their own space, counted twice. The two copies are sealed with different keys, so nothing can merge them, and we don't try. If both back up to the same family folder, the second is recognised and not sent.
+- **Android hides a photo's place** from an app without a separate permission. Backup asks for it in the same question, and reads the untouched original (`setRequireOriginal`, which fails rather than hand over an altered file). Android can also hand an app a converted video instead of the one stored; backup asks for the stored one. Without the permission, the file is backed up with the place blanked, and Backup says "Your phone is hiding where photos were taken." with a way to allow it. **The phone's list marks each photo sent blanked.** Allowing the place changes nothing in Android's own library, so nothing else would tell HushOS to look again. Once it is allowed, every marked photo is read again and its original goes up as a new version of the blanked one, not as an edit. If the blanked one is shared with people of its own, it goes up as a new file instead, so a place never reaches people who were given a photo without one.
 
 ### 3.5 Never twice, without telling the server
 
@@ -136,11 +201,15 @@ Each file's sealed details hold a fingerprint of its whole contents (SHA-256; se
 **A match only counts if the copy is really there.** A fingerprint in the tree proves that HushOS had the file once. The nightly check can find a stored file missing and mark it so (`recordObjectAudit`), and that mark doesn't reach the phones' copy of the tree. So before a photo is skipped because of a match (2 and 3), the server is asked about that very copy, many at a time:
 
 - It must be the current version, complete, and its stored file not missing.
-- It must be in the person's own space, not in Trash, and shared with nobody. A copy in a family album, or in a folder someone else can edit, can be deleted by others, so the photo goes up again to a private place.
+- It must not be in the Trash, and it must be in the right place:
+    - **For a folder only the person can open,** any copy in My files that nobody else can open. So two phones with two private folders keep a photo once, in the folder of whichever sent it first; the Photos page shows it either way. A copy in a family folder, an album others can open or a folder shared for backup doesn't count, since others may delete it, or may stop sharing it.
+    - **For a folder others can open,** only a copy in that same folder. The photo is there for its people, and one kept elsewhere is no use to them.
 - If the answer is no, or there is no answer, the photo isn't skipped. It waits or goes up. A photo the person deleted in HushOS is the one exception (section 3.6).
 - **Photos on this phone's list (1) are asked about once a month.** If a stored file has gone missing and the phone still has the photo, it goes up again. That repairs a loss nobody had noticed.
 
 This proves less than Free up space asks for: the server's word, not the bytes. It is enough to skip an upload, because the phone keeps its copy. It is never enough to remove one.
+
+So, for the same photo on two phones: **one folder, sent once. Two private folders, kept once. A private and a family folder, or two families' folders, kept in each** and counted in each, because separate keys can't share a stored file.
 
 **The gap left:** two phones sending the same photo in the same minute. Each checks again just before starting, and the timeline shows two equal photos as one, always the one whose file is there. A lock on the server would need something it can compare, so there is none.
 
@@ -148,13 +217,14 @@ A blurred match, "looks the same", is not offered: a wrong match would leave a p
 
 ### 3.6 Deleting
 
-| What happens                                             | Result                                                                                       |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| A photo is deleted on the phone                          | Nothing in HushOS changes, ever                                                              |
-| It is deleted before it was backed up                    | It can't be backed up. Nothing is said                                                       |
-| A photo is deleted in HushOS                             | It goes to HushOS's Trash for 30 days. The phone keeps its own, and **isn't sent again**     |
-| Backup is turned off                                     | What is in HushOS stays. What was waiting is dropped                                         |
-| The library's permission is taken back, or iCloud is off | Photos that vanish from the phone's list are treated as gone from the phone: nothing changes |
+| What happens                                             | Result                                                                                                                                                                                                   |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A photo is deleted on the phone                          | Nothing in HushOS changes, ever                                                                                                                                                                          |
+| It is deleted before it was backed up                    | It can't be backed up. Nothing is said                                                                                                                                                                   |
+| A photo is deleted in HushOS                             | It goes to HushOS's Trash for 30 days. The phone keeps its own, and **isn't sent again**                                                                                                                 |
+| Someone else deletes it from a folder they can edit      | The same, and it isn't sent again: backup would only argue with them. Settings, Photos counts it, "3 backed-up photos were deleted from Summer. They're still on this phone.", with **Save to my files** |
+| Backup is turned off                                     | What is in HushOS stays. What was waiting is dropped                                                                                                                                                     |
+| The library's permission is taken back, or iCloud is off | Photos that vanish from the phone's list are treated as gone from the phone: nothing changes                                                                                                             |
 
 There is no code path from "gone from the phone" to "delete in HushOS", and a test holds that (section 11).
 
@@ -202,35 +272,59 @@ Asking the person "do you use a Shared Library?" would rest other people's photo
 
 ### 3.8 Everything else that can interrupt it
 
-| Case                             | What happens                                                                                                                                                                                                                                                                                                  |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The phone is locked              | Goes on. Keys and the queue are readable after the first unlock since the phone started                                                                                                                                                                                                                       |
-| **App lock is on, and locked**   | What is already encrypted goes on; the rest waits (`docs/phone-lock-design.md`, in pull request 685). So App lock slows backup, on the iPhone a lot. Backup says "Waiting until you unlock HushOS", and App lock says so before it is turned on. Leaving a key outside the lock would undo what it is for     |
-| Low battery, Low Power Mode      | Waits. The iPhone turns background refresh off by itself. Back up now still works                                                                                                                                                                                                                             |
-| Wi-Fi lost, or mobile data off   | Waits. "Waiting for Wi-Fi"                                                                                                                                                                                                                                                                                    |
-| HushOS is full                   | Stops, says it once, and starts again by itself when there is room. Backup never deletes to make room. In a family it uses the shared pool, so one member's camera can fill everyone's space: the organizer's page shows the amount per member, as it does now                                                |
-| The phone is nearly full         | Encrypted copies waiting to go are held to 500 MB. A larger video is encrypted and sent in pieces                                                                                                                                                                                                             |
-| The backup folder becomes shared | Backup stops, and what was on its way isn't published (section 3.3)                                                                                                                                                                                                                                           |
-| Sign-out                         | Stops, wipes the queue, the encrypted copies waiting, the list and the photo index. What is in HushOS stays                                                                                                                                                                                                   |
-| A family key change              | Doesn't touch backup, which is in the person's own space                                                                                                                                                                                                                                                      |
-| **Reinstall, or a new phone**    | Everything in HushOS survives. The setting, the permission and this phone's list don't. The person signs in and turns it on again. HushOS compares fingerprints, and then asks once: "1,204 photos on this phone aren't in HushOS. Some may be photos you deleted there." **Back up all** / **Only new ones** |
+| Case                                   | What happens                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The phone is locked                    | Goes on. Keys and the queue are readable after the first unlock since the phone started                                                                                                                                                                                                                                                       |
+| **App lock is on, and locked**         | What is already encrypted for My files goes on; the rest waits, and so does everything for a family folder (`docs/phone-lock-design.md`). So App lock slows backup, on the iPhone a lot. Backup says "Waiting until you unlock HushOS", and App lock says so before it is turned on. Leaving a key outside the lock would undo what it is for |
+| Low battery, Low Power Mode            | Waits. The iPhone turns background refresh off by itself. Back up now still works                                                                                                                                                                                                                                                             |
+| Wi-Fi lost, or mobile data off         | Waits. "Waiting for Wi-Fi"                                                                                                                                                                                                                                                                                                                    |
+| HushOS is full                         | Stops, says it once, and starts again by itself when there is room. Backup never deletes to make room. In a family it uses the shared pool, wherever the photos go, so one member's camera can fill everyone's space: the organizer's page shows the amount per member, as it does now                                                        |
+| The phone is nearly full               | Encrypted copies waiting to go are held to 500 MB. A larger video is encrypted and sent in pieces                                                                                                                                                                                                                                             |
+| More people can open the backup folder | Photos for that folder wait, and what was on its way isn't published (section 3.3)                                                                                                                                                                                                                                                            |
+| The backup folder is gone              | Photos wait. HushOS never picks another folder (section 3.3)                                                                                                                                                                                                                                                                                  |
+| Sign-out                               | Stops, wipes the queue, the encrypted copies waiting, the list and the photo index. What is in HushOS stays                                                                                                                                                                                                                                   |
+| A family key change                    | Doesn't touch backup into My files. Into a family folder, uploads wait for it and then finish without being sent again (section 3.9)                                                                                                                                                                                                          |
+| **Reinstall, or a new phone**          | Everything in HushOS survives. The setting, the permission and this phone's list don't. The person signs in and turns it on again. HushOS compares fingerprints, and then asks once: "1,204 photos on this phone aren't in HushOS. Some may be photos you deleted there." **Back up all** / **Only new ones**                                 |
 
-A new phone that already holds the old one's photos (Quick Start, iCloud) finds their fingerprints and sends only what is missing, into a folder of its own.
+A new phone that already holds the old one's photos (Quick Start, iCloud) finds their fingerprints and sends only what is missing, into the folder the person's other phones use unless they pick another.
 
 ### 3.9 Families
 
-- **Each member backs up to their own space.** Other members see nothing of it, organizer included, except the rounded amount used.
-- **A family album is a choice, made photo by photo.** Select photos, press Add to album, choose one in the family's folders. A family has its own keys, so the photo is encrypted again and uploaded again. **What is sent is the version chosen in HushOS.** The phone's own file is used, to save the download, only if its fingerprint equals that version's. A photo cleaned in HushOS often still has its original on the phone, place included, and sending that one would undo the cleaning in front of the family. If the fingerprint is missing or differs, the stored version is downloaded and sent. It counts a second time in the pool, and the button says how much space it takes.
-- Everyone in the family who can open that folder can see those photos and their details, and save them. Taking one out later doesn't take back a copy someone saved.
-- **"Add new photos to a family album by itself" is not in this round.** It is asked for (a child's photos, a holiday). It is also how a private photo ends up in front of a family. If it comes: one chosen phone album at a time, never the whole camera.
+**Backup goes to the person's own files unless they pick a family folder.** Other members see nothing of it, organizer included, except the rounded amount used.
+
+**Into a family folder**, if they pick one:
+
+- **Storage:** the family's shared space, exactly as for their own files. Moving between the two costs nothing in the end.
+- **Who sees it:** everyone in the family, with date, place and camera, on their own map and in their own search. Whoever joins later sees all of it, old photos too.
+- **Who can delete:** everyone who can add to the folder, and for good from the family's Trash as well. That is how family folders work today. So such a photo is never offered by Free up space, and the choices screen says: "Anyone in the family can delete them."
+- **Leaving, or being removed:** the photos stay with the family, and the person can't open them any more. Backup waits and asks for another folder. What is still on the phone can be sent there. The Leave dialog says so before: "Maya's iPhone backs up here. Those photos stay with the family."
+- **The family ends, or a manager deletes the folder:** the same, and the photos are deleted for good 30 days later.
+
+**A phone that is locked can still encrypt for a family folder.** Checked in the code:
+
+- What it takes is readable after the first unlock since the phone started: the account's keys (`Keychain.swift`), and the family's records and the tree (`completeUntilFirstUserAuthentication`). The queue already opens the family again after being woken in the background, both to encrypt and to finish (`FamilyUploads` on both phones).
+- It costs a check of the family with the server, once for each batch of photos. A private folder needs none to finish. So a family folder needs a connection to encrypt, and a little more of the iPhone's short background time. Not measured; E2 now covers it.
+- **App lock is another matter.** While HushOS itself is locked, nothing for a family folder is encrypted or finished, even what was encrypted before, because finishing needs the family opened. The choices screen says it when App lock is on: "Backs up here only while HushOS is unlocked."
+
+**The family's keys change while the phone sleeps.** Removing someone, somebody leaving, or ending a share changes the folder's keys, and up to 200 encrypted photos were made under the old ones.
+
+- They can't land under old keys. The server refuses a new file wherever the change hasn't arrived yet (`underUnrotatedParent`, `rotating`), and refuses to finish one begun under the old key (`conflicted`).
+- **Today a phone then throws the encrypted file away, encrypts it again and sends it all again.** For a photo that is bearable. For 200 of them at 3 AM it is 600 MB, and a video may never get through.
+- The server can already take new keys for a file it holds, without the file (`attachUpload`), and the web uses it. The phones can't, because they keep no key between encrypting and finishing. **Backup has to:** each waiting file's own key is kept beside it, sealed like the rest of the queue, and goes with it. Then a key change costs one small request per photo, for up to 50 at once. That is new work in both phones' queues, with tests.
+- It never gives up for good. An upload by hand stops after half an hour of waiting; backup goes back in the line.
+- Someone who was removed is served none of these photos: their access ends before the key change begins. What stays open is what the web leaves open today: a dishonest server that kept a waiting photo's old envelope could let them open that one photo. Encrypting it all again would close that, at the price of sending it all again.
+
+**A family album is a choice, made photo by photo.** Select photos, press Add to album, choose one in the family's folders. A family has its own keys, so the photo is encrypted again and uploaded again. **What is sent is the version chosen in HushOS.** The phone's own file is used, to save the download, only if its fingerprint equals that version's. A photo cleaned in HushOS often still has its original on the phone, place included, and sending that one would undo the cleaning in front of the family. If the fingerprint is missing or differs, the stored version is downloaded and sent. It counts a second time in the pool, and the button says how much space it takes. Taking a photo out later doesn't take back a copy someone saved.
+
+**Sending one phone album to the family by itself** (a child's photos, a holiday) is now simply that album with a family folder as its Where. It is never the default, and it is picked album by album.
 
 ## 4. Looking
 
 ### 4.1 The timeline
 
-A **Photos** tab on both phones and a Photos item in the web's sidebar. Months, newest first, a square grid, and a handle at the side to jump by year.
+A **Photos** tab on both phones and a Photos item in the web's sidebar. Months, newest first, a square grid, and a handle at the side to jump by year. **The handle shows only while scrolling**, fades about a second after it stops, and stays while it is held. A screen reader gets it as a control of its own at all times ("Year, 2024", up and down), and the web's keyboard can reach it, since something that fades is no use to either.
 
-**What is in it:** every JPEG, HEIC, RAW and video in My files, and everything in a backup folder. Other pictures (PNG, WebP, GIF) appear only if they hold a date taken, so icons and artwork stay out. Until a photo's date has been read (section 5.3), it sits at the date its file was last changed. A family's photos are a separate choice at the top, not mixed in, so nobody mistakes a private photo for a shared one.
+**What is in it:** every JPEG, HEIC, RAW and video in My files, and everything in a backup folder. Other pictures (PNG, WebP, GIF) appear only if they hold a date taken, so icons and artwork stay out. Until a photo's date has been read (section 5.3), it sits at the date its file was last changed. A family's photos are a separate choice at the top, not mixed in, so nobody mistakes a private photo for a shared one. One exception: photos this person's own phones back up to a family folder are in their own timeline too, with the family's mark on them. Otherwise backing up to the family would leave Photos empty. Folders of clean copies (section 7.3) are left out, or every shared photo would show twice.
 
 ### 4.2 Fast at 50,000
 
@@ -272,6 +366,25 @@ Today the whole tree is on the device, sealed, and is opened in the background. 
 - **Sharing an album is sharing the folder.** Someone who can edit it can remove photos from the album; the originals in the library are separate entries they can't reach. That is why adding copies and doesn't move.
 - **Adding to an album that is already shared** encrypts the photo again as a new stored file, as `docs/drive-design.md` requires, and that one does count.
 - Order inside an album is by date taken. An order by hand is left out.
+- **The cover** is the newest photo until someone picks one: **Set as cover** on a photo in the album, or **Change cover** in the album's menu.
+    - It is the photo's id in the album folder's own sealed details, beside its colour. So everyone who can open the album sees the same cover, and the server can't tell which photo it is, only that the folder's details changed. It is the quiet kind of write (section 5.3), so the album doesn't jump to the top of Recent.
+    - Whoever can add to the album can change it, as with its name.
+    - **If that photo is deleted, or leaves the album,** the newest one is the cover. If it comes back from the Trash, so does the cover. A new version of the photo stays the cover, in its new form.
+    - Only a photo that is in the album counts. An id that points anywhere else is ignored.
+    - Copying the album, or moving it to a family, gives every photo a new id. Our apps rewrite the cover with them; an older app doesn't, and the newest photo stands in.
+    - **Older apps** keep the value through a rename, a move or a new colour, since every client carries details it doesn't know, and show the plain folder as today.
+
+### 4.4 Selecting
+
+Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. New here is selecting many at once:
+
+- **Drag across photos.** In Select, a finger that moves sideways first selects; one that moves up or down first scrolls, as always. Once selecting, it follows the finger in every direction. Going back over photos lets them go again. Photos that were selected before the drag stay as they were.
+- **Press and hold, then drag** also works outside Select and starts it. On the iPhone, holding still opens the photo's menu, and moving away closes it and selects. Whether the system lets go of its own menu and drag cleanly has to be tried; if not, the iPhone drags in Select only.
+- **At the top or bottom edge the grid scrolls by itself,** faster closer to the edge, and goes on selecting. It stops when the finger lifts or returns.
+- **The system's gestures win.** A drag that starts in the strip at the screen's side that the system uses for Back is Back's, and we don't ask Android to give the strip up. iOS 26 also lets a swipe anywhere go back; that is off while Select is on, and the strip still works. The year handle isn't shown in Select unless the grid scrolls, and a drag that starts on it is the handle's.
+- **On the web:** drag from a photo's corner or the space between, Shift and a click for a range, Shift and the arrows.
+- **Without dragging:** each photo is a switch that says "Selected". Every month's heading has **Select all** while selecting. A photo's menu has **Select up to here**, from the last one pressed. Both are actions a screen reader lists. Together they reach every selection a drag can.
+- The count is said when a drag ends, not at every photo.
 
 ## 5. Places
 
@@ -367,22 +480,50 @@ From Info, from the share sheet, and from a selection:
 
 Today cleaning encodes the picture again, except for some JPEGs on the web. Better: write a new file with the same picture data and only the parts needed to show it, on every client, in the core. `docs/editing-design.md` gives the rule to keep: **kept never means copied**. Camera files hide previews and private blocks, so it lists what may stay and never what must go. What it can't take apart is encoded again, as now. HEIC still becomes JPEG, and in Chrome and Firefox it still can't be cleaned; keeping HEIC needs its own look (E5).
 
-### 7.3 Automatically, when sending
+### 7.3 With or without the details, whenever photos are shared
 
-One setting, in Settings → Photos: **Clean photos you send: Links and copies / Never**. Recommended: on, for links and for copies sent to other apps.
+**One switch on every share screen: "Include location, time and camera".** For one photo, several, or an album; with people, by link, and to another app. It replaces today's "Remove location and camera details" in More, and the setting this note first proposed. A setting nobody sees when they press Share is what surprises people.
 
-- The sheet shows what will happen before it does: "Place and camera details are removed from 12 photos." with a switch for this time.
-- A link to one photo or a few points at clean copies, as cleaned shares do now.
-- **A link to a folder or album doesn't clean by itself.** The folder is live, and what is added later would go out as it is. The sheet says how many of its photos show a place, how many may, and offers **Make a clean album**: a new folder of clean copies.
-- Sharing with a person, family included, doesn't clean by default. People who share an album usually want the dates.
-- If a photo can't be cleaned, nothing is sent until the person decides: leave it out, or send it as it is.
+- **How it starts:** off for links and for copies to other apps, on for people in HushOS and for the family. A link can go anywhere; people who share an album usually want the dates. It starts that way every time and remembers nothing.
+- **On,** it says what they'll see: "Sam will see where 9 were taken." If some weren't read far enough: "and maybe 4 more".
+- **Off,** the photos are cleaned on the device before anything is sent, and what is shared is the clean file.
+
+**A shared file is the same bytes for everyone who can open it. So "without" is always another file.**
+
+| Shared, without the details          | What is made                                                                                              |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| One photo                            | A clean copy, shared by itself                                                                            |
+| Several photos, or a link to several | A new folder of clean copies. A link opens one thing, so several photos need a folder either way          |
+| An album or a folder                 | The same: a second, clean album                                                                           |
+| Photos added to a family album       | The clean file goes straight into the album. Nothing extra is stored, and the album stays an ordinary one |
+| Sent to another app                  | A clean file for that app. Nothing is stored                                                              |
+
+- **Where the copies live:** in one folder, **Shared copies**, in My files, with a folder for each share. For photos in a family folder it is inside that family folder, because the family's managers decide what is shared from it. Not beside the original, where today's "(cleaned)" copies go. A year folder would show every photo twice, and if others can open that folder they would get the copy too.
+- **Whose storage:** the owner's, or the family's for a family folder. A copy takes about as much as the photo. The sheet says so before: "Uses 36 MB." When the last share or link to a copy ends, the copy goes to the Trash by itself. An ended link is noticed the next time one of the owner's devices is open.
+- **People can only view a clean copy.** Someone who added photos to it would add them to a copy nobody else looks at.
+- Shares and links name the clean version, as they do now, so a photo saved again meanwhile can't be what goes out.
+
+**An album shared without details is a copy, not the live album.** It is said there: **"Photos added later aren't included."**
+
+- Opening the share screen again shows "5 new photos aren't included" with **Add them**. That cleans and adds those five.
+- **Taking a photo out of the album takes it out of the copy too, in the same step.** Someone who regrets a photo must not find it still shared. If an older app, the Mac or another person took it out, the share screen says "1 photo you removed is still shared" with **Remove it**, and the owner's next open Photos page says it too.
+- Adding new photos by itself is left for later. It needs one of the owner's devices awake each time, and a photo that can't be cleaned would have to wait for an answer nobody is there to give.
+- With the details on, an album is shared as today: live, later photos included.
+
+**What can't be cleaned is never called clean.** If any photo in the choice can't be cleaned, nothing is sent until the person chooses **Leave it out** or **Send it as it is**, for each kind: "3 videos may show where they were filmed." After Send it as it is, the share screen keeps saying it: "Without location, time and camera, except 3 videos."
+
+- **Videos** can't be cleaned today, and nearly every holiday album has some. So cleaning MP4 and MOV belongs in the same round, not after it: the same rule as for pictures, a new file that holds only a list of parts known to be needed.
+- **Live Photos and motion photos** are sent as the still picture, without its video: "3 Live Photos are sent as still pictures." For an Android motion photo that means cutting off the video inside the file; until that is built it can't be cleaned, as today.
+- **RAW, GIF, damaged files and very large pictures:** the question above.
+
+**What the switch covers, exactly:** location, date and time, camera, and anything else written into the file or its sealed details, the small preview included. The file is named "Photo 1.jpg", since names say things too. The people still see when it was shared, and what the picture shows.
 
 ### 7.4 What is never cleaned
 
 - **What can be seen.** A street sign, a school badge, a face, a view from a window. The screen says "HushOS can't remove what the picture itself shows."
 - **What was sent before.** Cleaning doesn't reach copies people already have.
 - **What HushOS knows about the file:** when it was uploaded, and its size.
-- **Formats:** videos, GIF and other moving pictures, Live and motion photos' video, RAW, AVIF, BMP, and pictures over 64 MB or 100 megapixels. Videos matter most, since phones write the place into them. HushOS says "This video may hold where it was filmed. HushOS can't remove that." Cleaning MP4 and MOV is the first thing to add after this round.
+- **Formats:** GIF and other moving pictures, the video of a Live or motion photo, RAW, AVIF, BMP, and pictures over 64 MB or 100 megapixels. Videos too, until MP4 and MOV can be cleaned (section 7.3); any other kind of video stays on this list.
 
 ## 8. Faces and objects
 
@@ -392,22 +533,24 @@ Not in this round. Finding "dog" or grouping faces means running a model over ev
 
 **A server that wants to know**
 
-| Part     | It learns                                                                                                                                                                                                                                                                                                                                      | It doesn't                                                    |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Backup   | When a phone sends, how many files and how large; that it is a camera backup, since those uploads ask to be refused in a shared folder; that two files sent together, one small and one larger, may be a Live Photo. How many files each year folder holds. A photo's upload time is close to when it was taken, once the first backup is done | Names, dates inside, places, albums, whether two are the same |
-| Looking  | Which thumbnails are asked for, so roughly which photos are on screen, as today. Less than today on the web, which now keeps them                                                                                                                                                                                                              | What is in them                                               |
-| Albums   | That a folder holds entries pointing at files stored elsewhere in the space                                                                                                                                                                                                                                                                    | That it is an album, its name                                 |
-| Places   | That details were added to a set of old files, so likely photos                                                                                                                                                                                                                                                                                | Any place, or which photos have one                           |
-| Map      | That a browser fetched the map and names once. Phones: nothing                                                                                                                                                                                                                                                                                 | Any area                                                      |
-| Cleaning | That a new file or version was made, and an old one deleted. **When a cleaned photo is shared or linked, that it was cleaned:** those requests name the version (`/versions/:versionId/shares` and `/links`), and ordinary ones don't. The security page says so today                                                                         | What was removed, or where the photo was taken                |
+| Part     | It learns                                                                                                                                                                                                                                                                                                                                                                                        | It doesn't                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| Backup   | When a phone sends, how many files and how large, and to which folder; that it is a camera backup, since those uploads name who may see them; that a person's phones use the same folder; that two files sent together, one small and one larger, may be a Live Photo. How many files each year folder holds. A photo's upload time is close to when it was taken, once the first backup is done | Names, dates inside, places, albums, whether two are the same, which phone album goes where |
+| Looking  | Which thumbnails are asked for, so roughly which photos are on screen, as today. Less than today on the web, which now keeps them                                                                                                                                                                                                                                                                | What is in them                                                                             |
+| Albums   | That a folder holds entries pointing at files stored elsewhere in the space                                                                                                                                                                                                                                                                                                                      | That it is an album, its name                                                               |
+| Places   | That details were added to a set of old files, so likely photos                                                                                                                                                                                                                                                                                                                                  | Any place, or which photos have one                                                         |
+| Map      | That a browser fetched the map and names once. Phones: nothing                                                                                                                                                                                                                                                                                                                                   | Any area                                                                                    |
+| Cleaning | That a new file or version was made, and an old one deleted; that a folder was filled with new files and shared at once, so probably clean copies. **When one cleaned photo is shared or linked, that it was cleaned:** those requests name the version (`/versions/:versionId/shares` and `/links`), and ordinary ones don't. The security page says so today                                   | What was removed, or where the photo was taken                                              |
 
 It can also refuse, delay or lose files; it can always do that. "Backed up" means the server said it has the file. Only Free up space proves it, by reading it back. A changed or swapped file fails to open and is never counted as good.
 
-**Other members of a shared folder or family album** see each photo they can open with its date, place and camera, on their own map and in their own search. The file always held that; it is now easy to see. They don't see the library, the backup, other albums or a private photo's details. Someone who can edit can put the album's photos in the Trash. A former member keeps what they saved.
+**Other members of a shared folder or family album** see each photo they can open with its date, place and camera, on their own map and in their own search. The file always held that; it is now easy to see. They don't see the library, a private backup, other albums or a private photo's details. **If the backup goes to a folder they can open, they see each new photo within the hour,** and so roughly where that person is. The turn-on screen's sentence about location and time is there for this. Someone who can edit can put the album's photos in the Trash. A former member keeps what they saved.
 
-**A link visitor** sees the same for what the link opens. **A clean copy** carries no place, date or camera, inside the file or in its sealed details. **A link to a folder or album is not cleaned**, even with Clean photos you send on: it is live, and shows the originals with everything in them, photos added later included, unless a clean album was made and linked instead. Nor is a photo that couldn't be cleaned and was sent anyway. The security page has to say this too, not only the first sentence. An older app's leftover value can't be opened (section 5.2).
+**A link visitor** sees the same for what the link opens. **A clean copy** carries no place, date or camera, inside the file or in its sealed details. **A link made with the details on** is live, and shows the originals with everything in them, photos added later included. So does every link made before this. A photo that couldn't be cleaned and was sent anyway keeps everything too. The security page has to say this too, not only the first sentence. An older app's leftover value can't be opened (section 5.2).
 
 **Someone holding the unlocked phone** sees a map of the person's life, which is new. App lock covers it.
+
+**A family member who means harm** can share the family's folder with an outsider, or a manager can let someone in. Backup then waits before the next photo, on an honest server. They could always pass on what they can open; no rule stops that. They can also delete the family's photos for good, which is why the private folder is the default.
 
 **Apple and Google** see that HushOS has access to the library. Photos never pass through them because of us. Whoever makes the phone's keyboard or its map app is outside this.
 
@@ -415,13 +558,13 @@ It can also refuse, delay or lose files; it can always do that. "Backed up" mean
 
 **What a family gets:**
 
-1. **Backup:** each person's phone saves its photos and videos to their own private space in HushOS by itself, untouched originals and all.
+1. **Backup:** each person's phone saves its photos and videos to HushOS by itself, untouched originals and all, into a folder only they can open or one they choose, the family's included.
 2. **Photos:** everyone sees all their own photos by date, on their phone and in a browser, and can jump to any year.
 3. **A family album:** anyone picks photos and adds them to an album the whole family can open.
 
 That is what makes a family switch: photos leave the phone by themselves, everyone finds theirs again, and there is one place for the shared ones.
 
-**Left out of it, on purpose:** albums of one's own and the change to what a copy costs, search by place, the map, new cleaning, clean-as-you-send, freeing up space, and anything automatic into a family album. Today's folders, search and cleaning stay. The one thing under the surface that can't wait is the sealed details: **they are written from the first backed-up photo**, or 50,000 photos would have to be read again a month later.
+**Left out of it, on purpose:** phone albums with folders of their own (they come right after), albums of one's own and the change to what a copy costs, search by place, the map, sharing many photos without details, freeing up space. Today's folders, search and cleaning stay. The one thing under the surface that can't wait is the sealed details: **they are written from the first backed-up photo**, or 50,000 photos would have to be read again a month later.
 
 **The slowest thing outside us is Google's photo permission: up to several weeks**, in Google's words. It gives no time for photos in particular, and a refusal starts it again. It is worse than a wait:
 
@@ -431,47 +574,55 @@ That is what makes a family switch: photos leave the phone by themselves, everyo
 
 **So the first release should not depend on it.** Android's folder picker lets the person choose the Camera folder once. It needs no permission and no form, and lasts across restarts. That release waits for Google only as long as any update does: usually short, up to seven days or more in rare cases. The permission follows in a release of its own, right after a normal one, and the owner sends the form. This holds only if E3 shows that a photo read this way is untouched, place included. If it isn't, the first Android release waits for Google. **The iPhone has no such form;** full photo access is judged in the normal review.
 
+**Right after it,** in ordinary updates: phone albums to folders of their own, and sharing without details.
+
 **The second release:** places, the map, cleaning, and albums of one's own. "Find that photo from Lisbon" is what would make people prefer HushOS. Free up space comes last, once backup has run for months without a lost photo.
 
 ## 11. Order of the work
 
 Web, iPhone and Android go in the same pull request unless the row says why not. Sizes are against what this project has shipped: **S** a settings row, **M** photo details in Info, **L** the image editor's first round.
 
-| PR  | What                                                                                                                                                                                                                                                        | Size | Notes                                                                                                                                                                                 |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0   | Experiments E1 to E4                                                                                                                                                                                                                                        | S    | No code to merge. **Before PR 4**, or it is built on guesses                                                                                                                          |
-| 1   | The sealed `photo` value: core and web twin, written on every upload by all three apps                                                                                                                                                                      | M    | Cryptographic review. The place is written once decision 8 is answered, and is "not known" until then                                                                                 |
-| 1b  | Better uploads by hand: originals and Live Photos from the iPhone's picker; video thumbnails on both phones                                                                                                                                                 | M    | Useful alone                                                                                                                                                                          |
-| 2   | Server: begin and complete for up to 50 files in one request; part addresses for 12 hours and uploads for 72 for queued files; backup uploads refused where a folder or the file is shared; "is this copy really there" for many files; quiet detail writes | M    | Used from PR 4. Transaction tests                                                                                                                                                     |
-| 3   | Photos: index, timeline, thumbnail store with a limit                                                                                                                                                                                                       | L    | Works at once on what people uploaded by hand                                                                                                                                         |
-| 4   | Backup: turn on, run, status, the seven-day notice; on Android through the Camera folder                                                                                                                                                                    | L    | **The phones only; a browser can't read a camera roll.** The web shows each phone's folder and when it last received a photo. Privacy answers, privacy policy, security page, roadmap |
-| 5   | Adding photos to a family album                                                                                                                                                                                                                             | M    | **First release ends here**                                                                                                                                                           |
-| 5a  | Android's photo permission, in a release of its own                                                                                                                                                                                                         | S    | Android only. The owner sends the form. Nothing waits for it                                                                                                                          |
-| 6   | Albums of one's own; a stored file counts once per space                                                                                                                                                                                                    | M    | Quota code: last-entry accounting, moves, the migration, the nightly check, the pricing page's sentence                                                                               |
-| 7   | Places: table, search, older photos                                                                                                                                                                                                                         | L    |                                                                                                                                                                                       |
-| 8   | The map, and Open in Maps' one-time sentence                                                                                                                                                                                                                | M    | One drawing plan in the core; SwiftUI, Compose and canvas each paint it                                                                                                               |
-| 9   | Cleaning: the screen, only the place, many at once, no loss of quality, clean what you send                                                                                                                                                                 | L    | Needs PR 1 and, for its small map, 8. **Second release ends here**                                                                                                                    |
-| 10  | Free up space                                                                                                                                                                                                                                               | M    | Android only (section 3.7), and after 5a. Alone in its release                                                                                                                        |
+| PR  | What                                                                                                                                                                                                                                                                                                                                                                                           | Size | Notes                                                                                                                                                                                                                                                              |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0   | Experiments E1 to E4                                                                                                                                                                                                                                                                                                                                                                           | S    | No code to merge. **Before PR 4**, or it is built on guesses                                                                                                                                                                                                       |
+| 1   | The sealed `photo` value: core and web twin, written on every upload by all three apps                                                                                                                                                                                                                                                                                                         | M    | Cryptographic review. The place is written once decision 8 is answered, and is "not known" until then                                                                                                                                                              |
+| 1b  | Better uploads by hand: originals and Live Photos from the iPhone's picker; video thumbnails on both phones                                                                                                                                                                                                                                                                                    | M    | Useful alone                                                                                                                                                                                                                                                       |
+| 2   | Server: begin and complete for up to 50 files in one request; part addresses for 12 hours and uploads for 72 for queued files; **who may open the folder checked at begin and at finish, and a refused upload kept** (section 3.3); **new keys for up to 50 waiting files at once** (section 3.9); the sealed `backup` record; "is this copy really there" for many files; quiet detail writes | L    | Used from PR 4. Transaction tests. Was M                                                                                                                                                                                                                           |
+| 3   | Photos: index, timeline, thumbnail store with a limit, the handle that shows while scrolling, selecting by dragging                                                                                                                                                                                                                                                                            | L    | Works at once on what people uploaded by hand. Selecting is written so that Files can use it later                                                                                                                                                                 |
+| 4   | Backup: turn on, run, status, the seven-day notice; into any folder of one's own that nobody else can open; two phones in one folder; folder moved or gone; on Android through the Camera folder                                                                                                                                                                                               | L    | **The phones only; a browser can't read a camera roll.** Until 4a, a folder others can open can't be picked, and sharing the backup folder makes it wait. The web shows when each phone last sent a photo. Privacy answers, privacy policy, security page, roadmap |
+| 4a  | Backup into a shared folder or a family's: who will see it, the yes, the card when more people can, keys that change while the phone sleeps, leaving                                                                                                                                                                                                                                           | L    | Phones, and the web's share, link, move and leave dialogs. Ships in the same release as 4                                                                                                                                                                          |
+| 5   | Adding photos to a family album; album covers                                                                                                                                                                                                                                                                                                                                                  | M    | **First release ends here**                                                                                                                                                                                                                                        |
+| 5b  | Phone albums to folders of their own                                                                                                                                                                                                                                                                                                                                                           | S    | The phones only. The `backup` record holds a list from the first day, so nothing is changed for it later                                                                                                                                                           |
+| 5c  | Share with or without details: the switch, Shared copies, several photos and albums, the family album                                                                                                                                                                                                                                                                                          | L    | With today's cleaning. Needs PR 1. Before 6, a link to several photos **with** details stores them again and counts twice                                                                                                                                          |
+| 5a  | Android's photo permission, in a release of its own                                                                                                                                                                                                                                                                                                                                            | S    | Android only. The owner sends the form. Nothing waits for it                                                                                                                                                                                                       |
+| 6   | Albums of one's own; a stored file counts once per space                                                                                                                                                                                                                                                                                                                                       | M    | Quota code: last-entry accounting, moves, the migration, the nightly check, the pricing page's sentence                                                                                                                                                            |
+| 7   | Places: table, search, older photos                                                                                                                                                                                                                                                                                                                                                            | L    |                                                                                                                                                                                                                                                                    |
+| 8   | The map, and Open in Maps' one-time sentence                                                                                                                                                                                                                                                                                                                                                   | M    | One drawing plan in the core; SwiftUI, Compose and canvas each paint it                                                                                                                                                                                            |
+| 9   | Cleaning: the screen, only the place, many at once, no loss of quality, **MP4 and MOV**, the still of a motion photo                                                                                                                                                                                                                                                                           | L    | Needs 5c and, for its small map, 8. The engine can start any time. **Second release ends here**                                                                                                                                                                    |
+| 10  | Free up space                                                                                                                                                                                                                                                                                                                                                                                  | M    | Android only (section 3.7), and after 5a. Alone in its release                                                                                                                                                                                                     |
 
-PRs 1, 1b and 2 can go side by side, as can 6, 7 and the cleaning engine of 9.
+PRs 1, 1b and 2 can go side by side, as can 5b, 5c, 6, 7 and the cleaning engine of 9.
+
+**What the owner's changes cost:** one more pull request in the first release (4a) and a larger 2, then two right after it (5b and 5c). 5c used to be part of 9 and moves ahead of places and the map, because the owner asked for it and it needs neither.
 
 ### The first release: what each needs from the owner
 
-| PR  | Can start now                                                                                                                                                   | Waits for                                                                                                        | The owner's own iPhone                                                            |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| 1   | **All of it:** fingerprint, date, kind, pairs, with the place left "not known"                                                                                  | Decision 8, only to write the place. It should come before PR 4 ships, or photos are read twice                  | No                                                                                |
-| 1b  | **Video thumbnails**                                                                                                                                            | Decision 3 for whole originals and Live Photos                                                                   | No                                                                                |
-| 2   | **All of it,** "a match must be a copy that's really there" included. The refusal in shared folders follows decision 7, and harms nothing if the answer changes | Nothing                                                                                                          | No                                                                                |
-| 3   | **The index, the thumbnail limit and the measurements (E4)**                                                                                                    | Decision 12, and drawing 3 for the page                                                                          | No                                                                                |
-| 4   | **E3 on an emulator, and the parts that find and compare photos**                                                                                               | Decisions 1, 2, 3, 4, 7, 13, 14 and 15; drawings 1 and 2; the owner sees the new privacy answers for both stores | **Yes, or a spare one: E1 and E2, a week.** Nothing else in this release needs it |
-| 5   | Sending the chosen version into a family folder                                                                                                                 | Decisions 6 and 7; drawing 4                                                                                     | No                                                                                |
+| PR  | Can start now                                                                            | Waits for                                                                                               | The owner's own iPhone                                                            |
+| --- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| 1   | **All of it:** fingerprint, date, kind, pairs, with the place left "not known"           | Decision 8, only to write the place. It should come before PR 4 ships, or photos are read twice         | No                                                                                |
+| 1b  | **Video thumbnails**                                                                     | Decision 3 for whole originals and Live Photos                                                          | No                                                                                |
+| 2   | **All of it,** "a match must be a copy that's really there" included                     | Nothing                                                                                                 | No                                                                                |
+| 3   | **The index, the thumbnail limit and the measurements (E4)**                             | Decision 12, and drawing 3 for the page                                                                 | No                                                                                |
+| 4   | **E3 on an emulator, and the parts that find and compare photos**                        | Decisions 1 to 4 and 13 to 15; drawings 1 and 2; the owner sees the new privacy answers for both stores | **Yes, or a spare one: E1 and E2, a week.** Nothing else in this release needs it |
+| 4a  | **Keeping a waiting file's key and using it after a key change**, in both phones' queues | Decisions 16 and 17, and their drawings                                                                 | No                                                                                |
+| 5   | Sending the chosen version into a family folder; the cover                               | Decision 6; drawing 4                                                                                   | No                                                                                |
 
-Decisions 5, 9, 10 and 11 hold up nothing in the first release. Nor does Google's form, if E3 passes.
+Decisions 5, 9 to 11 and 18 to 21 hold up nothing in the first release. Nor does Google's form, if E3 passes.
 
 ### Experiments first
 
 - **E1, a real iPhone:** does Apple's Photos extension wake HushOS when a photo is taken, with iCloud Photos on, for long enough to encrypt one? If yes, backup gets much quicker. If no, nothing is lost.
-- **E2, a real iPhone for a week:** how many photos a day get through with HushOS opened once a day, and with it never opened; how fast originals come down from iCloud. The words on the turn-on screen follow from this. Neither can be done in the Simulator. It is the same open question about a real iPhone as decision 12 of `docs/phone-lock-design.md`.
+- **E2, a real iPhone for a week:** how many photos a day get through with HushOS opened once a day, and with it never opened; how fast originals come down from iCloud; and the same into a family folder, with its extra check (section 3.9). The words on the turn-on screen follow from this. Neither can be done in the Simulator. It is the same open question about a real iPhone as decision 12 of `docs/phone-lock-design.md`.
 - **E3, Android's folder picker, on an emulator, and on a real phone if one is offered:** choose the Camera folder, restart, and check that new photos are still found, how soon, and that photos and videos **with a place** come through byte for byte. Then edit photos in place, some keeping the same size and date, and with either one missing, and check that each edit is found, at the latest by the monthly reading. Android refuses a storage's top folder and Download; the Camera folder isn't on that list. It needs nothing from Google. If a place comes through blanked, backup must not use this way, since nobody would notice for years.
 - **E4, the oldest supported phones:** 50,000 made-up photos through the index and the grid.
 - **E5:** rebuilding a HEIC without encoding it again.
@@ -480,11 +631,16 @@ Decisions 5, 9, 10 and 11 hold up nothing in the first release. Nor does Google'
 ### Tests that have to exist
 
 - **Never deletes:** for every way a photo can leave the phone's list (deleted, permission cut, album off, library replaced), nothing in HushOS is removed.
-- **Never into a shared folder:** a share or a link on the backup folder, on a year folder, or on any folder above, made before an upload starts, while it is on its way, and just before it finishes. Nothing is published, and backup stops. The same for a share or link on the "(edited)" file itself: the next edit becomes a new private file, and the people it was shared with see no change.
-- **Changed photos are seen:** an edit that keeps the library's id is sent; a new favourite is not; a reset of the library's change marks compares everything again. In a picked folder: an edit with the same size and date is found by the monthly reading, and one with no date at the next run. Allowing the place sends every blanked photo's original, and never into a shared file.
+- **Nobody new without a yes:** each of these before an upload starts, while it is on its way and just before it finishes, on the folder, a year folder and a folder above: a share, a link, a family member let in, a move into a shared folder. Nothing is published, that folder waits, others go on, and Keep backing up here finishes without sending a byte again. A yes from another device, someone leaving and a changed role never ask; a share from an app without the sentence does. The same for a share or link on the "(edited)" file itself: the next edit becomes a new file, and the people it was shared with see no change.
+- **The right folder:** renamed, moved in the same space, moved to a family by this phone and by another; in the Trash, purged, the family folder deleted, left, removed, only viewing, paused, no answer. No photo ever lands in a folder nobody picked. Two phones in one folder send a photo once; every row of the table in section 3.3, with the photo put into the album before and after its first backup.
+- **Keys that change while the phone sleeps:** a batch encrypted, someone removed, then finished: every photo opens for the members who stay and not with the old keys, and no part is sent twice. With the phone locked; and with App lock locked, where nothing for the family moves and nothing is lost.
+- **Without details:** what an outsider downloads from the share and from the link holds no canary, in the file, the preview or the sealed details; a video chosen as it is stays named on the screen; a photo taken out of the album is gone from the copy; one added isn't in it until Add them; ending the last share removes the copy.
+- **Cover:** deleted, brought back, moved out, replaced; an id from another folder; an album renamed by an app from before covers.
+- **Selecting:** a drag and its way back, over months that load meanwhile; the system's Back strip; every selection by screen reader alone.
+- **Changed photos are seen:** an edit that keeps the library's id is sent; a new favourite is not; a reset of the library's change marks compares everything again. In a picked folder: an edit with the same size and date is found by the monthly reading, and one with no date at the next run. Allowing the place sends every blanked photo's original, and never into a file with people of its own.
 - **The version chosen:** adding a cleaned photo to a family album while the phone still has the original sends the cleaned one.
 - **Never twice:** same bytes from two phones, after a reinstall, after a hand upload; and never skipped for a file with the same size and other contents.
-- **Never skipped for a copy that isn't there:** a match whose stored file is missing, whose upload never finished, that is in Trash, in a family album or in a folder someone can edit; and no answer from the server. A stored file lost later goes up again from the phone.
+- **Never skipped for a copy that isn't there:** a match whose stored file is missing, whose upload never finished, that is in Trash, or in a folder others can open that isn't the one this photo is for; and no answer from the server. A stored file lost later goes up again from the phone.
 - **Originals:** the bytes that come back equal the phone's, for HEIC, RAW, both halves of a Live Photo and a motion photo; an edit never replaces the original.
 - **The sealed value:** it doesn't open under another version's key, for another stored file or after any byte changes; its length is the same with and without a place; an older client's new version leaves nothing readable. Core and web on the same vectors. A fingerprint that isn't known never counts as equal.
 - **Cleaning:** a canary place in every known block is gone from the file, the thumbnail and the sealed value; "only the place" keeps the date; an uncleanable file stops the send. A place that isn't known is counted as "may", never as none. Replacing one entry leaves the album's as it was, and the question names it.
@@ -503,9 +659,13 @@ Decisions 5, 9, 10 and 11 hold up nothing in the first release. Nor does Google'
 
 **The iPhone's background, because it decides whether people believe us.** Everything else here is work; this isn't in our hands. If E2 shows that a phone whose owner never opens HushOS falls weeks behind, then "automatic" is too strong a word on the iPhone, and the page must say "Backs up when you open HushOS, and in the background when your iPhone allows it."
 
-Second is Free up space, the one place a mistake loses a photo for good. That is why it has one rule, no quick mode, no iPhone version, and a release of its own. Third is Google's photo permission. It is only a delay if the Camera folder way works (E3), and a wait of weeks before the first Android release if it doesn't.
+Second, since backup may go to shared folders: a photo that reaches someone nobody agreed to. It can't be taken back. That is why the server checks at the moment a photo becomes visible, and why PR 4 ships that check before 4a lets anyone choose such a folder.
+
+Third is Free up space, the one place a mistake loses a photo for good. That is why it has one rule, no quick mode, no iPhone version, and a release of its own. Fourth is Google's photo permission. It is only a delay if the Camera folder way works (E3), and a wait of weeks before the first Android release if it doesn't.
 
 ## 13. Decisions for the owner
+
+1 to 15 went with the drawings the owner approved on 2026-12-22. 7 and 10 changed; they stand here as they are now. **16 to 21 are new and open.**
 
 1. **Say plainly that the iPhone backs up when it can, and faster when HushOS is open?** Recommended: yes. Any stronger promise would be broken within a week.
 2. **Wi-Fi only, videos included, everything on the iPhone and only Camera on Android, unless changed?** Recommended: yes.
@@ -513,26 +673,35 @@ Second is Free up space, the one place a mistake loses a photo for good. That is
 4. **A folder for each year?** Recommended: yes. Folders stay quick and sensible in Files. The server can count photos per folder, not read which year it is.
 5. **Stop charging twice for a copy inside one's own space?** Recommended: yes, with albums of one's own in the second release. Without it, every album photo costs double. We sell a little less storage.
 6. **Albums are folders?** Recommended: yes. Sharing and families then work from the first day.
-7. **Backup always private, and a family album only by choosing photos?** Recommended: yes. Automatic family albums can come later, for one chosen album.
+7. **Backup private unless the person picks a shared or family folder?** Decided by the owner: yes, and it goes on when a folder is shared. This replaces "always private".
 8. **Keep place and date sealed with each photo, so every device can search?** Recommended: yes. Our server can't read them. People you share a photo with can, as they can today by opening it.
 9. **A plain map drawn on the device, with no streets, instead of Apple's or Google's?** Recommended: yes. It is less pretty, and nobody is told anything.
-10. **Clean photos sent by link or to another app, unless turned off?** Recommended: yes, with the sheet always saying so. Not for sharing with people in HushOS.
+10. **A switch on every share screen for location, time and camera?** Decided by the owner: with or without, albums too. Recommended start: without for links and other apps, with for people in HushOS and the family.
 11. **Free up space: later, and on Android only?** Recommended: yes. On the iPhone we can't tell whether a photo would also disappear for others in an iCloud Shared Library.
 12. **First release: backup, Photos by date, and a family album. Second: places, map, cleaning, albums of one's own?** Recommended: yes. Three things done well are easier to explain than seven.
 13. **A real iPhone for a week?** Recommended: yes. A spare one is better than yours: the test needs a library that can be lost. PR 4 waits for this.
 14. **Start Android with the Camera folder, and ask Google for the photo permission afterwards?** Recommended: yes, if E3 passes. The first release then doesn't wait for Google, and no other update gets stuck behind the form. You send the form when you choose. The cost: the person picks a folder once instead of pressing Allow.
 15. **What Free gets.** 2 GB fills after roughly 700 photos. Recommended: leave it, show the size before turning on, and offer Today. A larger Free plan is a business decision, not one for this document.
 
+16. **When someone can open the backup folder whom you never said yes to, do new photos wait?** Recommended: yes, also when it was your own older app that shared it, and for each new person let into the family. It is one question, and photos can't be taken back. The cost: until it is answered, that folder gets no backup.
+17. **When a phone album goes to the family and the rest is private, keep such a photo in both?** Recommended: yes. Otherwise the only copy sits where any family member can delete it. It counts twice.
+18. **Phone albums to folders of their own: right after the first release?** Recommended: yes. Any folder, shared ones and one folder for all phones are in the first. Most people will want one folder, and nothing has to be redone for it later.
+19. **An album shared without details doesn't take in later photos until you press Add them?** Recommended: yes. Doing it by itself would work only while one of your devices is awake, and would stop at the first video.
+20. **Clean MP4 and MOV in the same round as the rest of cleaning?** Recommended: yes. Without it, "without details" asks about videos in nearly every album. It makes PR 9 bigger.
+21. **When someone in the family deletes a photo your phone backed up there, leave it deleted?** Recommended: yes, and say so in Settings with a way to keep it in your own files. Sending it again would bring back what a parent just removed.
+
 ## 14. Screens to draw first
 
 1. Turning on backup in its three steps, with the size against the space left; and the version for "only some photos".
-2. Backup's status: working, waiting for Wi-Fi, stopped, full, stopped because the folder is shared.
-3. Photos on a phone and in a browser: months, the year handle, the switch to a family.
-4. Add to a family album, and the album itself.
+2. Backup's status: working, waiting for Wi-Fi, stopped, full, more people can see the folder, the folder in the Trash or gone. Where: the folder picker, and an album's own Where.
+3. Photos on a phone and in a browser: months, the year handle while scrolling, dragging to select, the switch to a family.
+4. Add to a family album, the album itself, and choosing its cover.
 5. The map with groups, and search results for "Goa 2024".
 6. What this photo gives away, for one and for many.
-7. The share sheet with cleaning on.
+7. The share sheet with details and without, for one photo, several and an album; what can't be cleaned; new photos not included yet; Shared copies.
 8. Free up space on Android, last.
+
+Changed since the first drawings: the setting for cleaning is gone, a folder for each phone is gone, and Android's "Delete this photo?" becomes a sheet from the bottom with one row each for **Delete everywhere**, **Keep in albums** and Cancel. Three buttons don't fit in a dialog's one line.
 
 The words in this document say what a person must understand, not how much to print. The owner wants fewer words in the apps (2026-12-22), so the drawings cut them, and never the meaning of a warning.
 
@@ -569,19 +738,19 @@ Codex reviewed the note twice on 2026-12-22. Every finding was checked against t
 
 **The first round**
 
-| #   | Finding                                                                     | Now                                                                                                  |
-| --- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 1   | Backup would go on into a folder that has become shared                     | Checked at the start and at the finish of each upload, by the server too; backup stops (section 3.3) |
-| 2   | An Android original with its place hidden could count as safe to remove     | Only an untouched read counts (section 3.7)                                                          |
-| 3   | Removing an iCloud Shared Library photo removes it for others               | An app can't tell which photos those are, so there is no Free up space on the iPhone                 |
-| 4   | A family album could get the phone's original instead of the cleaned photo  | The version chosen in HushOS is what is sent (section 3.9)                                           |
-| 5   | The size can't be known before access is allowed                            | Three steps (section 3.2)                                                                            |
-| 6   | The library's id doesn't show that a photo changed                          | Id, change mark and fingerprint (section 3.5)                                                        |
-| 7   | Reading part of a file can't give its fingerprint                           | "Not known" is a state of its own (sections 5.2 and 5.3)                                             |
-| 8   | A move could overfill a pool when a copy stays behind                       | Only the last entry frees space, at begin and at finish (section 4.3)                                |
-| 9   | Existing copies would stay overcharged                                      | A migration, and the nightly check with it (section 4.3)                                             |
-| 10  | Android 10 has no bin                                                       | Only the bin is ever used; no bin, no offer (section 3.7)                                            |
-| 11  | Links to folders aren't cleaned, but section 9 said photos sent by link are | Section 9 says which are and which aren't                                                            |
+| #   | Finding                                                                     | Now                                                                                                                                                                                     |
+| --- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Backup would go on into a folder that has become shared                     | Checked at the start and at the finish of each upload, by the server too. Since the owner's changes it goes on for people the person agreed to, and waits for anyone else (section 3.3) |
+| 2   | An Android original with its place hidden could count as safe to remove     | Only an untouched read counts (section 3.7)                                                                                                                                             |
+| 3   | Removing an iCloud Shared Library photo removes it for others               | An app can't tell which photos those are, so there is no Free up space on the iPhone                                                                                                    |
+| 4   | A family album could get the phone's original instead of the cleaned photo  | The version chosen in HushOS is what is sent (section 3.9)                                                                                                                              |
+| 5   | The size can't be known before access is allowed                            | Three steps (section 3.2)                                                                                                                                                               |
+| 6   | The library's id doesn't show that a photo changed                          | Id, change mark and fingerprint (section 3.5)                                                                                                                                           |
+| 7   | Reading part of a file can't give its fingerprint                           | "Not known" is a state of its own (sections 5.2 and 5.3)                                                                                                                                |
+| 8   | A move could overfill a pool when a copy stays behind                       | Only the last entry frees space, at begin and at finish (section 4.3)                                                                                                                   |
+| 9   | Existing copies would stay overcharged                                      | A migration, and the nightly check with it (section 4.3)                                                                                                                                |
+| 10  | Android 10 has no bin                                                       | Only the bin is ever used; no bin, no offer (section 3.7)                                                                                                                               |
+| 11  | Links to folders aren't cleaned, but section 9 said photos sent by link are | Section 9 says which are and which aren't. An album can now be shared as a clean copy (section 7.3)                                                                                     |
 
 **The second round**
 
@@ -598,3 +767,23 @@ Codex reviewed the note twice on 2026-12-22. Every finding was checked against t
 | 20  | The server can tell that a shared photo was cleaned                        | Section 9 says so                                                                                                                                         |
 
 Found while checking them: Google's form also covers test tracks and blocks every other update while it is pending (section 10), and Android can hand an app a converted video in place of the original (section 3.4).
+
+## 17. What the owner changed after the drawings
+
+2026-12-22. Approved: Photos as a tab of its own with Settings on the picture on Home, the Paper map, "Use mobile data now", "Drawn on this phone", and the rest as drawn. No review has read the parts below yet.
+
+| Asked for                                                    | Before                                             | Now                                                                                                            |
+| ------------------------------------------------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Backup goes on in a shared folder, or moves to a private one | It stopped, and only a private folder was possible | It goes on for the people the person said yes to. Anyone else: photos wait, and the person picks (section 3.3) |
+| The folder can be moved                                      | It could, inside My files                          | Also to a family; the app that moves it tells the other devices (section 3.3)                                  |
+| A family folder as the place                                 | Never                                              | Allowed; what the family sees, deletes and keeps is in section 3.9                                             |
+| A deeper folder, several per phone, one for all phones       | Photos, then a folder per phone                    | Any folder, one shared by all phones by default; phone albums may have their own (section 3.3)                 |
+| The side handle only while scrolling; drag to select         | Always there; no dragging                          | Sections 4.1 and 4.4                                                                                           |
+| Share with or without the details, albums too                | A setting for links, and albums only by hand       | One switch on every share screen, and clean copies in one place (section 7.3)                                  |
+| Pick an album's cover                                        | None                                               | Section 4.3                                                                                                    |
+
+Found while working it in:
+
+- The phones send a file again in full when a family's keys change while it is on its way. The web doesn't. Backup needs the web's way (section 3.9).
+- In the first design, sharing by an older app would have gone unnoticed by the person: that app knows nothing of backup. So the rule asks for a yes and not for who did it (section 3.3).
+- Clean copies saved beside the original would show twice in Photos, and would reach whoever can open that folder (section 7.3).
