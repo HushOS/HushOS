@@ -128,7 +128,11 @@ function LoginPage() {
                 search: { reason: rotated },
                 replace: true,
             });
-        } else await router.navigate({ href: returnTarget(returnTo), replace: true });
+        } else
+            await router.navigate({
+                href: returnTarget(returnTo, window.location.hash),
+                replace: true,
+            });
     }
     useEffect(() => {
         void authClient

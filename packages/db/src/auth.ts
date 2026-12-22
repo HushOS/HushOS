@@ -68,6 +68,8 @@ import {
     authRateLimits,
     opaqueCredentials,
     opaqueLoginAttempts,
+    referralCodes,
+    referrals,
     removedSessionTokens,
     serverSecrets,
     accountSecurityEvents,
@@ -1132,12 +1134,18 @@ export async function getStorageAllowance(userId: string) {
  * `billing` holder, or the last `members` holder of a group with others
  * active, cannot be deleted until they hand over (`group-holder`), and
  * nothing is changed.
+ *
+ * `rehearse` answers as the deletion would and rolls back: `all` of it, or only
+ * the `checks` made before anything is deleted. Asked before anything outside the
+ * database ends for the deletion (the plan at Polar), so whatever would refuse or
+ * fail it costs the person nothing.
  */
 export async function deleteAccount(input: {
     userId: string;
     credentialVersion: number;
     sessionTokenHash: Buffer;
     twoStep?: StepProof;
+    rehearse?: 'all' | 'checks';
 }): Promise<boolean | 'group-holder' | 'busy' | 'pays' | 'unavailable' | TwoStepRefusal> {
     class Holder extends Error {}
     // They pay for a family's plan: a change to it holds its claim, or it renews (payerHold).
@@ -1145,6 +1153,7 @@ export async function deleteAccount(input: {
     class Pays extends Error {}
     // Thrown, never returned, so the departures above roll back with it.
     class Refused extends Error {}
+    class Rehearsed extends Error {}
     try {
         return await db.transaction(async (tx) => {
             if (!(await sessionIsCurrent(tx, input))) return false;
@@ -1152,7 +1161,11 @@ export async function deleteAccount(input: {
             if (departed.status === 'busy') throw new Busy();
             if (departed.status === 'pays') throw new Pays();
             if (departed.status !== 'ok') throw new Holder();
-            if (!(await deleteAccountRow(tx, input))) throw new Refused();
+            const user = await lockForDeletion(tx, input);
+            if (!user) throw new Refused();
+            if (input.rehearse === 'checks') throw new Rehearsed();
+            await deleteAccountRow(tx, user);
+            if (input.rehearse) throw new Rehearsed();
             return true;
         });
     } catch (error) {
@@ -1160,6 +1173,7 @@ export async function deleteAccount(input: {
         if (error instanceof Busy) return 'busy';
         if (error instanceof Pays) return 'pays';
         if (error instanceof Refused) return false;
+        if (error instanceof Rehearsed) return true;
         // The step did not pass: the departures above rolled back with it.
         const refusal = await settleRefusal(error);
         if (refusal) return refusal;
@@ -1170,7 +1184,8 @@ export async function deleteAccount(input: {
     }
 }
 
-async function deleteAccountRow(
+/* The account under its lock, once its session and its second step allow the deletion. */
+async function lockForDeletion(
     tx: Tx,
     input: {
         userId: string;
@@ -1184,26 +1199,7 @@ async function deleteAccountRow(
         .from(users)
         .where(eq(users.id, input.userId))
         .for('update');
-    if (!user) return false;
-    const [session] = await tx
-        .select({ id: sessions.id })
-        .from(sessions)
-        .innerJoin(
-            opaqueCredentials,
-            and(
-                eq(opaqueCredentials.userId, sessions.userId),
-                eq(opaqueCredentials.version, sessions.credentialVersion),
-            ),
-        )
-        .where(
-            and(
-                eq(sessions.userId, user.id),
-                eq(sessions.tokenHash, input.sessionTokenHash),
-                eq(sessions.credentialVersion, input.credentialVersion),
-                gt(sessions.expiresAt, new Date()),
-            ),
-        );
-    if (!session) return false;
+    if (!user || !(await sessionIsCurrent(tx, input))) return null;
     // With the step on, deletion needs it, after everything else has been checked: what the
     // answer spends commits with the deletion, or rolls back with it.
     await passStepIfOn(tx, {
@@ -1212,6 +1208,10 @@ async function deleteAccountRow(
         sessionTokenHash: input.sessionTokenHash,
         proof: input.twoStep,
     });
+    return user;
+}
+
+async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: string }) {
     const [personal] = await tx
         .select()
         .from(personalWorkspaces)
@@ -1220,8 +1220,36 @@ async function deleteAccountRow(
     await tx
         .delete(accountEnrollments)
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
+    await forgetInviter(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));
-    return true;
+}
+
+/*
+ * The people this account invited keep their own row and the storage it gave them, naming nobody:
+ * the invite code goes from it, and from what a sign-up kept of the link it came through. The
+ * account's lock is held, so no invitation lands after this.
+ */
+async function forgetInviter(tx: Tx, userId: string) {
+    await tx
+        .update(referrals)
+        .set({ referrerUserId: null, code: null })
+        .where(eq(referrals.referrerUserId, userId));
+    const [invite] = await tx
+        .select({ code: referralCodes.code })
+        .from(referralCodes)
+        .where(eq(referralCodes.userId, userId));
+    if (!invite) return;
+    // Kept as it was typed; the code itself is lower case. Enrollments first: a sign-up finishing
+    // now copies its enrollment's code to its intent under the enrollment's lock, so this waits for
+    // it, and the intents are read after.
+    await tx
+        .update(accountEnrollments)
+        .set({ intent: sql`${accountEnrollments.intent} - 'referral'` })
+        .where(sql`lower(${accountEnrollments.intent}->>'referral') = ${invite.code}`);
+    await tx
+        .update(accountIntents)
+        .set({ referralCode: null })
+        .where(sql`lower(${accountIntents.referralCode}) = ${invite.code}`);
 }
 
 export async function getAccountSetup(userId: string) {
@@ -2176,15 +2204,33 @@ export async function getSettingsKey(userId: string, tx: Tx | typeof db = db) {
 /*
  * Stores the wrapped settings key once. A second device that minted its own
  * meanwhile is refused and must use the stored one, or the two would seal
- * settings the other cannot open.
+ * settings the other cannot open. The session is checked again under the account's
+ * row lock, as a master-key rotation takes it: one that ran since looked for a
+ * settings key to carry, found none and ended every session, so a key let in after
+ * it would be wrapped under a root that is gone, and stored for good.
  */
-export async function putSettingsKey(input: { userId: string } & SettingsKeyInput) {
-    const [row] = await db
-        .insert(accountSettingsKeys)
-        .values(input)
-        .onConflictDoNothing()
-        .returning({ userId: accountSettingsKeys.userId });
-    return row !== undefined;
+export async function putSettingsKey(
+    input: {
+        userId: string;
+        credentialVersion: number;
+        sessionTokenHash: Buffer;
+    } & SettingsKeyInput,
+): Promise<'stored' | 'exists' | 'session'> {
+    const { userId, nonce, ciphertext } = input;
+    return db.transaction(async (tx) => {
+        const [user] = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.id, userId))
+            .for('update');
+        if (!user || !(await sessionIsCurrent(tx, input))) return 'session';
+        const [row] = await tx
+            .insert(accountSettingsKeys)
+            .values({ userId, nonce, ciphertext })
+            .onConflictDoNothing()
+            .returning({ userId: accountSettingsKeys.userId });
+        return row ? 'stored' : 'exists';
+    });
 }
 
 /* An operator's suspension on a report: sessions stop being served and sign-in is refused until cleared. */

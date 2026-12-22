@@ -27,8 +27,7 @@ test('deleting the account asks for the password and DELETE, and the account is 
     test.setTimeout(300_000);
     const page = await newPage(browser);
     const { email } = await registerAccount(page);
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await page.goto('/app/settings/profile', { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Delete account' }).click();
     const confirm = dialog(page).getByRole('button', { name: 'Delete forever' });
     await expect(confirm).toBeDisabled();
@@ -41,7 +40,7 @@ test('deleting the account asks for the password and DELETE, and the account is 
     // A wrong password deletes nothing.
     await confirm.click();
     await expect(dialog(page).getByRole('alert')).toBeVisible({ timeout: 60_000 });
-    await expect(page).toHaveURL(/\/app\/account/);
+    await expect(page).toHaveURL(/\/app\/settings\/profile/);
 
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await confirm.click();

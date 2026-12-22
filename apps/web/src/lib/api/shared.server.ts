@@ -5,6 +5,7 @@ import { Elysia, t, NotFound, ValidationError, ParseError } from 'elysia';
 import * as auth from '@hushos/auth/server';
 import {
     clientAddress,
+    clientNetwork,
     guardAuthMutation,
     readEnrollmentToken,
     readSessionToken,
@@ -278,7 +279,18 @@ export function describeFailure(error: unknown) {
         : source.constructor.name;
     return sanitizeFailure({ name, code });
 }
+/*
+ * Who a request counts as, for every limit keyed on where it came from: its IPv4 address, or
+ * its whole IPv6 /64, since one host can take any address in one.
+ */
 export function requestAddress(request: Request) {
+    return clientNetwork(requestIp(request));
+}
+/*
+ * The exact address, for what needs it and no limit does: Polar works out tax and currency from
+ * it, and an anonymous report is told from another person's on the same network by it.
+ */
+export function requestIp(request: Request) {
     return clientAddress(request, useRequest().ip);
 }
 
@@ -340,6 +352,20 @@ export const madeBatchSchema = t.Array(
     }),
     { minItems: 1, maxItems: MAX_TRASH_BATCH },
 );
+/* Items a key change could not re-key, to look at; and the folders whose keys an earlier look gave. */
+export const lookSchema = t.Object({
+    items: t.Array(uuidSchema, { minItems: 1, maxItems: MAX_KEPT_CONFIRM }),
+    had: t.Optional(
+        t.Array(
+            t.Object({
+                nodeId: uuidSchema,
+                keyEpoch: epochSchema,
+                changeSeq: t.Integer({ minimum: 1 }),
+            }),
+            { maxItems: MAX_KEPT_CONFIRM },
+        ),
+    ),
+});
 /* Items the owner's device checked against every key kept for them, each at its change number. */
 export const keptConfirmationsSchema = t.Array(
     t.Object({
@@ -362,7 +388,7 @@ export const keyEnvelopeSchema = t.String({
     pattern: '^[A-Za-z0-9_-]+$',
 });
 export const MAX_REPORT_OPERATORS = 500;
-/* A report key envelope: 112 bytes sealed under X25519 alone, or 1224 hybrid. */
+/* A report key envelope: 1224 bytes, or 112 of the retired suite, which the domain answers with 409. */
 export const reportEnvelopeSchema = t.Union([
     t.String({ minLength: 150, maxLength: 150, pattern: '^[A-Za-z0-9_-]+$' }),
     t.String({ minLength: 1632, maxLength: 1632, pattern: '^[A-Za-z0-9_-]+$' }),
@@ -597,7 +623,13 @@ export const rotatedNodeSchema = t.Object({
     keyEnvelope: keyEnvelopeSchema,
     rotated: t.Nullable(
         t.Object({
-            metadataEnvelope: metadataEnvelopeSchema,
+            // Null or absent: carried as it is.
+            metadataEnvelope: t.Optional(t.Nullable(metadataEnvelopeSchema)),
+            metadataFromKept: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+            hold: t.Optional(t.Boolean()),
+            againAt: t.Optional(t.Nullable(epochSchema)),
+            // Its key wrapped as it should have been before: a holder's, for a child put right.
+            prevKeyEnvelope: t.Optional(keyEnvelopeSchema),
             // Optional beside a re-key (docs/integrity-design.md, "Re-keyed records").
             metadataSignature: t.Optional(t.Nullable(signatureSchema)),
             metadataRekey: t.Optional(t.Nullable(rekeySchema)),
@@ -605,7 +637,7 @@ export const rotatedNodeSchema = t.Object({
             versions: t.Array(
                 t.Object({
                     id: uuidSchema,
-                    contentKeyEnvelope: anyVersionEnvelopeSchema,
+                    contentKeyEnvelope: t.Optional(t.Nullable(anyVersionEnvelopeSchema)),
                     signature: t.Optional(t.Nullable(signatureSchema)),
                     rekey: t.Optional(t.Nullable(rekeySchema)),
                     dropOrigin: t.Optional(t.Boolean()),

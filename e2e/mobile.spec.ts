@@ -76,15 +76,25 @@ test('the folder view fits the phone: no sideways scroll, one-line toolbar, a co
 test('the account menu is in the sheet, and what it opens is the page’s: the sheet closes and the dialog stays', async () => {
     const menu = page.getByRole('button', { name: 'Menu', exact: true });
     const account = page.getByRole('button', { name: 'Account menu' });
-    // Your twelve words, then Sign out: each from the sheet, each over the page with the sheet gone.
-    await menu.click();
-    await account.click();
-    await page.getByRole('menuitem', { name: 'Your twelve words' }).click();
+    // Your twelve words, from the palette: over the page, and gone with Escape.
+    await page.getByRole('button', { name: 'Search' }).click();
+    await page.getByPlaceholder(/Search files and folders/).fill('twelve words');
+    await page.getByRole('option', { name: 'Your twelve words' }).click();
     const words = page.getByRole('dialog', { name: 'Your twelve words' });
     await expect(words).toBeVisible();
     await expect(account).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(words).toHaveCount(0);
+
+    // Lock, then Sign out: each from the sheet, each over the page with the sheet gone.
+    await menu.click();
+    await account.click();
+    await page.getByRole('menuitem', { name: 'Lock on this browser' }).click();
+    const lock = page.getByRole('alertdialog', { name: 'Lock HushOS on this browser?' });
+    await expect(lock).toBeVisible();
+    await expect(account).toHaveCount(0);
+    await lock.getByRole('button', { name: 'Cancel' }).click();
+    await expect(lock).toHaveCount(0);
 
     await menu.click();
     await account.click();

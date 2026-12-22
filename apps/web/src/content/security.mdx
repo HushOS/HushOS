@@ -1,7 +1,7 @@
 ---
 title: How HushOS protects your files
 heading: How HushOS protects your files.
-updated: 2026-12-01
+updated: 2026-12-22
 summary: How HushOS signs you in, makes and keeps your keys, locks your files, shares them, and handles reports, in plain words with the exact terms underneath so you can check each claim against the code.
 lede: What happens to a file from the moment you add it, in plain words. Each step keeps the exact terms underneath for anyone who wants to check them against the code. Where this page and the code disagree, the code is right and this page has a bug.
 ---
@@ -34,9 +34,9 @@ When you sign in, your device proves it knows your password without sending it, 
 
 Once you’re in, your browser or phone holds a session that ends after 30 days unused, or after 90 days at most.
 
-Each session belongs to a device. Your devices, in Account, lists every browser and phone signed in to your account. Removing one asks for your password and signs it out at once. The next time that device checks in, it learns it was removed and clears what it kept for your account; we can’t promise that, because a device kept offline never checks in. When a device we haven’t seen before signs in with your password, we email you.
+Each session belongs to a device. Your devices, in Settings (Account on the phones), lists every browser and phone signed in to your account. Removing one asks for your password and signs it out at once. The next time that device checks in, it learns it was removed and clears what it kept for your account; we can’t promise that, because a device kept offline never checks in. When a device we haven’t seen before signs in with your password, we email you.
 
-You can also turn on two-step sign-in, in Account. After your password, the server then asks for a passkey or security key, a code from an authenticator app, an approval from another device you’re signed in on, a backup code or your recovery phrase before it opens a session or sends your account key. The one you chose as your default is asked for first. Your recovery phrase and your backup codes pass the step too, so keep them apart from your password, and if you use a security key, add a second and keep it somewhere else in case one is lost. A passkey saved in the same password manager as your password is one factor, not two: whoever opens the manager has both. It asks whenever a device gets a new session, and at most once in 30 days on a device that keeps its session, and again before you change your password or keys, change the step, or delete your account. It is a rule our server keeps: it stops someone who has your password from signing in, and it doesn’t change how anything is encrypted. No support tool, admin page or email link turns it off.
+You can also turn on two-step sign-in, in Settings (Account on the phones). After your password, the server then asks for a passkey or security key, a code from an authenticator app, an approval from another device you’re signed in on, a backup code or your recovery phrase before it opens a session or sends your account key. The one you chose as your default is asked for first. Your recovery phrase and your backup codes pass the step too, so keep them apart from your password, and if you use a security key, add a second and keep it somewhere else in case one is lost. A passkey saved in the same password manager as your password is one factor, not two: whoever opens the manager has both. It asks whenever a device gets a new session, and at most once in 30 days on a device that keeps its session, and again before you change your password or keys, change the step, or delete your account. It is a rule our server keeps: it stops someone who has your password from signing in, and it doesn’t change how anything is encrypted. No support tool, admin page or email link turns it off.
 
 <Exact open>
 
@@ -291,7 +291,7 @@ How remembered unlock and the account key rotations work, step by step, is in th
 
 The 24 words you save at sign-up lock their own copy of your account key. With the phrase and a link we email you, you can set a new password and your files stay as they were. Email alone can never get you back in. Resetting your password this way gives you a new phrase and signs you out everywhere else.
 
-In [Account](/app/account) you can also change your password, make a new recovery phrase, or rotate your account key. Each one asks for your current password and signs you out of your other browsers. You can also replace your sharing keys, which the people you share with follow without comparing words again (see sharing below).
+In [Settings](/app/settings/security) you can also change your password, make a new recovery phrase, or rotate your account key. Each one asks for your current password and signs you out of your other browsers. You can also replace your sharing keys, which the people you share with follow without comparing words again (see sharing below).
 
 <Exact>
 
@@ -444,9 +444,9 @@ Independent chunks are what make ranged previews and resumed uploads plain arith
 
 <Step id="sharing" n={5} title={contents.sharing}>
 
-Sharing a folder or file with another HushOS account locks a copy of its key for that one person, on your device, so only their devices can open it. The lock uses two methods together, one of them designed to resist future quantum computers, so a copy of our database taken today stays shut even if the older method is broken later.
+Sharing a folder or file with another HushOS account locks a copy of its key for that one person, on your device, so only their devices can open it. The lock uses two methods together, one of them designed to resist future quantum computers, so breaking the older one later isn’t enough to open a share in a copy of our database taken today. Signing in isn’t post-quantum yet: [what the server can see](#sees) says what that means for your password.
 
-Every share is locked with a fresh key made for it alone and signed by the person sharing, so a key stolen later doesn’t open what was shared before, and nobody else can pass a share off as theirs.
+Every share is locked with a fresh key made for it alone and signed by the person sharing, so nobody else can pass a share off as theirs, and stealing the sharer’s sharing keys later doesn’t open what they shared before. The keys of the person you share with are different: stolen, they open every copy locked for that person that the thief can get hold of, old ones included.
 
 We hand out the keys people share to, so HushOS lets you check them. When you add someone, or something they shared shows up for you, their keys are remembered the first time your device sees them, and you can share with them at once. If you remove someone, what they share afterwards waits until you open it yourself. Comparing twelve words, at any time, confirms the keys are really theirs: Check it’s them in Contacts. If they replace their sharing keys in HushOS, the change is signed by their old keys, and your device checks that signature and follows it when you next share with them, open something of theirs or check them. It never follows in the background, so the server can’t learn whom you’ve added by watching what your device looks up. Any other change is shown to you, and nothing is shared with or sealed again to the new keys, and nothing that person shared opens (what they shared before included), until you continue or check it’s them. Links never pause.
 
@@ -490,7 +490,7 @@ Because the server serves public keys, a dishonest server could substitute one o
 
 <Step id="links" n={6} title={contents.links}>
 
-The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too, and we can’t tell whether there is one. Links can end on a date up to a year away, and you can turn one off at any time. Anyone with the link opens it in their own browser, without an account.
+The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too. We can see that a link has a password, never what it is. Links can end on a date up to a year away, and you can turn one off at any time. Anyone with the link opens it in their own browser, without an account.
 
 <LinkAnatomy />
 
@@ -521,7 +521,7 @@ A link is a share without a recipient. The node key is sealed under a key derive
 
 <Step id="stop" n={7} title={contents.stop}>
 
-When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. In a family folder, the device of whoever ended it starts the change, and a manager’s device finishes it if it was left part done. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys. An item that doesn’t open on your device can’t be given new keys, so it keeps the old ones, and so does anything inside it. Everything else in that folder still gets them. Until that item is renamed (if only its name is damaged) or deleted forever, stopping access to something else can’t change its keys either.
+When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. In a family folder, the device of whoever ended it starts the change, and a manager’s device finishes it if it was left part done. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys. An item whose own key opens for nobody can’t be given new keys, so it keeps the old ones, and so does anything inside it. Nothing can be added to it or changed in it until it opens or is deleted forever, and everything else in that folder still gets new keys. A name or a version that opens for nobody goes along as it is, under the item’s new key. In a family folder, a manager’s device does this part.
 
 <Exact>
 
@@ -558,7 +558,7 @@ Anyone who can see something through a share or a link can report it. Reporting 
         ['Who can report', 'Anyone with access through a share or a link'],
         [
             'What is sealed',
-            'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together. If an operator has no ML-KEM key yet, nothing is sealed and the report waits until they sign in once; it is never sealed to X25519 alone. The operators and their keys come from the server',
+            'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together. If an operator has no ML-KEM key yet, nothing is sealed and the report waits until they sign in once. Our apps never seal a report to X25519 alone; the server would still accept one that another program sealed that way. The operators and their keys come from the server',
         ],
         [
             'What is kept',
@@ -589,7 +589,10 @@ An operator opens a report under their own identity. Which operators a report is
             'Always',
             'Your email, the shape of your tree (ids and parents), the size of each encrypted object (padded, so a file’s size only to within a few percent), times, how much you store, and which account wrote each change',
         ],
-        ['Sharing', 'Which accounts you share with, and that a link exists; not what is behind it'],
+        [
+            'Sharing',
+            'Which accounts you share with, that a link exists and whether it has a password; not what is behind it',
+        ],
         [
             'Search',
             'Nothing. Search runs on your device over names it has already decrypted; no query is sent anywhere.',
@@ -621,7 +624,29 @@ An operator opens a report under their own identity. Which operators a report is
         ],
         [
             'Later, with a quantum computer',
-            'Shares and reports are sealed with X25519 and ML-KEM-768 together, so opening one still needs the ML-KEM private key even if X25519 is broken, and the signatures that decide whose keys to trust (identities, their replacements, shares) need ML-DSA-65 too. Reports filed before reports became hybrid are sealed under X25519 alone, and file and folder signatures are still Ed25519 alone.',
+            <>
+                Files, names and keys are locked with 256-bit keys, which such a machine isn’t
+                expected to break. Shares and reports are sealed with X25519 and ML-KEM-768
+                together, so opening one still needs the ML-KEM private key even if X25519 is
+                broken, and the signatures that decide whose keys to trust (identities, their
+                replacements, shares) need ML-DSA-65 too.
+                <span className="mt-2 block">
+                    Signing in with your password is not post-quantum yet, because OPAQUE rests on
+                    Ristretto255. The server answers a sign-in for any email with one reply, and
+                    whoever has such a machine could use that reply, even one kept from today, to
+                    test guesses at the password on their own computers. Each guess still costs a
+                    slow Argon2id run. A right guess signs them in if it is still the password,
+                    unless two-step sign-in asks for more; with a copy of our database too, it
+                    unlocks that account’s keys, two-step sign-in or not. A password nobody can
+                    guess stays safe, so use a long, unique one.
+                </span>
+                <span className="mt-2 block">
+                    Reports filed before reports became hybrid are sealed under X25519 alone, and
+                    file and folder signatures are still Ed25519 alone. The signatures a device, a
+                    passkey or a recovery phrase gives the server aren’t post-quantum either:
+                    forging one could pass a check, but it opens no file by itself.
+                </span>
+            </>,
         ],
     ]}
 />
@@ -653,7 +678,7 @@ Either way, your device sends locked files straight to the object store, and the
 
 <Exact>
 
-Every page carries a Content Security Policy: scripts run only from the app’s own origin, under a per-request nonce, with WebAssembly allowed and `eval` not. The page may connect only to itself and to the object store. Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`, a referrer policy, a cross-origin opener policy, a permissions policy that switches off camera, microphone, location and payment, and, over HTTPS, HSTS for a year.
+Every page carries a Content Security Policy: scripts run only from the app’s own origin, and the one inline script under a per-request nonce, with WebAssembly allowed and `eval` not. A page may connect only to its own server, to the object store, and to any other address whoever runs the server adds. On hushos.com that is one more store, which holds copies of reported content. Public pages, such as this one, the home page and the blog, may also load a script from the server’s analytics host and connect to it, if it has one: hushos.com does, at analytics.hushos.com. The policy for the app, for sign-in, sign-up and recovery, and for shared links names no analytics host. A self-hosted copy adds no address and has no analytics unless whoever runs it sets them. Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`, a referrer policy, a cross-origin opener policy, a permissions policy that switches off camera, microphone, location and payment, and, over HTTPS, HSTS for a year.
 
 </Exact>
 
@@ -681,6 +706,7 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 - Two-step sign-in is a rule the server keeps. It stops a stolen password at an honest server; it does nothing against someone who controls the server, or a device already signed in. A fake sign-in page can ask for your authenticator code too and use it within seconds, and it can show you the real code for another device to approve. It cannot use a passkey or security key, which answers only to hushos.com, but it can ask you to use another way instead: a passkey stops it only when the passkey is what you use.
 - Whoever runs the server chooses which operator keys a report is sealed to, so they can open anything reported to them.
 - Replacing sharing keys with stolen keys would look like a real replacement to the people you share with, and their devices follow it. Comparing twelve words again, from Check it’s them, shows the new keys’ words.
+- A file’s signature covers its name, its version and the key that locks its contents, not the stored contents themselves. Someone who can already open a file, working with whoever controls the storage, could swap its contents, and they would still show under the writer’s name.
 - Signatures say who wrote an item, not that it is the newest version: the server could still serve an older, signed state of it. A report filed before reports became hybrid is sealed under X25519 alone.
 
 </Section>
@@ -688,6 +714,8 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 <Section id="code" title="Check it yourself">
 
 The byte-level protocols live in the `@hushos/crypto` package and are specified in two design documents beside it: one for [accounts and keys](https://github.com/HushOS/HushOS/blob/main/docs/opaque-auth-design.md), including key rotation and remembered browser unlock, and one for [Drive](https://github.com/HushOS/HushOS/blob/main/docs/drive-design.md), including folder keys, uploads, sharing and rotation. The rest of the suite will be built on the same keys and rules, and documented here in the same detail when it ships.
+
+If you find a security problem, [our security policy](https://github.com/HushOS/HushOS/blob/main/SECURITY.md) says how to report it to us privately.
 
 <TextLink href="https://github.com/HushOS/HushOS" className="mt-6">
     {'Read the code on GitHub'}

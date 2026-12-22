@@ -61,11 +61,11 @@ export type NavItem = {
         | '/app/drive'
         | '/app/trash'
         | '/app/shared'
-        | '/app/account'
         | '/app/contacts'
         | '/app/tags'
-        | '/app/billing'
-        | '/app/recovery-key'
+        | '/app/settings'
+        | '/app/settings/storage'
+        | '/app/settings/security/recovery-phrase'
         | '/app/referrals'
         | '/app/admin'
         | '/app/admin/reports'
@@ -77,6 +77,13 @@ export type NavItem = {
 };
 const under = (prefix: string) => (pathname: string) =>
     pathname === prefix || pathname.startsWith(`${prefix}/`);
+/* Not in the sidebar: one click from Shared, and in the command palette. */
+export const contacts: NavItem = {
+    to: '/app/contacts',
+    label: 'Contacts',
+    icon: ContactIcon,
+    active: under('/app/contacts'),
+};
 /*
  * The places, in the sidebar's order: one list, one size. The family (or Family, for someone in
  * none) goes in after My files (FAMILY_SLOT), where the sidebar draws it.
@@ -94,15 +101,10 @@ export const workspace: NavItem[] = [
         to: '/app/shared',
         label: 'Shared',
         icon: Share2Icon,
-        active: under('/app/shared'),
+        // Contacts opens from Shared, so its place stays marked there.
+        active: (p) => under('/app/shared')(p) || contacts.active(p),
     },
     { to: '/app/tags', label: 'Tags', icon: TagIcon, active: under('/app/tags') },
-    {
-        to: '/app/contacts',
-        label: 'Contacts',
-        icon: ContactIcon,
-        active: under('/app/contacts'),
-    },
     { to: '/app/trash', label: 'Trash', icon: Trash2Icon, active: under('/app/trash') },
 ];
 const FAMILY_SLOT = 2;
@@ -148,12 +150,13 @@ function CatalogueStatus() {
 }
 
 /*
- * The storage at the foot of the sidebar (docs/families-shared-pool.md 7.1). While the person's
- * files draw from their family's pool, it is the pool on every page (named after the family for
- * assistive tech and in the rail's tooltip; the family item above shows the name): My files and
- * the family folders spend the same storage. Otherwise it is their own space,
- * labelled My files when they are in a family (a family without a live plan, or a server that
- * sells none), so it never reads as the family's.
+ * The storage at the foot of the sidebar (docs/families-shared-pool.md 7.1): what is used, a bar,
+ * and a second line only when there is something to know, all one link to Plan and storage. While
+ * the person's files draw from their family's pool, it is the pool on every page (named after the
+ * family for assistive tech and in the rail's tooltip; the family item above shows the name): My
+ * files and the family folders spend the same storage. Otherwise it is their own space, labelled
+ * My files when they are in a family (a family without a live plan, or a server that sells none),
+ * so it never reads as the family's.
  */
 function StorageMeter({ userId }: { userId: string }) {
     const { data: storage } = useQuery(storageQueryOptions);
@@ -174,54 +177,24 @@ function PoolMeter({
     family: string;
     storage: { usedBytes: string; quotaBytes: string; availableBytes: string };
 }) {
-    const billing = useBillingEnabled();
     const quota = Number(storage.quotaBytes);
     const used = quota > 0 ? Math.min(1, Math.max(0, Number(storage.usedBytes) / quota)) : 1;
     const full = BigInt(storage.availableBytes) <= 0n;
-    const nearlyFull = full || used >= 0.95;
     const usedLine = `${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`;
     const line = full
         ? 'The family’s storage is full'
         : `${formatSpace(storage.availableBytes)} free`;
     return (
-        <>
-            <CollapsedMeter
-                used={used}
-                nearlyFull={nearlyFull}
-                line={`${family}: ${usedLine}, ${line}`}
-            />
-            {/* The family item above names the family; the bar's name still says whose pool it is. */}
-            <div className="flex flex-col gap-2 px-3 rail:hidden" data-storage-meter="pool">
-                <Progress
-                    value={Math.round(used * 100)}
-                    aria-label={`Storage used, ${family}`}
-                    className={cn(
-                        'gap-2 **:data-[slot=progress-track]:h-1.5 **:data-[slot=progress-track]:rounded-full',
-                        nearlyFull && '**:data-[slot=progress-indicator]:bg-destructive',
-                    )}
-                >
-                    <ProgressValue className="ml-0 text-[13px] text-foreground tabular-nums">
-                        {() => usedLine}
-                    </ProgressValue>
-                </Progress>
-                <span
-                    className={cn(
-                        'text-[13px] tabular-nums',
-                        nearlyFull ? 'text-destructive' : 'text-muted-foreground',
-                    )}
-                >
-                    {line}
-                </span>
-                {billing && (
-                    <Link
-                        to="/app/billing"
-                        className="self-start text-[13px] font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
-                    >
-                        Plan and storage
-                    </Link>
-                )}
-            </div>
-        </>
+        <Meter
+            kind="pool"
+            used={used}
+            nearlyFull={full || used >= 0.95}
+            usedLine={usedLine}
+            // The family item above names the family; the bar's name still says whose pool it is.
+            bar={`Storage used, ${family}`}
+            says={`${family}: ${usedLine}, ${line}`}
+            line={line}
+        />
     );
 }
 
@@ -239,31 +212,99 @@ function OwnMeter({ label }: { label: string | null }) {
     const canUpgrade = Boolean(
         catalogue?.plans.some((plan) => BigInt(plan.quotaBytes) > currentQuota),
     );
-    // Nearly full: the bar and the line turn red, and the link offers more room.
-    const nearlyFull = used >= 0.95;
     const ending = current?.cancelAtPeriodEnd ? current : null;
-    const line = !storage
-        ? null
-        : ending
-          ? `${ending.productName} ends ${formatDay(ending.currentPeriodEnd)}`
-          : lapsed
-            ? `${familyTierName({ name: lapsed.productName })}${planStanding(lapsed) === 'paused' ? ' is paused' : '’s payment failed'}`
-            : `${formatSpace(storage.availableBytes)} free`;
+    // Nearly full: the bar and the line turn red, and the line offers more room.
+    const nearlyFull = used >= 0.95;
+    const plan = ending
+        ? `${ending.productName} ends ${formatDay(ending.currentPeriodEnd)}`
+        : lapsed
+          ? `${familyTierName({ name: lapsed.productName })}${planStanding(lapsed) === 'paused' ? ' is paused' : '’s payment failed'}`
+          : null;
+    const free = storage ? `${formatSpace(storage.availableBytes)} free` : null;
     const usedLine = storage
-        ? `${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`
-        : 'Storage';
+        ? `${label ? `${label}: ` : ''}${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`
+        : null;
+    return (
+        <Meter
+            kind="own"
+            used={used}
+            nearlyFull={nearlyFull && !ending}
+            usedLine={usedLine ?? 'Opening your account…'}
+            bar="Storage used"
+            says={[usedLine ?? 'Storage', storage && (plan ?? free)].filter(Boolean).join(', ')}
+            line={plan ?? (nearlyFull ? free : null)}
+            next={ending ? 'Resume plan' : nearlyFull && canUpgrade ? 'Get more room' : null}
+        />
+    );
+}
+
+/*
+ * The meter as it is drawn. Folded to the icon rail it is a short bar in the places' 40px square,
+ * its words in the tooltip and the link's name (aria-label, never a second text node: the page
+ * holds one storage reading, and only one of the two is shown at a time).
+ */
+function Meter({
+    kind,
+    used,
+    nearlyFull,
+    usedLine,
+    bar,
+    says,
+    line,
+    next,
+}: {
+    kind: 'own' | 'pool';
+    used: number;
+    nearlyFull: boolean;
+    usedLine: string;
+    /* The bar's own name. */
+    bar: string;
+    /* Everything it could say, for the folded one, which draws none of it. */
+    says: string;
+    line: string | null;
+    /* What to do about it, on the page it opens. */
+    next?: string | null;
+}) {
+    const page = useBillingEnabled() ? 'Plan and storage' : 'Storage';
+    const name = `${page}: ${[says, next].filter(Boolean).join(', ')}`;
     return (
         <>
-            <CollapsedMeter
-                used={used}
-                nearlyFull={nearlyFull && !ending}
-                line={`${label ? `${label}: ` : ''}${usedLine}${line ? `, ${line}` : ''}`}
-            />
-            <div className="flex flex-col gap-2 px-3 rail:hidden" data-storage-meter="own">
-                {label && <span className="text-[13px] text-foreground">{label}</span>}
+            <SidebarMenu className="hidden rail:flex">
+                <SidebarMenuItem>
+                    <SidebarMenuButton
+                        render={<Link to="/app/settings/storage" />}
+                        tooltip={says}
+                        aria-label={name}
+                        data-storage-rail
+                        className={cn(item, collapsed)}
+                    >
+                        {/* A short bar, as the open meter draws it: still, so it never reads as loading. */}
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <rect x="1" y="8" width="18" height="4" rx="2" className="fill-field" />
+                            <rect
+                                x="1"
+                                y="8"
+                                width={Math.max(
+                                    used > 0 ? 4 : 0,
+                                    18 * Math.min(1, Math.max(0, used)),
+                                )}
+                                height="4"
+                                rx="2"
+                                className={nearlyFull ? 'fill-destructive' : 'fill-primary'}
+                            />
+                        </svg>
+                    </SidebarMenuButton>
+                </SidebarMenuItem>
+            </SidebarMenu>
+            <Link
+                to="/app/settings/storage"
+                aria-label={name}
+                data-storage-meter={kind}
+                className="flex flex-col gap-2 rounded-md px-3 py-2 outline-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring rail:hidden"
+            >
                 <Progress
                     value={Math.round(used * 100)}
-                    aria-label="Storage used"
+                    aria-label={bar}
                     className={cn(
                         'gap-2 **:data-[slot=progress-track]:h-1.5 **:data-[slot=progress-track]:rounded-full',
                         nearlyFull && '**:data-[slot=progress-indicator]:bg-destructive',
@@ -273,72 +314,22 @@ function OwnMeter({ label }: { label: string | null }) {
                         {() => usedLine}
                     </ProgressValue>
                 </Progress>
-                <span
-                    className={cn(
-                        'text-[13px] tabular-nums',
-                        nearlyFull && !ending ? 'text-destructive' : 'text-muted-foreground',
-                    )}
-                >
-                    {line ?? 'Opening your account…'}
-                </span>
-                {billing && catalogue && summary && (
-                    <Link
-                        to="/app/billing"
-                        className="self-start text-[13px] font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
-                    >
-                        {ending
-                            ? 'Resume plan'
-                            : nearlyFull && canUpgrade
-                              ? 'Get more room'
-                              : 'Plan and storage'}
-                    </Link>
+                {(line || next) && (
+                    <span className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[13px] tabular-nums">
+                        {line && (
+                            <span
+                                className={
+                                    nearlyFull ? 'text-destructive' : 'text-muted-foreground'
+                                }
+                            >
+                                {line}
+                            </span>
+                        )}
+                        {next && <span className="font-semibold text-primary">{next}</span>}
+                    </span>
                 )}
-            </div>
+            </Link>
         </>
-    );
-}
-
-/*
- * The meter in the icon rail: a short bar in the places' 40px square, its words in the tooltip and
- * the button's name (aria-label, never a second text node: the page holds one storage reading,
- * and only one of the two meters is shown at a time). Pressing it opens the sidebar, where the
- * whole meter is.
- */
-function CollapsedMeter({
-    used,
-    nearlyFull,
-    line,
-}: {
-    used: number;
-    nearlyFull: boolean;
-    line: string;
-}) {
-    const { setOpen } = useSidebar();
-    return (
-        <SidebarMenu className="hidden rail:flex">
-            <SidebarMenuItem>
-                <SidebarMenuButton
-                    tooltip={line}
-                    aria-label={line}
-                    data-storage-rail
-                    onClick={() => setOpen(true)}
-                    className={cn(item, collapsed)}
-                >
-                    {/* A short bar, as the open meter draws it: still, so it never reads as loading. */}
-                    <svg viewBox="0 0 20 20" aria-hidden="true">
-                        <rect x="1" y="8" width="18" height="4" rx="2" className="fill-field" />
-                        <rect
-                            x="1"
-                            y="8"
-                            width={Math.max(used > 0 ? 4 : 0, 18 * Math.min(1, Math.max(0, used)))}
-                            height="4"
-                            rx="2"
-                            className={nearlyFull ? 'fill-destructive' : 'fill-primary'}
-                        />
-                    </svg>
-                </SidebarMenuButton>
-            </SidebarMenuItem>
-        </SidebarMenu>
     );
 }
 

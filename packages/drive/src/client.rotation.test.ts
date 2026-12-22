@@ -364,7 +364,7 @@ async function setup(
                 else if (node.keyEpoch >= TARGET !== (item.rotated === null)) status = 'stale';
                 else if (node.keyEpoch >= TARGET && node.parentKeyEpoch >= TARGET)
                     status = 'already';
-                if (status === 'ok') apply(item.id, item, item.rotated);
+                if (status === 'ok') apply(item.id, item, item.rotated as never);
                 results.push({ id: item.id, status });
             }
             return { results };

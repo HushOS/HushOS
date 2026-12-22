@@ -1185,7 +1185,7 @@ private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, la
             StepUpFields(holder, enabled = !pending)
             flow.error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
             Button(
-                enabled = !pending, colors = ButtonDefaults.buttonColors(containerColor = alpine.danger, contentColor = androidx.compose.ui.graphics.Color.White),
+                enabled = !pending, colors = ButtonDefaults.buttonColors(containerColor = alpine.dangerFill, contentColor = alpine.onFill),
                 onClick = {
                     tried = true
                     if (password.isEmpty()) return@Button

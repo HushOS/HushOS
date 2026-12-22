@@ -338,7 +338,7 @@ test.describe.serial('two people', () => {
         await expect(maya.page.locator('[data-invitation="nobody-yet@hushos.local"]')).toHaveCount(
             0,
         );
-        // In a family: Account names it and leads to Account → Family, which offers no second
+        // In a family: Settings names it and leads to the family's page, which offers no second
         // one; the old families addresses open it, and its name heads the sidebar.
         await maya.page.goto('/app/account');
         await expect(maya.page.locator('[data-your-family]')).toContainText(family, {
@@ -719,12 +719,11 @@ test.describe.serial('two people', () => {
         test.setTimeout(300_000);
         // Sam holds a self-grant for each folder he has opened (route 23), sealed to the family.
         // Every one must be rewrapped as the family's, or the rotation is refused outright.
-        await sam.page.goto('/app/account', { waitUntil: 'networkidle' });
+        await sam.page.goto('/app/settings/security', { waitUntil: 'networkidle' });
         await expect(sam.page.getByText(/ of .+ used$/)).toBeVisible({ timeout: 60_000 });
-        const show = sam.page.getByRole('button', { name: 'Advanced', exact: true });
-        await hydrated(show);
-        await show.click();
-        await sam.page.getByRole('button', { name: 'Rotate account key' }).click();
+        const rotate = sam.page.getByRole('button', { name: 'Rotate account key' });
+        await hydrated(rotate);
+        await rotate.click();
         const dialog = sam.page.getByRole('dialog');
         await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
         const challenge = sam.page.waitForResponse('**/api/auth/security/start');
@@ -3638,7 +3637,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await expect(rosa.page.locator('[data-plan="Free"]')).toHaveCount(0);
         await expect(rosa.page.locator('[data-family-plans]')).toHaveCount(0);
         await expect(rosa.page.locator('[data-pool-line]')).toContainText(
-            'The family’s storage, for everyone’s own files and the family folders.',
+            /Shared by the whole family\. Your files take \d+(\.\d+)? \S+\. \d+(\.\d+)? \S+ free\./,
         );
     });
 
@@ -3858,7 +3857,7 @@ test.describe.serial('creating a family from Plans: where it stops', () => {
 
     test('on a locked device, Create a family unlocks first and carries the tier', async () => {
         const plus = monthly('plus');
-        await nora.page.goto('/app/account', { waitUntil: 'networkidle' });
+        await nora.page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
         await nora.page
             .getByRole('button', { name: 'Lock on this browser' })
             .click({ timeout: 60_000 });
@@ -3984,7 +3983,9 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         const { page } = person_;
         const answer = await holdCheckout(page);
         const path =
-            from === 'Plans' ? '/app/billing' : `/app/family?create=${plus.id}&currency=usd`;
+            from === 'Plans'
+                ? '/app/settings/storage'
+                : `/app/family?create=${plus.id}&currency=usd`;
         await page.goto(path);
         if (from === 'Plans')
             await page
@@ -4086,9 +4087,9 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         const { page } = who;
         const answer = await holdCheckout(page);
         // Into Plans within the app, so Back stays in it.
-        await page.goto('/app/account');
+        await page.goto('/app/settings/profile');
         await page.getByRole('link', { name: 'Plan and storage' }).first().click();
-        await expect(page).toHaveURL(/\/app\/billing$/);
+        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
         await page
             .locator('[data-family-plans]')
             .getByRole('button', { name: `Create a family with ${tier}` })
@@ -4099,17 +4100,17 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await dialog.getByRole('button', { name: 'Create and pay' }).click();
         await asked;
         await page.goBack();
-        await expect(page).toHaveURL(/\/app\/account$/);
+        await expect(page).toHaveURL(/\/app\/settings\/profile$/);
         // The checkout answers after they've gone: no checkout opens, their page stays.
-        answer('/app/billing#checkout');
+        answer('/app/settings/storage#checkout');
         await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
         await page.waitForTimeout(2_000);
-        await expect(page).toHaveURL(/\/app\/account$/);
+        await expect(page).toHaveURL(/\/app\/settings\/profile$/);
         // Nothing is left to send Plans to the family's page later.
         await page.getByRole('link', { name: 'Plan and storage' }).first().click();
-        await expect(page).toHaveURL(/\/app\/billing$/);
+        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
         await page.waitForTimeout(2_000);
-        await expect(page).toHaveURL(/\/app\/billing$/);
+        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
     });
 
     test('Back while it is still creating, from Account → Family: nothing moves the page after', async ({
@@ -4124,7 +4125,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         const { page } = who;
         const answer = await holdCheckout(page);
         // Locked, Plans sends Create a family to Account → Family (?create=), within the app.
-        await page.goto('/app/account', { waitUntil: 'networkidle' });
+        await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
         await page.getByRole('button', { name: 'Lock on this browser' }).click({ timeout: 60_000 });
         await page
             .getByRole('alertdialog')
@@ -4149,12 +4150,12 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await dialog.getByRole('button', { name: 'Create and pay' }).click();
         await asked;
         await page.goBack();
-        await expect(page).toHaveURL(/\/app\/billing$/);
+        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
         // The checkout answers after they've gone: no checkout opens, their page stays.
         answer('/app/family#checkout');
         await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
         await page.waitForTimeout(2_000);
-        await expect(page).toHaveURL(/\/app\/billing$/);
+        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
     });
 });
 
@@ -4388,7 +4389,7 @@ test.describe.serial('families off', () => {
         );
         await page.goto('/app/account');
         expect(((await (await capabilities).json()) as { groups?: boolean }).groups).not.toBe(true);
-        await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible({
+        await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible({
             timeout: 60_000,
         });
         await expect(page.locator('[data-your-family]')).toHaveCount(0);

@@ -115,15 +115,20 @@ export async function getSettings(userId: string) {
     return row ?? { shared: true, family: true };
 }
 
-export async function putSettings(userId: string, settings: { shared: boolean; family: boolean }) {
-    await db
+/* Changes the settings given and leaves the other as it is; both, as they are now. */
+export async function putSettings(
+    userId: string,
+    settings: { shared?: boolean; family?: boolean },
+) {
+    const [row] = await db
         .insert(notificationSettings)
         .values({ userId, ...settings })
         .onConflictDoUpdate({
             target: notificationSettings.userId,
             set: { ...settings, updatedAt: sql`now()` },
-        });
-    return settings;
+        })
+        .returning({ shared: notificationSettings.shared, family: notificationSettings.family });
+    return row!;
 }
 
 /* The setting that turns a kind off, or none for a security notice. */

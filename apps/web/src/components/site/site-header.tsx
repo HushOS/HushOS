@@ -17,22 +17,24 @@ import { rememberReturn, signInReturn } from '@/lib/auth/return-to';
  * The public site's header and footer. The header names every page (the one
  * you are on in ink and bold), Sign in as text and Start free as the only
  * filled button; on a phone the pages move into a sheet from the top. The
- * pages about plans show only where this server sells them.
+ * pages about plans show only where this server sells them, and Family only
+ * where it sells family plans; teams is in the footer.
  */
 
-type Page = { to: LinkProps['to']; label: string; selling?: boolean };
+type Page = { to: LinkProps['to']; label: string; sold?: 'plans' | 'families' };
 
 const pages: Page[] = [
-    { to: '/pricing', label: 'Pricing', selling: true },
-    { to: '/teams', label: 'For teams', selling: true },
+    { to: '/pricing', label: 'Pricing', sold: 'plans' },
+    { to: '/family-cloud-storage', label: 'Family', sold: 'families' },
     { to: '/security', label: 'Security' },
     { to: '/about', label: 'About' },
     { to: '/blog', label: 'Blog' },
 ];
 
 function usePages() {
-    const { billingEnabled } = useRouteContext({ from: '__root__' });
-    return pages.filter((page) => !page.selling || billingEnabled);
+    const { billingEnabled, familiesSold } = useRouteContext({ from: '__root__' });
+    const sells = { plans: billingEnabled, families: familiesSold };
+    return pages.filter((page) => !page.sold || sells[page.sold]);
 }
 
 const isAt = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`);
@@ -315,7 +317,11 @@ function FullFooter() {
                 ...(appStoreUrl || playStoreUrl
                     ? [{ label: 'Phone apps', to: '/apps' } as const]
                     : []),
-                ...shown.map(({ to, label }) => ({ to, label })),
+                // The family page is under Compare, by its full name.
+                ...shown
+                    .filter(({ sold }) => sold !== 'families')
+                    .map(({ to, label }) => ({ to, label })),
+                ...(billingEnabled ? [{ label: 'For teams', to: '/teams' } as const] : []),
                 { label: 'Roadmap', to: '/roadmap' },
                 { label: 'Follow on X', href: 'https://x.com/TheHushOS' },
             ],

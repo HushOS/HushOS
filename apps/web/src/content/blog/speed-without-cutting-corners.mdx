@@ -1,7 +1,8 @@
 ---
-title: 'Fast, and still safe: what had to stay true while HushOS got quicker'
-description: HushOS draws your drive from the copy already on your device and shows new folders and uploads the moment you make them. What we kept true while making it fast, and how each app enforces it.
+title: 'Making a private drive fast, safely'
+description: Showing a list from your own device is quick, and easy to get wrong. The rules that keep HushOS from acting on an old copy, and how each app holds to them.
 date: 2026-12-16
+updated: 2026-12-22
 order: 1
 author: HushOS
 cover: RULE 9
@@ -10,7 +11,9 @@ tone: graphite
 
 import { Ledger, Note } from '../../components/site/mdx';
 
-HushOS is now fast to open, and just as safe. Your drive draws from the copy already on your device before the server answers, and a new folder or upload shows up the moment you make it. This post is about what had to stay true while HushOS got quicker, and how each app keeps it true.
+A list kept on your device is quick to show and dangerous to trust, because it may be out of date. This is the rule we follow, that the device's copy is for looking at and never for deciding, and how each app is made to keep it.
+
+For the plain version, read [a private drive that opens almost at once](/blog/fast-open).
 
 <Ledger
     rows={[
@@ -37,9 +40,9 @@ The rule is the same everywhere. Where the wait sits differs.
 - **Android.** Before the first write, the app confirms the workspace with the server and, if rows were opened from the device, syncs to the server's latest change first. If it can't, it says "HushOS couldn't check this drive was up to date, so nothing was changed."
 - **Web.** Rows drawn from the device are placeholders. They take no action (no menu, drag and drop, shortcut or upload into them) until this session's feed has caught up and the row's signature check is in. Underneath, every request but drawing waits for the workspace the server confirmed this session, and is refused if your drive changed while it waited.
 
-On the phones and the Mac, a refused write sent nothing, so a queued upload tries again later instead of failing. The server adds a check of its own: when the web moves an item, it names the key it wrapped, and the server refuses the move if the item has been re-keyed since. The phones are to follow.
+On the phones and the Mac, a refused write sent nothing, so a queued upload tries again later instead of failing. The server adds a check of its own: when an app moves an item, it names the key it wrapped, and the server refuses the move if the item has been re-keyed since.
 
-A refusal from the server, or a sign-out, withdraws everything drawn from the device: the lists, search and Recent. On Android, HushOS also makes sure a sync still running at sign-out can't write to the device after its copy is wiped: every write checks the account inside the same database transaction the wipe waits on. More hardening of this kind is on its way.
+A refusal from the server, or a sign-out, withdraws everything drawn from the device: the lists, search and Recent. On Android, HushOS also makes sure a sync still running at sign-out can't write to the device after its copy is wiped: every write checks the account inside the same database transaction the wipe waits on.
 
 ## Showing a change before the server answers
 
@@ -54,3 +57,5 @@ Sharing and deleting don't work this way. A share that looked done but wasn't wo
     protects your files](/security) explains what the encryption covers, in enough detail to check
     it against the code.
 </Note>
+
+Read next: [one Rust core behind both phone apps](/blog/one-core).

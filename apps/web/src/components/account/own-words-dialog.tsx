@@ -9,7 +9,7 @@ import { ownFingerprintQueryOptions } from '@/lib/trust/contacts';
 /*
  * What others compare when they check it's this person: their twelve words,
  * read aloud from here. A dialog rather than a section of People, so it is one click away
- * however many people are listed, and from the account menu or the command
+ * however many people are listed, and from the command
  * palette on any page while someone waits on a call.
  *
  * The words come from the unlocked keys, so locking closes it (and it does not

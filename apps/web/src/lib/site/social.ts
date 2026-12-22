@@ -72,55 +72,22 @@ export function operatorHint(queryClient: QueryClient) {
     return queryClient.ensureQueryData(operatorNameQueryOptions);
 }
 
-/* Organisation and product facts for search and AI crawlers, following the Start SEO and GEO guides. */
-export function structuredData(origin: string) {
-    return [
-        {
-            type: 'application/ld+json',
-            children: JSON.stringify({
-                '@context': 'https://schema.org',
-                '@graph': [
-                    {
-                        '@type': 'Organization',
-                        '@id': `${origin}/#organization`,
-                        name: 'HushOS',
-                        url: origin,
-                        logo: `${origin}/brand/hushos-logo.svg`,
-                        sameAs: ['https://github.com/HushOS', 'https://x.com/TheHushOS'],
-                    },
-                    {
-                        '@type': 'WebSite',
-                        '@id': `${origin}/#website`,
-                        url: origin,
-                        name: 'HushOS',
-                        publisher: { '@id': `${origin}/#organization` },
-                    },
-                    {
-                        '@type': 'SoftwareApplication',
-                        name: 'HushOS',
-                        applicationCategory: 'BusinessApplication',
-                        operatingSystem: 'Web, iOS, Android',
-                        url: origin,
-                        description:
-                            'An open-source, self-hostable, end-to-end encrypted drive for the web, iPhone and Android. Sign-in uses OPAQUE so the password never leaves the device; account keys are generated and wrapped on the device.',
-                        license: 'https://www.gnu.org/licenses/agpl-3.0.html',
-                        offers: {
-                            '@type': 'Offer',
-                            price: '0',
-                            priceCurrency: 'USD',
-                            url: `${origin}/pricing`,
-                        },
-                    },
-                ],
-            }),
-        },
-    ];
-}
+/* The address of a page's card image, or the site's own. */
+export const cardUrl = (origin: string, card?: string) =>
+    new URL(card ? `/og/${card}.jpg` : '/og.jpg', origin).href;
+
 /*
  * The full set of tags a shared link needs, for any public page: title and
  * description, the Open Graph and Twitter fields, and the site's image, so a
- * post or a comparison unfurls with a card rather than a bare link.
+ * post or a comparison unfurls with a card rather than a bare link. The tab
+ * adds the site's name to a title that doesn't already say it and has room.
  */
+const TAB_TITLE_MAX = 60;
+const tabTitle = (title: string) => {
+    const named = `${title} · HushOS`;
+    return title.includes('HushOS') || named.length > TAB_TITLE_MAX ? title : named;
+};
+
 export function pageSocialMeta(input: {
     origin: string;
     path: string;
@@ -130,9 +97,9 @@ export function pageSocialMeta(input: {
     /* The card's key under /og/<key>.jpg; the site card when absent. */
     card?: string;
 }) {
-    const image = new URL(input.card ? `/og/${input.card}.jpg` : '/og.jpg', input.origin).href;
+    const image = cardUrl(input.origin, input.card);
     return [
-        { title: `${input.title} · HushOS` },
+        { title: tabTitle(input.title) },
         { name: 'description', content: input.description },
         { property: 'og:type', content: input.type ?? 'website' },
         { property: 'og:site_name', content: 'HushOS' },
@@ -165,7 +132,7 @@ export function cardMeta(input: {
     title: string;
     description: string;
 }) {
-    const image = new URL(`/og/${input.card}.jpg`, input.origin).href;
+    const image = cardUrl(input.origin, input.card);
     return [
         { property: 'og:type', content: 'website' },
         { property: 'og:site_name', content: 'HushOS' },
@@ -184,27 +151,27 @@ export function cardMeta(input: {
     ];
 }
 
-export function publicSocialMeta(origin: string) {
-    const title = 'HushOS · Nobody else can look inside.';
-    const description =
-        'Private storage that works like the drive you already use. Everything is locked on your device first. Open source; run it yourself if you like.';
-    const image = new URL('/og.jpg', origin).href;
-    return [
-        { title },
-        { name: 'description', content: description },
-        { property: 'og:type', content: 'website' },
-        { property: 'og:site_name', content: 'HushOS' },
-        { property: 'og:title', content: title },
-        { property: 'og:description', content: description },
-        { property: 'og:image', content: image },
-        { property: 'og:image:type', content: 'image/jpeg' },
-        { property: 'og:image:width', content: '1200' },
-        { property: 'og:image:height', content: '630' },
-        { property: 'og:image:alt', content: title },
-        { name: 'twitter:card', content: 'summary_large_image' },
-        { name: 'twitter:site', content: '@TheHushOS' },
-        { name: 'twitter:title', content: title },
-        { name: 'twitter:description', content: description },
-        { name: 'twitter:image', content: image },
-    ];
+/*
+ * The front page's tags. What only some servers offer, a free plan's size and family plans, is
+ * said only by those that do.
+ */
+export function publicSocialMeta(input: {
+    origin: string;
+    /* The free allowance in words ("2 GB"), on a server that sells plans. */
+    free: string | null;
+    families: boolean;
+}) {
+    const description = [
+        "A drive that locks every file on your own device before it uploads, so we can't open it.",
+        input.free
+            ? `${input.free} free, on the web, iPhone and Android.`
+            : 'On the web, iPhone and Android. Open source; run it yourself if you like.',
+        ...(input.families ? ['Families of up to 20.'] : []),
+    ].join(' ');
+    return pageSocialMeta({
+        origin: input.origin,
+        path: '/',
+        title: 'HushOS: private cloud storage for you and your family',
+        description,
+    });
 }

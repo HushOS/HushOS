@@ -12,6 +12,8 @@
  * detail (or the answer as it was first written) already says.
  */
 
+import { familyChecked, familyPlanPrice } from '@/lib/site/family-compare';
+
 export type Answer = {
     /* The answer at a glance: "Yes.", "Up to 15 GB.". */
     short: string;
@@ -24,9 +26,18 @@ export type Comparison = {
     name: string;
     /* Whose own pages the facts were checked against: "Google". */
     maker: string;
+    /* The page's title and description in search results and shared links. */
+    title: string;
+    description: string;
     /* One line under the title. */
     summary: string;
     checked: string;
+    /*
+     * What it costs in US dollars, paid yearly, and the day those prices were read on the maker's
+     * own pages, when that isn't `checked`. The page puts HushOS's own prices beside it, from the
+     * live catalogue, and leaves the row out on a server that sells nothing.
+     */
+    price?: Answer & { checked: string };
     rows: { topic: string; hushos: Answer; other: Answer }[];
     /* Where the other service is the better choice, plainly. */
     theirs: string[];
@@ -70,8 +81,8 @@ const HUSHOS = {
         detail: 'One plan’s storage, up to 4 TB, covers everyone’s own files and the family’s folders. Everyone’s own files stay private to them.',
     },
     editing: {
-        short: 'Text, code and Markdown.',
-        detail: 'Edited on your device, on the web, iPhone and Android, and saved as a new locked version. Word, Excel and PowerPoint files preview but don’t edit.',
+        short: 'Text, tables, images and PDF pages.',
+        detail: 'Code, Markdown and CSV tables too, on the web, iPhone and Android. PDF pages can be turned, moved, removed, split and merged. It all happens on your device. Word, Excel and PowerPoint files preview but don’t edit.',
     },
     twoStep: {
         short: 'Yes, five ways.',
@@ -92,6 +103,9 @@ export const comparisons: Comparison[] = [
         slug: 'google-drive',
         name: 'Google Drive',
         maker: 'Google',
+        title: 'HushOS vs Google Drive: who can open your files?',
+        description:
+            "Google Drive gives you up to 15 GB and Docs. HushOS locks files before they upload, so we can't open them. Privacy, families and moving across.",
         summary:
             'Google Drive is the drive most people already have. It is generous and everywhere, and on personal accounts Google can read everything in it.',
         checked: '2026-12-01',
@@ -201,9 +215,17 @@ export const comparisons: Comparison[] = [
         slug: 'proton-drive',
         name: 'Proton Drive',
         maker: 'Proton',
+        title: 'HushOS vs Proton Drive: families, price, privacy',
+        description:
+            'Both lock files before they upload. HushOS fits 20 people with folders they share; Proton fits 6 and adds mail and VPN. Prices and the honest differences.',
         summary:
             'Proton Drive is the closest thing to HushOS: encrypted on your device by default, made by people who mean it. The differences are about openness and where it runs.',
         checked: '2026-12-01',
+        price: {
+            checked: familyChecked,
+            short: 'From $47.88 a year.',
+            detail: `Drive Plus is $47.88 for 200 GB and Proton Unlimited $119.88 for 500 GB. Proton Duo is ${familyPlanPrice('Proton Duo')} for 2 people and 2 TB, and Proton Family ${familyPlanPrice('Proton Family')} for 6 people and 3 TB. All but Drive Plus include Proton’s mail, VPN and password manager.`,
+        },
         rows: [
             {
                 topic: 'Can the company read your files?',
@@ -293,13 +315,13 @@ export const comparisons: Comparison[] = [
         ],
         theirs: [
             'You want a folder on your computer that stays in sync. Proton has desktop apps; HushOS has iPhone and Android apps and the web, and no desktop app yet.',
-            'You want to write documents and spreadsheets inside your encrypted drive. Proton Docs and Sheets do that; HushOS edits text, code and Markdown only.',
+            'You want to write documents and spreadsheets inside your encrypted drive. Proton Docs and Sheets do that; HushOS edits text, tables, images and PDF pages, and has no word processor or spreadsheet app.',
             'You already use Proton Mail, Calendar or Pass and want one account for all of it.',
             'You want a service with a long track record and published audits. HushOS 1.0 is new.',
         ],
         ours: [
             'The server is open too, not just the apps. You can run a complete HushOS for your family or team on a machine you own, for free.',
-            'Sharing with people is sealed to keys your device remembers and you can check by comparing twelve words, so a swapped key is caught, and it is post-quantum: a copy of our database taken today stays shut to a quantum computer later.',
+            'Sharing with people is sealed to keys your device remembers and you can check by comparing twelve words, so a swapped key is caught, and it is post-quantum: breaking the older of its two locks with a quantum computer later isn’t enough to open a share.',
             'There is nothing to learn. One phrase to keep safe at sign-up, and then it is just a drive.',
             'A family plan holds up to 20 people, not 6, with one pool of storage for everyone.',
         ],
@@ -313,6 +335,9 @@ export const comparisons: Comparison[] = [
         slug: 'dropbox',
         name: 'Dropbox',
         maker: 'Dropbox',
+        title: 'HushOS vs Dropbox: privacy, families and apps',
+        description:
+            'Dropbox is very good at keeping a folder in sync on your computer. HushOS locks files before they upload, on every plan. Who can read what, side by side.',
         summary:
             'Dropbox made syncing folders feel normal. Its personal plans are still readable by Dropbox, and its encrypted option is for businesses only.',
         checked: '2026-12-01',
@@ -415,6 +440,9 @@ export const comparisons: Comparison[] = [
         slug: 'icloud-drive',
         name: 'iCloud Drive',
         maker: 'Apple',
+        title: 'HushOS vs iCloud Drive: is iCloud private enough?',
+        description:
+            'iCloud can be private if you turn on Advanced Data Protection. HushOS is private from the start, and works on Android too. Side by side, for families.',
         summary:
             'iCloud Drive is built into every Apple device. It can be made private, but only if you find the switch, and only for people who use Apple.',
         checked: '2026-12-01',
@@ -518,6 +546,9 @@ export const comparisons: Comparison[] = [
         slug: 'onedrive',
         name: 'OneDrive',
         maker: 'Microsoft',
+        title: 'HushOS vs OneDrive: who can read your files?',
+        description:
+            "OneDrive comes with Windows and Office, and Microsoft can read what's in it. HushOS locks files before they upload. Families, sharing and moving across.",
         summary:
             'OneDrive comes with Windows and Office. Microsoft can read what is in it; the Personal Vault adds a lock screen, not encryption you hold.',
         checked: '2026-12-01',
@@ -622,6 +653,9 @@ export const comparisons: Comparison[] = [
         slug: 'mega',
         name: 'MEGA',
         maker: 'MEGA',
+        title: 'HushOS vs MEGA: free space, families, open code',
+        description:
+            'MEGA gives you 20 GB of private storage free. HushOS has family plans, folders in common and a server you can run yourself. The honest differences.',
         summary:
             'MEGA gives away more encrypted storage than anyone. The service is closed, and the encryption is something you take on trust in the apps.',
         checked: '2026-12-01',
@@ -727,6 +761,9 @@ export const comparisons: Comparison[] = [
         slug: 'sync-com',
         name: 'Sync.com',
         maker: 'Sync.com',
+        title: 'HushOS vs Sync.com: families, apps and open code',
+        description:
+            'Sync.com has locked files on your device since 2011, with folder sync. HushOS adds family plans for up to 20 and open code. What each does better.',
         summary:
             'Sync.com has encrypted files on your device since 2011, with folder sync on Windows and Mac. Its apps and server are closed, and it has no family plan.',
         checked: '2026-12-01',
@@ -835,9 +872,17 @@ export const comparisons: Comparison[] = [
         slug: 'tresorit',
         name: 'Tresorit',
         maker: 'Tresorit',
+        title: 'Tresorit alternative for one person or a family: HushOS',
+        description:
+            "Tresorit's personal plans are for one person each. HushOS has family plans for up to 20 people, and all of its code is open. Prices and differences.",
         summary:
             'Tresorit is a long-running Swiss service that encrypts files and their names on your device, with folder sync on every computer. It is closed source, and has no family plan.',
         checked: '2026-12-01',
+        price: {
+            checked: '2026-12-22',
+            short: 'From $67.08 a year.',
+            detail: 'Personal Lite is $67.08 for 50 GB, Personal Essential $163.08 for 1 TB and Personal Pro $383.88 for 4 TB. Each is for one person.',
+        },
         rows: [
             {
                 topic: 'Can the company read your files?',
@@ -933,7 +978,7 @@ export const comparisons: Comparison[] = [
         ours: [
             'The whole thing is open source, server included, and you can run it yourself.',
             'A family plan for up to 20 people, with everyone’s own files private to them. Tresorit has none.',
-            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit claims nothing post-quantum.',
+            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit said on 10 December 2026 that it shares keys with RSA-4096 today and plans to add ML-KEM-1024.',
         ],
         switching: [
             'Download your folders from Tresorit, or copy them out of a synced folder on your computer.',
@@ -945,6 +990,9 @@ export const comparisons: Comparison[] = [
         slug: 'filen',
         name: 'Filen',
         maker: 'Filen',
+        title: 'HushOS vs Filen: free space, families, open code',
+        description:
+            'Filen is private, gives you 10 GB free and syncs on every computer. HushOS has family plans today and an open server. Which one fits you, side by side.',
         summary:
             'Filen is a German service with low prices, 10 GB free and open-source apps that sync on every computer. Its server is closed, and it has no family plan yet.',
         checked: '2026-12-01',
@@ -1056,6 +1104,9 @@ export const comparisons: Comparison[] = [
         slug: 'internxt',
         name: 'Internxt',
         maker: 'Internxt',
+        title: 'HushOS vs Internxt: who can see your file names?',
+        description:
+            "Both lock what's in your files before they upload. Internxt's servers can see the names; ours can't. Family plans, apps and code compared.",
         summary:
             'Internxt is a Spanish service with open-source apps, lifetime plans and a post-quantum claim. It encrypts file contents on your device, but not file names, which its systems can see.',
         checked: '2026-12-01',

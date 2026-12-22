@@ -206,6 +206,36 @@ export async function link(owner: Account, node: { id: string; keyEpoch: number 
     return token;
 }
 
+/*
+ * A report of `node` as a client sends it, its key sealed to `operator`: 1224 bytes, X25519 and
+ * ML-KEM-768 together, unless a test wants another length.
+ */
+export function report(
+    owner: Account,
+    node: { id: string; keyEpoch: number },
+    operator: { userId: string },
+    input: { reason: string; via: { link: string } | { share: true }; keyBytes?: number },
+) {
+    const id = minted('report', owner.workspaceId);
+    return {
+        id: id.id,
+        reportIdSeed: id.seed,
+        workspaceId: owner.workspaceId,
+        nodeId: node.id,
+        keyEpoch: node.keyEpoch,
+        category: 'other' as const,
+        reason: input.reason,
+        via: input.via,
+        reporterEmail: null,
+        keys: [
+            {
+                operatorUserId: operator.userId,
+                keyEnvelope: randomBytes(input.keyBytes ?? 1224).toString('base64url'),
+            },
+        ],
+    };
+}
+
 /* A suite 3 share of `node` with `grantee`, who gets an identity of their own. */
 export async function share(
     owner: Account,

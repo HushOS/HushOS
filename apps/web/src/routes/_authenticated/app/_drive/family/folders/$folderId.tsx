@@ -116,6 +116,7 @@ function FamilyFolderPage() {
         write: state.write,
         rotation: state.view.rotation,
         members,
+        manager: space.manager,
         mayShare: space.mayShare,
         recheck: space.recheck,
     };

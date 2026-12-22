@@ -3733,6 +3733,7 @@ describe('referrals', () => {
             billing_reason: 'subscription_create',
             customer: { id: 'cus_joiner', external_id: joiner.userId },
         };
+        const plan = subscribe(joiner.userId, { id: 'sub_ref' });
         await billing.handleWebhook(await signedWebhook({ type: 'order.paid', data: order }));
         await billing.handleWebhook(
             await signedWebhook({
@@ -3747,6 +3748,25 @@ describe('referrals', () => {
             count: 1,
             bytes: (5n * GIB).toString(),
         });
+        const quotaOf = async (userId: string) =>
+            BigInt((await authRepository.getStorageAllowance(userId))!.quotaBytes);
+        const planChanged = async (type: string) =>
+            billing.handleWebhook(
+                await signedWebhook({ type, data: { id: plan.id, customer: order.customer } }),
+            );
+        await planChanged('subscription.active');
+        expect(await quotaOf(joiner.userId)).toBe(502n * GIB);
+        // The plan ends: the friend loses it, and what it earned the inviter stays.
+        plan.status = 'canceled';
+        plan.ended_at = new Date().toISOString();
+        await planChanged('subscription.revoked');
+        expect(await quotaOf(joiner.userId)).toBe(2n * GIB);
+        expect(await quotaOf(inviter.userId)).toBe(7n * GIB);
+        // Paying again earns no second bonus.
+        await billing.handleWebhook(
+            await signedWebhook({ type: 'order.paid', data: { ...order, id: 'order_ref_3' } }),
+        );
+        expect(await quotaOf(inviter.userId)).toBe(7n * GIB);
         expect((await growth.getReferralLanding(summary.code))?.inviter).toBe('Test');
         expect(await growth.getReferralLanding('zzzzzzzz')).toBeNull();
         const nobody = await createTestAccount();

@@ -1,7 +1,8 @@
 ---
-title: 'Written once: the shared Rust core behind the HushOS apps'
-description: The HushOS apps for iPhone and Android share one core, written in Rust, that locks and opens every file. On iPhone it also decides how your drive stays in sync. The apps behave the same, and a fix made there reaches each of them in its next release.
+title: 'One Rust core behind both phone apps'
+description: The code that locks and opens your files is written once, in Rust, and both phone apps run it. Why we did it that way, and what it saves you from.
 date: 2026-12-16
+updated: 2026-12-22
 author: HushOS
 cover: CORE
 tone: graphite
@@ -9,9 +10,7 @@ tone: graphite
 
 import { Note } from '../../components/site/mdx';
 
-The HushOS apps for iPhone and Android look like they belong on their phones, with each phone's own menus, sheets and search. Underneath, they share one piece of code. The part that locks and opens your files is written once, in Rust, and every app on your phone runs that same code. On iPhone, how your drive stays in sync is written there too.
-
-For you, that means three things. A file locked on one phone opens on the other, because the same code locked it. The rules for locking and opening work the same way in each of them. And when we fix something in that code, every app that runs it gets the fix in its next release.
+The iPhone and Android apps look like they belong on their phones. Underneath, the part that locks and opens your files is the same code, written once in Rust. A mistake fixed there is fixed in both, in each app's next release. On iPhone, how your drive stays in sync is written there too.
 
 ![The iPhone, Android and Mac apps over one Rust library: hushos-client above hushos-core. The web has its own TypeScript versions, kept in step with the same test files.](/screenshots/blog/one-core/apps-over-one-core.svg)
 
@@ -42,11 +41,9 @@ The web app doesn't run the Rust code. It has its own versions, written in TypeS
 - **Tests.** The two Rust crates carry more than 900 tests, each written to fail on a real defect, such as a single flipped byte.
 - **Fuzzing.** Twenty-two fuzz targets feed the core malformed input, every night, on everything that reads bytes a server hands an app. The same inputs go to the web's TypeScript, and the two must reach the same verdict.
 - **Random runs.** Every test run invents 1,000 servers with up to three app processes sharing one device, and takes every step in any order. After a change to a rule, we run 200,000.
-- **Proofs.** The client's sync rules are also written in Lean, a language for mathematical proofs. They show, for example, that what the device keeps never goes backwards unless it was cleared on purpose. That has its own post.
+- **Proofs.** The client's sync rules are also written in Lean, a language for mathematical proofs. They show, for example, that what the device keeps never goes backwards unless it was cleared on purpose. [That has its own post](/blog/lean-at-hushos).
 
-## How it got here
-
-The core arrived with the first native apps, in September, replacing an earlier app. The client crate followed on 3 December, and the same day the core and the client became one library that each app loads. The Mac app started on it a day later. On 14 December, the iPhone moved its view of your drive onto the shared client, and that is in the app today.
+## What comes next
 
 Windows and Linux come after the Mac, and they are planned on the same shared client.
 
@@ -55,3 +52,5 @@ Windows and Linux come after the Mac, and they are planned on the same shared cl
     `docs/client-design.md` explains why the client is built the way it is. The [security
     page](/security) says exactly what HushOS protects, and how.
 </Note>
+
+Read next: [proving our sync rules in Lean](/blog/lean-at-hushos) and [your private drive on iPhone and Android](/blog/phone-apps).

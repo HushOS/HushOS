@@ -56,6 +56,7 @@ import { Route as AuthenticatedAppDriveRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedAppAccountRouteImport } from './routes/_authenticated/app/account'
 import { Route as AuthenticatedAppBillingRouteImport } from './routes/_authenticated/app/billing'
 import { Route as AuthenticatedAppRecoveryKeyRouteImport } from './routes/_authenticated/app/recovery-key'
+import { Route as AuthenticatedAppSettingsRouteRouteImport } from './routes/_authenticated/app/settings/route'
 import { Route as AuthenticatedSetupRecoveryKeyRouteImport } from './routes/_authenticated/setup/recovery-key'
 import { Route as AuthenticatedAppDriveIndexRouteImport } from './routes/_authenticated/app/_drive/index'
 import { Route as AuthenticatedAppDriveContactsRouteImport } from './routes/_authenticated/app/_drive/contacts'
@@ -67,6 +68,13 @@ import { Route as AuthenticatedAppDriveSharedRouteImport } from './routes/_authe
 import { Route as AuthenticatedAppDriveTrashRouteImport } from './routes/_authenticated/app/_drive/trash'
 import { Route as AuthenticatedAppAdminIndexRouteImport } from './routes/_authenticated/app/admin/index'
 import { Route as AuthenticatedAppAdminWorkspacesRouteImport } from './routes/_authenticated/app/admin/workspaces'
+import { Route as AuthenticatedAppSettingsIndexRouteImport } from './routes/_authenticated/app/settings/index'
+import { Route as AuthenticatedAppSettingsAboutRouteImport } from './routes/_authenticated/app/settings/about'
+import { Route as AuthenticatedAppSettingsAppearanceRouteImport } from './routes/_authenticated/app/settings/appearance'
+import { Route as AuthenticatedAppSettingsDevicesRouteImport } from './routes/_authenticated/app/settings/devices'
+import { Route as AuthenticatedAppSettingsNotificationsRouteImport } from './routes/_authenticated/app/settings/notifications'
+import { Route as AuthenticatedAppSettingsProfileRouteImport } from './routes/_authenticated/app/settings/profile'
+import { Route as AuthenticatedAppSettingsStorageRouteImport } from './routes/_authenticated/app/settings/storage'
 import { Route as AuthenticatedAppDriveAdminAffiliatesRouteImport } from './routes/_authenticated/app/_drive/admin.affiliates'
 import { Route as AuthenticatedAppDriveDriveIndexRouteImport } from './routes/_authenticated/app/_drive/drive/index'
 import { Route as AuthenticatedAppDriveFamiliesIndexRouteImport } from './routes/_authenticated/app/_drive/families/index'
@@ -77,6 +85,8 @@ import { Route as AuthenticatedAppDriveTagsTagIdRouteImport } from './routes/_au
 import { Route as AuthenticatedAppAdminAccountsIndexRouteImport } from './routes/_authenticated/app/admin/accounts/index'
 import { Route as AuthenticatedAppAdminAccountsAccountIdRouteImport } from './routes/_authenticated/app/admin/accounts/$accountId'
 import { Route as AuthenticatedAppAdminReportsIndexRouteImport } from './routes/_authenticated/app/admin/reports/index'
+import { Route as AuthenticatedAppSettingsSecurityIndexRouteImport } from './routes/_authenticated/app/settings/security/index'
+import { Route as AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport } from './routes/_authenticated/app/settings/security/recovery-phrase'
 import { Route as AuthenticatedAppDriveAdminReportsReportIdRouteImport } from './routes/_authenticated/app/_drive/admin.reports.$reportId'
 import { Route as AuthenticatedAppDriveDriveFFolderIdRouteImport } from './routes/_authenticated/app/_drive/drive/f.$folderId'
 import { Route as AuthenticatedAppDriveFamiliesGroupIdIndexRouteImport } from './routes/_authenticated/app/_drive/families/$groupId/index'
@@ -321,6 +331,12 @@ const AuthenticatedAppRecoveryKeyRoute =
     path: '/recovery-key',
     getParentRoute: () => AuthenticatedAppRouteRoute,
   } as any)
+const AuthenticatedAppSettingsRouteRoute =
+  AuthenticatedAppSettingsRouteRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => AuthenticatedAppRouteRoute,
+  } as any)
 const AuthenticatedSetupRecoveryKeyRoute =
   AuthenticatedSetupRecoveryKeyRouteImport.update({
     id: '/setup/recovery-key',
@@ -387,6 +403,48 @@ const AuthenticatedAppAdminWorkspacesRoute =
     path: '/admin/workspaces',
     getParentRoute: () => AuthenticatedAppRouteRoute,
   } as any)
+const AuthenticatedAppSettingsIndexRoute =
+  AuthenticatedAppSettingsIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsAboutRoute =
+  AuthenticatedAppSettingsAboutRouteImport.update({
+    id: '/about',
+    path: '/about',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsAppearanceRoute =
+  AuthenticatedAppSettingsAppearanceRouteImport.update({
+    id: '/appearance',
+    path: '/appearance',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsDevicesRoute =
+  AuthenticatedAppSettingsDevicesRouteImport.update({
+    id: '/devices',
+    path: '/devices',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsNotificationsRoute =
+  AuthenticatedAppSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsProfileRoute =
+  AuthenticatedAppSettingsProfileRouteImport.update({
+    id: '/profile',
+    path: '/profile',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsStorageRoute =
+  AuthenticatedAppSettingsStorageRouteImport.update({
+    id: '/storage',
+    path: '/storage',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
 const AuthenticatedAppDriveAdminAffiliatesRoute =
   AuthenticatedAppDriveAdminAffiliatesRouteImport.update({
     id: '/admin/affiliates',
@@ -446,6 +504,18 @@ const AuthenticatedAppAdminReportsIndexRoute =
     id: '/admin/reports/',
     path: '/admin/reports/',
     getParentRoute: () => AuthenticatedAppRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsSecurityIndexRoute =
+  AuthenticatedAppSettingsSecurityIndexRouteImport.update({
+    id: '/security/',
+    path: '/security/',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
+const AuthenticatedAppSettingsSecurityRecoveryPhraseRoute =
+  AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport.update({
+    id: '/security/recovery-phrase',
+    path: '/security/recovery-phrase',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
   } as any)
 const AuthenticatedAppDriveAdminReportsReportIdRoute =
   AuthenticatedAppDriveAdminReportsReportIdRouteImport.update({
@@ -527,6 +597,7 @@ export interface FileRoutesByFullPath {
   '/blog/': typeof BlogIndexRoute
   '/recover/': typeof RecoverIndexRoute
   '/register/': typeof RegisterIndexRoute
+  '/app/settings': typeof AuthenticatedAppSettingsRouteRouteWithChildren
   '/app/account': typeof AuthenticatedAppAccountRoute
   '/app/billing': typeof AuthenticatedAppBillingRoute
   '/app/recovery-key': typeof AuthenticatedAppRecoveryKeyRoute
@@ -539,18 +610,27 @@ export interface FileRoutesByFullPath {
   '/app/shared': typeof AuthenticatedAppDriveSharedRoute
   '/app/trash': typeof AuthenticatedAppDriveTrashRoute
   '/app/admin/workspaces': typeof AuthenticatedAppAdminWorkspacesRoute
+  '/app/settings/about': typeof AuthenticatedAppSettingsAboutRoute
+  '/app/settings/appearance': typeof AuthenticatedAppSettingsAppearanceRoute
+  '/app/settings/devices': typeof AuthenticatedAppSettingsDevicesRoute
+  '/app/settings/notifications': typeof AuthenticatedAppSettingsNotificationsRoute
+  '/app/settings/profile': typeof AuthenticatedAppSettingsProfileRoute
+  '/app/settings/storage': typeof AuthenticatedAppSettingsStorageRoute
   '/app/': typeof AuthenticatedAppDriveIndexRoute
   '/app/admin/': typeof AuthenticatedAppAdminIndexRoute
+  '/app/settings/': typeof AuthenticatedAppSettingsIndexRoute
   '/app/family/folders': typeof AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
   '/app/family/': typeof AuthenticatedAppDriveFamilyIndexRoute
   '/app/tags/': typeof AuthenticatedAppDriveTagsIndexRoute
   '/app/admin/accounts/': typeof AuthenticatedAppAdminAccountsIndexRoute
   '/app/admin/reports/': typeof AuthenticatedAppAdminReportsIndexRoute
+  '/app/settings/security/': typeof AuthenticatedAppSettingsSecurityIndexRoute
   '/app/admin/reports/$reportId': typeof AuthenticatedAppDriveAdminReportsReportIdRoute
   '/app/drive/f/$folderId': typeof AuthenticatedAppDriveDriveFFolderIdRoute
   '/app/families/$groupId/join': typeof AuthenticatedAppDriveFamiliesGroupIdJoinRoute
@@ -609,16 +689,25 @@ export interface FileRoutesByTo {
   '/app/shared': typeof AuthenticatedAppDriveSharedRoute
   '/app/trash': typeof AuthenticatedAppDriveTrashRoute
   '/app/admin/workspaces': typeof AuthenticatedAppAdminWorkspacesRoute
+  '/app/settings/about': typeof AuthenticatedAppSettingsAboutRoute
+  '/app/settings/appearance': typeof AuthenticatedAppSettingsAppearanceRoute
+  '/app/settings/devices': typeof AuthenticatedAppSettingsDevicesRoute
+  '/app/settings/notifications': typeof AuthenticatedAppSettingsNotificationsRoute
+  '/app/settings/profile': typeof AuthenticatedAppSettingsProfileRoute
+  '/app/settings/storage': typeof AuthenticatedAppSettingsStorageRoute
   '/app/admin': typeof AuthenticatedAppAdminIndexRoute
+  '/app/settings': typeof AuthenticatedAppSettingsIndexRoute
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families': typeof AuthenticatedAppDriveFamiliesIndexRoute
   '/app/family': typeof AuthenticatedAppDriveFamilyIndexRoute
   '/app/tags': typeof AuthenticatedAppDriveTagsIndexRoute
   '/app/admin/accounts': typeof AuthenticatedAppAdminAccountsIndexRoute
   '/app/admin/reports': typeof AuthenticatedAppAdminReportsIndexRoute
+  '/app/settings/security': typeof AuthenticatedAppSettingsSecurityIndexRoute
   '/app/admin/reports/$reportId': typeof AuthenticatedAppDriveAdminReportsReportIdRoute
   '/app/drive/f/$folderId': typeof AuthenticatedAppDriveDriveFFolderIdRoute
   '/app/families/$groupId/join': typeof AuthenticatedAppDriveFamiliesGroupIdJoinRoute
@@ -671,6 +760,7 @@ export interface FileRoutesById {
   '/blog/': typeof BlogIndexRoute
   '/recover/': typeof RecoverIndexRoute
   '/register/': typeof RegisterIndexRoute
+  '/_authenticated/app/settings': typeof AuthenticatedAppSettingsRouteRouteWithChildren
   '/_authenticated/app/_drive': typeof AuthenticatedAppDriveRouteWithChildren
   '/_authenticated/app/account': typeof AuthenticatedAppAccountRoute
   '/_authenticated/app/billing': typeof AuthenticatedAppBillingRoute
@@ -684,18 +774,27 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/shared': typeof AuthenticatedAppDriveSharedRoute
   '/_authenticated/app/_drive/trash': typeof AuthenticatedAppDriveTrashRoute
   '/_authenticated/app/admin/workspaces': typeof AuthenticatedAppAdminWorkspacesRoute
+  '/_authenticated/app/settings/about': typeof AuthenticatedAppSettingsAboutRoute
+  '/_authenticated/app/settings/appearance': typeof AuthenticatedAppSettingsAppearanceRoute
+  '/_authenticated/app/settings/devices': typeof AuthenticatedAppSettingsDevicesRoute
+  '/_authenticated/app/settings/notifications': typeof AuthenticatedAppSettingsNotificationsRoute
+  '/_authenticated/app/settings/profile': typeof AuthenticatedAppSettingsProfileRoute
+  '/_authenticated/app/settings/storage': typeof AuthenticatedAppSettingsStorageRoute
   '/_authenticated/app/_drive/': typeof AuthenticatedAppDriveIndexRoute
   '/_authenticated/app/admin/': typeof AuthenticatedAppAdminIndexRoute
+  '/_authenticated/app/settings/': typeof AuthenticatedAppSettingsIndexRoute
   '/_authenticated/app/_drive/family/folders': typeof AuthenticatedAppDriveFamilyFoldersRouteRouteWithChildren
   '/_authenticated/app/_drive/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/_authenticated/app/_drive/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/_authenticated/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/_authenticated/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/_authenticated/app/_drive/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/_authenticated/app/_drive/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
   '/_authenticated/app/_drive/family/': typeof AuthenticatedAppDriveFamilyIndexRoute
   '/_authenticated/app/_drive/tags/': typeof AuthenticatedAppDriveTagsIndexRoute
   '/_authenticated/app/admin/accounts/': typeof AuthenticatedAppAdminAccountsIndexRoute
   '/_authenticated/app/admin/reports/': typeof AuthenticatedAppAdminReportsIndexRoute
+  '/_authenticated/app/settings/security/': typeof AuthenticatedAppSettingsSecurityIndexRoute
   '/_authenticated/app/_drive/admin/reports/$reportId': typeof AuthenticatedAppDriveAdminReportsReportIdRoute
   '/_authenticated/app/_drive/drive/f/$folderId': typeof AuthenticatedAppDriveDriveFFolderIdRoute
   '/_authenticated/app/_drive/families/$groupId/join': typeof AuthenticatedAppDriveFamiliesGroupIdJoinRoute
@@ -748,6 +847,7 @@ export interface FileRouteTypes {
     | '/blog/'
     | '/recover/'
     | '/register/'
+    | '/app/settings'
     | '/app/account'
     | '/app/billing'
     | '/app/recovery-key'
@@ -760,18 +860,27 @@ export interface FileRouteTypes {
     | '/app/shared'
     | '/app/trash'
     | '/app/admin/workspaces'
+    | '/app/settings/about'
+    | '/app/settings/appearance'
+    | '/app/settings/devices'
+    | '/app/settings/notifications'
+    | '/app/settings/profile'
+    | '/app/settings/storage'
     | '/app/'
     | '/app/admin/'
+    | '/app/settings/'
     | '/app/family/folders'
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
+    | '/app/settings/security/recovery-phrase'
     | '/app/drive/'
     | '/app/families/'
     | '/app/family/'
     | '/app/tags/'
     | '/app/admin/accounts/'
     | '/app/admin/reports/'
+    | '/app/settings/security/'
     | '/app/admin/reports/$reportId'
     | '/app/drive/f/$folderId'
     | '/app/families/$groupId/join'
@@ -830,16 +939,25 @@ export interface FileRouteTypes {
     | '/app/shared'
     | '/app/trash'
     | '/app/admin/workspaces'
+    | '/app/settings/about'
+    | '/app/settings/appearance'
+    | '/app/settings/devices'
+    | '/app/settings/notifications'
+    | '/app/settings/profile'
+    | '/app/settings/storage'
     | '/app/admin'
+    | '/app/settings'
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
+    | '/app/settings/security/recovery-phrase'
     | '/app/drive'
     | '/app/families'
     | '/app/family'
     | '/app/tags'
     | '/app/admin/accounts'
     | '/app/admin/reports'
+    | '/app/settings/security'
     | '/app/admin/reports/$reportId'
     | '/app/drive/f/$folderId'
     | '/app/families/$groupId/join'
@@ -891,6 +1009,7 @@ export interface FileRouteTypes {
     | '/blog/'
     | '/recover/'
     | '/register/'
+    | '/_authenticated/app/settings'
     | '/_authenticated/app/_drive'
     | '/_authenticated/app/account'
     | '/_authenticated/app/billing'
@@ -904,18 +1023,27 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/shared'
     | '/_authenticated/app/_drive/trash'
     | '/_authenticated/app/admin/workspaces'
+    | '/_authenticated/app/settings/about'
+    | '/_authenticated/app/settings/appearance'
+    | '/_authenticated/app/settings/devices'
+    | '/_authenticated/app/settings/notifications'
+    | '/_authenticated/app/settings/profile'
+    | '/_authenticated/app/settings/storage'
     | '/_authenticated/app/_drive/'
     | '/_authenticated/app/admin/'
+    | '/_authenticated/app/settings/'
     | '/_authenticated/app/_drive/family/folders'
     | '/_authenticated/app/_drive/admin/affiliates'
     | '/_authenticated/app/_drive/tags/$tagId'
     | '/_authenticated/app/admin/accounts/$accountId'
+    | '/_authenticated/app/settings/security/recovery-phrase'
     | '/_authenticated/app/_drive/drive/'
     | '/_authenticated/app/_drive/families/'
     | '/_authenticated/app/_drive/family/'
     | '/_authenticated/app/_drive/tags/'
     | '/_authenticated/app/admin/accounts/'
     | '/_authenticated/app/admin/reports/'
+    | '/_authenticated/app/settings/security/'
     | '/_authenticated/app/_drive/admin/reports/$reportId'
     | '/_authenticated/app/_drive/drive/f/$folderId'
     | '/_authenticated/app/_drive/families/$groupId/join'
@@ -1294,6 +1422,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppRecoveryKeyRouteImport
       parentRoute: typeof AuthenticatedAppRouteRoute
     }
+    '/_authenticated/app/settings': {
+      id: '/_authenticated/app/settings'
+      path: '/settings'
+      fullPath: '/app/settings'
+      preLoaderRoute: typeof AuthenticatedAppSettingsRouteRouteImport
+      parentRoute: typeof AuthenticatedAppRouteRoute
+    }
     '/_authenticated/setup/recovery-key': {
       id: '/_authenticated/setup/recovery-key'
       path: '/setup/recovery-key'
@@ -1371,6 +1506,55 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppAdminWorkspacesRouteImport
       parentRoute: typeof AuthenticatedAppRouteRoute
     }
+    '/_authenticated/app/settings/': {
+      id: '/_authenticated/app/settings/'
+      path: '/'
+      fullPath: '/app/settings/'
+      preLoaderRoute: typeof AuthenticatedAppSettingsIndexRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/about': {
+      id: '/_authenticated/app/settings/about'
+      path: '/about'
+      fullPath: '/app/settings/about'
+      preLoaderRoute: typeof AuthenticatedAppSettingsAboutRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/appearance': {
+      id: '/_authenticated/app/settings/appearance'
+      path: '/appearance'
+      fullPath: '/app/settings/appearance'
+      preLoaderRoute: typeof AuthenticatedAppSettingsAppearanceRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/devices': {
+      id: '/_authenticated/app/settings/devices'
+      path: '/devices'
+      fullPath: '/app/settings/devices'
+      preLoaderRoute: typeof AuthenticatedAppSettingsDevicesRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/notifications': {
+      id: '/_authenticated/app/settings/notifications'
+      path: '/notifications'
+      fullPath: '/app/settings/notifications'
+      preLoaderRoute: typeof AuthenticatedAppSettingsNotificationsRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/profile': {
+      id: '/_authenticated/app/settings/profile'
+      path: '/profile'
+      fullPath: '/app/settings/profile'
+      preLoaderRoute: typeof AuthenticatedAppSettingsProfileRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/storage': {
+      id: '/_authenticated/app/settings/storage'
+      path: '/storage'
+      fullPath: '/app/settings/storage'
+      preLoaderRoute: typeof AuthenticatedAppSettingsStorageRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
     '/_authenticated/app/_drive/admin/affiliates': {
       id: '/_authenticated/app/_drive/admin/affiliates'
       path: '/admin/affiliates'
@@ -1440,6 +1624,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/app/admin/reports/'
       preLoaderRoute: typeof AuthenticatedAppAdminReportsIndexRouteImport
       parentRoute: typeof AuthenticatedAppRouteRoute
+    }
+    '/_authenticated/app/settings/security/': {
+      id: '/_authenticated/app/settings/security/'
+      path: '/security'
+      fullPath: '/app/settings/security/'
+      preLoaderRoute: typeof AuthenticatedAppSettingsSecurityIndexRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
+    '/_authenticated/app/settings/security/recovery-phrase': {
+      id: '/_authenticated/app/settings/security/recovery-phrase'
+      path: '/security/recovery-phrase'
+      fullPath: '/app/settings/security/recovery-phrase'
+      preLoaderRoute: typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
     }
     '/_authenticated/app/_drive/admin/reports/$reportId': {
       id: '/_authenticated/app/_drive/admin/reports/$reportId'
@@ -1517,6 +1715,40 @@ const RegisterRouteRouteChildren: RegisterRouteRouteChildren = {
 const RegisterRouteRouteWithChildren = RegisterRouteRoute._addFileChildren(
   RegisterRouteRouteChildren,
 )
+
+interface AuthenticatedAppSettingsRouteRouteChildren {
+  AuthenticatedAppSettingsAboutRoute: typeof AuthenticatedAppSettingsAboutRoute
+  AuthenticatedAppSettingsAppearanceRoute: typeof AuthenticatedAppSettingsAppearanceRoute
+  AuthenticatedAppSettingsDevicesRoute: typeof AuthenticatedAppSettingsDevicesRoute
+  AuthenticatedAppSettingsNotificationsRoute: typeof AuthenticatedAppSettingsNotificationsRoute
+  AuthenticatedAppSettingsProfileRoute: typeof AuthenticatedAppSettingsProfileRoute
+  AuthenticatedAppSettingsStorageRoute: typeof AuthenticatedAppSettingsStorageRoute
+  AuthenticatedAppSettingsIndexRoute: typeof AuthenticatedAppSettingsIndexRoute
+  AuthenticatedAppSettingsSecurityRecoveryPhraseRoute: typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
+  AuthenticatedAppSettingsSecurityIndexRoute: typeof AuthenticatedAppSettingsSecurityIndexRoute
+}
+
+const AuthenticatedAppSettingsRouteRouteChildren: AuthenticatedAppSettingsRouteRouteChildren =
+  {
+    AuthenticatedAppSettingsAboutRoute: AuthenticatedAppSettingsAboutRoute,
+    AuthenticatedAppSettingsAppearanceRoute:
+      AuthenticatedAppSettingsAppearanceRoute,
+    AuthenticatedAppSettingsDevicesRoute: AuthenticatedAppSettingsDevicesRoute,
+    AuthenticatedAppSettingsNotificationsRoute:
+      AuthenticatedAppSettingsNotificationsRoute,
+    AuthenticatedAppSettingsProfileRoute: AuthenticatedAppSettingsProfileRoute,
+    AuthenticatedAppSettingsStorageRoute: AuthenticatedAppSettingsStorageRoute,
+    AuthenticatedAppSettingsIndexRoute: AuthenticatedAppSettingsIndexRoute,
+    AuthenticatedAppSettingsSecurityRecoveryPhraseRoute:
+      AuthenticatedAppSettingsSecurityRecoveryPhraseRoute,
+    AuthenticatedAppSettingsSecurityIndexRoute:
+      AuthenticatedAppSettingsSecurityIndexRoute,
+  }
+
+const AuthenticatedAppSettingsRouteRouteWithChildren =
+  AuthenticatedAppSettingsRouteRoute._addFileChildren(
+    AuthenticatedAppSettingsRouteRouteChildren,
+  )
 
 interface AuthenticatedAppDriveFamiliesRouteRouteChildren {
   AuthenticatedAppDriveFamiliesIndexRoute: typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -1620,6 +1852,7 @@ const AuthenticatedAppDriveRouteWithChildren =
   )
 
 interface AuthenticatedAppRouteRouteChildren {
+  AuthenticatedAppSettingsRouteRoute: typeof AuthenticatedAppSettingsRouteRouteWithChildren
   AuthenticatedAppDriveRoute: typeof AuthenticatedAppDriveRouteWithChildren
   AuthenticatedAppAccountRoute: typeof AuthenticatedAppAccountRoute
   AuthenticatedAppBillingRoute: typeof AuthenticatedAppBillingRoute
@@ -1632,6 +1865,8 @@ interface AuthenticatedAppRouteRouteChildren {
 }
 
 const AuthenticatedAppRouteRouteChildren: AuthenticatedAppRouteRouteChildren = {
+  AuthenticatedAppSettingsRouteRoute:
+    AuthenticatedAppSettingsRouteRouteWithChildren,
   AuthenticatedAppDriveRoute: AuthenticatedAppDriveRouteWithChildren,
   AuthenticatedAppAccountRoute: AuthenticatedAppAccountRoute,
   AuthenticatedAppBillingRoute: AuthenticatedAppBillingRoute,

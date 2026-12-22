@@ -884,7 +884,7 @@ struct LinkOptionsSheet: View {
     private static let expiries: [(value: String, label: String, days: Int?)] = [("", "Never", nil), ("7", "7 days", 7), ("30", "30 days", 30), ("365", "A year", 365)]
 
     /* Whoever holds the link can guess its password offline: the core refuses fewer than 8 characters (counted as it counts them). */
-    private var shortPassword: Bool { !removePassword && !password.isEmpty && password.unicodeScalars.count < 8 }
+    private var shortPassword: Bool { !removePassword && !password.isEmpty && password.precomposedStringWithCanonicalMapping.unicodeScalars.count < 8 }
 
     var body: some View {
         NavigationStack {

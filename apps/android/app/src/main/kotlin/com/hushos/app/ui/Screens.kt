@@ -42,7 +42,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Close
@@ -293,17 +292,7 @@ fun ColourDialog(name: String, current: String, onPick: (String) -> Unit, onDism
             Column {
                 Text("For “$name”", modifier = Modifier.padding(bottom = 16.dp))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    for (colour in OFFERED_TAG_COLOURS) {
-                        val on = colour == choice
-                        Box(
-                            Modifier.size(44.dp)
-                                .then(if (on) Modifier.border(2.dp, alpine.ink, CircleShape) else Modifier)
-                                .padding(4.dp).background(tagColour(colour), CircleShape).clip(CircleShape)
-                                .selectable(selected = on, role = androidx.compose.ui.semantics.Role.RadioButton) { choice = colour; hex = "" }
-                                .semantics { contentDescription = com.hushos.app.data.drive.TagRegistry.colourName(colour) },
-                            contentAlignment = Alignment.Center,
-                        ) { if (on) Icon(Icons.Outlined.Check, null, tint = onTagColour(colour), modifier = Modifier.size(20.dp)) }
-                    }
+                    for (colour in OFFERED_TAG_COLOURS) com.hushos.app.ui.drive.Swatch(colour, selected = colour == choice) { choice = colour; hex = "" }
                 }
                 OutlinedTextField(
                     value = hex, onValueChange = { hex = it.trim(); if (hexColour.matches(hex)) choice = hex.lowercase() },
@@ -370,15 +359,21 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     val leaving by androidx.compose.runtime.rememberUpdatedState(place)
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) model.clearRestoreProblem(leaving) } }
     Scaffold(contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0), topBar = {
-        if (picked.isNotEmpty()) TopAppBar(
-            title = { Text("${picked.size} selected") },
-            navigationIcon = { IconButton(onClick = { picked = emptySet() }) { Icon(Icons.Outlined.Close, "Done") } },
-            actions = {
-                val busy = shown.working.isNotEmpty()
-                if (picked.size < ids.size) IconButton(enabled = !busy, onClick = { picked = ids }) { Icon(Icons.Outlined.Checklist, "Select all") }
-                IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { model.restoreTrash(place, chosen); picked = emptySet() }) { Icon(Icons.Outlined.Restore, "Restore") }
-                IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { confirmMany = true }) { Icon(Icons.Outlined.DeleteForever, "Delete forever") }
-            },
+        // The same bar as Files': Clear selection, the count, Restore and Delete forever, and More with Select all.
+        if (picked.isNotEmpty()) com.hushos.app.ui.drive.SelectionTopBar(
+            count = picked.size,
+            total = ids.size,
+            onClear = { picked = emptySet() },
+            onSelectAll = { picked = ids },
+            // A selection here is only its picked rows, so with none left it ends.
+            onDeselectAll = { picked = emptySet() },
+            // The rows being restored or deleted are never the ones picked now, so this selection can still be let go.
+            enabled = shown.working.isEmpty(),
+            clearEnabled = true,
+            actions = listOf(
+                com.hushos.app.ui.drive.SelectionAction("Restore", Icons.Outlined.Restore, enabled = chosen.isNotEmpty()) { model.restoreTrash(place, chosen); picked = emptySet() },
+                com.hushos.app.ui.drive.SelectionAction("Delete forever", Icons.Outlined.DeleteForever, enabled = chosen.isNotEmpty(), danger = true) { confirmMany = true },
+            ),
         ) else DestinationBar("Trash", onBack = onBack) {
             if (shown.emptying == null && TrashWords.empties(plan, place)) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
         }

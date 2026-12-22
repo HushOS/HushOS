@@ -18,6 +18,7 @@ import {
     guards,
     idSeedSchema,
     keptConfirmationsSchema,
+    lookSchema,
     keyEnvelopeSchema,
     linkHeadersSchema,
     linkSaltSchema,
@@ -30,6 +31,7 @@ import {
     partSchema,
     reportEnvelopeSchema,
     requestAddress,
+    requestIp,
     requireClient,
     rotatedNodeSchema,
     shareEnvelopeSchema,
@@ -58,6 +60,9 @@ import {
     foldersResponse,
     keptConfirmedResponse,
     keptResponse,
+    lookResponse,
+    freezeNodesResponse,
+    rotationItemsResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -296,7 +301,11 @@ export const driveApi = new Elysia()
             requireClient(request);
             const user = await auth.getSessionUser(sessionToken);
             return drive.fileReport(
-                { userId: user?.id ?? null, address: requestAddress(request) },
+                {
+                    userId: user?.id ?? null,
+                    address: requestIp(request),
+                    network: requestAddress(request),
+                },
                 body,
             );
         },
@@ -932,6 +941,15 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) => drive.confirmKept(user.id, params.id, body.items),
             )
+            .post(
+                '/drive/workspaces/:id/kept/look',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: lookSchema,
+                    response: { 200: lookResponse },
+                },
+                async ({ user, params, body }) => drive.lookAt(user.id, params.id, body),
+            )
             // Change feeds: a range over the workspace's sequence; a share's is filtered to its subtree.
             .get(
                 '/drive/workspaces/:id/changes',
@@ -962,11 +980,11 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/rotation',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema, frozen: t.Optional(t.Boolean()) }),
                     response: { 200: startRotationResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.startRotation(user.id, body.workspaceId, params.id),
+                    drive.startRotation(user.id, body.workspaceId, params.id, body.frozen),
             )
             .get(
                 '/drive/nodes/:id/rotation/work',
@@ -993,6 +1011,35 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.rotateNodes(user.id, body.workspaceId, params.id, body.nodes),
+            )
+            .post(
+                '/drive/nodes/:id/rotation/items',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        items: t.Array(uuidSchema, { minItems: 1, maxItems: 200 }),
+                    }),
+                    response: { 200: rotationItemsResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.rotationItems(user.id, body.workspaceId, params.id, body.items),
+            )
+            .post(
+                '/drive/nodes/:id/rotation/freeze',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        nodes: t.Array(
+                            t.Object({ id: uuidSchema, changeSeq: t.Integer({ minimum: 1 }) }),
+                            { minItems: 1, maxItems: 200 },
+                        ),
+                    }),
+                    response: { 200: freezeNodesResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.freezeNodes(user.id, body.workspaceId, params.id, body.nodes),
             )
             .get(
                 '/drive/workspaces/:id/storage',

@@ -1,7 +1,8 @@
 ---
-title: Scan paper to PDF on iPhone and Android, encrypted before it uploads
-description: Scan document in the HushOS apps turns receipts, letters and forms into one PDF on your phone, locked before it uploads, so only you and the people you share it with can open it.
+title: How to scan paper to a PDF with your phone
+description: Turn letters, receipts and school forms into one PDF with your phone, and keep it where only you and the people you choose can open it.
 date: 2026-11-09
+updated: 2026-12-22
 order: 1
 author: HushOS
 cover: SCAN
@@ -9,10 +10,13 @@ tone: sun
 ---
 
 import { Cta } from '../../components/site/mdx';
+import { ScanOrPhoto } from '../../components/site/scan-or-photo';
 import { Phones } from '../../components/site/screenshot';
 import { StoreLinks } from '../../components/site/store-links';
 
-Receipts, letters, a signed form, a child's school report: the HushOS apps for iPhone and Android turn paper into a PDF and keep it with the rest of your files. Like every file in HushOS, the scan is locked on your phone before it uploads, so only you and the people you share it with can open it.
+You don't need a scanner. Hold your phone over the page, and it finds the edges and straightens them for you. Do it again for the next page, and you have one PDF: a letter, a signed form, a year of receipts, a school report you'd like to still have in ten years.
+
+Here's how to do it in HushOS, where the scan is locked on your phone before it uploads, so only you and the people you share it with can open it.
 
 <StoreLinks className="mt-5" />
 
@@ -29,15 +33,31 @@ Receipts, letters, a signed form, a child's school report: the HushOS apps for i
     className="mt-6 flex items-end justify-center gap-4 sm:gap-6"
 />
 
-From there it is a file like any other: search for it, tag it, share it, or keep it on the phone to open without a connection.
+It helps to put the paper on something darker than it is, near a window, with your own shadow out of the way.
+
+## Scan it, or just take a photo?
+
+Both are under **+**. Which one you want depends on what you'll do with it next.
+
+<ScanOrPhoto />
+
+## Page three is upside down
+
+It always is. Open the menu on the PDF and choose **Edit pages**. You can turn a page, move it or take it out. Select a few PDFs together and the same tool makes them one, which is how last month's scan and this month's end up in the same place.
+
+Then give it a name you'd search for. "Boiler warranty" will find you in three years. "Scan 2026-11-09" won't. From there it's a file like any other: tag it, share it, or keep it on the phone to open without a connection.
 
 ## Where the pages go
+
+Most phones can scan already. [Notes on iPhone](https://support.apple.com/en-us/108963) and [Google Drive on Android](https://support.google.com/drive/answer/3145835) both do it well. The question worth asking is where the letter from the hospital lives afterwards, and who else is able to open it.
+
+In HushOS, the PDF is locked on the phone before it leaves. Our servers hold only the locked file, as with everything else you keep here.
 
 - **On iPhone**, scanning is Apple's own document camera, part of iOS, running on the phone. HushOS puts the pages into one PDF on the phone, at full resolution.
 - **On Android**, scanning is Google's document scanner, which Google Play services runs on the phone. It finds the edges, cleans up each page and hands HushOS a PDF. The scanner has its own camera access, so HushOS doesn't ask for yours. The usage reports the scanner's code would send to Google are switched off in the app, and once the scan is uploaded, the scanner's copy is deleted.
 
-Either way, the PDF is locked on the phone before it leaves. Our servers hold only the encrypted file, as with everything else you keep in HushOS.
+If the scan is something you need to send, [a link with an end date](/blog/is-it-safe-to-email-your-passport) beats an attachment. If the whole family needs it, [a family folder](/blog/family-plans) saves you being asked.
 
-Scan document is in the apps on the App Store and Google Play.
+Scan document is in the [HushOS apps](/blog/phone-apps) on the App Store and Google Play.
 
 <Cta title="Make your account">In the app, or at hushos.com, in about a minute.</Cta>

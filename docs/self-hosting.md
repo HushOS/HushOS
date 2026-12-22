@@ -643,6 +643,13 @@ How the item's key reaches operators:
 - The operators are the ones the server lists, which is to say whoever runs the instance.
 - An instance with no operator takes no reports. Grant one first.
 - An operator promoted later cannot open reports filed before the promotion, since nothing was sealed to them. Another operator can.
+- Each copy is sealed under X25519 and ML-KEM-768 together. The first releases sealed under X25519 alone; the server no longer takes such a copy, and one stored then still opens. To count those you have, by the state of their report:
+
+    ```sql
+    select r.status, r.held_at is not null as held, count(distinct r.id) as reports, count(*) as sealed_copies
+    from drive_report_keys k join drive_reports r on r.id = k.report_id
+    where octet_length(k.key_envelope) = 112 group by 1, 2;
+    ```
 
 ### What a report holds
 
@@ -772,6 +779,7 @@ Every account has an invite link (`/r/<code>`, shown under Invite friends in Dri
 - When someone they invited first pays for a plan, the inviter earns `REFERRAL_PAID_BONUS_BYTES` more, up to `REFERRAL_PAID_CAP_BYTES`.
 - `0` turns a reward off.
 - Every reward is a storage entitlement, never money. Rewards are ordinary entitlements, granted when the new account finishes setting up or when Polar reports the first paid order.
+- When either person deletes their account, the other keeps the storage they were given. What an inviter keeps still counts toward their limits, and on their Invite friends page. Nothing left names an inviter who has gone: not their account, nor their invite code.
 
 ### Affiliates
 
@@ -838,7 +846,7 @@ Every page carries one:
 - WebAssembly is allowed (`wasm-unsafe-eval`, for OPAQUE, libsodium, argon2 and pdf.js); `eval` is not.
 - Previews draw from blob and data URLs the page makes itself.
 - Workers and the media player frame come from the app.
-- The page may connect only to itself, to the object store as presigned URLs address it (derived from `STORAGE_ENDPOINT`, `STORAGE_BUCKET` and `STORAGE_FORCE_PATH_STYLE`), and to whatever `CSP_CONNECT_SRC` adds.
+- The page may connect only to itself, to the object store as presigned URLs address it (derived from `STORAGE_ENDPOINT`, `STORAGE_BUCKET` and `STORAGE_FORCE_PATH_STYLE`), to whatever `CSP_CONNECT_SRC` adds and, on public pages, to the analytics script's origin when [Analytics](#analytics) is set.
 
 | Variable                                       | Purpose                                                                                                                                                                     |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1579,7 +1587,7 @@ Before a checkout, HushOS reads each `unpaid`, `incomplete` or `paused` personal
 - Gone at Polar (404), or already ended, is nothing to do.
 - A family ending its owner left before it was revoked is dropped and taken over.
 
-The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, whose payment didn't go through, then opens Polar's checkout". It asks even when the person arrives from the pricing page, or from a plan chosen at sign-up.
+The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, then opens checkout". It asks even when the person arrives from the pricing page, or from a plan chosen at sign-up.
 
 When the revoke doesn't go through:
 
@@ -2571,6 +2579,40 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Items that don't open in a key change (`20261222002305_frozen_items`)
+
+- Adds false-by-default columns: `drive_nodes.metadata_unopened`, `file_versions.unopened`, `drive_kept_keys.frozen` and `held`, `drive_kept_names.unopened` and `held`, and `drive_rotations.frozen`. It builds no index. The defaults are constants, so nothing is rewritten; each `ALTER` takes its table for a moment, and waits at most five seconds for it.
+- A key change no longer stays open for good on one item that doesn't open: the owner's device carries a name or a version that opens under no key as it is, and freezes an item whose own key opens under none (docs/drive-design.md, "Items that don't open in a key change"). A frozen item and what is in it take no new folder, upload, name, share or move until it has new keys: 409 `frozen`.
+- A personal drive's key changes take targets above 10,000 from now on, so a folder made while one runs can't be above it.
+- Adds nullable `drive_nodes.prev_metadata_*` columns, with no default. During a key change only, a batch by a family member who doesn't manage the family keeps the name record it replaces, as the previous key envelope is kept. If that batch's key opens for nobody, freezing the item puts both back, so it keeps its name. The finish clears them. Each is saved with the epoch of the key it was sealed under (`prev_metadata_key_epoch`) and counts only beside a previous key of that epoch, so one a container of the previous release leaves behind at its finish is never put back by a later change.
+- A trigger clears `metadata_unopened` whenever a name is written over a marked one, so a rename by a container of the previous release doesn't leave a good name marked as never opening.
+- Report snapshots keep both marks (`drive_report_items.metadata_unopened`, `version_unopened`), so an operator's view tries no key on a part a key change carried.
+- A container of the previous release beside the new ones reads the other new columns as nothing: it walks a frozen item as work again and can't finish that change, takes writes into a frozen folder (and, in a personal drive, under a folder a key change is walking), and confirms a frozen item's repair, which ends the freeze with no new keys. A freeze it makes puts back the key envelope only. Keep the overlap to the minutes of a rolling deploy.
+- To roll back, the columns can stay. Frozen items are then work again for every key change, as before this release.
+
+#### Accounts that invited someone (`20261221225431_referrals_outlive_inviter`)
+
+- Before this release, an account whose invite link anyone had signed up through could not be deleted: the server answered 503, and with billing on it had already stopped the person's plan at Polar. They can delete it now. The plan is stopped only once the deletion has been tried and undone in the database.
+- Loosens the check on `referrals`, and lets its `code` be null. The lock on `referrals` (sign-ups through a link, the Invite friends page, paid orders) lasts until the run commits: the check reads the table once, about 90 ms for a million rows. It waits at most five seconds for the lock (`lock_timeout`) and fails rather than queue requests behind it. Run it again.
+- A container of the previous release beside the new ones deletes such an account too, but leaves its invite code on its friends' rows and on what their sign-ups kept of the link. Once none is left, run this whole, in this order: the first two find the codes by the third's rows.
+
+    ```sql
+    begin;
+    update account_enrollments set intent = intent - 'referral'
+    where lower(intent->>'referral') in (
+        select code from referrals where kind = 'user' and referrer_user_id is null
+    );
+    update account_intents set referral_code = null
+    where lower(referral_code) in (
+        select code from referrals where kind = 'user' and referrer_user_id is null
+    );
+    update referrals set code = null
+    where kind = 'user' and referrer_user_id is null and code is not null;
+    commit;
+    ```
+
+- To roll back, the schema can stay: the previous release writes nothing the new check refuses.
 
 #### Envelopes kept after a move or a rename (`20261220074555_kept_envelopes`)
 

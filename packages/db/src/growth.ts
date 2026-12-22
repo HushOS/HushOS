@@ -1,4 +1,19 @@
-import { and, count, desc, eq, isNull, ne, or, sql, sum } from 'drizzle-orm';
+import {
+    and,
+    count,
+    countDistinct,
+    desc,
+    eq,
+    inArray,
+    isNull,
+    ne,
+    notLike,
+    or,
+    type SQL,
+    sql,
+    sum,
+} from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
     accountIntents,
@@ -121,22 +136,67 @@ export async function attributeSignup(input: { userId: string; code: string }) {
 
 type RewardSide = 'referrer' | 'referred' | 'referrer-paid';
 
-/* Bytes already granted to a person on one side, for the caps. */
-async function grantedBytes(
-    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-    userId: string,
-    side: RewardSide,
-) {
-    const [row] = await tx
-        .select({ bytes: sum(referralRewards.quotaBytes) })
-        .from(referralRewards)
-        .where(and(eq(referralRewards.userId, userId), eq(referralRewards.side, side)));
-    return BigInt(row?.bytes ?? 0);
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/*
+ * The storage an account holds from invites, one row per friend and side, from the entitlements
+ * the allowance counts: the limits and the Invite friends page add up the same figures as the
+ * account's storage does.
+ */
+const fromInvites = (userId: string) =>
+    and(
+        eq(personalWorkspaces.userId, userId),
+        eq(storageEntitlements.source, 'referral'),
+        isNull(storageEntitlements.revokedAt),
+    );
+async function heldRewards(tx: Transaction | typeof db, userId: string) {
+    const rows = await tx
+        .select({
+            reference: storageEntitlements.sourceReference,
+            bytes: storageEntitlements.quotaBytes,
+        })
+        .from(storageEntitlements)
+        .innerJoin(
+            personalWorkspaces,
+            eq(personalWorkspaces.workspaceId, storageEntitlements.workspaceId),
+        )
+        .where(fromInvites(userId));
+    // `referral:<referral id>:<side>`, as grantOnce writes it.
+    return rows.map(({ reference, bytes }) => {
+        const [, referralId, side] = reference.split(':');
+        return { referralId: referralId!, side: side as RewardSide, bytes };
+    });
+}
+
+function totalOf(held: Awaited<ReturnType<typeof heldRewards>>, side: RewardSide) {
+    const rows = held.filter((row) => row.side === side);
+    return { count: rows.length, bytes: rows.reduce((total, row) => total + row.bytes, 0n) };
+}
+
+/*
+ * Holds both people of a referral for the transaction, then the referral, in the order an
+ * account's deletion takes them, so what the inviter holds is counted by one grant at a time.
+ */
+async function lockReferral(tx: Transaction, where: SQL | undefined) {
+    const [found] = await tx
+        .select({ referred: referrals.referredUserId, referrer: referrals.referrerUserId })
+        .from(referrals)
+        .where(where);
+    if (!found) return null;
+    const people = found.referrer ? [found.referred, found.referrer] : [found.referred];
+    await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(inArray(users.id, people))
+        .orderBy(users.id)
+        .for('no key update');
+    const [referral] = await tx.select().from(referrals).where(where).for('update');
+    return referral ?? null;
 }
 
 /* One reward: an entitlement the allowance counts, and the row that says why. Once per referral and side. */
 async function grantOnce(
-    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    tx: Transaction,
     referralId: string,
     userId: string,
     side: RewardSide,
@@ -183,13 +243,8 @@ export async function grantReferralRewards(input: {
     signupCapBytes: bigint;
 }) {
     return db.transaction(async (tx) => {
-        const [referral] = await tx
-            .select()
-            .from(referrals)
-            .where(eq(referrals.id, input.referralId))
-            .for('update');
-        if (!referral || referral.kind !== 'user' || !referral.referrerUserId)
-            return { referrer: false, referred: false };
+        const referral = await lockReferral(tx, eq(referrals.id, input.referralId));
+        if (!referral || referral.kind !== 'user') return { referrer: false, referred: false };
         const referred = await grantOnce(
             tx,
             referral.id,
@@ -197,7 +252,9 @@ export async function grantReferralRewards(input: {
             'referred',
             input.bonusBytes,
         );
-        const earned = await grantedBytes(tx, referral.referrerUserId, 'referrer');
+        // The inviter deleted their account since the sign-up was counted: the friend keeps theirs.
+        if (!referral.referrerUserId) return { referrer: false, referred };
+        const earned = totalOf(await heldRewards(tx, referral.referrerUserId), 'referrer').bytes;
         const referrer =
             earned + input.bonusBytes <= input.signupCapBytes &&
             (await grantOnce(
@@ -222,15 +279,15 @@ export async function grantPaidReferralReward(input: {
     paidCapBytes: bigint;
 }) {
     return db.transaction(async (tx) => {
-        const [referral] = await tx
-            .select()
-            .from(referrals)
-            .where(
-                and(eq(referrals.referredUserId, input.referredUserId), eq(referrals.kind, 'user')),
-            )
-            .for('update');
+        const referral = await lockReferral(
+            tx,
+            and(eq(referrals.referredUserId, input.referredUserId), eq(referrals.kind, 'user')),
+        );
         if (!referral?.referrerUserId) return false;
-        const earned = await grantedBytes(tx, referral.referrerUserId, 'referrer-paid');
+        const earned = totalOf(
+            await heldRewards(tx, referral.referrerUserId),
+            'referrer-paid',
+        ).bytes;
         if (earned + input.bonusBytes > input.paidCapBytes) return false;
         return grantOnce(
             tx,
@@ -242,26 +299,39 @@ export async function grantPaidReferralReward(input: {
     });
 }
 
-/* What a person sees on their Referrals page. */
+/*
+ * What a person sees on their Referrals page. A friend who deleted their account still counts
+ * as joined while the storage they brought is held; who they were is gone with them.
+ */
 export async function getReferralSummary(userId: string) {
     const code = await ensureReferralCode(userId);
-    const [joined] = await db
-        .select({ value: count() })
-        .from(referrals)
-        .where(eq(referrals.referrerUserId, userId));
-    const rows = await db
-        .select({
-            side: referralRewards.side,
-            value: count(),
-            bytes: sum(referralRewards.quotaBytes),
-        })
-        .from(referralRewards)
-        .where(eq(referralRewards.userId, userId))
-        .groupBy(referralRewards.side);
-    const bySide = (side: RewardSide) => {
-        const row = rows.find((entry) => entry.side === side);
-        return { count: row?.value ?? 0, bytes: BigInt(row?.bytes ?? 0) };
-    };
+    const held = await heldRewards(db, userId);
+    // One statement, so a friend is counted once whether their account is there or just gone.
+    const friends = unionAll(
+        db
+            .select({ id: sql<string>`${referrals.id}::text`.as('id') })
+            .from(referrals)
+            .where(eq(referrals.referrerUserId, userId)),
+        db
+            .select({
+                id: sql<string>`split_part(${storageEntitlements.sourceReference}, ':', 2)`.as(
+                    'id',
+                ),
+            })
+            .from(storageEntitlements)
+            .innerJoin(
+                personalWorkspaces,
+                eq(personalWorkspaces.workspaceId, storageEntitlements.workspaceId),
+            )
+            // The account's own bonus, for having joined, is about whoever invited it.
+            .where(
+                and(
+                    fromInvites(userId),
+                    notLike(storageEntitlements.sourceReference, '%:referred'),
+                ),
+            ),
+    ).as('friends');
+    const [joined] = await db.select({ value: countDistinct(friends.id) }).from(friends);
     const [arrivedThrough] = await db
         .select({ kind: referrals.kind, createdAt: referrals.createdAt })
         .from(referrals)
@@ -269,8 +339,8 @@ export async function getReferralSummary(userId: string) {
     return {
         code,
         joined: joined?.value ?? 0,
-        signup: bySide('referrer'),
-        paid: bySide('referrer-paid'),
+        signup: totalOf(held, 'referrer'),
+        paid: totalOf(held, 'referrer-paid'),
         arrivedThrough: arrivedThrough ?? null,
     };
 }

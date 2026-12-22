@@ -12,8 +12,9 @@ export const Route = createFileRoute('/terms')({
                   origin: loaderData.origin,
                   path: '/terms',
                   card: 'terms',
-                  title: String(frontmatter.title),
-                  description: String(frontmatter.summary),
+                  title: 'Terms of Service',
+                  description:
+                      'The terms for using this HushOS service, written to be read in a few minutes. Your files stay yours.',
               })
             : [{ title: `${String(frontmatter.title)} · HushOS` }],
         links: loaderData ? [{ rel: 'canonical', href: `${loaderData.origin}/terms` }] : [],

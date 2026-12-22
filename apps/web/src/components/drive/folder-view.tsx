@@ -1,3 +1,4 @@
+import { PageTitle, useBarWords } from '@/components/app/page-title';
 import {
     AccessBanner,
     AccessCell,
@@ -64,6 +65,7 @@ import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
+import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
 import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { isTyping, keyLabel } from '@/components/drive/shortcuts';
@@ -138,6 +140,7 @@ import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router'
 import { cn } from 'cn';
 import {
     ArrowDownUpIcon,
+    ArrowUpIcon,
     ChevronRightIcon,
     CopyIcon,
     FileUpIcon,
@@ -487,6 +490,8 @@ const GridTile = memo(function GridTile({
     pending,
 }: ItemProps & { count: number }) {
     const { restored, id: restoredId } = useRestoredLine(node);
+    const frozen = useFrozen(node);
+    const lineId = frozen ? `frozen-${node.id}` : restoredId;
     return (
         <li
             ref={pending ? markPendingShown : calls.dragRef(node)}
@@ -510,7 +515,7 @@ const GridTile = memo(function GridTile({
             <button
                 type="button"
                 aria-label={node.name}
-                aria-describedby={restoredId}
+                aria-describedby={lineId}
                 aria-pressed={selected}
                 data-row-name
                 className="flex w-full min-w-0 cursor-default flex-col gap-2 text-left outline-none"
@@ -536,7 +541,9 @@ const GridTile = memo(function GridTile({
                             onOpen={() => calls.opened(node)}
                         />
                     </span>
-                    {restored ? (
+                    {frozen ? (
+                        <FrozenLine id={lineId} />
+                    ) : restored ? (
                         <RestoredLine restored={restored} id={restoredId} short />
                     ) : (
                         <span className="truncate text-xs text-muted-foreground tabular-nums">
@@ -1220,6 +1227,7 @@ export function FolderView({ folderId }: { folderId: string }) {
      */
     const [dragging, setDragging] = useState(false);
     const registered = useRef<(() => void) | null>(null);
+    const barWords = useBarWords();
     useEffect(() => () => registered.current?.(), []);
     useEffect(() => {
         if (dragging) return;
@@ -1238,11 +1246,29 @@ export function FolderView({ folderId }: { folderId: string }) {
                 );
         }
         // Every folder in the path but the top one can be picked up, the open folder included.
-        for (const element of root.querySelectorAll<HTMLElement>('[data-crumb-drag]')) {
-            const id = element.dataset.crumbDrag!;
+        const sources: { element: HTMLElement; id: string; canDrag?: () => boolean }[] = [
+            ...root.querySelectorAll<HTMLElement>('[data-crumb-drag]'),
+        ].map((element) => ({ element, id: element.dataset.crumbDrag! }));
+        // In a narrow window the open folder's name is the top bar's. It can be picked up only while
+        // a folder it could move to is drawn: narrower still, they are all in the "…" menu.
+        const open = root.querySelector<HTMLElement>('h1[data-crumb-drag]');
+        if (open && barWords) {
+            const parent = crumbs.at(-2)?.id;
+            sources.push({
+                element: barWords,
+                id: open.dataset.crumbDrag!,
+                canDrag: () =>
+                    [...root.querySelectorAll<HTMLElement>('[data-crumb-id]')].some(
+                        (crumb) =>
+                            crumb.dataset.crumbId !== parent && crumb.getClientRects().length > 0,
+                    ),
+            });
+        }
+        for (const { element, id, canDrag } of sources) {
             cleanups.push(
                 draggable({
                     element,
+                    canDrag,
                     getInitialData: () => ({ type: 'drive-crumb', id }),
                     onGenerateDragPreview: ({ nativeSetDragImage }) =>
                         disableNativeDragPreview({ nativeSetDragImage }),
@@ -1250,7 +1276,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             );
         }
         registered.current = combine(...cleanups);
-    }, [crumbs, dragging, dropTarget]);
+    }, [crumbs, dragging, dropTarget, barWords]);
 
     /* The card that follows the pointer while rows or a crumb are dragged, in place of the browser's snapshot. */
     const [ghost, setGhost] = useState<{
@@ -2202,7 +2228,7 @@ function FolderPath({
     const draggableCrumb = (crumb: DriveNode, index: number) =>
         index > 0 && crumb.workspaceId === workspaceId ? crumb.id : undefined;
     const crumbClass =
-        '-mx-1.5 min-w-0 truncate rounded-md px-1.5 py-0.5 text-lg font-semibold tracking-[-0.02em] text-foreground transition-colors hover:bg-hover sm:text-2xl';
+        '-mx-1.5 min-w-0 truncate rounded-md px-1.5 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-foreground transition-colors hover:bg-hover md:text-2xl md:tracking-[-0.02em]';
     // The "…" menus: a 44px target on touch, as every control there.
     const foldClass =
         'inline-flex shrink-0 cursor-pointer items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11';
@@ -2215,15 +2241,23 @@ function FolderPath({
         'flex min-w-[3.25rem] shrink-[100000] items-center gap-1',
         fold && 'max-sm:hidden',
     );
-    const chevron = (
+    // Between two places. The last way up leads to the title, which a phone has in its top bar.
+    const chevron = (last: boolean) => (
         <ChevronRightIcon
-            className="size-5 shrink-0 text-muted-foreground"
+            className={cn('size-5 shrink-0 text-muted-foreground', last && 'max-md:hidden')}
             strokeWidth={2.2}
             aria-hidden="true"
         />
     );
     return (
+        // On a phone the title is in the top bar: only the ways up are here, after an arrow that says so.
         <nav aria-label="Folder path" className="flex h-11 min-w-0 items-center gap-1">
+            {(area || shared || above.length > 0) && (
+                <ArrowUpIcon
+                    className="mr-1 size-4 shrink-0 text-muted-foreground md:hidden"
+                    aria-hidden="true"
+                />
+            )}
             {fold && (
                 <span className="flex shrink-0 items-center gap-1 sm:hidden">
                     <DropdownMenu>
@@ -2254,7 +2288,6 @@ function FolderPath({
                             ))}
                         </DropdownMenuContent>
                     </DropdownMenu>
-                    {chevron}
                 </span>
             )}
             {area && (
@@ -2262,11 +2295,7 @@ function FolderPath({
                     <Link to="/app/family/folders" title={area.family} className={crumbClass}>
                         {area.family}
                     </Link>
-                    <ChevronRightIcon
-                        className="size-5 shrink-0 text-muted-foreground"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
+                    {chevron(!shared && above.length === 0)}
                 </span>
             )}
             {shared && (
@@ -2274,14 +2303,10 @@ function FolderPath({
                     <Link to="/app/shared" title="Shared with me" className={crumbClass}>
                         Shared with me
                     </Link>
-                    <ChevronRightIcon
-                        className="size-5 shrink-0 text-muted-foreground"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
+                    {chevron(above.length === 0)}
                 </span>
             )}
-            {shown.map((crumb) => (
+            {shown.map((crumb, index) => (
                 <span
                     key={crumb?.id ?? 'fold'}
                     className={
@@ -2324,14 +2349,10 @@ function FolderPath({
                             </DropdownMenuContent>
                         </DropdownMenu>
                     )}
-                    <ChevronRightIcon
-                        className="size-5 shrink-0 text-muted-foreground"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
+                    {chevron(index === shown.length - 1)}
                 </span>
             ))}
-            <h1
+            <PageTitle
                 aria-current="page"
                 data-crumb-drag={
                     current && crumbs.length > 1 && current.workspaceId === workspaceId
@@ -2341,7 +2362,7 @@ function FolderPath({
                 className="min-w-0 truncate text-xl leading-tight font-extrabold tracking-[-0.03em] sm:text-[28px]"
             >
                 {title || '…'}
-            </h1>
+            </PageTitle>
         </nav>
     );
 }

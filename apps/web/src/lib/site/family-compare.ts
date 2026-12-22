@@ -1,3 +1,5 @@
+import { formatMoney } from '@/lib/platform/format';
+
 /*
  * The family price comparison, as data. Other services' plans were checked
  * against their own pricing and help pages on `familyChecked`, in US dollars;
@@ -7,7 +9,7 @@
  * Dropbox Family and Google One's family sharing are named without a price.
  */
 
-export const familyChecked = '2026-12-01';
+export const familyChecked = '2026-12-22';
 
 /* Can the company read the files: no, only if everyone turns a setting on, or yes. */
 export type Privacy = 'no' | 'opt-in' | 'yes';
@@ -31,7 +33,7 @@ export const otherFamilyPlans: OtherFamilyPlan[] = [
         plan: 'Proton Family',
         people: 6,
         storage: '3 TB',
-        perYear: 28788,
+        perYear: 29988,
         privacy: 'no',
         vs: 'proton-drive',
     },
@@ -74,6 +76,13 @@ export const otherFamilyPlans: OtherFamilyPlan[] = [
         vs: 'onedrive',
     },
 ];
+
+/* A plan's yearly price as the comparison pages quote it, so it is typed once: "$299.88". */
+export function familyPlanPrice(name: string) {
+    const plan = otherFamilyPlans.find((entry) => entry.plan === name);
+    if (!plan) throw new Error(`No family plan called ${name}.`);
+    return formatMoney(plan.perYear, 'usd');
+}
 
 export const privacyAnswer: Record<Privacy, string> = {
     no: 'No.',

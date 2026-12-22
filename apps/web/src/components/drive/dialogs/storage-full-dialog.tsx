@@ -193,7 +193,7 @@ export function StorageFullDialog() {
                             ? `“${refused[0]!.name}” needs ${formatBytes(needed)}`
                             : `${refused.length} files need ${formatBytes(needed)} together`}
                         {available !== null && `, and ${formatBytes(available)} is free`}. Trash and
-                        earlier versions count until they’re removed.
+                        earlier versions count too.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-2">
@@ -206,7 +206,7 @@ export function StorageFullDialog() {
                             disabled={working !== null}
                             onClick={() => {
                                 setOpen(false);
-                                void navigate({ to: '/app/billing' });
+                                void navigate({ to: '/app/settings/storage' });
                             }}
                         />
                     )}
@@ -219,7 +219,7 @@ export function StorageFullDialog() {
                             disabled={working !== null}
                             onClick={() => {
                                 setOpen(false);
-                                void navigate({ to: '/app/billing' });
+                                void navigate({ to: '/app/settings/storage' });
                             }}
                         />
                     )}
@@ -255,8 +255,7 @@ export function StorageFullDialog() {
                     />
                     {nothingToFree && !canUpgrade && (
                         <p className="text-sm text-muted-foreground">
-                            Nothing in your trash or earlier versions to remove. Move files you
-                            don’t need to the trash, empty it, then try again.
+                            Move files you don’t need to the trash, empty it, then try again.
                         </p>
                     )}
                 </div>

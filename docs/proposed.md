@@ -6,7 +6,8 @@ What the Alpine design board (`apps/design`, removed after the redesign; it is i
 
 - **Shipped:** create an account in the phone apps (1), transfer notifications on Android (3), save to HushOS from other apps (4), family plans (6), and account recovery in the phone apps (9). Their entries below are kept for the record.
 - **Open:** invite by email (2), team plan (7), desktop apps (8).
-- **Not planned:** home screen widgets (5), a Photos tab.
+- **Being designed:** photo backup and a Photos page (`docs/photos-design.md`, December 2026), which the board had left out.
+- **Not planned:** home screen widgets (5).
 
 ## Waiting for a decision
 
@@ -24,13 +25,13 @@ Open: file names on the home screen show what is private to anyone holding the p
 
 ### 7. Team plan
 
-One bill for the whole team, folders that belong to the team rather than to whoever made them, and one place to add and remove people. The pricing page's Business tab and the For teams page show it as "coming soon", with what teams can do today beside it and "Talk to us".
+One bill for the whole team, folders that belong to the team rather than to whoever made them, and one place to add and remove people. The pricing page's Business tab and the For teams page show it as "planned", with what teams can do today beside it and "Talk to us".
 
 Open: a new kind of workspace, admin roles, and handing over keys when someone leaves.
 
 ### 8. Desktop apps
 
-Listed under "Coming soon" on the For teams page. There is no plan behind it yet.
+Listed under "Planned" on the For teams page. There is no plan behind it yet.
 
 ## Shipped
 
@@ -65,5 +66,5 @@ After the same email step: Scan your kit (the printed QR code), Choose the kit f
 ## Decided: not planned
 
 - **Home screen widgets (5).** Dropped.
-- **Photos tab and photo backup.** Upload photos and Take photo stay on both phones.
+- **Photos tab and photo backup.** Reversed by the owner on 2026-12-22; see `docs/photos-design.md`. Upload photos and Take photo stay on both phones.
 - **Android in-app viewer.** Files open in the default app.

@@ -1,0 +1,541 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "16ce0481-6bee-496e-bd0a-13132d9f3083",
+    "prevIds": ["d3dbf408-323e-4896-9527-68c2fdc926dc"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_kept_keys", "frozen"],
+            "writes": [
+                "s|col|public.drive_kept_keys.frozen",
+                "n|col|public.drive_kept_keys.frozen",
+                "e|col|public.drive_kept_keys.frozen"
+            ],
+            "reads": ["n|tbl|public.drive_kept_keys", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_kept_keys", "held"],
+            "writes": [
+                "s|col|public.drive_kept_keys.held",
+                "n|col|public.drive_kept_keys.held",
+                "e|col|public.drive_kept_keys.held"
+            ],
+            "reads": ["n|tbl|public.drive_kept_keys", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_kept_names", "unopened"],
+            "writes": [
+                "s|col|public.drive_kept_names.unopened",
+                "n|col|public.drive_kept_names.unopened",
+                "e|col|public.drive_kept_names.unopened"
+            ],
+            "reads": ["n|tbl|public.drive_kept_names", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_kept_names", "held"],
+            "writes": [
+                "s|col|public.drive_kept_names.held",
+                "n|col|public.drive_kept_names.held",
+                "e|col|public.drive_kept_names.held"
+            ],
+            "reads": ["n|tbl|public.drive_kept_names", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "metadata_unopened"],
+            "writes": [
+                "s|col|public.drive_nodes.metadata_unopened",
+                "n|col|public.drive_nodes.metadata_unopened",
+                "e|col|public.drive_nodes.metadata_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_key_epoch"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_key_epoch",
+                "n|col|public.drive_nodes.prev_metadata_key_epoch",
+                "e|col|public.drive_nodes.prev_metadata_key_epoch"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_version"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_version",
+                "n|col|public.drive_nodes.prev_metadata_version",
+                "e|col|public.drive_nodes.prev_metadata_version"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_envelope"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_envelope",
+                "n|col|public.drive_nodes.prev_metadata_envelope",
+                "e|col|public.drive_nodes.prev_metadata_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_signer"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_signer",
+                "n|col|public.drive_nodes.prev_metadata_signer",
+                "e|col|public.drive_nodes.prev_metadata_signer"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_signature"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_signature",
+                "n|col|public.drive_nodes.prev_metadata_signature",
+                "e|col|public.drive_nodes.prev_metadata_signature"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_origin_envelope"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_origin_envelope",
+                "n|col|public.drive_nodes.prev_metadata_origin_envelope",
+                "e|col|public.drive_nodes.prev_metadata_origin_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_nodes",
+                "prev_metadata_origin_key_envelope"
+            ],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_origin_key_envelope",
+                "n|col|public.drive_nodes.prev_metadata_origin_key_envelope",
+                "e|col|public.drive_nodes.prev_metadata_origin_key_envelope"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_origin_signer"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_origin_signer",
+                "n|col|public.drive_nodes.prev_metadata_origin_signer",
+                "e|col|public.drive_nodes.prev_metadata_origin_signer"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": [
+                "column",
+                "public",
+                "drive_nodes",
+                "prev_metadata_origin_signature"
+            ],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_origin_signature",
+                "n|col|public.drive_nodes.prev_metadata_origin_signature",
+                "e|col|public.drive_nodes.prev_metadata_origin_signature"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_rekey_signature"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_rekey_signature",
+                "n|col|public.drive_nodes.prev_metadata_rekey_signature",
+                "e|col|public.drive_nodes.prev_metadata_rekey_signature"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_unopened"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_unopened",
+                "n|col|public.drive_nodes.prev_metadata_unopened",
+                "e|col|public.drive_nodes.prev_metadata_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "metadata_unopened"],
+            "writes": [
+                "s|col|public.drive_report_items.metadata_unopened",
+                "n|col|public.drive_report_items.metadata_unopened",
+                "e|col|public.drive_report_items.metadata_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "version_unopened"],
+            "writes": [
+                "s|col|public.drive_report_items.version_unopened",
+                "n|col|public.drive_report_items.version_unopened",
+                "e|col|public.drive_report_items.version_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_rotations", "frozen"],
+            "writes": [
+                "s|col|public.drive_rotations.frozen",
+                "n|col|public.drive_rotations.frozen",
+                "e|col|public.drive_rotations.frozen"
+            ],
+            "reads": ["n|tbl|public.drive_rotations", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "unopened"],
+            "writes": [
+                "s|col|public.file_versions.unopened",
+                "n|col|public.file_versions.unopened",
+                "e|col|public.file_versions.unopened"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "frozen",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "held",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "held",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "metadata_unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_version",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_signer",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_origin_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_origin_key_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_origin_signer",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_origin_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_rekey_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "metadata_unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "version_unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_rotations",
+                "name": "frozen",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        }
+    ]
+}

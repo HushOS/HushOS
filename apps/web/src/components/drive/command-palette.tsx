@@ -6,13 +6,16 @@ import {
     ArrowUpIcon,
     CopyIcon,
     CornerDownLeftIcon,
+    CreditCardIcon,
     DownloadIcon,
     FileIcon,
     FolderIcon,
     FolderOpenIcon,
     FolderPlusIcon,
     FolderInputIcon,
+    GiftIcon,
     HistoryIcon,
+    KeyRoundIcon,
     LayoutGridIcon,
     ListIcon,
     LockKeyholeIcon,
@@ -21,6 +24,7 @@ import {
     MoonIcon,
     PencilIcon,
     SearchIcon,
+    SettingsIcon,
     Share2Icon,
     SquareCheckIcon,
     SquareIcon,
@@ -31,7 +35,7 @@ import {
     TextQuoteIcon,
 } from 'lucide-react';
 import { useState } from 'react';
-import { operator, workspace } from '@/components/app/app-sidebar';
+import { contacts, operator, workspace, type NavItem } from '@/components/app/app-sidebar';
 import { openDeviceDialog } from '@/components/account/device-control';
 import { Highlight } from '@/components/drive/viewers/highlight';
 import { Kbd } from '@/components/drive/kbd';
@@ -39,7 +43,6 @@ import { keyLabel, shortcuts } from '@/components/drive/shortcuts';
 import { useTheme } from '@/components/theme/theme-provider';
 import { searchHash } from '@/lib/platform/search';
 import { OwnWordsDialog } from '@/components/account/own-words-dialog';
-import { account } from '@/components/app/user-menu';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -97,11 +100,39 @@ function Keys({ id }: { id: string }) {
  * actions and the folders in view while it is on screen), where to go, the
  * trash, and this device. Anything that destroys or shuts something asks first.
  */
+/* Settings, and the pages in it worth a name of their own here; each still answers to its old one. */
+const account: (NavItem & { keywords?: string[] })[] = [
+    {
+        to: '/app/settings',
+        label: 'Settings',
+        icon: SettingsIcon,
+        active: () => false,
+        keywords: ['account'],
+    },
+    {
+        to: '/app/settings/storage',
+        label: 'Plan and storage',
+        icon: CreditCardIcon,
+        active: () => false,
+        keywords: ['plan and storage', 'storage', 'billing'],
+    },
+    {
+        to: '/app/settings/security/recovery-phrase',
+        label: 'Recovery phrase',
+        icon: KeyRoundIcon,
+        active: () => false,
+    },
+    { to: '/app/referrals', label: 'Invite friends', icon: GiftIcon, active: () => false },
+];
 /* Search results keep the catalogue's order and a chosen result's actions are never filtered by the file's name. */
 const SEARCH_HITS = 8;
 function paletteFilter(value: string, search: string, keywords?: string[]) {
     if (value.startsWith('hit:') || value.startsWith('act:')) return 1;
-    return defaultFilter(value, search, keywords);
+    // An old name counts from its start only: matched letter by letter, as a label is, "account"
+    // would put Settings first for "sign out".
+    const typed = search.trim().toLowerCase();
+    if (typed && keywords?.some((word) => word.startsWith(typed))) return 1;
+    return defaultFilter(value, search);
 }
 
 export function CommandCenter({ user }: { user: { id: string; role: string } }) {
@@ -193,9 +224,13 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
         }
     }
 
-    const places = [
+    const places: (NavItem & { keywords?: string[] })[] = [
         ...workspace,
-        ...account.filter((item) => !item.billing || billing),
+        contacts,
+        ...account.map((item) =>
+            // Where nothing is sold, the page is called what it is.
+            item.to === '/app/settings/storage' && !billing ? { ...item, label: 'Storage' } : item,
+        ),
         ...(user.role === 'admin' ? operator.filter((item) => !item.billing || billing) : []),
     ];
     return (
@@ -473,7 +508,11 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                                 </CommandItem>
                             )}
                             {places.map((item) => (
-                                <CommandItem key={item.to} onSelect={go(item.to)}>
+                                <CommandItem
+                                    key={item.to}
+                                    keywords={item.keywords}
+                                    onSelect={go(item.to)}
+                                >
                                     <item.icon />
                                     {item.label}
                                 </CommandItem>
