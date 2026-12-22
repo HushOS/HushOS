@@ -296,6 +296,39 @@ extension OnFakeDrive {
             #expect(await look(b).map(\.ref) == [b.deep.ref] && b.shelf.isEmpty)
         }
 
+        /*
+         * With a guard that couldn't be stored nothing could go back, so nothing is asked for either, page or file: a full phone
+         * would read all of it again at every rest. Looked at as soon as the guard is no longer owed, with nothing in the folder changed.
+         */
+        @Test func whileAGuardIsLeftOwedNothingIsRead() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (vault, family) = (b.phone.vault, b.family)
+            try batch(b, family.photo.id, contentKey: try randomBytes(length: 32))
+            let debt = await vault.oweFamilyGuard(family.groupId)
+            await vault.familyGuardLeft(debt, try family.pin(through: [family.r1, family.r2]), of: try family.chain(through: [family.r1, family.r2]).pinHistory())
+            for _ in 0 ..< 3 { #expect(await look(b).isEmpty) }
+            #expect(b.shelf.asked("page").isEmpty && b.shelf.asked("file").isEmpty)
+            await vault.familyGuardsForgotten(family.groupId)
+            #expect(await look(b, after: 0).map(\.ref) == [family.photo.ref] && b.shelf.isEmpty)
+        }
+
+        /*
+         * What the server says of one item's key change is that item's: the folder is looked at again after a rest, and not before
+         * it, whatever the feed says meanwhile. Fails if it is taken for the folder's: every sync would read its pages once more.
+         */
+        @Test func aNoToOneItemsChangeIsNotTheFolders() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try batch(b, b.deep.id, name: "Theirs.txt")
+            b.refusingCode.value = "not-found"
+            b.refusing.value = ["rotation": 404]
+            for _ in 0 ..< 3 { #expect(await look(b, after: 0).isEmpty) }
+            #expect(b.shelf.asked("page").count == 1 && b.shelf.asked("rotation").count == 1)
+            b.refusing.value = [:]
+            #expect(await look(b).map(\.ref) == [b.deep.ref])
+        }
+
         /* Nor does a walk go by what it was to compare for it: the guard is stored in a moment, and the walk is tried again. */
         @Test func aWalkHeldBackByTheGuardIsNotOneThatMayNotCompare() async throws {
             let b = try await bench()

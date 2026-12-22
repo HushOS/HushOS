@@ -13,6 +13,7 @@ import com.hushos.app.data.vault.KeptUnjudged
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.familyGuardKept
+import com.hushos.app.data.vault.familyGuardsForgotten
 import com.hushos.app.data.vault.goesUncompared
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
@@ -215,6 +216,21 @@ class ReplacedFamilyTest {
         assertTrue(shelf.isEmpty)
     }
 
+    /*
+     * With a guard that couldn't be stored nothing could go back, so nothing is asked for either, page or file: a full phone would
+     * read all of it again at every rest. Looked at as soon as the guard is no longer owed, with nothing in the folder changed.
+     */
+    @Test
+    fun whileAGuardIsLeftOwedNothingIsRead() {
+        server.batchedBy(family.creator, deep, name = "Theirs.txt", contentKey = randomBytes(32u))
+        family.leaveGuardOwed(phone.vault)
+        repeat(3) { assertEquals(emptyList<RestoredItem>(), look()) }
+        assertEquals(0 to 0, asked("page") to filesAsked())
+        phone.vault.familyGuardsForgotten(family.groupId)
+        assertEquals(listOf(deep), look(after = 0).map { it.nodeId })
+        assertTrue(shelf.isEmpty)
+    }
+
     /* Nor does a walk go by what it was to compare for it: the guard is stored in a moment, and the walk is tried again. */
     @Test
     fun aWalkHeldBackByTheGuardIsNotOneThatMayNotCompare() {
@@ -242,6 +258,21 @@ class ReplacedFamilyTest {
                 assertEquals("$page $status $said", listOf(page) to again, refused.toList() to phone.vault.keptToCheck())
             }
         }
+        refusing.clear()
+        assertEquals(listOf(deep), look().map { it.nodeId })
+    }
+
+    /*
+     * The same words about one item's key change are that item's: the folder is looked at again after a rest, and not before it,
+     * whatever the feed says meanwhile. Fails if they are taken for the folder's: every sync would read its pages once more.
+     */
+    @Test
+    fun aNoToOneItemsChangeIsNotTheFolders() {
+        server.batchedBy(family.creator, deep, name = "Theirs.txt")
+        refusingCode = "not-found"
+        refusing["rotation"] = 404
+        repeat(3) { assertEquals(emptyList<RestoredItem>(), look(after = 0)) }
+        assertEquals(1 to listOf("rotation"), asked("page") to refused.toList())
         refusing.clear()
         assertEquals(listOf(deep), look().map { it.nodeId })
     }

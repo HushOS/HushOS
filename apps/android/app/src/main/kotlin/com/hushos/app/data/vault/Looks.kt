@@ -159,7 +159,7 @@ internal fun topsFirst(rows: List<NodeView>): List<NodeView> {
 }
 
 /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
-private fun cannotLook(error: Exception) = error is KeptUnjudged || notServed(error)
+private fun cannotLook(error: Exception) = error is KeptUnjudged || error is NotServed
 
 /* The key that opens the own drive's envelopes, or none for a family folder's, which its ledger has. */
 private fun Vault.lookKey(ws: String): KeptWorkspaceKey? {
@@ -172,7 +172,7 @@ private fun Vault.lookKey(ws: String): KeptWorkspaceKey? {
 private fun Vault.askLook(ask: LookAsk, walk: WalkLooks, ws: String): Pair<LookRows, LookStep> {
     if (closed) throw SessionEnded()
     val key = lookKey(ws)
-    val body = api.lookAt(ws, ask)
+    val body = NotServed.asking { api.lookAt(ws, ask) }
     // Signed out, or another account's by now: nothing of the answer is opened.
     if (closed) throw SessionEnded()
     return LookRows(body) to judging { if (key != null) walk.answered(listOf(key), body) else areaLedger.lookAnswered(ws, walk, body) }

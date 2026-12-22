@@ -1,4 +1,4 @@
-import { GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
+import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 
 /*
  * Writes into a family wait while this device stores what it just accepted of it
@@ -13,9 +13,6 @@ import { GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 
 /* Past this, a write is refused as merely late (GUARD_LATE): the store is not answering. */
 export const GUARD_WAIT_MS = 10_000;
-
-/* Nothing says this device is full, so not in the worker's words (GUARD_NOT_KEPT). */
-export const GUARD_LATE = 'This family is still being checked. Try again in a moment.';
 
 /* Checks between their commit and their guard, by family, and how many ever ended, of any. */
 const under = new Map<string, number>();

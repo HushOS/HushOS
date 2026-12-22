@@ -85,7 +85,7 @@ import {
 } from './api';
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
-import { createReplacedPass } from './replaced';
+import { createReplacedPass, guardHolds } from './replaced';
 import { rotationParts } from './rotation-parts';
 import { checkedAsShown, fromRowNow } from './row-now';
 import { holdFolder, takeFolders } from './walk-holds';
@@ -922,12 +922,12 @@ function accessRefused(error: unknown) {
     return error.status === 401 || (error.status === 404 && error.code === 'not-found');
 }
 /*
- * Whether a key change goes on without what it asked the server to see, a look or what batches replaced:
- * told that this isn't the account's to see (what anyone who doesn't manage the family is told, and their
- * device finishes a change too), that there is nothing of that name, or that it has no such route. Each
- * only in the server's own words. After anything else, a proxy's page with the same status included, the
- * walk stops and is tried again. A server that says one of these falsely gains delay and nothing more:
- * what was replaced stays until a manager's device has compared it.
+ * Whether a key change goes on without what it asked the server to see: a look, or what batches, moves or
+ * renames replaced. It does where it is told that this isn't the account's to see (what anyone who doesn't
+ * manage the family is told, and their device finishes a change too), that there is nothing of that name, or
+ * that it has no such route. Each only in the server's own words. After anything else, a proxy's page with
+ * the same status included, the walk stops and is tried again. A server that says one of these falsely gains
+ * delay and nothing more: what was replaced stays until a manager's device has compared it.
  */
 const NOT_SERVED: Partial<Record<DriveApiError['code'], number>> = {
     forbidden: 403,
@@ -3825,9 +3825,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: NodeView,
     ): Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'> {
         const ws = node.workspaceId;
-        /* What a walk that stopped says of it: that it can't finish, unless the server or the network failed. */
+        /* What a walk that stopped says of it: that it can't finish, unless something passing stopped it. */
         const stopped = (error: unknown) => {
-            if (error instanceof DriveApiError || error instanceof TypeError || isUnsent(error))
+            if (
+                error instanceof DriveApiError ||
+                error instanceof TypeError ||
+                isUnsent(error) ||
+                guardHolds(error)
+            )
                 throw error;
             return 'unopened' as const;
         };
@@ -3978,7 +3983,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             let after: string | undefined;
             for (let pages = 0; pages < KEPT_PAGES_FOR_WALK; pages++) {
-                const page = await api.kept(ws, after ? { after } : {});
+                const page = await api
+                    .kept(ws, after ? { after } : {})
+                    .catch(async (error: unknown) => {
+                        // Too many questions in a minute: a rest, and the same page again.
+                        if (!(error instanceof DriveApiError) || error.status !== 429) throw error;
+                        await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+                        return null;
+                    });
+                if (!page) continue;
                 // One that can't be judged opens nothing more: the walk ends as it would have.
                 const judged =
                     page.items.length > 0 &&
@@ -3991,7 +4004,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // A member who doesn't manage the family, or a server from before this, is told of none.
             // Nor is it a reason to call the change failed where the feed says nothing is kept. Where
             // something is, what didn't open may be fine, and must not be said to be beyond help.
-            const told = error instanceof DriveApiError && error.status < 500;
+            const told = error instanceof DriveApiError && notServed(error);
             if (!told && keptWaiting !== false) throw error;
         }
         return any;

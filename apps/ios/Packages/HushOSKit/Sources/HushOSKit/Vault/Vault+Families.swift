@@ -485,6 +485,9 @@ extension Vault {
         }
     }
 
+    /* Whether a guard that couldn't be stored holds back every write into `id`, with no check running that may bring it down. */
+    func heldByGuardLeft(_ id: String) -> Bool { !guardStoring(id) && (try? requireGuardKeptNow(id)) == nil }
+
     private func guardStoring(_ id: String) -> Bool {
         let running = Set(familyGuardDebts.filter { $0.value.left == nil }.map(\.key.groupId))
         if running.isEmpty { return false }

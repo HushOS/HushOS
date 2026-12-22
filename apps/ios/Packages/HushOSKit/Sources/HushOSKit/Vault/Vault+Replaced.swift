@@ -124,6 +124,8 @@ extension Vault {
         guard said.replaced, isFamilyWorkspace(ws) else { return false }
         // Only files are left there, and they still cost the person something to fetch.
         if replacedCostly[ws] == said.head, filesCost() { return false }
+        // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
+        if heldByGuardLeft(ws) { return false }
         if replacedWalks[ws] != nil { return true }
         // With more keys here, or another member list, what was out of reach may not be.
         let reach = identity.flatMap { try? areaLedger.replacedReach(workspaceId: ws, keyVersion: $0.keyVersion) }

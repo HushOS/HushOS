@@ -9,6 +9,7 @@ import {
     test,
     vi,
 } from 'vitest';
+import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { generateKey } from '../../crypto/src/drive/drive';
 import { closeDatabase, resetDatabase, setTestMember } from '../../db/test/helpers';
 import {
@@ -468,7 +469,7 @@ describe('a repair', () => {
         expect(await partsOf(file.id)).toHaveLength(2);
     });
 
-    test('is made however many outages came before it', async () => {
+    test('is made however many outages and late guards came before it', async () => {
         const file = await f.file(plans, 'Will');
         await start(file);
         await f.theirs.rotates(file.id);
@@ -477,6 +478,8 @@ describe('a repair', () => {
         const outages = [
             new TypeError('The network is gone.'),
             new DriveApiError('The server is away.', 'unavailable', 503),
+            new Error(GUARD_NOT_KEPT),
+            new Error(GUARD_LATE),
         ];
         for (const outage of [...outages, ...outages]) {
             browser.hooks.beforeBatch = () => {

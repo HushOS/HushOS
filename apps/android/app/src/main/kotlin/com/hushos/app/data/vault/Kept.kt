@@ -288,16 +288,25 @@ private fun Vault.settleKept(ws: String, said: KeptSaid, restored: (RestoredItem
         if (error is NotAuthenticated) throw error
         // No longer this device's to look at, or a server without it: nothing until its feed says so again. No answer, or too
         // many questions (429): the next sync goes on from the page this one was at.
-        if (notServed(error)) { keptWalks.remove(ws); keptSaid.computeIfPresent(ws) { _, now -> now.copy(kept = false) } } else keptWalks[ws] = pass
+        if (error is NotServed) { keptWalks.remove(ws); keptSaid.computeIfPresent(ws) { _, now -> now.copy(kept = false) } } else keptWalks[ws] = pass
     }
     return pass.moved
 }
 
 /*
- * Refused by the server itself: that this isn't the account's to see (what anyone who doesn't manage a family is told), that there is
- * nothing of that name, or that it has no such route. Each in its own words, with its code.
+ * One of the pages of what is kept or replaced, refused by the server itself: that this isn't the account's to see (what anyone who
+ * doesn't manage a family is told), that there is nothing of that name, or that it has no such route. Each in its own words, with
+ * its code. Made of a page's refusal alone: the same said of one item, a key change of it say, is no word on the rest.
  */
-internal fun notServed(error: Exception) = (error is NotFound && error.said) || (error is ApiError && error.notServed)
+internal class NotServed(refusal: Exception) : Exception(refusal.message, refusal) {
+    companion object {
+        fun asking(page: () -> String): String = try { page() } catch (refusal: NotFound) {
+            throw if (refusal.said) NotServed(refusal) else refusal
+        } catch (refusal: ApiError) {
+            throw if (refusal.notServed) NotServed(refusal) else refusal
+        }
+    }
+}
 
 /* Nothing is written down for an account that left the phone meanwhile. */
 internal fun Vault.whileOpen(write: () -> Unit) = synchronized(familyCopiesLock) { if (!closed) runCatching(write) }
@@ -424,7 +433,7 @@ private fun Vault.settleAlone(asked: KeptVerdict, own: String?, stamp: ULong, ws
  */
 private fun Vault.setAside(id: String, stamp: ULong, error: Exception, ws: String) {
     error.rethrowIfCancelled()
-    val refused = error is KeptUnjudged || error is NotFound || (error is ApiError && error.code != "rotating")
+    val refused = error is KeptUnjudged || error is NotServed || error is NotFound || (error is ApiError && error.code != "rotating")
     whileOpen {
         if (endsPass(error) || unanswered(error) || error is KeptPassing) keptLooks.leave(ws, id, stamp, KeptLooks.A_WHILE)
         else if (refused) keptLooks.leave(ws, id, stamp, KeptLooks.SET_ASIDE)
@@ -448,7 +457,7 @@ internal fun Vault.keptPage(ws: String, after: String? = null, item: String? = n
         if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotCaughtUp(NotFound("This drive isn’t open here any more."))
         KeptWorkspaceKey(own.grant?.grant?.workspaceKeyVersion ?: own.root?.parentKeyEpoch ?: 1uL, workspaceKeyBytes() ?: throw Unreachable())
     }
-    val body = own ?: api.kept(ws, after, item)
+    val body = own ?: NotServed.asking { api.kept(ws, after, item) }
     // Signed out, or another account's by now: nothing of the answer is opened.
     if (closed) throw SessionEnded()
     val json = try { JSONObject(body) } catch (refused: org.json.JSONException) { throw KeptUnjudged(refused) }
@@ -725,7 +734,7 @@ internal class KeptSpares : AutoCloseable {
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */
-    private fun nothingThere(error: Exception) = error is KeptUnjudged || notServed(error)
+    private fun nothingThere(error: Exception) = error is KeptUnjudged || error is NotServed
 
     override fun close() {
         drive?.forEach { it.close() }

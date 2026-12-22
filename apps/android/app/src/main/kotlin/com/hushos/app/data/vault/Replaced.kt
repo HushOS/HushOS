@@ -133,6 +133,8 @@ internal fun Vault.replacedDue(ws: String, said: KeptSaid): Boolean {
     if (!said.replaced || !isFamilyWorkspace(ws)) return false
     // Only files are left there, and they still cost the person something to fetch.
     if (replacedCostly[ws] == said.head && filesCost()) return false
+    // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
+    if (heldByGuardLeft(ws)) return false
     if (replacedWalks.containsKey(ws)) return true
     // With more keys here, or another member list, what was out of reach may not be.
     val reach = runCatching { areaLedger.replacedReach(ws, identityKeys().keyVersion) }.getOrNull()
@@ -165,7 +167,7 @@ internal fun Vault.checkReplaced(ws: String, restored: (RestoredItem) -> Unit): 
         error.rethrowIfCancelled()
         if (error is NotAuthenticated) throw error
         // No longer this device's to see, or a server from before it: nothing until its feed says so again.
-        if (notServed(error)) { replacedWalks.remove(ws); keptSaid.computeIfPresent(ws) { _, held -> held.copy(replaced = false) } }
+        if (error is NotServed) { replacedWalks.remove(ws); keptSaid.computeIfPresent(ws) { _, held -> held.copy(replaced = false) } }
         // No answer or too many questions: the next sync tries again. Else nothing was decided, and it is tried again after a rest.
         else if (!endsPass(error) && !FamilySync.transient(error)) {
             replacedWalks.remove(ws)
@@ -191,7 +193,7 @@ private fun Vault.comparePages(from: String?, pass: Comparison): String? {
 
 private fun Vault.replacedPage(ws: String, after: String? = null, items: List<String>? = null): ReplacedPage {
     if (closed) throw SessionEnded()
-    val body = if (items != null) api.replaced(ws, items) else api.replaced(ws, after)
+    val body = NotServed.asking { if (items != null) api.replaced(ws, items) else api.replaced(ws, after) }
     // Signed out, or another account's by now: nothing of the answer is opened.
     if (closed) throw SessionEnded()
     return ReplacedPage(body)
@@ -352,14 +354,14 @@ private fun Vault.putBack(pass: Comparison, restored: (RestoredItem) -> Unit): B
 }
 
 /*
- * Whether a walk goes on with nothing compared: where the server doesn't serve it (`notServed`: a member's phone finishes a change
+ * Whether a walk goes on with nothing compared: where the server doesn't serve it (`NotServed`: a member's phone finishes a change
  * too), or nothing here can be. After any other answer, or none, the walk is tried again, and so where this phone may not write
  * to the family just then, its guard still being stored. A server that says one of these falsely gains delay and nothing more:
  * what was replaced stays until a manager's device has compared it.
  */
 internal fun goesUncompared(error: Exception) = when (error) {
-    is NotFound, is ApiError -> notServed(error)
-    is NotAuthenticated, is GroupsApiError, is GuardUnsaved, is GuardUnreadable -> false
+    is NotServed -> true
+    is NotFound, is ApiError, is NotAuthenticated, is GroupsApiError, is GuardUnsaved, is GuardUnreadable -> false
     else -> !endsPass(error) && !FamilySync.transient(error)
 }
 
