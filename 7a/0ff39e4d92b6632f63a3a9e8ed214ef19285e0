@@ -1,0 +1,37 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_02ded0e2fd0950 475,482
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_1ff946f073fbc0 164-169
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/FirstKitScreen.kt
+  s_4677cab5ae2f49::t_c1004cddaa8638 170
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/RecoverScreen.kt
+  s_4677cab5ae2f49::t_79a34a997f8a74 41,129-140,142-148
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_f14b13ef215ec7 98,180-182,185,187,218
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_c3ebf28fde02cd 616,623,630,632
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_ace35eb9c5fc58 910
+apps/ios/App/Account/FirstKit.swift
+  s_4677cab5ae2f49::t_5e4a01d94c2ee8 70-71,97
+apps/ios/App/Account/RecoveryView.swift
+  s_4677cab5ae2f49::t_eaafc60c87a9c9 22,39-40,63,67-70,87-88,157,160
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_412e7c8574ec98 107,112,115-117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7a0ff39e4d92b6632f63a3a9e8ed214ef19285e0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
