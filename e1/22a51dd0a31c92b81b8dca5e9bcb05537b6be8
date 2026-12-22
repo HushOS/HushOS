@@ -1,0 +1,20 @@
+apps/web/src/lib/families/family-work.ts
+  s_4677cab5ae2f49::t_e6dd0c5a43be05 17-19
+  s_4677cab5ae2f49::t_b65f327392da9d 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e122a51dd0a31c92b81b8dca5e9bcb05537b6be8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
