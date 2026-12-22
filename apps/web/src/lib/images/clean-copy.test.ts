@@ -1,7 +1,14 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { CLEAN_GONE, cleanedName, cleanPlan, COPY_CHANGED, COPY_LEFT, NOT_YOURS_TO_REPLACE } from './clean-plan';
+import {
+    CLEAN_GONE,
+    cleanedName,
+    cleanPlan,
+    COPY_CHANGED,
+    COPY_LEFT,
+    NOT_YOURS_TO_REPLACE,
+} from './clean-plan';
 import { convertedName } from './limits';
 
 /*
@@ -204,7 +211,8 @@ const job = (node: DriveNode, mode: 'copy' | 'replace', signal = new AbortContro
     signal,
     allowed,
 });
-const versions = (...ids: string[]) => ids.map((id, i) => ({ id, current: i === 0, mayDelete: true }));
+const versions = (...ids: string[]) =>
+    ids.map((id, i) => ({ id, current: i === 0, mayDelete: true }));
 
 beforeEach(() => {
     session.signedIn = true;

@@ -377,9 +377,7 @@ type Stays = Pick<EmptyPlan, 'stays' | 'keysChanged' | 'unopened'>;
  */
 export function staysLine(plan: Stays & Pick<EmptyPlan, 'others'>) {
     const parts = [
-        plan.others > 0
-            ? 'Only a family manager can delete what others added or changed.'
-            : null,
+        plan.others > 0 ? 'Only a family manager can delete what others added or changed.' : null,
         plan.stays > 0
             ? `Items this device can’t change stay up to ${TRASH_RETENTION_DAYS} days.`
             : null,

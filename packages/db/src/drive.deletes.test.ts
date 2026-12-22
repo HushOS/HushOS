@@ -355,10 +355,7 @@ describe('earlier versions', () => {
         const doc = await folder.file(top, 'doc', ben.userId);
         await saveOver(doc, ben);
         const old = await earlierOf(doc);
-        await db
-            .update(fileVersions)
-            .set({ writtenBy: null })
-            .where(eq(fileVersions.id, old.id));
+        await db.update(fileVersions).set({ writtenBy: null }).where(eq(fileVersions.id, old.id));
         expect(await mine(doc, ben)).toEqual([]);
         expect((await discard(old.id, ben)).status).toBe('forbidden');
         await trash(doc);

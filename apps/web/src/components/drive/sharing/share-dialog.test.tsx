@@ -1073,7 +1073,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             </QueryClientProvider>,
         );
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(await screen.findByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const question = await screen.findByText(/deleted for good/);
@@ -1146,7 +1148,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         // The same at the question before a replacement.
         open(familyPhoto);
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(await screen.findByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const replace = await screen.findByRole('button', { name: 'Replace and delete' });
@@ -1178,7 +1182,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             </QueryClientProvider>,
         );
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(await screen.findByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const question = await screen.findByText(/deleted for good/);

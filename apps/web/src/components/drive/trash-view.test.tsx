@@ -195,7 +195,9 @@ test('what someone else added can be restored, and only a member’s own is dele
     // Beside one that is theirs, that one goes and the question says what stays.
     await user.click(screen.getByRole('checkbox', { name: /Lease\.pdf/ }));
     await user.keyboard('{Delete}');
-    const question = await screen.findByRole('alertdialog', { name: 'Delete “Lease.pdf” forever?' });
+    const question = await screen.findByRole('alertdialog', {
+        name: 'Delete “Lease.pdf” forever?',
+    });
     expect(question).toHaveTextContent('1 item others added or changed stays.');
     await user.click(within(question).getByRole('button', { name: 'Delete forever' }));
     await vi.waitFor(() => expect(screen.queryByText('Lease.pdf')).toBeNull());

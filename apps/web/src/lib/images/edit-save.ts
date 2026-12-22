@@ -244,7 +244,10 @@ export function nextStep(
     mayReplace: boolean,
 ): { do: 'save' } | { do: 'ask' | 'confirm'; reason: Exclude<SaveQuestion, null> } {
     if (attempt?.mode === 'replace')
-        return { do: mayReplace ? 'confirm' : 'ask', reason: attempt.mark === 'no-location' ? 'location' : 'redacted' };
+        return {
+            do: mayReplace ? 'confirm' : 'ask',
+            reason: attempt.mark === 'no-location' ? 'location' : 'redacted',
+        };
     return plan.ask ? { do: 'ask', reason: plan.ask } : { do: 'save' };
 }
 

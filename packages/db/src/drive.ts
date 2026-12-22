@@ -3846,11 +3846,7 @@ export async function discardVersion(
         if (node?.currentVersionId === versionId || !version.supersededAt)
             return { status: 'current' as const };
         // Someone who saved over a file must not be able to delete what they saved over.
-        if (
-            writer &&
-            version.writtenBy !== writer &&
-            !(await isHolder(tx, workspaceId, writer))
-        )
+        if (writer && version.writtenBy !== writer && !(await isHolder(tx, workspaceId, writer)))
             return { status: 'forbidden' as const, family: await isFamilys(tx, workspaceId) };
         await purgeVersion(tx, workspaceId, version);
         return { status: 'ok' as const };
@@ -4107,13 +4103,7 @@ export type MadeAndTrashed = Made & { trashedAt: Date };
  * `forbidden`: not theirs alone, and they neither own the drive nor manage the family (deletes.ts).
  * `changed`: not what the request said was made and trashed there (`made`), so nothing of it went.
  */
-export type PurgeRefusal =
-    | 'not-found'
-    | 'root'
-    | 'not-trashed'
-    | 'forbidden'
-    | 'busy'
-    | 'changed';
+export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'forbidden' | 'busy' | 'changed';
 export type PurgeOutcome =
     | { id: string; status: 'purged'; changeSeq: number }
     /* Inside `by`, a folder of the same request that was purged: the fan-out takes it with it. */

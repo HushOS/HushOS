@@ -570,13 +570,7 @@ export type RestoreBatchItem =
  * this refuses the request (422) rather than delete without looking.
  */
 export type MadeNode = { id: string; trashedAt: string } & Made;
-export type PurgeRefusal =
-    | 'not-found'
-    | 'root'
-    | 'not-trashed'
-    | 'forbidden'
-    | 'busy'
-    | 'changed';
+export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'forbidden' | 'busy' | 'changed';
 export type PurgeBatchItem =
     | { id: string; status: 'purged'; changeSeq: number }
     | { id: string; status: 'covered'; by: string }
