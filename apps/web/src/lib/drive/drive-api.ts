@@ -123,7 +123,11 @@ const serverApi: DriveApi = {
     purgeMade: (workspaceId, made) =>
         unwrapDrive(api().workspaces({ id: workspaceId })['purge-batch'].post({ made })),
     purgeFrozen: (workspaceId, frozen) =>
-        unwrapDrive(api().workspaces({ id: workspaceId })['purge-batch'].post({ frozen })),
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                ['purge-batch'].post({ frozen: [frozen] }),
+        ),
     beginUpload: (workspaceId, input) => unwrapDrive(api().uploads.post({ workspaceId, ...input })),
     uploadState: (workspaceId, uploadId) =>
         unwrapDrive(api().uploads({ id: uploadId }).get({ query: { workspaceId } })),

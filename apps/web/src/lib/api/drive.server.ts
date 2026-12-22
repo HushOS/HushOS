@@ -478,7 +478,7 @@ export const driveApi = new Elysia()
                     drive.restoreNodes(user.id, params.id, body.nodeIds),
             )
             // Delete forever for a selection in the Trash: per-item results, in order. `made`: a
-            // clean-up's, each only while it is still what was made; `frozen`: each only while it is
+            // clean-up's, each only while it is still what was made; `frozen`: one, only while it is
             // still set aside in a key change (packages/drive/src/api.ts).
             .post(
                 '/drive/workspaces/:id/purge-batch',
@@ -494,12 +494,17 @@ export const driveApi = new Elysia()
                 async ({ user, params, body }) => {
                     if ('nodeIds' in body)
                         return drive.purgeNodes(user.id, params.id, body.nodeIds);
-                    const items = 'made' in body ? body.made : body.frozen;
+                    if ('frozen' in body) {
+                        const [item] = body.frozen;
+                        return drive.purgeNodes(user.id, params.id, [item!.id], {
+                            frozen: item!.changeSeq,
+                        });
+                    }
                     return drive.purgeNodes(
                         user.id,
                         params.id,
-                        items.map((item) => item.id),
-                        body,
+                        body.made.map((item) => item.id),
+                        { made: body.made },
                     );
                 },
             )

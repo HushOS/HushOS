@@ -235,7 +235,7 @@ extension Vault {
             let answer = try await writing {
                 _ = try familyTarget(item.id.workspaceId)
                 try sendingIntoFamily(item.id.workspaceId)
-                let answer = try await api.purgeFrozen(workspaceId: item.id.workspaceId, frozen: [aside]).first
+                let answer = try await api.purgeFrozen(workspaceId: item.id.workspaceId, frozen: aside)
                 if case .purged = answer { remove(item.id) }
                 return answer
             }

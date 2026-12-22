@@ -510,14 +510,14 @@ public final class DriveAPI: Sendable {
     }
 
     /*
-     * Deletes forever what is set aside and in the trash, each only while the server still has it so, at the change number given.
-     * Like `purgeMade`, refused whole by a server from before it.
+     * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
+     * Like `purgeMade`, refused by a server from before it.
      */
-    func purgeFrozen(workspaceId: String, frozen: [ItemAt]) async throws -> [TrashBatch.Answer] {
-        let items = frozen.map { ["id": $0.id, "changeSeq": $0.changeSeq] as [String: Any] }
-        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["frozen": items]))
+    func purgeFrozen(workspaceId: String, frozen: ItemAt) async throws -> TrashBatch.Answer? {
+        let item = ["id": frozen.id, "changeSeq": frozen.changeSeq] as [String: Any]
+        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["frozen": [item]]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
-        return try TrashBatch.answers(status: status, data: data, session: session.tag)
+        return try TrashBatch.answers(status: status, data: data, session: session.tag).first
     }
 
     /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */

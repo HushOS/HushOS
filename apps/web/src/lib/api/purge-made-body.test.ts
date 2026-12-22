@@ -11,6 +11,7 @@ import { loadApi, type ApiRoute } from '@/test/api-app';
  * item a key change set aside, deleted for not opening only while it is still set aside.
  */
 
+const OTHER = '019a5c3e-0000-7000-8000-000000000002';
 const ID = '00000000-0000-4000-8000-000000000001';
 const made = [
     {
@@ -62,6 +63,8 @@ test('a delete forever takes ids, or what was made of each, which is never dropp
     expect(await send({ frozen })).toEqual({ frozen });
     for (const wrong of [{ id: ID }, { id: ID, changeSeq: 0 }, { changeSeq: 7 }])
         expect(await send({ frozen: [wrong] })).toBe(422);
+    // One at a time: a folder deleted would take what is in it along, though that was refused.
+    expect(await send({ frozen: [...frozen, { id: OTHER, changeSeq: 7 }] })).toBe(422);
     // What every release before took, as restore still does: ids, or nothing happens.
     const before = await bodyOf('/api/drive/workspaces/:id/restore-batch');
     expect(await before({ made })).toBe(422);

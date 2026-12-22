@@ -240,10 +240,10 @@ async function browser(
             asked('restore', id, server.restoreNode(owner.userId, ws, id)),
         trashListing: (_ws: string, after?: string) =>
             asked('trash listing', ws, server.listTrash(owner.userId, ws, after)),
-        purgeFrozen: async (_ws: string, frozen: { id: string; changeSeq: number }[]) => {
-            const ids = frozen.map(({ id }) => id);
-            await hooks.beforePurge(ids[0]!);
-            return asked('purge', ids[0]!, server.purgeNodes(owner.userId, ws, ids, { frozen }));
+        purgeFrozen: async (_ws: string, { id, changeSeq }: { id: string; changeSeq: number }) => {
+            await hooks.beforePurge(id);
+            const purge = server.purgeNodes(owner.userId, ws, [id], { frozen: changeSeq });
+            return asked('purge', id, purge);
         },
         allocateEpochs: (_ws: string, count: number) =>
             asked('epochs', ws, server.allocateEpochs(owner.userId, ws, count)),

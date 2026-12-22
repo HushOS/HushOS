@@ -197,7 +197,7 @@ fun Vault.deleteForever(node: NodeView): DeletedForever {
         val answer = writing {
             val family = familyTarget(node.workspaceId)
             sendingIntoFamily(node.workspaceId)
-            api.purgeFrozen(node.workspaceId, listOf(aside)).firstOrNull().also {
+            api.purgeFrozen(node.workspaceId, aside).also {
                 if (it is Purged) {
                     if (!family) cataloguePurged.add(node.id)
                     remove(node.workspaceId, node.id)

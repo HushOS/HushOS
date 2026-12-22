@@ -3745,7 +3745,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         if (now.frozen) {
             // Only while it is still set aside: a change since that answer is the server's to refuse.
-            const frozen = [{ id: node.id, changeSeq: now.changeSeq! }];
+            const frozen = { id: node.id, changeSeq: now.changeSeq! };
             const [answer] = (
                 await sendAdmitted(ws, undefined, () => server.purgeFrozen(ws, frozen), {
                     waits: true,

@@ -814,11 +814,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }, before)
 
     /*
-     * Deletes forever what is set aside and in the trash, each only while the server still has it so, at the change number given.
-     * Like `purgeMade`, refused whole by a server from before it.
+     * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
+     * Like `purgeMade`, refused by a server from before it.
      */
-    fun purgeFrozen(workspaceId: String, frozen: List<ItemAt>): List<BatchAnswer> =
-        purgeBatch(workspaceId, "frozen", frozen.map { JSONObject().put("id", it.id).put("changeSeq", it.changeSeq.toLong()) })
+    fun purgeFrozen(workspaceId: String, frozen: ItemAt): BatchAnswer? =
+        purgeBatch(workspaceId, "frozen", listOf(JSONObject().put("id", frozen.id).put("changeSeq", frozen.changeSeq.toLong()))).firstOrNull()
 
     private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit = {}): List<BatchAnswer> {
         return try {
