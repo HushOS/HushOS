@@ -2189,6 +2189,20 @@ extension OnFakeDrive {
 
         func done() { Auth.testSession = nil; Auth.testTransport = nil; StepServer.current = nil }
 
+        /*
+         * Files stored another session while this phone was about to describe itself. Fails if the request goes under that one:
+         * its device would get a key that nobody keeps, since the key is kept for the session described.
+         */
+        @Test func aDeviceIsDescribedUnderItsOwnSessionOnly() async {
+            let server = StepServer(500, "{}")
+            serve(server)
+            defer { done() }
+            let described = SharedKeychain.Session(origin: origin, token: "described", userId: account)
+            _ = try? await Devices.register(kind: "ios", name: "iPhone", signingPublicKey: "key", as: described)
+            #expect(server.requests.map(\.path) == ["/api/auth/devices"])
+            #expect(server.requests.first?.headers["Cookie"]?.hasSuffix("hushos-session=described") == true)
+        }
+
         @Test func anAnswerSentBeforeTheApprovalLandedIsPendingNeverWrongAndNamesItsRequest() async throws {
             let server = StepServer(409, json: ["message": "Waiting for your other device.", "code": "step-pending"])
             serve(server)

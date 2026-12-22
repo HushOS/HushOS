@@ -535,7 +535,7 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         func signedIn(_ taken: Auth.SignIn) -> SessionUser? { if case .signedIn(let who) = taken { who } else { nil } }
         // The step names the held words' recovery key: answered with them, as a signature that key verifies, and signed in.
         let sent = Sent()
-        #expect(signedIn(await Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held) { _, proof in await sent.took(proof); return user }) == user)
+        #expect(try await signedIn(Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held, by: .person) { _, proof in await sent.took(proof); return user }) == user)
         guard case .phrase(let signature)? = await sent.proofs.first else { Issue.record("no phrase answer"); return }
         #expect(twoStepPhraseVerify(publicKey: try base64urlDecode(value: fresh.envelope.publicKey), userId: userId,
                                     tokenDigest: stepTokenDigest(stepToken: token), signature: try base64urlDecode(value: signature)))
@@ -544,15 +544,26 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         let unasked = Sent()
         let another = try recoveryCreate(userId: userId, accountKey: randomBytes(length: 32), recoveryVersion: 2, keyVersion: 1).envelope.wrappingSalt
         for left in [step(another), step(nil), step(held, [.totp])] {
-            #expect(signedIn(await Auth.holding(left, phrase: fresh.phrase, recoverySalt: held) { _, proof in await unasked.took(proof); return user }) == nil)
+            #expect(try await signedIn(Auth.holding(left, phrase: fresh.phrase, recoverySalt: held, by: .person) { _, proof in await unasked.took(proof); return user }) == nil)
         }
         // No salt held at all never matches a step that names none.
-        #expect(signedIn(await Auth.holding(step(""), phrase: fresh.phrase, recoverySalt: "") { _, proof in await unasked.took(proof); return user }) == nil)
+        #expect(try await signedIn(Auth.holding(step(""), phrase: fresh.phrase, recoverySalt: "", by: .person) { _, proof in await unasked.took(proof); return user }) == nil)
         #expect(await unasked.proofs.isEmpty)
         // The answer didn't come back as a session: the step screen takes over, and nothing is thrown away.
-        #expect(signedIn(await Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held) { _, _ in throw StepError.lost(StepWords.lostStep) }) == nil)
+        #expect(try await signedIn(Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held, by: .person) { _, _ in throw StepError.lost(StepWords.lostStep) }) == nil)
         // No step at all: signed in as it was.
-        #expect(signedIn(await Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held) { _, _ in throw StepError.lost("") }) == user)
+        #expect(try await signedIn(Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held, by: .person) { _, _ in throw StepError.lost("") }) == user)
+        // Files stored another session meanwhile: no step is handed back, answered or not, since showing one ends the session on
+        // the phone. Signed in already, there is nothing to take back.
+        let own = SignInBy.change(SharedKeychain.Session(origin: "https://step.test", token: "asked", userId: userId))
+        try await SignInBy.$here.withValue({ _ in false }) {
+            for left in [step(held), step(nil)] {
+                await #expect(throws: SignedOutMeanwhile()) {
+                    try await Auth.holding(left, phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost(StepWords.lostStep) }
+                }
+            }
+            #expect(try await signedIn(Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost("") }) == user)
+        }
     }
 
     @Test func aPhonesOwnRotationMutesTheSignedOutNoticeFromBeforeItsRequestToTheSignInAfter() {

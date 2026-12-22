@@ -117,7 +117,7 @@ final class AppModel {
         AccountStore.shared.adopt(AccountOwner(session))
         guard signedIn(user) else { return false }
         // A session from before devices describes this phone and gets its key.
-        if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+        if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
         return true
     }
 
@@ -157,7 +157,7 @@ final class AppModel {
         if state == .signedIn, vault?.api.session == session {
             AccountStore.shared.adopt(AccountOwner(session))
             confirmed(user, at: session.origin, of: session)
-            if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+            if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
         } else if state == .signedOut, wiping == nil, pendingStep == nil, !recovering, !signingUp, !creatingAccount {
@@ -231,7 +231,8 @@ final class AppModel {
             sessionClosed()
             if let email = user?.email, !email.isEmpty { lastEmail = email }
             lastOwner = owner
-            SharedKeychain.delete(SharedKeychain.sessionAccount)
+            // The session on screen, never one that Files stored since.
+            if SharedKeychain.session == vault?.api.session { SharedKeychain.delete(SharedKeychain.sessionAccount) }
             user = nil
             vault = nil
             owner = nil

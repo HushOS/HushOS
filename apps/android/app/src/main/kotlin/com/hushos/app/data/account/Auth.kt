@@ -688,16 +688,22 @@ object Auth {
      * one whose answer did not come back as a session.
      */
     fun signInHolding(context: Context, origin: String, email: String, password: String, phrase: String, recoverySalt: String, by: SignInBy): SignIn =
-        holding(startSignIn(context, origin, email, password, by), phrase, recoverySalt) { pending, proof -> answerStep(context, pending, proof, by) }
+        holding(startSignIn(context, origin, email, password, by), phrase, recoverySalt, { by.require(context) }) { pending, proof -> answerStep(context, pending, proof, by) }
 
-    /* `recoverySalt`: the held recovery key's own wrapping salt. The step names it only when that key is the account's. */
-    internal fun holding(taken: SignIn, phrase: String, recoverySalt: String, answer: (PendingSignIn, com.hushos.core.StepProof) -> SessionUser): SignIn {
+    /*
+     * `recoverySalt`: the held recovery key's own wrapping salt. The step names it only when that key is the account's.
+     * `require` is asked before a step is handed back (SignInBy.require): it would show over a session stored meanwhile.
+     */
+    internal fun holding(taken: SignIn, phrase: String, recoverySalt: String, require: () -> Unit, answer: (PendingSignIn, com.hushos.core.StepProof) -> SessionUser): SignIn {
         val pending = (taken as? SignIn.Step)?.pending ?: return taken
-        val signing = pending.challenge.phrase ?: return taken
-        if (recoverySalt.isEmpty() || signing.wrappingSalt != recoverySalt || com.hushos.core.StepMethod.PHRASE !in pending.challenge.methods) return taken
+        val signing = pending.challenge.phrase
+        if (signing == null || recoverySalt.isEmpty() || signing.wrappingSalt != recoverySalt || com.hushos.core.StepMethod.PHRASE !in pending.challenge.methods) {
+            require()
+            return taken
+        }
         return runCatching {
             SignIn.SignedIn(answer(pending, com.hushos.core.StepProof.Phrase(com.hushos.core.twoStepPhraseSign(phrase, signing.wrappingSalt, signing.userId, pending.challenge.token))))
-        }.getOrDefault(taken)
+        }.getOrElse { require(); taken }
     }
 
     /* What `login/finish` is sent. `twoStep: 1` is what lets an account with the step sign in here: without it the server answers `update-required`. */
@@ -1474,8 +1480,11 @@ object Auth {
 
     /* Everything of the account; whether it all went. Signing out removes this device on the server; its key goes too, so the next sign-in is a new device. */
     private fun clearAccount(context: Context, session: Shared.Session?, keepRecoveryFor: String? = null): Boolean = SessionGuard.storing {
-        session?.let { stopWork(context, it) }
-        AccountStore.of(context).leave(keepRecoveryFor) { Shared.clearAccount(context) }
+        AccountStore.of(context).leave(keepRecoveryFor) {
+            // Behind the mark: this waits for WorkManager, up to five seconds, and the app may be stopped in them.
+            session?.let { stopWork(context, it) }
+            Shared.clearAccount(context)
+        }
     }
 
     /* What `session`'s account queued stops, and only that: by its own tags. */

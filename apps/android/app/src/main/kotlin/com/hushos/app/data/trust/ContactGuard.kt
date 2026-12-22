@@ -196,11 +196,9 @@ class ContactGuard(
             ContactGuard(File(context.noBackupFilesDir, FOLDER), session.origin, session.userId, keys) { Shared.session(context)?.token == session.token }
 
         /* Sign-out: every account's guard on this phone, under the lock, so a write holding it finishes first and is deleted. */
-        fun deleteAll(noBackup: File) {
-            synchronized(LOCK) {
-                GENERATION++
-                File(noBackup, FOLDER).deleteRecursively()
-            }
+        fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
+            GENERATION++
+            File(noBackup, FOLDER).deleteRecursively()
         }
     }
 }

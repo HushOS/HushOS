@@ -103,6 +103,26 @@ class AccountStoreTest {
         assertFalse("still leaving", AccountStore.leaving(files))
     }
 
+    /* The disk refuses to delete one of the files. Fails if the sign-out passes for done with it still there, so that nothing tries again. */
+    @Test
+    fun aFileThatCouldNotBeDeletedKeepsTheSignOutOwed() {
+        for (file in listOf(File(files, "offline/node-a/version-1/Tax return.pdf"), File(cache, "opened/node-a/version-1/Tax return.pdf"), File(noBackup, "drafts/AoryqQ4hNnH9KklxFbvPsw.json"))) {
+            store.claim("alice")
+            leaveAlicesData()
+            file.parentFile!!.setWritable(false)
+            try {
+                assertFalse("$file is still here", store.leave { true })
+                assertTrue("the disk let it go", file.exists())
+                for (other in aliceFiles - file) assertFalse("$other waits for $file", other.exists())
+                assertTrue("forgotten", AccountStore.leaving(files))
+            } finally {
+                file.parentFile!!.setWritable(true)
+            }
+            assertTrue(store.leave { true })
+            assertFalse(file.exists() || AccountStore.leaving(files))
+        }
+    }
+
     @Test
     fun dataNobodyIsRecordedAsOwningIsRemovedBeforeASignIn() {
         // Kept before the owner was recorded (an older version signed out without wiping).

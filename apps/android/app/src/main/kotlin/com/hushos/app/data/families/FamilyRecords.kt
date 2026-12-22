@@ -117,10 +117,9 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         fun of(context: Context, open: () -> Boolean = { true }) = FamilyRecords(File(context.noBackupFilesDir, FOLDER), open = open)
 
         /* Every wipe of the account: under the lock, so a write holding it finishes first and is deleted. */
-        fun deleteAll(noBackup: File) = synchronized(LOCK) {
+        fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
             GENERATION++
             File(noBackup, FOLDER).deleteRecursively()
-            Unit
         }
     }
 }

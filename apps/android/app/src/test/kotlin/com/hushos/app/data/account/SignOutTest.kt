@@ -277,7 +277,7 @@ class SignOutTest {
         assertTrue("the test's store lost the session", real.contains("session"))
         assertEquals("found again", emptyList<String>(), held())
         assertFalse("passes for done", Auth.finishSignOut(app))
-        told.clear()
+        assertEquals("hushos-session=${alice.token}", told.poll(10, TimeUnit.SECONDS)?.cookie)
         val refused = runCatching { Auth.openSession(app, alice.origin, "alice@example.org", ByteArray(64), handedOver(false), SignInBy.Person) }.exceptionOrNull()
         assertEquals("signed in over it", Auth.STILL_LEAVING, refused?.message)
         assertEquals("hushos-session=handed-over", told.poll(10, TimeUnit.SECONDS)?.cookie)
@@ -288,6 +288,26 @@ class SignOutTest {
         assertFalse(AccountStore.leaving(app))
         bobSignsIn()
         assertEquals("bobs", Shared.session(app)?.token)
+    }
+
+    /*
+     * The app is stopped while the sign-out waits for WorkManager (up to five seconds). Fails if nothing on the phone says yet
+     * that the account is leaving: the next start would open her drive again.
+     */
+    @Test
+    fun aSignOutIsRecordedBeforeItWaitsForTheQueue() {
+        val queue = CountDownLatch(1)
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, androidx.work.Configuration.Builder()
+            .setTaskExecutor { work -> pool.execute { queue.await(30, TimeUnit.SECONDS); work.run() } }.build(),
+            WorkManagerTestInitHelper.ExecutorsMode.PRESERVE_EXECUTORS)
+        val leaving = thread { Auth.signOut(app, alice) }
+        val soon = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (!AccountStore.leaving(app) && System.nanoTime() < soon) Thread.sleep(10)
+        assertTrue("stopped now, she is signed in at the next start", AccountStore.leaving(app))
+        assertTrue("the test's queue didn't hold the sign-out", leaving.isAlive && kept.exists())
+        queue.countDown()
+        leaving.join(10_000)
+        assertEquals(emptyList<String>(), held())
     }
 
     /*

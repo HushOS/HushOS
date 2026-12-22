@@ -790,7 +790,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - A wipe that comes before the vault closes stops them.
 - Sign-out closes the vault off the main thread, still before the wipe.
 - Sign-out waits for no network (`Auth.signOut`): the session and the keys go in one write, then the files, then sign-in shows, and the server is told behind it from memory. Nothing reads its answer.
-    - `AccountStore.leave` leaves a mark until everything went: a sign-out the app was stopped in, or whose keys the disk refused to drop, is finished at the next start (`Auth.finishSignOut`) or by the next sign-in, which stores nothing until it is. The files go either way.
+    - `AccountStore.leave` leaves a mark until everything went: a sign-out the app was stopped in, or whose keys or files the disk refused to drop, is finished at the next start (`Auth.finishSignOut`) or by the next sign-in, which stores nothing until it is. The files go either way. The mark is written before anything waits (WorkManager can take five seconds to stop the jobs).
     - While the mark is there `Shared` answers nobody (session, account key, device key), so the app, the Files provider and every job needn't know of it.
     - Only the leaving account's jobs stop, by their tags (`TransferQueue.accountTag`, `FamilyWalkWork.cancelSession`), once it is settled whose the phone is.
     - What a late answer brings (a password change's key, a rotation's session) is stored under `SessionGuard.storing`, and only while the account is still here. That lock is never held for a server's answer; `signingIn`'s is, so sign-out doesn't take it.

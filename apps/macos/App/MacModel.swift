@@ -90,7 +90,7 @@ final class MacModel {
             case let .open(session, user, device):
                 guard SharedKeychain.sessionInUse == session else { continue }
                 AccountStore.shared.adopt(AccountOwner(session))
-                if let user, let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+                if let user, let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
                 entered(user ?? SessionUser(id: session.userId, name: "", email: lastEmail, credentialVersion: 0, role: "member"))
                 return
             }
@@ -276,7 +276,7 @@ final class MacModel {
         guard case .signedIn(let user, let device) = answer else { return }
         self.user = user
         if !user.email.isEmpty { remember(user.email) }
-        if let device { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) }
+        if let device { try? await Auth.registerDevice(if: device, as: session, email: user.email) }
         if finder != .adding { await readFinder() }
         // A family left meanwhile took its location, whoever of us found it.
         showLeftBehind()

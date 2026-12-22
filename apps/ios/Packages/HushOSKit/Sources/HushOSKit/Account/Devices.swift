@@ -109,10 +109,10 @@ public enum Devices {
 
     /* This phone describes itself, once: its kind, its name and its key (32 bytes, base64url). */
     @discardableResult
-    public static func register(kind: String, name: String, signingPublicKey: String?) async throws -> AccountDevice {
+    public static func register(kind: String, name: String, signingPublicKey: String?, as session: SharedKeychain.Session) async throws -> AccountDevice {
         var body: [String: Any] = ["kind": kind, "name": name]
         if let signingPublicKey { body["signingPublicKey"] = signingPublicKey }
-        return try decode(AccountDevice.self, try await Auth.call("/api/auth/devices", method: "POST", body: body)["device"])
+        return try decode(AccountDevice.self, try await Auth.call("/api/auth/devices", method: "POST", body: body, as: session)["device"])
     }
 
     @discardableResult

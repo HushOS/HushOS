@@ -1054,7 +1054,7 @@ struct ResetKeysSheet: View {
                         let signedIn = try? await model.signIn(email: keys.email, password: password, by: .change(session), holding: (words.phrase, keys.recovery["wrappingSalt"] as? String ?? ""))
                         model.ownChange.settled()
                         // No sign-in (no connection): the ended session is said now, as it would have been.
-                        if signedIn == nil { await model.sessionEnded() }
+                        if signedIn == nil { await model.sessionEnded(refused: session) }
                     }
                 }, sessionEnded: { model.sessionLost(ended: $0) })
             }
