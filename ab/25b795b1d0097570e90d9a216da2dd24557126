@@ -1,0 +1,66 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepPages.kt
+  s_4677cab5ae2f49::t_e62a494a39bb60 1-346
+DESIGN.md
+  s_4677cab5ae2f49::t_f3c8e88c855490 840
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TwoStepTest.kt
+  s_4677cab5ae2f49::t_4304dd076f6680 909-912,967-982
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/NotificationsScreen.kt
+  s_4677cab5ae2f49::t_bc1cf0c674d088 175
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SettingsPages.kt
+  s_4677cab5ae2f49::t_b1dfbe6c93581c 98,111
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_54fb64f5ad9fec 504,533,537,546,561
+  s_4677cab5ae2f49::t_f234a58d633810 593
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/DeviceApprovalTest.kt
+  s_4677cab5ae2f49::t_a016c615b7093d 1132-1133,1136,1138,1143-1144,1151-1152,1154-1157,1159-1162,1164-1166
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Components.kt
+  s_4677cab5ae2f49::t_efc8f9af73f524 361-362,368,374,376,390-397
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/PasskeyStepTests.swift
+  s_4677cab5ae2f49::t_bfe6ff1cbfce49 586,588-589,591-596,598-599,601-603,607-608,628
+apps/ios/App/Account/SettingsPages.swift
+  s_4677cab5ae2f49::t_0bfcfd0d2086f2 13-14,35,39,51,55,71,75
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/PasskeysTest.kt
+  s_4677cab5ae2f49::t_0ba70c41d5e666 649,651-654,656-674,676-677,681,683,685,689,694
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_aa7f789e2efcf6 274,304,306,312,322,363,365
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_4bb2845a9b2cd2 432-433,435,440,864
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_e9914c0c000384 21,134,162-166
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_b5c67bf0da22f8 827-837,844-847
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_2cd90cd3691640 338,340
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_4677cab5ae2f49::t_f62ad19f80bd3c 455-459,834-835,842,844-857,867,871-872,882,884,889-895,904-905,943,945-958,960-961
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_76cabffa60d07a 266-270,752,758,764-774,890,895-896,899-907,909,916-917,931,937-938,960,962-986
+apps/web/src/components/account/account-two-step.tsx
+  s_4677cab5ae2f49::t_b8375410d1c0a0 526
+apps/ios/App/Account/TwoStepPages.swift
+  s_4677cab5ae2f49::t_73c591708eb454 1-405
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_68b920ebbdfb20 277-288,404-406,413,434-438
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceApprovalTests.swift
+  s_4677cab5ae2f49::t_c6b017b7fa384a 2146,2151,2153,2159,2185-2188,2192,2397
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_9c526d01ff62c4 7-9,489,541,545-561,577,599,603-604,606-607,610,629-630,634-644,655-656,659,759-760,779,893,986,999,1014-1015,1143-1144,1159,1189,1206,1219,1418
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_eb098193347886 34,91,492,499,537,539,557-558,566-573,577,579-585,599,679,683-685,712,737,739,765,769,806,821-822,825,829,849,883,898,924,927,946,976,979,984-988
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ab25b795b1d0097570e90d9a216da2dd24557126",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
