@@ -11,7 +11,7 @@ import {
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
-import { driveLinks } from './schema';
+import { driveLinks, driveNodes } from './schema';
 
 /*
  * Links are resolved by the hash of a token the server never stores in the
@@ -306,6 +306,43 @@ describe('updating a link', () => {
                 })
             ).status,
         ).toBe('not-found');
+    });
+
+    test('one a key change left behind takes no new password, which could never open; it can still be given an end or stopped', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const made = await link(project, 'token-b');
+        if (made.status !== 'ok') throw new Error(made.status);
+        const now = project.keyEpoch + 1;
+        // As rotations.ts leaves one of a kind the changing device doesn't know.
+        await db.update(driveNodes).set({ keyEpoch: now }).where(eq(driveNodes.id, project.id));
+        const change = (input: Partial<Parameters<typeof drive.updateLink>[0]>) =>
+            drive.updateLink({
+                workspaceId: owner.workspaceId,
+                userId: owner.userId,
+                linkId: made.link.id,
+                keyEpoch: now,
+                ...input,
+            });
+        expect(
+            await change({
+                seal: {
+                    linkEnvelope: randomBytes(72),
+                    linkSalt: randomBytes(16),
+                    hasPassword: true,
+                },
+            }),
+        ).toEqual({ status: 'stale' });
+        const [row] = await db.select().from(driveLinks).where(eq(driveLinks.id, made.link.id));
+        expect(row).toEqual(made.link);
+        const ends = new Date(Date.now() + 86_400_000);
+        expect(await change({ expiresAt: ends })).toMatchObject({
+            status: 'ok',
+            link: { expiresAt: ends },
+        });
+        expect(await drive.revokeLink(owner.workspaceId, made.link.id, owner.userId)).toEqual({
+            id: made.link.id,
+            nodeId: project.id,
+        });
     });
 });
 

@@ -171,7 +171,7 @@ export function selfGrant(workspaceId: string, workspaceKeyVersion = 1): SelfGra
 }
 
 /* Ed25519 over a node's metadata statement, with the identity's own signing key. */
-async function signMetadata(
+export async function signMetadata(
     by: Person,
     workspaceId: string,
     nodeId: string,
@@ -194,7 +194,7 @@ async function signMetadata(
 }
 
 /* The rekeyed statement over `origin` (as the server will copy it), signed by `by`. */
-async function rekeyMetadata(
+export async function rekeyMetadata(
     by: Person,
     fields: Parameters<typeof metadataRekeyedStatement>[0],
     origin: { envelope: Buffer; signerId: string; signature: Buffer },

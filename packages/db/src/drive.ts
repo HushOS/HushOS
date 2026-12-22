@@ -5613,6 +5613,7 @@ export async function updateLink(input: {
                 nodeId: driveLinks.nodeId,
                 sharedBy: driveLinks.sharedBy,
                 granterUserId: driveLinks.granterUserId,
+                keyEpoch: driveLinks.keyEpoch,
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
             })
             .from(driveLinks)
@@ -5635,6 +5636,10 @@ export async function updateLink(input: {
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (await inFrozen(tx, link.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        // A link still under an older key (linkByToken) keeps the seal it has: a new password's seal
+        // would stand under the old epoch, which no device could open or seal again.
+        if (input.seal && link.keyEpoch !== chain.node.key_epoch)
+            return { status: 'stale' as const };
         const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
         if (changeSeq !== null) await sealedOnNode(tx, link.nodeId, changeSeq);
         const [row] = await tx
@@ -5688,21 +5693,39 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
 }
 
 /*
+ * The link a visitor's token names, if it opens anything now: not turned off, not past its end
+ * date, and sealed under its item's present key. One under an older key was left behind by a key
+ * change on a device that doesn't know its kind (rotations.ts, knownLinkRoles): until it is sealed
+ * again it opens for nobody, or the key change would not have shut its visitors out.
+ */
+async function linkByToken(tx: Tx, tokenHash: Buffer) {
+    const [link] = await tx
+        .select({
+            ...linkColumns,
+            linkEnvelope: driveLinks.linkEnvelope,
+            linkSalt: driveLinks.linkSalt,
+        })
+        .from(driveLinks)
+        .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
+        .where(
+            and(
+                eq(driveLinks.tokenHash, tokenHash),
+                isNull(driveLinks.revokedAt),
+                eq(driveLinks.keyEpoch, driveNodes.keyEpoch),
+            ),
+        );
+    return link && !(link.expiresAt && link.expiresAt.getTime() <= Date.now()) ? link : null;
+}
+
+/*
  * What a visitor with the token gets: the link and its node, when the link is
  * live, unexpired, and the node still exists outside the trash. Anything else
  * is the same absence, so a token cannot be probed for why it stopped working.
  */
 export async function resolveLink(tokenHash: Buffer) {
     return db.transaction(async (tx) => {
-        const [link] = await tx
-            .select({
-                ...linkColumns,
-                linkEnvelope: driveLinks.linkEnvelope,
-                linkSalt: driveLinks.linkSalt,
-            })
-            .from(driveLinks)
-            .where(and(eq(driveLinks.tokenHash, tokenHash), isNull(driveLinks.revokedAt)));
-        if (!link || (link.expiresAt && link.expiresAt.getTime() <= Date.now())) return null;
+        const link = await linkByToken(tx, tokenHash);
+        if (!link) return null;
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged || chain.trashed) return null;
         const [node] = await selectNodes(tx, [link.nodeId]);
@@ -5731,16 +5754,8 @@ export async function touchLink(linkId: string) {
  */
 export async function authorizeLink(tokenHash: Buffer, nodeId: string) {
     return db.transaction(async (tx) => {
-        const [link] = await tx
-            .select({
-                id: driveLinks.id,
-                nodeId: driveLinks.nodeId,
-                workspaceId: driveLinks.workspaceId,
-                expiresAt: driveLinks.expiresAt,
-            })
-            .from(driveLinks)
-            .where(and(eq(driveLinks.tokenHash, tokenHash), isNull(driveLinks.revokedAt)));
-        if (!link || (link.expiresAt && link.expiresAt.getTime() <= Date.now())) return null;
+        const link = await linkByToken(tx, tokenHash);
+        if (!link) return null;
         const chain = await walk(tx, nodeId);
         if (!chain || chain.purged || chain.trashed || chain.node.workspace_id !== link.workspaceId)
             return null;

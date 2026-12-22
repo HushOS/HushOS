@@ -82,11 +82,13 @@ import {
     member,
     nextAreaRow,
     nextRoster,
+    rekeyMetadata,
     resealedDocuments,
     rootWire,
     rotationWire,
     sealWire,
     selfGrant,
+    signMetadata,
     succeedIdentity,
     wire,
     withEntry,
@@ -3320,6 +3322,143 @@ describe('the root a roster rotation re-keys (route 29)', () => {
             shares: [{ id: liveShare }],
             links: [{ id: liveLink }],
         });
+    });
+
+    /*
+     * A released app names no kinds of link, on route 29 or in the roster's rotation, whose root is
+     * a batch's node field for field: web `rotations.ts` and `session-groups.ts`, and for the
+     * phones the core's `roster_calls/removal.rs`, all at v1.15.1. Its walk then goes on below
+     * (`wire` in the phones' FamilyWalks), where the folder has links of its own.
+     */
+    test('a released app’s key change ends no link of a kind it doesn’t know, on the top folder or below it', async () => {
+        const fam = await family();
+        const { root, liveShare, liveLink } = await sharedRoot(fam);
+        const range = await driveRepository.allocateKeyEpochs(fam.areaId, 1);
+        const metadata = randomBytes(24 + 16 + 256);
+        const innerId = randomUUID();
+        const made = await driveRepository.createFolders({
+            workspaceId: fam.areaId,
+            userId: fam.organizer.userId,
+            folders: [
+                {
+                    id: innerId,
+                    parentId: root.id,
+                    envelopes: {
+                        keyEpoch: range!.from,
+                        parentKeyEpoch: root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: metadata,
+                        metadataSignature: Buffer.from(
+                            await signMetadata(fam.organizer.who, fam.areaId, innerId, 1, metadata),
+                            'base64url',
+                        ),
+                    },
+                },
+            ],
+        });
+        if (made.status !== 'created') throw new Error(made.status);
+        const [inner] = made.nodes;
+        // An edit link, which no route makes yet: with the record every new family link has.
+        const editLink = async (node: { id: string; keyEpoch: number }) => {
+            const [row] = await db
+                .insert(driveLinks)
+                .values({
+                    workspaceId: fam.areaId,
+                    nodeId: node.id,
+                    granterUserId: fam.organizer.userId,
+                    sharedBy: fam.organizer.userId,
+                    role: 'editor',
+                    tokenHash: randomBytes(32),
+                    keyEpoch: node.keyEpoch,
+                    linkEnvelope: randomBytes(72),
+                    linkSalt: randomBytes(16),
+                    secretEnvelope: randomBytes(104),
+                    record: randomBytes(200),
+                    recordSignature: randomBytes(3373),
+                    recordMlDsaKey: randomBytes(1952),
+                })
+                .returning();
+            return row!.id;
+        };
+        const edit = await editLink(root);
+        const editInside = await editLink(inner!);
+        const link = async (id: string) => {
+            const [row] = await db.select().from(driveLinks).where(eq(driveLinks.id, id));
+            return { keyEpoch: row!.keyEpoch, ended: row!.revokedAt !== null };
+        };
+
+        const served = await groups.areaRoot(fam.organizer.userId, fam.groupId, fam.areaId);
+        expect(served.links.map((one) => one.id)).toEqual([liveLink]);
+        // Asked by a device that knows them, the same read lists both.
+        const all = await groups.areaRoot(fam.organizer.userId, fam.groupId, fam.areaId, [
+            'viewer',
+            'editor',
+        ]);
+        expect(all.links.map((one) => one.id).sort()).toEqual([liveLink, edit].sort());
+
+        const { rotation, rotated, grants } = await rotateDefaultArea(fam);
+        const change = fromServed(rotation, served);
+        // Named as one it couldn't seal, as from a server that still listed it.
+        change.root.rotated.unsealableLinks = [edit];
+        expect(Object.keys(change.root.rotated)).not.toContain('linkRoles');
+        expect(
+            await groups.rotateArea(fam.organizer.userId, fam.groupId, fam.areaId, {
+                ...rotated.call,
+                rotation: change,
+                grants,
+            }),
+        ).toMatchObject({ version: 2 });
+        expect(await link(liveLink)).toEqual({ keyEpoch: rotation.targetEpoch, ended: false });
+        expect(await link(edit)).toEqual({ keyEpoch: root.keyEpoch, ended: false });
+
+        const work = await driveServer.rotationWork(fam.organizer.userId, fam.areaId, root.id);
+        expect(work.nodes.map((node) => [node.id, node.links])).toEqual([[innerId, []]]);
+        const resealed = randomBytes(24 + 16 + 256);
+        const { results } = await driveServer.rotateNodes(
+            fam.organizer.userId,
+            fam.areaId,
+            root.id,
+            [
+                {
+                    id: innerId,
+                    changeSeq: work.nodes[0]!.changeSeq!,
+                    parentKeyEpoch: rotation.targetEpoch,
+                    keyEnvelope: b64(randomBytes(72)),
+                    rotated: {
+                        metadataEnvelope: b64(resealed),
+                        metadataSignature: null,
+                        metadataRekey: await rekeyMetadata(
+                            fam.organizer.who,
+                            {
+                                workspaceId: fam.areaId,
+                                nodeId: innerId,
+                                kind: 'folder',
+                                metadataVersion: 1,
+                                metadataEnvelope: resealed,
+                                keyEpoch: rotation.targetEpoch,
+                            },
+                            {
+                                envelope: inner!.metadataEnvelope!,
+                                signerId: fam.organizer.userId,
+                                signature: inner!.metadataSignature!,
+                            },
+                        ),
+                        versions: [],
+                        shares: [],
+                        links: [],
+                        unsealableLinks: [],
+                    },
+                },
+            ],
+        );
+        expect(results).toEqual([{ id: innerId, status: 'ok' }]);
+        expect(await link(editInside)).toEqual({ keyEpoch: inner!.keyEpoch, ended: false });
+        expect(
+            await driveServer.rotationWork(fam.organizer.userId, fam.areaId, root.id),
+        ).toMatchObject({ nodes: [], done: true });
+        // The share it was handed went on as ever.
+        const [share] = await db.select().from(driveShares).where(eq(driveShares.id, liveShare));
+        expect(share).toMatchObject({ revokedAt: null, keyEpoch: rotation.targetEpoch });
     });
 
     test('a share or link tried on the root after the read is refused and moves nothing, so the rotation from that read lands', async () => {

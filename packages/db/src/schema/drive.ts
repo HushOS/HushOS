@@ -564,9 +564,14 @@ export const driveShares = pgTable(
 /*
  * A link: a share without a grantee. The path token's hash finds the row; the
  * fragment secret never reaches the server; the envelope was sealed under the
- * secret and an optional password stretched with the stored salt. Viewer only,
- * with optional expiry, revocable, and counted so an owner can see it was used.
+ * secret and an optional password stretched with the stored salt. With optional
+ * expiry, revocable, and counted so an owner can see it was used.
+ *
+ * `role`: every link is a view link. No route makes an `editor` link yet; the
+ * role is here first so that no key change by an app that doesn't know them ends
+ * one (rotations.ts).
  */
+export type LinkRole = 'viewer' | 'editor';
 export const driveLinks = pgTable(
     'drive_links',
     {
@@ -580,6 +585,7 @@ export const driveLinks = pgTable(
         granterUserId: uuid('granter_user_id')
             .notNull()
             .references(() => users.id, { onDelete: 'cascade' }),
+        role: text().notNull().default('viewer').$type<LinkRole>(),
         tokenHash: bytea('token_hash').notNull().unique(),
         keyEpoch: integer('key_epoch').notNull(),
         linkEnvelope: bytea('link_envelope').notNull(),
@@ -602,6 +608,7 @@ export const driveLinks = pgTable(
     },
     (table) => [
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
+        check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
             'drive_links_record_valid',
             sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
