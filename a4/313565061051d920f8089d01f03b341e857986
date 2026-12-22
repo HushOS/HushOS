@@ -1,0 +1,330 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_852baa5e860dcc 57-68,70,72,79,290-295,297-299
+  s_4677cab5ae2f49::t_849a16bfdca3de 77-78,276-277
+  s_4677cab5ae2f49::t_b62826d180d958 73,104,107,112,406-410,412-413
+  s_4677cab5ae2f49::t_e5b611fa5bb132 411
+  s_4677cab5ae2f49::t_013ee4ce371c13 75,123,296
+  s_4677cab5ae2f49::t_f006b4bf3bb2ae 76
+crates/hushos-core/examples/identity_v3_fixtures.rs
+  s_4677cab5ae2f49::t_f5a4de21a3d779 1-91
+crates/hushos-core/fixtures/identity-v3-follow-cases.json
+  s_4677cab5ae2f49::t_e91cc7ec2ad75f 1-139,172-349
+  s_4677cab5ae2f49::t_b8331e6e68dae8 140-171
+crates/hushos-core/fixtures/identity-v3-seeds.json
+  s_4677cab5ae2f49::t_653216c03b5a42 1-61
+crates/hushos-core/fixtures/make_identity_v3_seeds.py
+  s_4677cab5ae2f49::t_52850b51712eb4 1-80
+crates/hushos-core/fixtures/sizes.json
+  s_4677cab5ae2f49::t_4d7c40d33d2ede 9-15,25-31,35-38
+  s_4677cab5ae2f49::t_5236d8eb804733 42,47
+  s_4677cab5ae2f49::t_7ac829b2720ddb 43-46
+crates/hushos-core/fixtures/web-identity-v3.json
+  s_4677cab5ae2f49::t_296bf0f58f6a6f 1-279
+crates/hushos-core/src/account.rs
+  s_4677cab5ae2f49::t_72a8ac1f600c05 12
+crates/hushos-core/src/account/identity.rs
+  s_4677cab5ae2f49::t_ce90c44670418a 19,23,38-45,205,220-223,228,241-242,248-251,259,280
+crates/hushos-core/src/account/identity_v3.rs
+  s_4677cab5ae2f49::t_881a7516938676 1-152,157-469,471-596,609-612,614-679,682-701,710-726,728-730,732-753,755-788,799-908,910-1090,1094-1107
+  s_4677cab5ae2f49::t_68f4e0459015a6 470,909,1091-1093
+  s_4677cab5ae2f49::t_9286fe4eed48c6 153-156,702-709,727,731
+  s_4677cab5ae2f49::t_27aad5f46676f4 597-608,613,680-681,754,789-798
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_3daa287957e827 28,67
+  s_4677cab5ae2f49::t_1da3e5f5c80c3e 47,49
+crates/hushos-core/src/primitives.rs
+  s_4677cab5ae2f49::t_2313b0c90da2f3 1,12,15
+  s_4677cab5ae2f49::t_38c6a5cc148740 9-10
+  s_4677cab5ae2f49::t_2d1a69038954ea 13
+  s_4677cab5ae2f49::t_a87ba1f6c885f6 7
+crates/hushos-core/src/primitives/pq.rs
+  s_4677cab5ae2f49::t_173cf9cc938ffe 15-16,23-27,29,35-36,44-45,57-59,66-75,79,82-97,215
+  s_4677cab5ae2f49::t_dd8ff78921c015 9-10,104,115-121,124-132,134-135,140-151,153-155,157,159,167-180,182,196-202
+  s_4677cab5ae2f49::t_2fd565e0946c9b 210
+crates/hushos-core/src/primitives/pq_v3.rs
+  s_4677cab5ae2f49::t_bcb3bef3928d75 1-41,42-56,57-135
+crates/hushos-core/src/primitives/signatures.rs
+  s_4677cab5ae2f49::t_abf45df17ddb81 143,1556,1564
+crates/hushos-core/src/primitives/signatures_v3.rs
+  s_4677cab5ae2f49::t_900e20f6dbdd8f 1-143
+crates/hushos-core/src/primitives/sizes.rs
+  s_4677cab5ae2f49::t_7595b1905c7c67 38,41,65-71,127-145,156-157,159-169
+  s_4677cab5ae2f49::t_8bb34e5d18f685 56,82-90,95,182-186,191
+  s_4677cab5ae2f49::t_c2c71803cbb2cb 146-152,187-190
+crates/hushos-core/tests/common/identity_v3.rs
+  s_4677cab5ae2f49::t_ac08bd81d1bdf7 1-210
+crates/hushos-core/tests/identity_v3_fixtures.rs
+  s_4677cab5ae2f49::t_cd3c302a79e5dd 1-64
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_7c4744a825c148 25,30-31,33-34,83,625-627
+  s_4677cab5ae2f49::t_8a217ac5ddb575 43,135-137,143,148-153,155-159,163,165,167-180,168-180,185,214-218,221-236,238-244,247-248,250,697,699,701-705,707-708
+  s_4677cab5ae2f49::t_4ad27bd3f6fd74 3,154,160,162-164,181-183,186,219-220,237,245-246
+  s_4677cab5ae2f49::t_826bc928fb371e 97-103,122,124,352-355,656,696,700
+  s_4677cab5ae2f49::t_02e6bad751534f 166-167
+  s_4677cab5ae2f49::t_21d434e707c4fc 140,184,633-651,665-666,706
+  s_4677cab5ae2f49::t_277f68ae61ca3f 187-213,249
+  s_4677cab5ae2f49::t_1d3786668df0b8 142
+package.json
+  s_4677cab5ae2f49::t_77fa32bdd52db3 27
+  s_4677cab5ae2f49::t_77a3f173530c5f 30
+  s_4677cab5ae2f49::t_17b39afc4c5f81 29
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_e1e01b0ba7acde 61
+  s_4677cab5ae2f49::t_6663b316670512 63
+  s_4677cab5ae2f49::t_1052c77bf5d1fb 64
+packages/crypto/scripts/identity-v3-fixtures.ts
+  s_4677cab5ae2f49::t_c19fa241400064 1-107
+packages/crypto/src/__fixtures__/core-identity-v3.json
+  s_4677cab5ae2f49::t_3d5e40cde574d4 1-283
+packages/crypto/src/account/identity-halves.ts
+  s_4677cab5ae2f49::t_cbabad2d154246 1-105
+packages/crypto/src/account/identity-reopen.test.ts
+  s_4677cab5ae2f49::t_52eb26cdbb6bb8 4,20,64-76
+packages/crypto/src/account/identity-v3-testkit.ts
+  s_4677cab5ae2f49::t_19e1375e38b56e 1-65
+packages/crypto/src/account/identity-v3.test.ts
+  s_4677cab5ae2f49::t_36877c1b45f279 1-506
+packages/crypto/src/account/identity-v3.ts
+  s_4677cab5ae2f49::t_13328aecb0387c 1-6,8-61,64-127,135-364,379-680,682-707,710,712-727,737-746,748-756,760-762,764-765,767-790
+  s_4677cab5ae2f49::t_8f879ea419b012 128-134,728-736,759,766
+  s_4677cab5ae2f49::t_b928526b930ce6 7,62-63,365-378,681,708-709,711,747,757-758,763
+packages/crypto/src/account/identity-wrap.ts
+  s_4677cab5ae2f49::t_78aa81ffcc7907 1-50
+packages/crypto/src/account/identity.ts
+  s_4677cab5ae2f49::t_8fedf6e2939a14 14
+packages/crypto/src/primitives/pq-v3.test.ts
+  s_4677cab5ae2f49::t_57fef532364c18 1-73
+packages/crypto/src/primitives/pq-v3.ts
+  s_4677cab5ae2f49::t_8afe4a11d2424b 1-56,63-85
+  s_4677cab5ae2f49::t_8fdca7204237b3 57-62
+packages/crypto/src/primitives/signatures-v3.ts
+  s_4677cab5ae2f49::t_3c117b6ac18ea9 1-206
+packages/crypto/src/primitives/signatures.ts
+  s_4677cab5ae2f49::t_2a67b75ee1458f 132,136,146,427
+packages/crypto/src/primitives/sizes.test.ts
+  s_4677cab5ae2f49::t_91e3ac74bea15f 1-2,13-32
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_ba313f210a1299 34-40,49-55,72-73,75-79,85-89
+  s_4677cab5ae2f49::t_53b45d7b0a2960 111-120,137
+  s_4677cab5ae2f49::t_01673793084308 121-136
+crates/hushos-core/fixtures/ml-dsa-87-acvp.json
+  s_4677cab5ae2f49::t_90659981c91a15 1-226
+crates/hushos-core/fixtures/ml-kem-acvp.json
+  s_4677cab5ae2f49::t_b98b5585d743d3 1-275
+crates/hushos-core/src/primitives/kem_acvp.rs
+  s_4677cab5ae2f49::t_2532afc5aea332 1-113
+packages/crypto/src/primitives/ml-dsa-acvp.test.ts
+  s_4677cab5ae2f49::t_44673659519af4 1,4-6,9-12,15-24,26-29,31,33,40-43,46,51,56-60,65-67
+packages/crypto/src/primitives/ml-kem-acvp.test.ts
+  s_4677cab5ae2f49::t_96dc41732c4d18 1-84
+crates/hushos-core/examples/seals_v3_fixtures.rs
+  s_4677cab5ae2f49::t_bac4118582076c 1-50,51,53-61,63-92
+  s_4677cab5ae2f49::t_436d0d22dd6f10 52,62
+crates/hushos-core/fixtures/web-seals-v3.json
+  s_4677cab5ae2f49::t_a8269fdde8e564 1,3-4,7-9,17,21-22,26,28-31,39,43-44,48,50-52,55-57,65,69-70,74,76-79,87,91-92,96,98-105,108,110,112-113,115-119,122,124,126-127,129-133,136,138,140-141,143-146,149,152-154,158,160-161
+  s_4677cab5ae2f49::t_79ca71236e780b 2,5-6,10-16,18-20,23-25,27,32-38,40-42,45-47,49,53-54,58-64,66-68,71-73,75,80-86,88-90,93-95,97,106-107,109,111,114,120-121,123,125,128,134-135,137,139,142,147-148,150-151,155-157,159
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_6486533683f636 17,19
+crates/hushos-core/src/drive/reports_v3.rs
+  s_4677cab5ae2f49::t_a4e06360b6cb68 1-10,11,14,16,18,19-67,68-69,80-86,92,95-137,158-167,194-236
+  s_4677cab5ae2f49::t_c81b178a7df835 12-13,15,17,70-79,87-91,93-94,138-153,168-193
+  s_4677cab5ae2f49::t_c443a41dafec39 154-157
+crates/hushos-core/src/drive/shares.rs
+  s_4677cab5ae2f49::t_5b43743b912238 94,106,168-171
+crates/hushos-core/src/drive/shares_v3.rs
+  s_4677cab5ae2f49::t_d37e4c76f5d923 1-16,20-27,28-41,43-53,55-76,78-86,88-97,100-101,104-107,109-111,113-137,138-140,142-144,146-147,149-184,187-200,201-216,218-225,227-246,248-284,286-314,316-334,335-340
+  s_4677cab5ae2f49::t_bf12440e02ca02 17-19,42,54,77,87,98-99,102-103,108,141,145,148,185-186,217,226,247,285,315
+  s_4677cab5ae2f49::t_0ecf80af0df615 112
+crates/hushos-core/src/primitives/sealing_v3.rs
+  s_4677cab5ae2f49::t_8018febdf9df0d 1-16,18-23,25-26,28-145,148-152,154-156,158-159,162-163,203-226
+  s_4677cab5ae2f49::t_5b11b36ecd9a63 17,24,27,227-233,236-243,244-278,279-290,293-309
+  s_4677cab5ae2f49::t_270910be8a4d77 291-292
+  s_4677cab5ae2f49::t_7be316c21061fa 146-147,153,160-161
+  s_4677cab5ae2f49::t_0d5178d8c651e2 157,164-202
+crates/hushos-core/tests/common/seals_v3.rs
+  s_4677cab5ae2f49::t_b9f1673e69d5c1 1-30,32-38,40-41
+  s_4677cab5ae2f49::t_8d5ac7d35aae01 31,39
+crates/hushos-core/tests/seals_v3_fixtures.rs
+  s_4677cab5ae2f49::t_df9e2c45f762ab 1-43,45-51,52,55-58
+  s_4677cab5ae2f49::t_d108022144a9e2 44,53-54
+packages/crypto/scripts/seals-v3-fixtures.ts
+  s_4677cab5ae2f49::t_d12669daaccc34 1-3,11-13,15-61,62-67,83-85,88-89,91-97
+  s_4677cab5ae2f49::t_39563490345bfb 4-10,14,68-82,86-87,90
+packages/crypto/src/__fixtures__/core-seals-v3.json
+  s_4677cab5ae2f49::t_315128115794d4 1-156
+packages/crypto/src/drive/reports-v3.test.ts
+  s_4677cab5ae2f49::t_f7a686232cbe7c 1-2,9-10,12-16,17,19-20,26,34-38,40-61,62-66,71-139,142,168
+  s_4677cab5ae2f49::t_8d3d4e94ecb1d0 3-8,11,18,21-25,27-33,39,67-70,140-141,143-167
+packages/crypto/src/drive/reports-v3.ts
+  s_4677cab5ae2f49::t_10814478fa2292 2,4,8,9-18,9-10,12-18,21,22-23,22,23,41-42,47-48,51,52,60-63,66,68
+  s_4677cab5ae2f49::t_40247ac3d8d578 5-7,25-35,37-40
+  s_4677cab5ae2f49::t_9b01cf3873da71 1,3,11,19-20,24,36,43-46,49-50,53-59,64-65,67
+packages/crypto/src/drive/seals-v3-fixtures.test.ts
+  s_4677cab5ae2f49::t_7e1bfa28af2dea 1-3,6-10,12-30,32-46
+  s_4677cab5ae2f49::t_c7323abde58952 4-5,11,31
+packages/crypto/src/drive/seals-v3-testkit.ts
+  s_4677cab5ae2f49::t_6f15ce6019d7aa 1-26,33-50,61,63-71
+  s_4677cab5ae2f49::t_837055651cd7b6 27-32,51-60,62
+packages/crypto/src/drive/shares-v3.test.ts
+  s_4677cab5ae2f49::t_0c2148b0b1e447 1-17,18-23,25-33,42-97,98-103,110-244,246-248,252
+  s_4677cab5ae2f49::t_fbef5711b0d0d4 24,34-41,104-109,245,249-251
+packages/crypto/src/drive/shares-v3.ts
+  s_4677cab5ae2f49::t_5db439cfa4ea06 1-14,19,22-26,28-40,42-51,53-55,57-61,63-65,67
+  s_4677cab5ae2f49::t_560fa0eb0e3972 15-18,20-21,27,41,52,56,62
+  s_4677cab5ae2f49::t_0db4128b52d492 66
+packages/crypto/src/primitives/sealing-v3.ts
+  s_4677cab5ae2f49::t_83533b1da0ab9b 1-170,173-177,179-184,185-188,237-261,263-269
+  s_4677cab5ae2f49::t_97dbd299eba5df 270-276,279-356,363-387
+  s_4677cab5ae2f49::t_7ac50c5d83c18b 357-362
+  s_4677cab5ae2f49::t_277d62e160ee1c 200-236,262
+  s_4677cab5ae2f49::t_355b8c2daef00b 171-172,178,189-199
+packages/crypto/src/groups/family-v3-fixtures.test.ts
+  s_4677cab5ae2f49::t_4f6e337ec2df26 1-9,11-28,32-34
+  s_4677cab5ae2f49::t_f032c721f2d650 29-31
+  s_4677cab5ae2f49::t_df9dff6c09357a 10
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_e356e0c033d37d 40,45-46,50-54,500,503,515,536,538,801,803,805-806,1779,1939,1942-1943,1965,1980,1987-1988,2007,2013,2026,2200,2271,2274,2279,2281,2283-2285,2298,2300,2302-2304,2333,2423-2424,2426-2427
+crates/hushos-core/examples/family_v3_fixtures.rs
+  s_4677cab5ae2f49::t_fb2595ee9bb734 1-75
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_b4bde41fd27ec3 1951-1964
+  s_4677cab5ae2f49::t_4e852782ba7840 13
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_160165f661ac25 13-18,121,126,128,162,186,189,192,320,341,556
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_9d4f1f3ddd6384 86,148-149,353,459,1457,1460-1462,1464-1466,1503,1509,2628,2932-2935,3325,3337,3400,3414,3826,3838-3841,4123-4126
+  s_4677cab5ae2f49::t_0c3f4466591861 2198
+  s_4677cab5ae2f49::t_b6fb9a2f6db68a 1164-1167,1458-1459,1463
+packages/crypto/src/groups/family-v3-testkit.ts
+  s_5738c69af940c7::t_9ae876c9a7c218 1-50,54,59-82
+  s_4677cab5ae2f49::t_759a307c627ee4 51-53,55-58
+crates/hushos-core/fixtures/web-family-v3.json
+  s_4677cab5ae2f49::t_778729bbf6002c 1-160
+crates/hushos-core/src/groups/groups.rs
+  s_4677cab5ae2f49::t_3b358b1defd815 30,1377,1636-1642
+  s_4677cab5ae2f49::t_a81b1a0228351d 11-12,23-25,27-29,32,34,50-51,67,72-73,82-116,131-132,149-158,161,170-175,177-181,193,203,208,211,213-214,218,220-227,246,770-793,798-799,802,804-805,828,847-860,879,884-885,906,936,938-939,944,978,996,1001,1045-1048,1059-1065,1067,1071-1075,1077,1079,1083-1084,1094-1096,1099-1102,1127,1129-1130,1133,1142-1148,1152-1155,1194-1195,1207-1208,1221-1228,1324-1373,1376,1378-1392,1402-1403,1416-1417,1439-1463,1478-1479,1481-1483,1528-1529,1555-1576,1582-1584,1588-1589,1894,1929-1931,1935-1963,2257-2258,2275-2282,2287,2419-2423,2434
+packages/crypto/src/__fixtures__/core-family-v3.json
+  s_d33dc31a7ae812::t_1a5414b52672a0 1-90
+crates/hushos-core/src/groups/succession_path.rs
+  s_4677cab5ae2f49::t_3a7f878832d561 6-8,31-34,68,86-92,96-107,173-187,192,202-206,214,219-220,222-223,235,240-247,254,260,267-270,274-280,282,289,292,306,310,313-314,317,321
+crates/hushos-core/tests/family_v3_fixtures.rs
+  s_4677cab5ae2f49::t_4c36ce812a2a81 1-47
+packages/crypto/src/groups/family-v3-fixture-testkit.ts
+  s_4677cab5ae2f49::t_c5911db407a912 1-99,105-171
+  s_4677cab5ae2f49::t_9e9ad6d3f87341 100-104
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_2568a5ce3370f4 14,24-25,27,214-215,218,244-245,251,264,464,479
+crates/hushos-core/tests/common/family_v3.rs
+  s_4677cab5ae2f49::t_6e1fbb0a932b1a 1-2,4-102
+  s_4677cab5ae2f49::t_7244eca8eb0b4b 3
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_bc190550307323 20-21,23-25,30,34-36,38-39,851,855,873,891,948,2043,2199,2202,2204,2233,2247,2251,2288-2298,2307,2313,2324,2519,2585,2589-2590,2596-2597,2606-2608,2686-2711,2723,2734,2744,2759,2852-2853,3119,3891,6354-6362,6369-6377,6399,6408,6410,6423-6431,6460,6471,6488,6495,6711,6716
+  s_4677cab5ae2f49::t_71f85cc3fe884d 3126,6540
+  s_4677cab5ae2f49::t_d03b039d36d893 6383,6433,6466
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_cf4c47e7e060fb 18-26,36,44-45,47-51,54-55,66-69,74,82-114,132,134,137,148,150,153-155,171,174-175,179-184,187,196,201-202,204,212,215-216,221,223,227,571,597,624,658,661,663-664,668-670,706,729,743-744,775,802-807,813-823,826,830,832,834,844-845,847-848,885,895-901,905-906,937,940-941,951,954-955,984-990,995-1010,1014-1058,1145,1184,1196,1242,1422
+  s_4677cab5ae2f49::t_490c00e18c88af 46,1060-1072,1479
+  s_4677cab5ae2f49::t_ea7c977ab915d2 1059
+  s_4677cab5ae2f49::t_0512fed64fcc14 133
+crates/hushos-core/src/groups/invitation.rs
+  s_4677cab5ae2f49::t_ff6d815e4bb4da 14-15,25-27,33-34,157,170,173-184,186-187,206,209-216,219-249
+crates/hushos-core/src/primitives/identity_signatures.rs
+  s_4677cab5ae2f49::t_f632271bc7a89b 1-69
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_6bb67e3ecf3e75 25-29,32,35,55,244-247,274
+packages/crypto/scripts/family-v3-fixtures.ts
+  s_4677cab5ae2f49::t_0f9d1edae184f3 1-9,11-59
+  s_4677cab5ae2f49::t_0898a2fa845d02 10
+crates/hushos-core/src/groups/family_v3_tests.rs
+  s_4677cab5ae2f49::t_5a16d0c9ca487f 1-18,24-34,37-431,519-798
+  s_4677cab5ae2f49::t_02009b87ab938b 478-518
+  s_4677cab5ae2f49::t_86b863fa01e6f0 19-23,35-36,432-472,474-477
+  s_4677cab5ae2f49::t_38ffe2a588e3e2 473
+packages/crypto/src/primitives/identity-signatures.ts
+  s_5738c69af940c7::t_569cc9f33057e2 1-77
+packages/crypto/src/groups/succession-path.ts
+  s_4677cab5ae2f49::t_23eaf2f8279dfd 2-4,25-28,61,76,83,85-87,97-100,102,117,120,130-157,164,174,176-178,192-195,205,207-210,213,216-218,231,235,243-246,249-251,253-257,262-263,272,274-280
+packages/crypto/src/groups/family-v3.test.ts
+  s_5738c69af940c7::t_51bc6fd8a37df3 1-4,6-29,31-364,454-468,473-554,556-794
+  s_4677cab5ae2f49::t_3f6f293d894d85 5,30,365-453
+  s_4677cab5ae2f49::t_dd38aa0dc26ff1 469-472,555
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_d8565e3dceec90 24,153,927
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_54ebcf86f709d4 45-48,491,943,1052-1053,1065-1066,1326-1339,1652
+crates/hushos-core/src/groups/outbox_upgrade.rs
+  s_4677cab5ae2f49::t_53ce66df48b45f 1-70
+packages/crypto/src/groups/outbox-upgrade.ts
+  s_5738c69af940c7::t_417f6b61e41476 1-56
+packages/crypto/src/groups/invitation.ts
+  s_4677cab5ae2f49::t_662b9abe138de2 14-19,22-29,139,161-164,172,187-196,203-230,237,240,281,283
+crates/hushos-core/src/groups.rs
+  s_4677cab5ae2f49::t_3c41478742c3fa 6,9,18
+  s_4677cab5ae2f49::t_e9e73f9200d9dd 7-8
+packages/crypto/src/groups/group-testkit.ts
+  s_4677cab5ae2f49::t_ec988c1978d688 59,61,72,152-167,171-172,174-176,185,188,203-206,610
+  s_4677cab5ae2f49::t_cb15cd2060ffdf 340,1456,1916
+docs/groups-design.md
+  s_4677cab5ae2f49::t_0d13a86129e0ac 273-276
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_7644a18caa74bb 991
+packages/crypto/src/groups/group-fixtures.test.ts
+  s_4677cab5ae2f49::t_391b74f3fe23d9 164,170-175,189-191,427
+packages/crypto/src/groups/group-trust.test.ts
+  s_4677cab5ae2f49::t_0f70e7c983d10f 2514
+packages/crypto/src/groups/groups.test.ts
+  s_4677cab5ae2f49::t_2691a6af6fd51c 390,393,396-398
+packages/crypto/src/groups/join-testkit.ts
+  s_4677cab5ae2f49::t_7e93b8982c07d0 443
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_5c0836094b6dd2 702
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_288e5f0cdac4af 849,913,1014,1196,1224,3683
+crates/hushos-core/fixtures/family-v3-cases.json
+  s_4677cab5ae2f49::t_ee5443ae3aaf78 1-1710
+packages/crypto/scripts/family-v3-cases.ts
+  s_4677cab5ae2f49::t_687865c2afce2e 1-3,5-577
+  s_4677cab5ae2f49::t_a5825f23462fba 4
+crates/hushos-core/src/groups/family_v3_cases_tests.rs
+  s_4677cab5ae2f49::t_deffc57941897d 1-259
+packages/crypto/src/groups/family-v3-cases.test.ts
+  s_4677cab5ae2f49::t_f297e7e7004644 1-7,9-138
+  s_4677cab5ae2f49::t_50962cc1128360 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a4313565061051d920f8089d01f03b341e857986",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  },
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_5738c69af940c7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a6e4382ce7dcd6433",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d33dc31a7ae812": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29f00-13a2-7d11-82e8-9f264f8314b2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

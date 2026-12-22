@@ -1,0 +1,18 @@
+packages/crypto/src/drive/content-root.ts
+  h_f7ba60a6997566 62,85-86,89,94
+packages/crypto/src/drive/content-v4.test.ts
+  h_f7ba60a6997566 126-133
+packages/crypto/src/primitives/signature-batch.ts
+  h_f7ba60a6997566 59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3e4aa043580791d5042a62ba2c03e2948fca15d8",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
