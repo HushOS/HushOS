@@ -224,7 +224,9 @@ extension FakeDrive {
         try locked {
             guard let old = nodes[id], let folder = old.parentId, let parent = nodes[folder], let shelf else { return }
             let (named, fresh) = (MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: old.metadataVersion), try randomBytes(length: 32))
-            let name = try metadataOpen(ctx: named, nodeKey: try serverKey(id), envelope: try base64urlDecode(value: old.metadataEnvelope))
+            let before = try serverKey(id)
+            previousKeys[id, default: [:]][old.keyEpoch] = before
+            let name = try metadataOpen(ctx: named, nodeKey: before, envelope: try base64urlDecode(value: old.metadataEnvelope))
             let wrap = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: folder, parentKeyEpoch: parent.keyEpoch, keyEpoch: old.keyEpoch + 1),
                                     parentKey: try serverKey(folder), nodeKey: fresh)
             var row = NodeView(id: id, workspaceId: workspace, parentId: folder, kind: old.kind, keyEpoch: old.keyEpoch + 1, parentKeyEpoch: parent.keyEpoch,

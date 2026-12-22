@@ -422,7 +422,7 @@ final class FakeDrive: @unchecked Sendable {
     var beforeRotationSend: (([String]) throws -> Void)?
     /* Each node's key as the server's envelopes hold it now, at its key epoch, and the ones before a re-key by epoch. */
     private var keys: [String: Data] = [:]
-    private var previousKeys: [String: [UInt64: Data]] = [:]
+    var previousKeys: [String: [UInt64: Data]] = [:]
     /* A rotation still running keeps its target: starting it again resumes it, as the server does. */
     private(set) var running: [String: UInt64] = [:]
     /* Every client-chosen id a create sent, with its kind and seed, in order: what the server derived and compared. */

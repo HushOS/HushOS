@@ -946,30 +946,66 @@ extension OnFakeDrive {
      * version under the key the file has by then. Fails if it goes under the one the version was begun with: the file would have
      * no name anyone can open.
      */
-    @Test func aVersionAnsweredAfterAKeyChangeIsNamedUnderTheKeyTheFileHasNow() async throws {
+    @Test(arguments: [false, true]) func aVersionAnsweredAfterAKeyChangeIsNamedUnderTheKeyTheFileHasNow(folderToo: Bool) async throws {
         let b = try await bench()
         let server = b.server
         for folder in [server.root, server.b] { _ = try await b.vault.listChildren(of: folder) }
         let g = try #require(await b.vault.item(server.g))
+        let file = try saved()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try rekeyWhileAnswering(server, folderToo ? [server.b, server.g] : [server.g])
+        let item = try await b.vault.upload(fileURL: file, name: g.name, mime: nil, in: server.b, replacing: g)
+        #expect(server.intercept == nil && item.metadata.size == 10)
+        #expect(try name(server.g, server).size == 10)
+    }
+
+    /*
+     * The same for an upload the queue finishes in another launch, which has the file's key only from a row it lists, before the
+     * answer or after it. Fails if the key from before is taken for the later row's (with the folder's new keys the row alone
+     * can't say otherwise), or if the name is left without its size for good: the queue counts the upload as done.
+     */
+    @Test(arguments: [false, true], [false, true]) func anUploadFinishedAfterAKeyChangeIsNamedUnderTheKeyTheFileHasNow(folderToo: Bool, listed: Bool) async throws {
+        let b = try await bench()
+        let server = b.server
+        for folder in [server.root, server.b] { _ = try await b.vault.listChildren(of: folder) }
+        let g = try #require(await b.vault.item(server.g))
+        let file = try saved()
+        let directory = file.deletingLastPathComponent().appendingPathComponent("sealed-" + UUID().uuidString, isDirectory: true)
+        defer { for made in [file, directory] { try? FileManager.default.removeItem(at: made) } }
+        let sealed = try await b.vault.sealUpload(fileURL: file, name: g.name, mime: nil, in: server.b, replacing: g, thumbnail: nil, into: directory)
+        let later = try await phone(server, b.folder)
+        if listed { for folder in [server.root, server.b] { _ = try await later.listChildren(of: folder) } }
+        try rekeyWhileAnswering(server, folderToo ? [server.b, server.g] : [server.g])
+        let item = try await later.finishUpload(sealed, etags: Dictionary(uniqueKeysWithValues: (1 ... sealed.partCount).map { ($0, "\"part\"") }))
+        #expect(server.intercept == nil && item.metadata.size == 10)
+        #expect(try name(server.g, server).size == 10)
+    }
+
+    /* Ten bytes to save as a new version. */
+    func saved() throws -> URL {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("saved-" + UUID().uuidString)
         try Data(repeating: 1, count: 10).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        var late = false
+        return file
+    }
+
+    /* The next completion lands, and is answered only after another device gave `ids` new keys, parents first. */
+    func rekeyWhileAnswering(_ server: FakeDrive, _ ids: [String]) throws {
         server.intercept = { [unowned server] _, path, body in
-            guard !late, path.last == "complete" else { return nil }
-            late = true
+            guard path.last == "complete" else { return nil }
+            server.intercept = nil
             var request = URLRequest(url: URL(string: "https://drive.test/" + path.joined(separator: "/"))!)
             request.httpMethod = "POST"
             _ = try server.answer(request, body: try JSONSerialization.data(withJSONObject: body))
-            try server.rekeyedBy(Self.carol, server.g)
-            return (200, ["status": "ready", "node": try KeptShelf.row(try #require(server.nodes[server.g]))])
+            for id in ids { try server.rekeyedBy(Self.carol, id) }
+            return (200, ["status": "ready", "node": try KeptShelf.row(try #require(server.nodes[ids.last!]))])
         }
-        let saved = try await b.vault.upload(fileURL: file, name: g.name, mime: nil, in: server.b, replacing: g)
-        #expect(late && saved.metadata.size == 10)
-        let row = try #require(server.nodes[server.g])
-        let named = try metadataOpen(ctx: MetadataContext(workspaceId: server.workspace, nodeId: server.g, metadataVersion: row.metadataVersion),
-                                     nodeKey: try #require(server.currentKey(server.g)), envelope: try base64urlDecode(value: row.metadataEnvelope))
-        #expect(named.name == "g.txt" && named.size == 10)
+    }
+
+    /* The name record as any device opens it, under the key the server's envelopes lead to. */
+    func name(_ id: String, _ server: FakeDrive) throws -> NodeMetadata {
+        let row = try #require(server.nodes[id])
+        return try metadataOpen(ctx: MetadataContext(workspaceId: server.workspace, nodeId: id, metadataVersion: row.metadataVersion),
+                                nodeKey: try #require(server.currentKey(id)), envelope: try base64urlDecode(value: row.metadataEnvelope))
     }
 
     /* A move and a rename name the number of the row whose key was opened, the move as the same key: the server keeps nothing. */
