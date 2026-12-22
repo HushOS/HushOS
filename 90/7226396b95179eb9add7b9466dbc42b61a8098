@@ -1,0 +1,63 @@
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_0122ce2994a597 57-59,202
+docs/photos-design.md
+  s_4677cab5ae2f49::t_d6107e3bcb7262 139,186,333
+packages/drive/src/backup.ts
+  s_4677cab5ae2f49::t_6e2f0b7cd01819 1-6,8-31,33-56,71-82,86-102,104-162,164-185,187-193,197-199,203,206-213
+  s_4677cab5ae2f49::t_a997764c9d3dcf 7,32,57-70,83-85,103,163,186,194-196,200-202,204-205
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_3a40022a007e14 27-28,57-64,135-142
+crates/hushos-core/fixtures/backup-record-cases.md
+  s_4677cab5ae2f49::t_16f05c4ed661d1 82
+  s_4677cab5ae2f49::t_d69bc5fe713e2e 49-50
+  s_4677cab5ae2f49::t_0a3331c07b15af 54,84-85
+apps/web/src/lib/drive/backup-here.ts
+  s_4677cab5ae2f49::t_7e19693a3c6f37 1-79,91-104
+  s_4677cab5ae2f49::t_59af17103701a7 80-90
+packages/drive/package.json
+  s_4677cab5ae2f49::t_26d8fa1fc3815d 24
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_caafd112d46e41 206-208,335-336,340,344,346-347,349,352,421-424,541,543-544,546-548,573,580,631,638,883-914,1008,1029,1041-1046
+  s_4677cab5ae2f49::t_46ee3ccbc34f58 33,337-339,341-343,345,348,350-351,579,637,761,1054,1068,1152,1319,1329-1330,1446,1664,1679-1680,1704
+packages/drive/src/backup.test.ts
+  s_4677cab5ae2f49::t_db07f0a86fb103 1-21,28-46,49-54,58-86,88-187,189-194,196-205,207-214,216-224,226-236,238-246,248-249,287
+  s_4677cab5ae2f49::t_adebe84325b550 22-27,47-48,55-57,87,188,195,206,215,225,237,247,250-286
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_d10e869bf73fd9 4,6,46-47,131-136,138,379-429,431-443,445-475,477-494,496-498,500-501,502,508,514,529-532,832,860,869,878,945,1053,1099,1125,1133,1220
+  s_4677cab5ae2f49::t_0ec7eafcc7a660 137,430,444,476,495,499,503-507,509-513,515-528
+apps/web/src/lib/drive/backup-here.test.ts
+  s_4677cab5ae2f49::t_4ba771c39c4280 1-26
+crates/hushos-core/fixtures/backup-record-cases.json
+  s_4677cab5ae2f49::t_95b74dd607615d 2973-3058
+  s_4677cab5ae2f49::t_45ad161fc6ecbf 5759-6113
+crates/hushos-core/src/drive/backup_record.rs
+  s_4677cab5ae2f49::t_82c6e760a39739 71-75,122-123
+  s_4677cab5ae2f49::t_08eea9cec18ea1 153-159,711-736
+packages/crypto/scripts/backup-record-cases.ts
+  s_4677cab5ae2f49::t_80632dcdee28a7 482-487
+  s_4677cab5ae2f49::t_79523d2499a7a4 832-848,867,876,878,880
+  s_4677cab5ae2f49::t_275d6e8ccb8035 849-866,868-875,877,879,881-884
+packages/crypto/src/drive/backup-record.ts
+  s_4677cab5ae2f49::t_aa755b68fc083e 52-56,91-94,170-171
+  s_4677cab5ae2f49::t_2428b687a7ff7e 111-115,406-415
+packages/crypto/src/drive/backup-record.test.ts
+  s_4677cab5ae2f49::t_06684435c0d8c1 457-458
+crates/hushos-core/tests/backup_record_cases.rs
+  s_4677cab5ae2f49::t_10141cb642ec69 94,208-209
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "907226396b95179eb9add7b9466dbc42b61a8098",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
