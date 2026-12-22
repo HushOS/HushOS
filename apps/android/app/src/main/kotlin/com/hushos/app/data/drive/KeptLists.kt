@@ -134,6 +134,7 @@ internal object KeptLists {
             if (generation != Reservations.generation) throw com.hushos.app.data.vault.SessionEnded()
             held = null
             sealed(context)?.let { Offline.dropReadable(context, it.entries, superseded = true) }
+            Offline.dropUnnamed(context)
             started = Held(root(context), generation, of(context)) to session
         }
         Offline.changed()

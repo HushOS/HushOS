@@ -159,6 +159,8 @@ public enum Offline {
             _ = removeSealed(brought)
             dropReadable(of: brought)
             for entry in brought where entry.sealed != true { forget(entry) }
+            // One that couldn't go is still kept with it, and is asked for with it again.
+            guard isKnown(), entries(of: folder).isEmpty else { return }
             writeFolders(allFolders().filter { $0 != folder })
             let left = keepFailures()
             let mine = Set(keepFailures(in: folder.keptID).map(\.keptID.key))
@@ -243,7 +245,6 @@ public enum Offline {
      */
     static func found() -> [Entry] {
         let files = FileManager.default
-        func ids(_ folder: URL) -> [String] { ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).filter { UUID(uuidString: $0) != nil } }
         func entries(_ folder: URL, workspace: String?, family: String?) -> [Entry] {
             ids(folder).compactMap { id in
                 let item = folder.appendingPathComponent(id, isDirectory: true)
@@ -259,13 +260,37 @@ public enum Offline {
                 }
             }
         }
+        return drives().flatMap { entries($0.folder, workspace: $0.workspace, family: $0.family) }
+    }
+
+    private static func ids(_ folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { UUID(uuidString: $0) != nil } }
+
+    /* Every folder that readable files of a drive are in, by their ids. */
+    private static func drives() -> [(folder: URL, workspace: String?, family: String?)] {
         let drives = root().appendingPathComponent("drives", isDirectory: true), families = root().appendingPathComponent("family", isDirectory: true)
-        return entries(root(), workspace: nil, family: nil)
-            + ids(drives).flatMap { entries(drives.appendingPathComponent($0, isDirectory: true), workspace: $0, family: nil) }
+        return [(root(), nil, nil)]
+            + ids(drives).map { (drives.appendingPathComponent($0, isDirectory: true), $0, nil) }
             + ids(families).flatMap { group in
                 let family = families.appendingPathComponent(group, isDirectory: true)
-                return ids(family).flatMap { entries(family.appendingPathComponent($0, isDirectory: true), workspace: $0, family: group) }
+                return ids(family).map { (family.appendingPathComponent($0, isDirectory: true), $0, group) }
             }
+    }
+
+    /*
+     * What is still readable and on the list no more: a removal cut short left it. Only by a sealed list that is open, never by
+     * one that can't be told or was lost. Any entry of that id and family keeps it, whichever drive it names: a stop may have
+     * moved it and not said so yet (`separate`).
+     */
+    static func dropUnnamed() {
+        _ = changing { () -> Void in
+            guard let kept = KeptLists.sealed else { return }
+            let named = Set(kept.entries.map { KeptID(id: $0.id, workspaceId: nil, family: $0.groupId) })
+            for drive in drives() {
+                for id in ids(drive.folder) where !named.contains(KeptID(id: id, workspaceId: nil, family: drive.family)) {
+                    try? FileManager.default.removeItem(at: drive.folder.appendingPathComponent(id, isDirectory: true))
+                }
+            }
+        }
     }
 
     static func dropClearLists() {
@@ -358,7 +383,10 @@ public enum Offline {
 
     @discardableResult
     static func write(_ list: [Entry]) -> Bool {
-        if case .clear = KeptLists.of() { store(list, entriesFile) } else { KeptLists.change { $0.entries = list } }
+        guard case .clear = KeptLists.of() else { return KeptLists.change { $0.entries = list } }
+        // The sealed list was lost, and none in clear is here: one begun now would say that everything else kept isn't (`clearLists`).
+        if !isListed(), KeptStore.isBegun() { return false }
+        return store(list, entriesFile)
     }
 
     // MARK: Sealed files (KeptStore)
@@ -645,20 +673,19 @@ public enum Offline {
         } != nil
     }
 
-    /* Exactly this copy: its bytes first, so an entry always names any there are. */
+    /*
+     * Exactly this copy, off the list first: cut short, it never comes back by itself, and what is left of it goes at the next
+     * start (`dropUnnamed`). A sealed one is written down as meant to go instead (KeptStore.send).
+     */
     static func forget(_ entry: Entry) {
         _ = changing { () -> Void in
             let gone = removeSealed([entry])
             if entry.sealed == true { return dropReadable(of: [entry]) }
-            guard gone else { return }
             let others = allEntries().filter { $0 != entry }
+            guard gone, write(others) else { return }
             let place = folder(for: entry)
             // This account's own and a share's are found by their node's folder alone: one of the same id still kept keeps it.
-            if !others.contains(where: { folder(for: $0) == place }) {
-                try? FileManager.default.removeItem(at: place)
-                guard !FileManager.default.fileExists(atPath: place.path) else { return }
-            }
-            write(others)
+            if !others.contains(where: { folder(for: $0) == place }) { try? FileManager.default.removeItem(at: place) }
         }
     }
 
@@ -761,12 +788,13 @@ extension Vault {
     }
 
     /* Checked again where it is recorded: a folder proven a family's while the file came down keeps nothing of it (its items open through its ledger alone), and the copy just made goes. */
-    private func recordKept(_ item: Opened, folder: String?, gate: FamilyCopyGate) throws {
+    func recordKept(_ item: Opened, folder: String?, gate: FamilyCopyGate) throws {
         if isFamilyWorkspace(item.node.workspaceId) {
             Offline.forget(Offline.KeptID(item, family: nil))
             throw FamilyFailure(message: FamilyWords.couldntCheckKeys)
         }
-        guard try gate.perform({ Offline.remember(item, folder: folder) }) else { throw Offline.notRecorded }
+        // A readable copy that no entry named may have gone since it was found (`dropUnnamed`): the next try fetches it.
+        guard try gate.perform({ (Offline.isSealed(item) || Offline.localCopy(of: item) != nil) && Offline.remember(item, folder: folder) }) else { throw Offline.notRecorded }
     }
 
     /*

@@ -15,6 +15,7 @@ import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.FamilyKeeps
 import com.hushos.app.data.drive.KeptLists
 import com.hushos.app.data.drive.KeptRemovals
+import com.hushos.app.data.drive.KeptUnsure
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
@@ -289,8 +290,95 @@ class FamilyKeepsTest {
             assertEquals("lost: $lost", listOf("older"), bytes())
         }
         Offline.rememberFolder(app, phone.resolve(docs))
+        // Nor is a list begun that names one file and says of the others that they aren't kept.
+        val other = server.file(docs, "other.txt", "two".toByteArray())
+        assertThrows(KeptUnsure::class.java) { keepReadable(app, phone.resolve(other), "other".toByteArray()) }
+        File(app.filesDir, "offline/$other").deleteRecursively()
         phone.startKept()
         assertEquals(listOf(mine) to listOf(docs), Offline.entries(app).map { it.id } to Offline.folders(app).map { it.id })
+    }
+
+    /*
+     * The person removes a readable file and its bytes can't go, as where a stop comes between: it is off the list at once, never
+     * comes back, and the next start takes what is left.
+     */
+    @Test
+    fun whatARemovalLeftReadableGoesAtTheNextStart() {
+        val mine = server.file(server.root, "mine.txt", "one".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        keepReadable(app, phone.resolve(mine), "older".toByteArray())
+        phone.startKept()
+        val entry = entry(mine)!!
+        val version = Offline.versionFolder(app, entry.key, entry.versionId)!!
+        assertTrue(version.setWritable(false))
+        Offline.forget(app, entry.key)
+        assertTrue(version.setWritable(true))
+        newProcess()
+        assertEquals(emptyList<String>() to listOf("older"), Offline.entries(app).map { it.id } to bytes())
+        vault().startKept()
+        assertEquals(emptyList<String>() to emptyList<String>(), Offline.entries(app).map { it.id } to bytes())
+    }
+
+    /*
+     * A start clears readable files that nothing names, and only those: none while the list doesn't open or is lost, and nothing
+     * of a keep that is under way, whose older version is the only one until it lands.
+     */
+    @Test
+    fun aStartTakesOnlyReadableFilesNothingNames() {
+        val mine = server.file(server.root, "mine.txt", "one".toByteArray())
+        val rome = server.file(family.rootId, "Rome.txt", "rome".toByteArray())
+        val phone = appVault()
+        phone.buildCatalogue()
+        keepReadable(app, phone.resolve(mine), "older".toByteArray())
+        keepReadable(app, phone.item(family.workspaceId, rome)!!, "rome".toByteArray(), Offline.Family(family.groupId, null))
+        phone.startKept()
+        fun leftover(id: String, family: String?) = File(Offline.versionFolder(app, Offline.Key(id, this.family.workspaceId, family), java.util.UUID.randomUUID().toString())!!, "left.txt")
+            .run { parentFile!!.mkdirs(); writeText("left") }
+        leftover(java.util.UUID.randomUUID().toString(), null)
+        // Of an id that is kept, but not as the family's.
+        leftover(mine, family.groupId)
+        val list = File(app.filesDir, "kept/list")
+        val good = list.readBytes()
+        for (lost in listOf(false, true)) {
+            if (lost) assertTrue(list.delete()) else list.writeBytes(ByteArray(good.size))
+            newProcess()
+            Offline.dropUnnamed(app)
+            assertEquals("lost: $lost", listOf("left", "left", "older", "rome"), bytes())
+        }
+        list.writeBytes(good)
+        newProcess()
+
+        server.newVersion(mine, "newer".toByteArray())
+        phone.sync()
+        var started = false
+        phone.keepDownloaded(phone.resolve(mine)) {
+            if (!started) {
+                started = true
+                newProcess()
+                vault().startKept()
+                assertEquals(listOf("older", "rome"), File(app.filesDir, "offline").walk().filter { it.extension == "txt" }.map { it.readText() }.sorted().toList())
+            }
+        }
+        assertTrue(started)
+        assertEquals(listOf("newer", "rome"), bytes())
+    }
+
+    /* A folder is removed and one of its files can't be: it is still kept, with that file, until both can go. */
+    @Test
+    fun aFolderWhoseFileCouldntGoIsStillKept() {
+        val docs = server.folder(server.root, "Docs")
+        val mine = server.file(docs, "mine.txt", "one".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        phone.keepFolder(phone.resolve(docs))
+        val folder = Offline.folders(app).single()
+        val sealed = Offline.sealedFolder(app, entry(mine)!!)
+        assertTrue(sealed.setWritable(false))
+        assertThrows(KeptUnsure::class.java) { Offline.forgetFolder(app, folder.key) }
+        assertTrue(sealed.setWritable(true))
+        assertEquals(listOf(docs) to listOf(mine), Offline.folders(app).map { it.id } to Offline.entries(app).map { it.id })
+        Offline.forgetFolder(app, folder.key)
+        assertEquals(emptyList<String>() to emptyList<String>(), Offline.folders(app).map { it.id } to Offline.entries(app).map { it.id })
+        assertEquals(emptyList<String>(), bytes())
     }
 
     /*

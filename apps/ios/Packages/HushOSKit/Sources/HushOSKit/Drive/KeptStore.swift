@@ -148,6 +148,9 @@ struct KeptStore {
 
     private var root: URL { Self.root() }
 
+    /* Whether anything was ever sealed here: there is a kept key. */
+    static func isBegun() -> Bool { FileManager.default.fileExists(atPath: root().appendingPathComponent(key).path) }
+
     /* Everything kept as a family's, or of one folder of it; nil for an id that isn't one. */
     static func folder(family groupId: String, workspace: String?) -> URL? {
         guard ([groupId] + (workspace.map { [$0] } ?? [])).allSatisfy({ UUID(uuidString: $0) != nil }) else { return nil }

@@ -285,6 +285,82 @@ extension OnFakeDrive {
         }
 
         /*
+         * A folder is proven a family's while the list of what is kept can't be told: what was kept of it as a share's goes once
+         * it can, and the screens hear of it.
+         */
+        @Test func whatWasKeptAsAShareGoesOnceTheListCanBeTold() async throws {
+            let kit = try kit()
+            let photo = kit.family.photo
+            let entry = Offline.Entry(id: photo.id, name: "Beach.jpg", versionId: try #require(photo.currentVersion).id, size: 6, mime: nil, keptAt: "2026-12-22T10:00:00Z",
+                                      workspaceId: kit.family.workspaceId, folderId: nil)
+            let list = kit.home.appendingPathComponent("kept/list")
+            var good = Data()
+            try await Offline.$home.withValue(kit.home) {
+                let phone = try await kit.family.phone(kit.server)
+                defer { phone.done() }
+                try await phone.vault.startKept()
+                let file = Offline.file(for: entry)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("before".utf8).write(to: file)
+                try #require(Offline.write([entry]))
+                good = try Data(contentsOf: list)
+                try Data(count: good.count).write(to: list)
+                KeptLists.clear()
+            }
+            try await on(kit) { phone in
+                #expect(!Offline.isKnown() && kit.files == ["Beach.jpg"])
+                try good.write(to: list)
+                try await phone.vault.startKept()
+                #expect(Offline.entries().isEmpty && kit.files.isEmpty)
+                #expect(await phone.vault.takeEvicted().contains(photo.id))
+            }
+        }
+
+        /*
+         * A start comes while a file's newer version is on its way: the older one, still readable, stays until that one is kept,
+         * and what came down is kept. And one that found its version readable, with nothing to name it, isn't recorded once a
+         * start has taken that.
+         */
+        @Test func aStartTakesNothingFromAKeepUnderWay() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                let row = try #require(await phone.vault.item(kit.letter.ref))
+                let file = try #require(Offline.file(for: row, family: kit.family.groupId))
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("before".utf8).write(to: file)
+                try #require(Offline.remember(row, family: kit.family.groupId))
+                change(kit, try sealed("Letter.txt", Data("after".utf8), in: kit.family, server: kit.server, over: (kit.letter, Data(repeating: 7, count: 32))))
+                try await phone.vault.pullFamily(kit.family.workspaceId)
+                let (keep, directory) = try await fetched(kit.letter.id, kit, phone)
+
+                let left = kit.home.appendingPathComponent("offline/\(UUID().uuidString.lowercased())/\(UUID().uuidString.lowercased())", isDirectory: true)
+                try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
+                try Data("left".utf8).write(to: left.appendingPathComponent("left.txt"))
+
+                let next = try await kit.family.phone(kit.server)
+                defer { next.done() }
+                try await next.vault.startKept()
+                #expect(FileManager.default.fileExists(atPath: file.path))
+                #expect(!FileManager.default.fileExists(atPath: left.path), "what nothing names outlived a start")
+                guard case .landed = await FamilyKeeps(vault: phone.vault, families: phone.sync).finish(keep, from: directory) else { Issue.record("not kept"); return }
+                #expect(Offline.entries().first.flatMap(Offline.bytes) == Data("after".utf8))
+
+                let node = NodeView(id: Self.mine, workspaceId: UUID().uuidString.lowercased(), parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                                    metadataVersion: 1, metadataEnvelope: "", currentVersion: row.node.currentVersion, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+                let mine = Opened(node: node, metadata: NodeMetadata(name: "mine.txt", mime: nil, size: 5, modified: nil, attributes: [:]), nodeKey: nil)
+                let gate = await phone.vault.copyGate(familyWorkspace: nil)
+                let found = try #require(Offline.file(for: mine))
+                try FileManager.default.createDirectory(at: found.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("found".utf8).write(to: found)
+                try #require(Offline.renameReadable(mine))
+                Offline.dropUnnamed()
+                await #expect(throws: DriveAPIError.self) { try await phone.vault.recordKept(mine, folder: nil, gate: gate) }
+                #expect(!Offline.isKept(Offline.KeptID(mine, family: nil)))
+            }
+        }
+
+        /*
          * The list of what is kept can't be opened as the family goes: the family's files go all the same, nobody else's do,
          * and the removal stays noted until the list names none of them. Fails if the files wait for the list, or if one that
          * is read again later names what is gone.

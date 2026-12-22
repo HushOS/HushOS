@@ -816,8 +816,8 @@ import Testing
 
             Offline.dropUnfinished(entry.keptID)
             Offline.forget(entry.keptID)
-            // Read before the list turned: its entry can't go with it, nor does the file.
-            if list == "unsure" { Offline.forget(entry) }
+            // Read before the list turned: its entry can't go with it, nor does the file. Nor is a list begun that says so.
+            Offline.forget(entry)
             #expect(phone.has(file))
             guard list == "lost" else { return }
             let folder = Offline.KeptFolder(id: UUID().uuidString.lowercased(), name: "Docs", workspaceId: phone.drive, keptAt: "2026-12-22T10:00:00Z")
@@ -825,6 +825,87 @@ import Testing
             try phone.store().begin(key, old: Offline.clearLists, drop: Offline.dropClearLists)
             #expect(try phone.list().entries.map(\.versionId) == [entry.versionId])
             #expect(try phone.list().folders == [folder])
+        }
+    }
+
+    /*
+     * The person removes a readable file and its bytes can't go, as where a stop comes between: it is off the list at once, never
+     * comes back, and the next start takes what is left.
+     */
+    @Test func whatARemovalLeftReadableGoesAtTheNextStart() throws {
+        try onPhone { phone in
+            let key = try phone.key(), entry = phone.entry(try phone.place(), "before.txt")
+            try phone.store().change(key) { $0.entries = [entry] }
+            KeptLists.opened(key, userId: phone.userId)
+            let file = Offline.file(for: entry), version = file.deletingLastPathComponent().path
+            try FileManager.default.createDirectory(atPath: version, withIntermediateDirectories: true)
+            try Data("before".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
+            Offline.forget(entry)
+            #expect(try phone.list().entries.isEmpty)
+            #expect(phone.has(file))
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
+            Offline.dropUnnamed()
+            #expect(!phone.has(file))
+        }
+    }
+
+    /*
+     * A start clears readable files that nothing names, and only those: none while the list doesn't open or is lost, none of a
+     * file that a stop moved to its drive's folder before the list said so, and nothing of a keep that is under way.
+     */
+    @Test func aStartTakesOnlyReadableFilesNothingNames() throws {
+        try onPhone { phone in
+            let key = try phone.key(), group = UUID().uuidString.lowercased()
+            func readable(_ entry: Offline.Entry) throws -> URL {
+                let file = Offline.file(for: entry)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(entry.name.utf8).write(to: file)
+                return file
+            }
+            func byDrive(_ entry: Offline.Entry) -> Offline.Entry { var entry = entry; entry.byDrive = true; return entry }
+            let named = phone.entry(try phone.place(), "named.txt"), moved = phone.entry(try phone.place(), "moved.txt")
+            let familys = phone.entry(try phone.place(family: group), "familys.txt")
+            let stay = [try readable(named), try readable(byDrive(moved)), try readable(familys)]
+            // The last is of the named one's id, but no family's own.
+            let go = [try readable(phone.entry(try phone.place(), "a.txt")), try readable(byDrive(phone.entry(try phone.place(), "b.txt"))),
+                      try readable(phone.entry(try phone.place(family: group), "c.txt")), try readable(phone.entry(try phone.place(named.id, family: group), "d.txt"))]
+            try phone.store().change(key) { $0.entries = [named, moved, familys] }
+            KeptLists.opened(key, userId: phone.userId)
+            let (card, object) = try phone.seal("coming.txt", Data("coming".utf8))
+            let coming = try phone.store().partial(try phone.place(), card.content)
+            try object.write(to: coming)
+
+            let list = phone.path("list"), good = try Data(contentsOf: list)
+            try Data(count: good.count).write(to: list)
+            Offline.dropUnnamed()
+            #expect((stay + go).allSatisfy(phone.has), "deleted while the list can't be told")
+            try FileManager.default.removeItem(at: list)
+            Offline.dropUnnamed()
+            #expect((stay + go).allSatisfy(phone.has), "deleted while the list is lost")
+            try good.write(to: list)
+            Offline.dropUnnamed()
+            #expect(stay.allSatisfy(phone.has) && phone.has(coming))
+            #expect(!go.contains(where: phone.has))
+        }
+    }
+
+    /* A folder is removed and one of its files can't be: it is still kept, with that file, until both can go. */
+    @Test func aFolderWhoseFileCouldntGoIsStillKept() throws {
+        try onPhone { phone in
+            let folder = Offline.KeptFolder(id: UUID().uuidString.lowercased(), name: "Docs", workspaceId: phone.drive, keptAt: "2026-12-22T10:00:00Z")
+            let place = try phone.place()
+            try phone.keep(place, "mine")
+            try phone.store().change(try phone.key()) { ($0.entries[0].folderId, $0.folders) = (folder.id, [folder]) }
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let version = phone.store().folder(place).path
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
+            Offline.forgetFolder(folder.keptID)
+            #expect(Offline.keptFolders() == [folder] && Offline.entries(of: folder).map(\.id) == [place.nodeId])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
+            Offline.forgetFolder(folder.keptID)
+            #expect(Offline.keptFolders().isEmpty && Offline.entries().isEmpty)
+            #expect(phone.files() == ["kept-key", "list"])
         }
     }
 

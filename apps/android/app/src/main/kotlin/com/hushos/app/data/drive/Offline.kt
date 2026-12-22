@@ -191,15 +191,15 @@ object Offline {
         if (earlier != now) writeFolders(context, list.filterNot(key::names) + now)
     }
 
-    /* A kept folder off the phone: its record, every file that came with it, and their failures. */
+    /* A kept folder off the phone: every file that came with it, then its record and their failures. A file that couldn't go is still kept with it. */
     fun forgetFolder(context: Context, key: Key) = synchronized(LOCK) {
-        val list = recordedFolders(context)
-        if (list.any(key::names)) writeFolders(context, list.filterNot(key::names))
         val brought = recorded(context).filter(key::brought)
         // All at once: the list is written once for them, not once for each.
         removeSealed(context, brought)
         dropReadable(context, brought)
         for (entry in brought) if (!entry.sealed) forget(context, entry.key)
+        val list = recordedFolders(context)
+        if (list.any(key::names)) writeFolders(context, list.filterNot(key::names))
         val failures = failures(context)
         if (failures.any(key::brought)) writeFailures(context, failures.filterNot(key::brought))
     }
@@ -239,9 +239,25 @@ object Offline {
                 Entry(id, file.name, version, file.length(), null, Instant.ofEpochMilli(file.lastModified()).toString(), workspaceId, family = family)
             }
         }
+        return drives(context).flatMap { (folder, workspaceId, family) -> entries(folder, workspaceId, family) }
+    }
+
+    /* Every folder that readable files of a drive are in, by their ids. */
+    private fun drives(context: Context): List<Triple<File, String?, Family?>> {
         val families = File(root(context), FAMILY)
-        return entries(root(context), null, null) +
-            names(families).flatMap { group -> names(File(families, group)).flatMap { entries(File(File(families, group), it), it, Family(group, null)) } }
+        return listOf(Triple(root(context), null, null)) +
+            names(families).flatMap { group -> names(File(families, group)).map { Triple(File(File(families, group), it), it, Family(group, null)) } }
+    }
+
+    /*
+     * What is still readable and on the list no more: a removal cut short left it. Only by a sealed list that is open, never by
+     * one that can't be told or was lost. Any entry of that id and family keeps it, whichever drive it names.
+     */
+    internal fun dropUnnamed(context: Context) = synchronized(LOCK) {
+        val kept = KeptLists.sealed(context) ?: return@synchronized
+        fun name(id: String, family: Family?) = id.lowercase() to family?.groupId?.lowercase()
+        val named = kept.entries.mapTo(HashSet()) { name(it.id, it.family) }
+        for ((folder, _, family) in drives(context)) for (id in names(folder)) if (name(id, family) !in named) File(folder, id).deleteRecursively()
     }
 
     /* Null for a list that isn't read whole: part of a list is not the list. */
@@ -278,6 +294,8 @@ object Offline {
     @android.annotation.SuppressLint("ApplySharedPref")
     private fun write(context: Context, list: List<Entry>, atOnce: Boolean = false) {
         if (KeptLists.of(context) != KeptLists.State.Clear) { KeptLists.change(context) { it.copy(entries = list) }; return }
+        // The sealed list was lost, and none in clear is here: one begun now would say that everything else kept isn't (`clearLists`).
+        if (!isListed(context) && File(KeptLists.root(context), KeptStore.KEY).exists()) throw KeptUnsure(KeptDoubt.MISSING)
         val edit = prefs(context).edit().putString(KEY, JSONArray(list.map(::json)).toString())
         if (atOnce) edit.commit() else edit.apply()
     }
@@ -390,13 +408,16 @@ object Offline {
         KeptRemovals.clear()
     }
 
-    /* A kept file off the phone: its record, and every version of it here, recorded or not. */
+    /*
+     * A kept file off the phone: its record, and every version of it here, recorded or not. The record first, on the disk before
+     * the rest: cut short, it never comes back by itself, and what is left of it goes at the next start (`dropUnnamed`).
+     */
     fun forget(context: Context, key: Key) = synchronized(LOCK) {
         // Its entry couldn't go with it, and would bring it back.
         if (!isKnown(context)) return@synchronized
         removeSealed(context, recorded(context).filter(key::names))
         val list = recorded(context)
-        if (list.any(key::names)) write(context, list.filterNot(key::names))
+        if (list.any(key::names)) write(context, list.filterNot(key::names), atOnce = true)
         folderOf(context, key)?.deleteRecursively()
         Unit
     }

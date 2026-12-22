@@ -192,8 +192,14 @@ extension Vault {
                                   old: Offline.clearLists)
             // A list that was lost has the lists in clear in it now, if they were still here.
             try store.begin(key, old: { nil }, drop: Offline.dropClearLists)
-            session.whileOpen { Offline.dropReadable(of: Offline.allEntries(), superseded: true) }
+            session.whileOpen {
+                Offline.dropReadable(of: Offline.allEntries(), superseded: true)
+                Offline.dropUnnamed()
+            }
         }
+        // Folders proven a family's while the list couldn't be told: what was kept of them as a share's goes now.
+        let areas = familyWorkspaces
+        if !areas.isEmpty { evictedRows.formUnion(session.whileOpen { Offline.forgetWorkspaces(areas, ids: []) } ?? []) }
     }
 
     /* The settings key's envelope as the server has it now, never the one held here; one gets made for an account that has none. */
