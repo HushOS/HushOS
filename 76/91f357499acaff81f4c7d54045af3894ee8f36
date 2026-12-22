@@ -1,0 +1,44 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  h_f7ba60a6997566 373,1300,1389,2533,2829,2943,3061,3840,3877,3884-3885,3890-3891,3901
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  h_f7ba60a6997566 200-201,635,638,842,852
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  h_f7ba60a6997566 394-395
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  h_f7ba60a6997566 426,800,1944,2222,2226,2477,2486,3551,3693,4477,4486,4632,4703,4732-4733,5218,5259
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  h_f7ba60a6997566 520,529
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  h_f7ba60a6997566 277,286,290,501,556,643,700,723,732,1026
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  h_f7ba60a6997566 502,582,614,648,796,817,854,902,922,927,974,1023,1144,1273-1274,1327-1330,1332,1493,1519
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  h_f7ba60a6997566 292,352
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  h_f7ba60a6997566 566
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  h_f7ba60a6997566 338,361
+apps/ios/App/Drive/ActionSheets.swift
+  h_f7ba60a6997566 134,205,320,380,404,520,837,867
+apps/ios/App/Drive/DriveStore.swift
+  h_f7ba60a6997566 1359-1360,2107,2117,2335
+apps/ios/App/Drive/NodeActions.swift
+  h_f7ba60a6997566 575
+apps/ios/App/Drive/RecentsView.swift
+  h_f7ba60a6997566 916,919
+apps/ios/App/Sharing/Received.swift
+  h_f7ba60a6997566 147,384,552,604,626,629,646,821-822
+apps/ios/App/Sharing/Sharing.swift
+  h_f7ba60a6997566 259,339,355,479,821,836,842,860,954,1058,1229
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7691f357499acaff81f4c7d54045af3894ee8f36",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
