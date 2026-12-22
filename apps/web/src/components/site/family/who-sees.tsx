@@ -1,6 +1,6 @@
 import { fileTypeHue } from '@hushos/drive/colour';
 import { cn } from 'cn';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { FolderMark } from '@/components/marks/folder-mark';
 import { SheetMark } from '@/components/marks/sheet-mark';
 import { Dots } from '@/components/site/dots';
@@ -9,80 +9,39 @@ import { container, H2, section, sectionHeading, SiteSwitch } from '@/components
 
 /*
  * "Who can see what?": your own files and the family folders, as someone in the family, whoever
- * manages it, and HushOS see them. The numbers are a made-up family's; what each side sees is what
- * the server stores and sends (/security/exact#sees).
+ * manages it, and HushOS see them. The answers are about names and contents; what each side does
+ * learn is said in full under them, from what the server stores and sends (/security/exact#sees).
  */
 
 type Who = 'member' | 'manager' | 'hushos';
 
-const people: Record<Who, { name: string; sees: string; seen: string; note: ReactNode }> = {
+const people: Record<
+    Who,
+    { name: string; theirs: string; label: string; folders: 'Yes' | 'No'; learns: string }
+> = {
     member: {
         name: 'Someone in the family',
-        sees: 'What they see',
-        seen: 'Nothing',
-        note: 'Unless you share something with them. Then they see that, and nothing else.',
+        theirs: 'What they see',
+        label: 'Nothing',
+        folders: 'Yes',
+        learns: 'They do see how much the whole family stores, your name and email address, and anything you share with them.',
     },
     manager: {
         name: 'Whoever manages it',
-        sees: 'What they see',
-        seen: '61 GB used',
-        note: 'Paying for the plan doesn’t change any of this.',
+        theirs: 'What they see',
+        label: 'Nothing',
+        folders: 'Yes',
+        learns: 'They do see how much space you use, to the GB, your name and email address, and what you share with them or from the family folders.',
     },
     hushos: {
         name: 'HushOS',
-        sees: 'What we see',
-        seen: '412 files, about 61 GB',
-        note: (
-            <>
-                If someone who can open an item reports it, we can open that item too. Checking each
-                other’s twelve words makes sure of the family folders. Until two of you have,
-                whoever runs the server could hand in keys of its own when someone joins.{' '}
-                <PageLink to="/security/exact#sees" className="text-link">
-                    How checking works
-                </PageLink>
-            </>
-        ),
+        theirs: 'What we have',
+        label: 'Locked',
+        folders: 'No',
+        learns: 'We do know how many files you have, about how big they are, when you save them, who you share them with, and your name and email address.',
     },
 };
 const order: Who[] = ['member', 'manager', 'hushos'];
-
-/* `open` marks the answers where that side does learn something, so they read apart from the rest. */
-type Answer = string | { open: string };
-const facts: { what: string; answers: Record<Who, Answer> }[] = [
-    {
-        what: 'What your files are called',
-        answers: { member: 'No', manager: 'No', hushos: 'No' },
-    },
-    { what: 'What’s in them', answers: { member: 'No', manager: 'No', hushos: 'No' } },
-    {
-        what: 'How many you have',
-        answers: {
-            member: 'No',
-            manager: 'No',
-            hushos: { open: 'Yes. We store each one, locked' },
-        },
-    },
-    {
-        what: 'How much space they take',
-        answers: {
-            member: 'Only the family’s total',
-            manager: { open: 'Yes, rounded up to the GB' },
-            hushos: { open: 'Yes, roughly' },
-        },
-    },
-    {
-        what: 'What’s in the family folders',
-        answers: {
-            member: { open: 'Yes' },
-            manager: { open: 'Yes' },
-            hushos: 'No, only locked copies',
-        },
-    },
-    {
-        what: 'Your name and email address',
-        answers: { member: { open: 'Yes' }, manager: { open: 'Yes' }, hushos: { open: 'Yes' } },
-    },
-];
 
 const files = [
     { name: 'Diary.md', label: 'MD' },
@@ -92,26 +51,43 @@ const files = [
 const folders = ['Lisbon 2026', 'Household', 'Vaccination cards'];
 
 const room = 'relative overflow-hidden rounded-[14px] p-3 sm:p-4';
-const roomTitle = 'mb-2.5 block text-[15px] font-bold';
+const roomTitle = 'mb-1 block text-[15px] font-bold';
+const roomAbout = 'mb-1.5 text-[15px] text-muted-foreground';
 const item = 'flex min-h-8 items-center gap-2.5 text-sm leading-tight sm:text-[15px]';
 
-function Locked({ title, seen, seed, wide }: Record<'title' | 'seen', string> & Shape) {
+/* Something locked, as whoever can't open it has it: dots, and a word for what that leaves them. */
+function Locked({
+    title,
+    about,
+    label,
+    seed,
+    wide,
+}: {
+    title: string;
+    about?: string;
+    label: string;
+    seed: number;
+    wide?: boolean;
+}) {
     return (
-        <div className={cn(room, 'id-navy', wide ? 'col-span-2 min-h-30' : 'min-h-49 sm:min-h-55')}>
+        <div className={cn(room, 'id-navy', wide && 'h-full')}>
             <p className={roomTitle}>{title}</p>
+            {about && <p className={roomAbout}>{about}</p>}
             <Dots
                 seed={seed}
                 cols={wide ? 100 : 26}
-                rows={wide ? 7 : 18}
-                className="absolute inset-x-0 top-11 bottom-0 h-[calc(100%-44px)] w-full text-[#dfe5fa] opacity-55 hc:text-foreground"
+                rows={wide ? 7 : 16}
+                className={cn(
+                    'absolute inset-x-0 bottom-0 w-full text-[#dfe5fa] opacity-55 hc:text-foreground',
+                    wide ? 'top-11 h-[calc(100%-44px)]' : 'top-17 h-[calc(100%-68px)]',
+                )}
             />
             <p className="absolute bottom-3 left-3 rounded-sm bg-[inherit] px-1.5 py-0.5 text-sm">
-                {seen}
+                {label}
             </p>
         </div>
     );
 }
-type Shape = { seed: number; wide?: boolean };
 
 export function WhoSees() {
     const [who, setWho] = useState<Who>('member');
@@ -133,7 +109,7 @@ export function WhoSees() {
                     <div aria-hidden="true" className="grid grid-cols-2 gap-3">
                         <div className={cn(room, 'min-h-49 bg-muted sm:min-h-55')}>
                             <p className={roomTitle}>What you see</p>
-                            <p className="text-[15px] text-muted-foreground">Your own files</p>
+                            <p className={roomAbout}>Your own files</p>
                             <ul>
                                 {files.map(({ name, label }) => (
                                     <li key={name} className={item}>
@@ -143,12 +119,16 @@ export function WhoSees() {
                                 ))}
                             </ul>
                         </div>
-                        <Locked title={side.sees} seen={side.seen} seed={order.indexOf(who) + 7} />
-                        {who === 'hushos' ? (
-                            <Locked title="Family folders" seen="Locked copies" seed={21} wide />
-                        ) : (
-                            <div className={cn(room, 'col-span-2 min-h-30 bg-muted')}>
-                                <p className={roomTitle}>Family folders, for everyone</p>
+                        <Locked
+                            title={side.theirs}
+                            about="Your own files"
+                            label={side.label}
+                            seed={order.indexOf(who) + 7}
+                        />
+                        {/* One on the other, so the picture is as tall for every side. */}
+                        <div className="col-span-2 grid *:[grid-area:1/1]">
+                            <div className={cn(room, 'bg-muted', who === 'hushos' && 'invisible')}>
+                                <p className={cn(roomTitle, 'mb-2.5')}>Family folders</p>
                                 <ul className="flex flex-wrap gap-x-7 gap-y-1">
                                     {folders.map((name) => (
                                         <li key={name} className={item}>
@@ -158,33 +138,41 @@ export function WhoSees() {
                                     ))}
                                 </ul>
                             </div>
-                        )}
+                            {who === 'hushos' && (
+                                <Locked title="Family folders" label="Locked" seed={21} wide />
+                            )}
+                        </div>
                     </div>
-                    <div aria-live="polite">
-                        <dl>
-                            {facts.map(({ what, answers }) => {
-                                const answer = answers[who];
-                                const open = typeof answer !== 'string';
-                                return (
-                                    <div
-                                        key={what}
-                                        className="flex justify-between gap-3.5 py-2.5 text-base sm:gap-5 sm:text-[17px]"
-                                    >
-                                        <dt className="text-muted-foreground">{what}</dt>
-                                        <dd
-                                            className={cn(
-                                                'text-right font-bold',
-                                                open && 'text-[var(--id-open,var(--foreground))]',
-                                            )}
-                                        >
-                                            {open ? answer.open : answer}
-                                        </dd>
+                    <div>
+                        <div aria-live="polite">
+                            <dl className="text-base sm:text-[17px]">
+                                {[
+                                    ['What your files are called', 'No'],
+                                    ['What’s in them', 'No'],
+                                    ['What’s in the family folders', side.folders],
+                                ].map(([what, answer]) => (
+                                    <div key={what} className="flex justify-between gap-5 py-2.5">
+                                        <dt>{what}</dt>
+                                        <dd className="font-bold">{answer}</dd>
                                     </div>
-                                );
-                            })}
-                        </dl>
-                        <p className="mt-4 min-h-[4.8em] text-pretty text-muted-foreground">
-                            {side.note}
+                                ))}
+                            </dl>
+                            {/* All three share one place, so switching moves nothing under them. */}
+                            <div className="mt-3 grid text-base text-pretty *:[grid-area:1/1] sm:text-[17px]">
+                                {order.map((value) => (
+                                    <p key={value} className={cn(value !== who && 'invisible')}>
+                                        {people[value].learns}
+                                    </p>
+                                ))}
+                            </div>
+                        </div>
+                        <p className="mt-4 text-[15px] text-pretty text-muted-foreground sm:text-base">
+                            If someone who can open an item reports it, we can open that item too.
+                            Until two of you have checked each other’s twelve words, whoever runs
+                            the server could hand in keys of its own when someone joins.{' '}
+                            <PageLink to="/security/exact#sees" className="text-link">
+                                Everything we know
+                            </PageLink>
                         </p>
                     </div>
                 </div>

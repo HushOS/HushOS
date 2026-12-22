@@ -163,7 +163,6 @@
         --id-ink-muted: light-dark(#6a5642, var(--ink-muted));
         --id-quiet: light-dark(#fbe6d0, color-mix(in oklab, var(--ink) 7%, var(--surface)));
         --id-rule: light-dark(#eed3b8, var(--rule));
-        --id-open: light-dark(#9a4300, #ffb35c);
     }
 
     /* Scoreboard: cool aqua, two sides of one table. */
