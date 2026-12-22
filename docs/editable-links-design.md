@@ -45,7 +45,7 @@ Two things the server still decides: whether a file is accepted, and whether it 
 | Undoing                                | Trash, and earlier versions as `docs/version-history-design.md` keeps them                                     |
 | A short-lived proof held by the client | The server-sealed cursor (`packages/db/src/share-cursor.ts`)                                                   |
 
-New: the writing key, one signature domain for link-written records, the waiting list of sent files, and one check that asks whether something is the link's alone (section 8).
+New: the writing key, a link as the writer of a signed record, the waiting list of sent files, and one check that asks whether something is the link's alone (section 8).
 
 ### Apps already released
 
@@ -139,7 +139,7 @@ The epoch helps a reader who can see the linked folder. Someone who was only giv
 
 ### Who signed a change
 
-A link's records are signed over their own domains, `hushos/drive/sig/metadata-link` and `…/version-link`, which name the link and generation beside today's fields. The signer column stays empty and `writer_link` is set. A different domain means **a link's signature never verifies as a person's**, whatever the server says about the row.
+A link signs the same statement as a person, in the one form that every signed record in Drive uses (`docs/identity-v3-design.md`, sections 4 and 7). Its `writer` field is `["link", linkId, generation]` where a person's is `["account", userId, keyVersion]`. The kind of writer chooses the keys and the context string, so **a link's signature never verifies as a person's**, whatever the server says about the row. This design has no statement or domain of its own for names and versions. In the row, the signer column stays empty and `writer_link` is set.
 
 A new verdict, `by-link`:
 
@@ -155,7 +155,7 @@ A new verdict, `by-link`:
 
 ### With the coming file signatures
 
-The new version statement will be hybrid and cover the stored bytes. It must be able to name a writer that is a link: `["link", linkId, generation]` where a person's id and key version go. This design asks for that field now, before the format is fixed. Edit links wait for that statement, so only one format of link signature is ever stored. Taken-in files are the maker's records and follow whatever the maker's device signs, still in the saved form.
+The statement in that form is hybrid and covers the stored bytes. Edit links wait for it, so only one format of link signature is ever stored. Taken-in files are the maker's records and follow whatever the maker's device signs, in the `saved` form.
 
 ### In a key change
 
@@ -170,9 +170,9 @@ Which link signatures count depends on where the record is:
 
 The last row is what keeps history honest. A key change carries only the present version, so earlier ones keep the link's own signature for as long as they are kept. The signed list says they were there when the key was closed.
 
-The walking device signs a present record that counts again with the saved form: it vouches for "came through a link" and no more. One that doesn't is `resealed`, so Unverified, as now.
+The walking device signs a present record that counts as `rekeyed`, with the link as the origin's writer. The link's own signature is kept beside it, so a reader can still check which link wrote it, and the device vouches only for having checked it. It checks both halves of the link's signature, since the generation may have ended by the time anyone looks. A record that doesn't count is `resealed`, so Unverified, as now. `saved` is left for a file a person took in or saved from a link.
 
-In a family folder a rotation may never write the saved form today, so that a manager can't launder someone's record; the exception is a record whose link signature the device itself just checked against a share record it accepts. A shipped client that doesn't know links yet re-seals them as Unverified, which is honest and loses the marker. That is why reading comes a release before writing.
+Family folders write `rekeyed` records already, so no exception is needed for a manager who re-keys what a link wrote. Personal drives don't yet, and must before edit links ship. A shipped client that doesn't know links re-seals the record as Unverified, which is honest and loses the marker. That is why reading comes a release before writing.
 
 ## 5. What the server checks on every write
 
@@ -430,7 +430,7 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
 | Add items that open for nobody, so key changes stall    | The carry and freeze work (#679). Without it a stranger could block the very key change that shuts them out. |
 | Send names made to confuse, or a file posing as a photo | The name rules; type from content; the question before a file that can run                                   |
 | Remove what other visitors added                        | It goes to the Trash. Accepted.                                                                              |
-| Pretend to be the owner or a member                     | Refused by the server; and the signature domain, for every client that checks                                |
+| Pretend to be the owner or a member                     | Refused by the server; and the writer named in the signature, for every client that checks                   |
 | Stay in after the link is turned off                    | Refused at once; what they already downloaded is theirs                                                      |
 | See what is in an "add files" folder                    | They have no key for it                                                                                      |
 
@@ -475,7 +475,7 @@ The same words stand in the terms, the privacy policy, `llms.txt`, the compariso
 
 Each fails on something a person, an operator or an attacker would notice.
 
-- **Crypto twins**, fixtures shared by TypeScript and Rust: a swapped public key, blind or link id in the "add files" box is refused; a drop moved to another link, workspace or object doesn't open; a wrong password gives another writing key; an earlier generation doesn't verify; a link's signature never verifies as an ordinary, saved or resealed statement, nor the reverse.
+- **Crypto twins**, fixtures shared by TypeScript and Rust: a swapped public key, blind or link id in the "add files" box is refused; a drop moved to another link, workspace or object doesn't open; a wrong password gives another writing key; an earlier generation doesn't verify; a link's signature never verifies as an account's in any form, nor the reverse.
 - **Server**: each check in section 5 refused by itself, at begin and at completion; turned off, expired or made view between the two; the token without the writing key; one visit touching another's upload; the last bytes of an allowance taken by two uploads at once; the space given back after abort, undo and purge; every user-only function refusing a link.
 - **The link's alone**: for the Trash, a rename and undo each: a folder the link made with a person's file in it, one three folders down, one in the Trash, one still uploading; one a person moved, coloured, shared or made a link to; another link's file in it; a file link A made, link B saved and A saved again; a person's move into it at the same moment as the visitor's Trash. Every function that writes sets `others_seq`, found by listing them, not by remembering.
 - **Depth**: a link can't make a folder more than 10 below its item, and the folder above still moves to where 11 levels are left; a link for adding files is refused on a folder at level 64, and its folder can't be moved there while the link lives.
@@ -493,7 +493,7 @@ Each fails on something a person, an operator or an attacker would notice.
 **Edit links don't ship before three other pieces:**
 
 - the carry and freeze work (#679), on every client;
-- the hybrid file signature over the stored bytes, with room for a link as writer;
+- the hybrid file signature over the stored bytes, with a link as a kind of writer, and `rekeyed` records in personal drives (`docs/identity-v3-design.md`, sections 4 and 7);
 - version history, its history keys and its keeping of more versions (PRs 3 and 4 of `docs/version-history-design.md`). They bring the version rule, the batch restore that undo uses, and key changes that carry only the present version.
 
 "Add files" depends on none of them: a visitor plants nothing in the folder and replaces nothing.
@@ -505,7 +505,7 @@ Each fails on something a person, an operator or an attacker would notice.
 2. **Add files, keys:** the box, the secret, the seed, the drop and the writing proof, in TypeScript and Rust, with fixtures.
 3. **Add files, server:** the link's kind, tickets, waiting files, allowance and limits, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
 4. **Add files, every client:** the visitor's page in the browser, and on the web, iPhone and Android making and managing, taking in, the notice, undo, the question before files that can run. Security page, terms and roadmap with it.
-5. **Reading what a link wrote, every client:** link signatures, `by-link`, generations, the family record, the walker's re-signing, renewing statements, and resuming a paused link. From here a device says it knows edit links. One release ahead of 7.
+5. **Reading what a link wrote, every client:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record, renewing statements, and resuming a paused link. From here a device says it knows edit links. One release ahead of 7.
 6. **Edit, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
 7. **Edit, every client:** the visitor's page, changing a link, Turn off and undo. Security page and roadmap with it.
 8. **After:** images, replacing with a file, any family member's device taking files in.
