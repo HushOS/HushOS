@@ -790,12 +790,15 @@ describe('deleting what was made, and nothing else', () => {
                 const asked = args[0] as { text?: string };
                 if (!asked.text?.startsWith('update "drive_nodes"'))
                     return original.apply(this, args);
-                return (original.call(this, 'show enable_seqscan') as Promise<pg.QueryResult>).then(
-                    ({ rows: [row] }) => {
-                        scans.push(row.enable_seqscan);
-                        return original.apply(this, args);
-                    },
-                );
+                return (
+                    original.call(
+                        this,
+                        "select current_setting('enable_seqscan') scan, current_setting('jit') jit",
+                    ) as Promise<pg.QueryResult>
+                ).then(({ rows: [row] }) => {
+                    scans.push(`${row.scan} ${row.jit}`);
+                    return original.apply(this, args);
+                });
             },
         });
         try {
@@ -805,7 +808,7 @@ describe('deleting what was made, and nothing else', () => {
         } finally {
             Object.defineProperty(proto, 'query', query);
         }
-        expect(scans).toEqual(['on']);
+        expect(scans).toEqual(['on on']);
     });
 });
 
