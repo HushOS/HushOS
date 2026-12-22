@@ -1,0 +1,137 @@
+.github/workflows/ios-release.yml
+  s_4677cab5ae2f49::t_b17aaade4b038e 12-15
+apps/ios/scripts/testflight-note.ts
+  s_4677cab5ae2f49::t_febe1c721bdad1 17-18,33-39,55-57,61-103,114
+apps/web/src/components/auth/two-step-answer.tsx
+  s_4677cab5ae2f49::t_6547888f088010 13-14,156-159,256,259,310-312,320,322
+apps/web/src/components/auth/unlock-device.test.tsx
+  s_4677cab5ae2f49::t_871a206e9a91fd 46-48
+apps/web/src/content/blog/is-it-safe-to-keep-tax-returns-in-google-drive.mdx
+  s_4677cab5ae2f49::t_f5004bf7234852 66
+apps/web/src/lib/account/recovery-kit.ts
+  s_4677cab5ae2f49::t_3c6fdc907400b1 16,88-89
+apps/web/src/lib/auth/typed-phrase.ts
+  s_4677cab5ae2f49::t_846cb3ecbee7e8 1-93
+apps/web/src/routes/recover/complete.tsx
+  s_4677cab5ae2f49::t_2c6134e66354e1 23,27,82,112-115,134-135,139-140,144-148,323,326,343
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_d9ebf1fdfa23f9 57-74,264-265,278-286
+crates/hushos-core/examples/identity_v3_fixtures.rs
+  s_4677cab5ae2f49::t_f1cac308e7164b 1-91
+crates/hushos-core/fixtures/identity-v3-follow-cases.json
+  s_4677cab5ae2f49::t_94ee5ca64ac064 1-349
+crates/hushos-core/fixtures/identity-v3-seeds.json
+  s_4677cab5ae2f49::t_30c6cd54d06f11 1-61
+crates/hushos-core/fixtures/make_identity_v3_seeds.py
+  s_4677cab5ae2f49::t_32dcd2f29e5aa3 1-80
+crates/hushos-core/fixtures/ml-dsa-87-acvp.json
+  s_4677cab5ae2f49::t_dc5223f9061b2b 1-226
+crates/hushos-core/fixtures/ml-kem-acvp.json
+  s_4677cab5ae2f49::t_84884a3fed09a1 1-275
+crates/hushos-core/fixtures/sizes.json
+  s_4677cab5ae2f49::t_d180149726860d 9-15,25-31,35-38
+crates/hushos-core/fixtures/web-identity-v3.json
+  s_4677cab5ae2f49::t_1e759e913396a3 1-279
+crates/hushos-core/src/account.rs
+  s_4677cab5ae2f49::t_bbddda7fce74cb 12
+crates/hushos-core/src/account/identity.rs
+  s_4677cab5ae2f49::t_7b4059b036e2c3 19,23,38-45,205,220-223,228,241-242,248-251,259,280
+crates/hushos-core/src/account/identity_v3.rs
+  s_4677cab5ae2f49::t_fafab175f58260 1-1090
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_f3d709338a2ad9 28,63
+crates/hushos-core/src/primitives.rs
+  s_4677cab5ae2f49::t_c5aab9f0685f95 1,8-9,11,13
+crates/hushos-core/src/primitives/kem_acvp.rs
+  s_4677cab5ae2f49::t_29726b5cd5e2cb 1-113
+crates/hushos-core/src/primitives/pq.rs
+  s_4677cab5ae2f49::t_8ae7515a8701dc 9-10,15-16,24-28,30,36-37,45-46,58-60,67-76,80,83-98,105,116-122,125-133,135-136,141-152,154-156,158,160,168-181,183,197-203,216
+crates/hushos-core/src/primitives/pq_v3.rs
+  s_4677cab5ae2f49::t_ed2c4b58b88419 1-137
+crates/hushos-core/src/primitives/signatures.rs
+  s_4677cab5ae2f49::t_0b89be1bebaa07 143,1556,1564
+crates/hushos-core/src/primitives/signatures_v3.rs
+  s_4677cab5ae2f49::t_a44b62c68e4e0d 1-143
+crates/hushos-core/src/primitives/sizes.rs
+  s_4677cab5ae2f49::t_160d7d68f8029b 38,41,65-71,106-124,128-129,131-141
+crates/hushos-core/tests/common/identity_v3.rs
+  s_4677cab5ae2f49::t_5729ab5c2f9eb5 1-210
+crates/hushos-core/tests/identity_v3_fixtures.rs
+  s_4677cab5ae2f49::t_e02650f774a3be 1-64
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_3a0aecf75cb120 3,39,48,67,75,85,103,111,127,142,152,155-179,182,197,199,203,262-276,329,340,398-399,410,413-414,430,432,438,442,448,464-465,469,485,487-488,503,515,517-518,526,535,544-566,569,573-575,580,583,592,594-643
+docs/family-fast-open-design.md
+  s_4677cab5ae2f49::t_b057d5212a86e4 111-118,322
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_74b5efc3111fe4 3,25,30-31,33-34,43,83,97-103,122,124,135-137,142,147-219,321-324,594-596,624,633,663-675
+docs/release/apple.md
+  s_4677cab5ae2f49::t_22b8db0ee6bdcc 227,235
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_39abaeb34eedeb 3,390-406
+package.json
+  s_4677cab5ae2f49::t_3fa3a0307a1f7f 25,27
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_92d838166a92ea 1435-1439
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_5c18dffcd66725 59
+packages/crypto/scripts/identity-v3-fixtures.ts
+  s_4677cab5ae2f49::t_eba40569a2d234 1-107
+packages/crypto/src/__fixtures__/core-identity-v3.json
+  s_4677cab5ae2f49::t_5e6206ff0d0f60 1-283
+packages/crypto/src/account/identity-halves.ts
+  s_4677cab5ae2f49::t_ae8077ca5b0582 1-105
+packages/crypto/src/account/identity-reopen.test.ts
+  s_4677cab5ae2f49::t_12640a906c0592 4,20,64-76
+packages/crypto/src/account/identity-v3-testkit.ts
+  s_4677cab5ae2f49::t_ab2bfc18c091e8 1-65
+packages/crypto/src/account/identity-v3.test.ts
+  s_4677cab5ae2f49::t_59a669a2dc3fb3 1-506
+packages/crypto/src/account/identity-v3.ts
+  s_4677cab5ae2f49::t_441376e6ffda7d 1-772
+packages/crypto/src/account/identity-wrap.ts
+  s_4677cab5ae2f49::t_4fdd906210c26f 1-50
+packages/crypto/src/account/identity.ts
+  s_4677cab5ae2f49::t_1ad100d9b75729 14
+packages/crypto/src/account/recovery.test.ts
+  s_4677cab5ae2f49::t_f7b4a3e6c8684b 1-57
+packages/crypto/src/account/recovery.ts
+  s_4677cab5ae2f49::t_071bea9b40255b 3,167-193
+packages/crypto/src/index.ts
+  s_4677cab5ae2f49::t_74c4cf58f67444 3
+packages/crypto/src/primitives/ml-dsa-acvp.test.ts
+  s_4677cab5ae2f49::t_9b80cd7ed4e72c 1,4-6,9-12,15-24,26-29,31,33,40-43,46,51,56-60,65-67
+packages/crypto/src/primitives/ml-kem-acvp.test.ts
+  s_4677cab5ae2f49::t_1942342e69a610 1-84
+packages/crypto/src/primitives/pq-v3.test.ts
+  s_4677cab5ae2f49::t_ee1f2af3e1e7cc 1-73
+packages/crypto/src/primitives/pq-v3.ts
+  s_4677cab5ae2f49::t_eab12854910955 1-79
+packages/crypto/src/primitives/signatures-v3.ts
+  s_4677cab5ae2f49::t_fef48ccf647e8d 1-206
+packages/crypto/src/primitives/signatures.ts
+  s_4677cab5ae2f49::t_e3e451d0351888 132,136,146,427
+packages/crypto/src/primitives/sizes.test.ts
+  s_4677cab5ae2f49::t_81695924c4ea2f 1-2,13-32
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_eaaef8b673d19d 34-40,49-55,72-73,75-79,85-89
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_29d33ae84b828a 143,146,244-245,1094,2547-2548
+packages/crypto/src/session.two-step.test.ts
+  s_4677cab5ae2f49::t_29e94ef4445fff 96-97,125-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0cda86f6272c62918b28ccfb5af5c26b527337ea",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
