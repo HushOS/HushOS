@@ -59,7 +59,7 @@ fn whole(value: &Value) -> Option<u64> {
 }
 
 /// The look, and each folder it leads to: at which epoch, whole or not, and how many keys.
-pub type Judged = CoreResult<(KeptLook, Vec<(String, u64, bool, usize)>)>;
+pub type Judged = CoreResult<(KeptLook, Vec<hushos_core::LedTo>)>;
 
 /// A case's input judged, or none when it isn't in the cases' shape at all.
 pub fn judged(case: &Value) -> Option<Judged> {

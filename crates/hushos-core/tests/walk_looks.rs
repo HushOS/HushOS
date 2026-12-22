@@ -53,7 +53,7 @@ const NOBODYS: &str = "a key that opens for nobody";
 #[test]
 fn an_item_nothing_opens_is_set_aside_and_not_looked_at_again_until_it_changes() {
     let walk = walk(NOBODYS, None, 9);
-    assert_eq!(walk.asked(), [walk.id.clone()]);
+    assert_eq!(walk.asked(), std::slice::from_ref(&walk.id));
     let step = walk.answer();
     assert_eq!(step.freeze, [ItemAt { id: walk.id.clone(), change_seq: walk.seq }]);
     assert_eq!(walk.done(walk.seq + 1), [ItemAt { id: walk.id.clone(), change_seq: walk.seq + 1 }]);
@@ -131,7 +131,7 @@ fn a_dead_key_is_given_again_at_a_fresh_epoch_from_the_one_before_it() {
     let walk = walk("the same, with what its writers sealed kept beside it", None, 1);
     walk.asked();
     let step = walk.answer();
-    assert_eq!(step.again, [walk.id.clone()]);
+    assert_eq!(step.again, std::slice::from_ref(&walk.id));
     walk.looks.given_again(step.again, 41);
     assert_eq!(walk.looks.again(walk.id.clone()), Some(AgainAt { epoch: 41, before: true }));
     walk.looks.landed(vec![walk.id.clone()]);
@@ -146,7 +146,7 @@ fn an_item_at_the_target_that_only_a_kept_key_opens_is_given_another() {
     let epoch = at.page["items"][0]["node"]["keyEpoch"].as_u64().unwrap();
     at.asked();
     let step = at.answer();
-    assert_eq!(step.again, [at.id.clone()]);
+    assert_eq!(step.again, std::slice::from_ref(&at.id));
     at.looks.given_again(step.again, 41);
     assert_eq!(at.looks.again(at.id.clone()), Some(AgainAt { epoch: 41, before: false }));
     let below = walk(name, None, epoch + 1);
@@ -167,7 +167,7 @@ fn one_the_server_didn_t_take_is_looked_at_again_and_given_another_only_once_it_
     walk.looks.not_given(vec![walk.id.clone()]);
     assert_eq!(walk.looks.again(walk.id.clone()), None);
     assert!(walk.looks.parts(walk.id.clone(), walk.seq).is_none());
-    assert_eq!(walk.asked(), [walk.id.clone()]);
+    assert_eq!(walk.asked(), std::slice::from_ref(&walk.id));
     assert_eq!(walk.answer(), LookStep::default(), "as it was, it would be refused again");
     assert!(!walk.looks.settle(), "and the walk goes on past it");
     assert!(!walk.looks.failed(walk.id.clone(), Some(walk.seq)));
@@ -176,7 +176,7 @@ fn one_the_server_didn_t_take_is_looked_at_again_and_given_another_only_once_it_
     assert!(walk.looks.failed(walk.id.clone(), Some(walk.seq + 1)));
     walk.asked();
     let step = walk.answer();
-    assert_eq!(step.again, [walk.id.clone()]);
+    assert_eq!(step.again, std::slice::from_ref(&walk.id));
     walk.looks.given_again(step.again, 42);
     assert_eq!(walk.looks.again(walk.id.clone()), Some(AgainAt { epoch: 42, before: true }));
 }
@@ -193,16 +193,16 @@ fn one_that_changed_between_the_look_and_the_batch_is_given_another() {
     walk.looks.not_given(vec![walk.id.clone()]);
     walk.page["items"][0]["node"]["changeSeq"] = json!(walk.seq + 1);
     walk.asked();
-    assert_eq!(walk.answer().again, [walk.id.clone()]);
+    assert_eq!(walk.answer().again, std::slice::from_ref(&walk.id));
 }
 
 const DEAD: &str = "the same, with what its writers sealed kept beside it";
 
 /* The look that is waited for says it is to have another key, and the server takes none. */
 fn refused(walk: &Walk, epoch: u64) {
-    assert_eq!(walk.asked(), [walk.id.clone()]);
+    assert_eq!(walk.asked(), std::slice::from_ref(&walk.id));
     let step = walk.answer();
-    assert_eq!(step.again, [walk.id.clone()]);
+    assert_eq!(step.again, std::slice::from_ref(&walk.id));
     walk.looks.given_again(step.again, epoch);
     walk.looks.not_given(vec![walk.id.clone()]);
     walk.asked();

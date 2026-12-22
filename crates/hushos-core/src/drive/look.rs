@@ -627,7 +627,11 @@ pub struct KnownFolder {
     pub whole: bool,
 }
 
-/* For the shared cases: a page judged with these folders known, and each folder it leads to: whole or not, and how many keys. */
+/* A folder a page leads to: its id, its epoch, whether it is whole, and how many keys it has. */
+#[cfg(any(test, feature = "fixtures"))]
+pub type LedTo = (String, u64, bool, usize);
+
+/* For the shared cases: a page judged with these folders known, and each folder it leads to. */
 #[cfg(any(test, feature = "fixtures"))]
 pub fn judge_look_known(
     workspace_id: String,
@@ -636,7 +640,7 @@ pub fn judge_look_known(
     known: Vec<KnownFolder>,
     page: &str,
     tries: Option<u32>,
-) -> CoreResult<(KeptLook, Vec<(String, u64, bool, usize)>)> {
+) -> CoreResult<(KeptLook, Vec<LedTo>)> {
     let (page, beside) = read(page, &workspace_id)?;
     let known: Vec<Known> = known
         .into_iter()

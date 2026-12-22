@@ -333,6 +333,8 @@ pub struct RotatedKey {
 }
 
 type Slot = (String, String);
+/* Whether a key opens a node's name and every version. */
+type Whole<'a> = &'a dyn Fn(&[u8]) -> bool;
 /* (group id, workspace id). */
 type AreaSlot = (String, String);
 
@@ -1250,7 +1252,7 @@ impl State {
         node: &RotatingNodeKey,
         target_epoch: u64,
         kept: Option<&KeptKeys>,
-        relabel: Option<&dyn Fn(&[u8]) -> bool>,
+        relabel: Option<Whole>,
         rekey: impl FnOnce(&OldKeys, &[u8]) -> CoreResult<T>,
     ) -> CoreResult<Rotation<T>> {
         // As the web's driveRotateNodes: no walk in a family folder this device found unwritable.
@@ -2471,7 +2473,7 @@ impl AreaLedger {
         let target_epoch = node.again_at.unwrap_or(target_epoch);
         let whole = |key: &[u8]| opens_whole(workspace_id, &node, key);
         // Whoever has kept keys was served them, which the server does for a holder alone.
-        let relabel = kept.is_some().then_some(&whole as &dyn Fn(&[u8]) -> bool);
+        let relabel = kept.is_some().then_some(&whole as Whole);
         let rotation =
             state.rotate_key_with(workspace_id, &key, target_epoch, kept, relabel, |old, fresh| {
                 let records =

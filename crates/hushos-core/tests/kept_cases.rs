@@ -8,7 +8,7 @@
 mod kept;
 
 use hushos_core::kept_item_page;
-use kept::{cases, judged, outcome};
+use kept::{cases, outcome};
 use serde_json::{json, Value};
 
 #[test]

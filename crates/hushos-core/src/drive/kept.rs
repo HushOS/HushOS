@@ -46,7 +46,7 @@ fn said<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
 }
 
 #[derive(Deserialize)]
-struct Person {
+pub(super) struct Person {
     id: String,
 }
 
