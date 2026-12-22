@@ -140,6 +140,31 @@ extension OnFakeDrive {
             #expect(shown(check) == nil)
         }
 
+        /* An exchange left unfinished counts as a wrong password there, and warns the account's owner. */
+        @Test func aPasswordCheckIsFinishedWithTheServer() async throws {
+            defer { done() }
+            let session = await vault(mine).api.session
+            func check() async throws {
+                try await Devices.checkPassword("the password", as: session) { ["attemptToken": "attempt", "finishLoginRequest": "proof of \($0)"] }
+            }
+            try await check()
+            let sent = try #require(server.requests.last)
+            #expect(server.requests.count == 1)
+            #expect((sent.method, sent.path) == ("POST", "/api/auth/recovery-key"))
+            #expect(sent.body as? [String: String] == ["attemptToken": "attempt", "finishLoginRequest": "proof of the password"])
+            #expect(sent.headers["Cookie"]?.contains(session.token) == true)
+            // An older server has no such route: the password was proved on this phone, as before it.
+            (server.status, server.body) = (404, Data("NOT_FOUND".utf8))
+            try await check()
+            // Every other refusal keeps the words closed.
+            for status in [400, 403, 429, 500, 503] {
+                (server.status, server.body) = (status, Data(#"{"message":"Not now."}"#.utf8))
+                await #expect(throws: AuthError.message("Not now."), "\(status)") { try await check() }
+            }
+            (server.status, server.body) = (401, Data(#"{"message":"Sign in first."}"#.utf8))
+            await #expect(throws: AuthError.sessionEnded(session: session.tag)) { try await check() }
+        }
+
         @Test func aReplacedSessionEndsTheCheckThereWas() async throws {
             defer { done() }
             let first = await vault(mine), second = await vault(mine)

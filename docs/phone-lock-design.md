@@ -341,7 +341,7 @@ Families' folders in Files follow the same choice. The Mac is not part of this.
 Today one tap shows the 24 words to anyone holding the unlocked phone (`App/Account/AccountView.swift` 862-914; `ui/account/AccountScreen.kt` 585-608). They open the account anywhere, until the phrase or the account key is replaced.
 
 - Opening Recovery phrase asks for Face ID, a fingerprint or the phone's passcode, every time, with App lock on or off, and whatever "Ask again" says.
-- A phone with no passcode asks for the account's password instead.
+- A phone with no passcode asks for the account's password instead. It is proved with the server by the same route as the web's; a server too old to have it answers 404, and the check on the phone counts.
 - The words go when HushOS leaves the screen, and coming back asks.
 - Right after sign-up, or after making a new phrase, it doesn't ask: the person has just proved who they are, and has to save the words. That holds only on that screen, while HushOS is in front. Words shown again because they were never checked, at a later start, ask like any others.
 - New words with no session behind them are only in the phone's memory. They are never withheld for want of a passcode: that would lose the account.

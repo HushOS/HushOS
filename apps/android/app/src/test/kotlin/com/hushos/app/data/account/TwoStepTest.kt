@@ -313,6 +313,25 @@ class TwoStepTest {
         }
     }
 
+    /* An exchange left unfinished counts as a wrong password there, and warns the account's owner. */
+    @Test
+    fun aPasswordCheckIsFinishedWithTheServer() {
+        fun check(status: Int, body: String) = Auth.checkPassword(serving(status, body), "the password") { _, typed ->
+            JSONObject().put("attemptToken", "attempt").put("finishLoginRequest", "proof of $typed")
+        }
+        check(200, """{"recovery":{},"confirmed":true}""")
+        val sent = asked.single()
+        assertEquals("POST" to "/api/auth/recovery-key", sent.method to sent.path)
+        assertEquals("attempt" to "proof of the password", sent.body.getString("attemptToken") to sent.body.getString("finishLoginRequest"))
+        assertEquals("hushos-session=session-token", sent.cookie)
+        // An older server has no such route: the password was proved on this phone, as before it.
+        check(404, "NOT_FOUND")
+        // Every other refusal keeps the words closed.
+        for (status in listOf(400, 403, 429, 500, 503))
+            assertEquals(status, assertThrows(AuthFailure::class.java) { check(status, """{"message":"Not now."}""") }.status)
+        assertThrows(com.hushos.app.data.drive.NotAuthenticated::class.java) { check(401, """{"message":"Sign in first."}""") }
+    }
+
     // What survives a failure after the server has already made a change.
 
     private val maya = SessionUser("u", "Maya", "maya@example.org", 3uL)

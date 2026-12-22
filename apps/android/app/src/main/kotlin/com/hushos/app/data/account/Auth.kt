@@ -919,10 +919,16 @@ object Auth {
     }
 
     /*
-     * Returns when `password` is that of `session`'s account; a wrong one throws. The exchange proves it on this phone (the core opens
-     * the server's reply only with the right password), so nothing is finished or changed there.
+     * Returns when `password` is that of `session`'s account; a wrong one throws. Finished with the server, which counts an exchange
+     * that never is as a wrong password and warns the account's owner. A server from before that route (404) is left as it was
+     * then: the exchange has already proved the password on this phone. `proof`: as removeOtherDevicesAt.
      */
-    fun checkPassword(session: Shared.Session, password: String) { passwordTurn { passwordProof(session, password) } }
+    internal fun checkPassword(session: Shared.Session, password: String, proof: (Shared.Session, String) -> JSONObject = ::passwordProof) {
+        passwordTurn {
+            val reply = requestAt(session, "/api/auth/recovery-key", proof(session, password), "POST")
+            if (reply.status !in 200..299 && reply.status != 404) refused(reply, whole = false, lost = StepWords.LOST_CHANGE)
+        }
+    }
 
     /* Signs another device out at once; the server refuses this phone (sign out instead). */
     fun removeDevice(context: Context, id: String, password: String) {
