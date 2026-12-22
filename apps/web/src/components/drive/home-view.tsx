@@ -777,7 +777,12 @@ function FilterEmpty({ tagged }: { tagged: boolean }) {
         return (
             <EmptyState
                 title="Nothing has this tag yet"
-                body="Select items and press T to tag them."
+                body={
+                    <>
+                        Select items<span className="pointer-coarse:hidden"> and press T</span> to
+                        tag them.
+                    </>
+                }
                 className="sm:py-12"
             />
         );
