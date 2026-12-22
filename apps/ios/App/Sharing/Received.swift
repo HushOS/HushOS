@@ -144,7 +144,7 @@ struct SharedView: View {
         guard let url = URL(string: text) else { openingLink = text; return }
         switch AppLinks.parse(url, server: model.origin) {
         case .success(.share(let rebuilt)): openingLink = rebuilt
-        case .failure(.otherServer(let host)): store.notify("This link is for another HushOS server (\(host)). Sign in to that server to open it.")
+        case .failure(.otherServer(let host)): store.notify("That link is for another HushOS server (\(host)).")
         default: openingLink = text
         }
     }
@@ -381,7 +381,7 @@ struct SharedView: View {
 
     private var stopMessage: String {
         guard let stopping else { return "" }
-        if stopping.link != nil { return "Anyone who has it can’t open “\(stopping.item.name)” any more." }
+        if stopping.link != nil { return "It stops working for everyone who has it." }
         let who = stopping.share.map { $0.grantee.name.isEmpty ? $0.grantee.email : $0.grantee.name } ?? ""
         return "\(who) can’t open it any more. Copies they downloaded stay with them."
     }
@@ -549,7 +549,7 @@ struct LinkBrowserView: View {
                     } else if !loaded {
                         ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     } else if children.isEmpty && unreadable.isEmpty {
-                        Text("Nothing in this folder.").foregroundStyle(Alpine.inkMuted).alpineRow()
+                        Text("This folder is empty").foregroundStyle(Alpine.inkMuted).alpineRow()
                     }
                     if current.isFolder {
                         ForEach(children) { child in
@@ -601,7 +601,7 @@ struct LinkBrowserView: View {
             Section {
                 VStack(spacing: Alpine.Space.s3) {
                     Text("This link has a password").font(Theme.Text.title).foregroundStyle(Alpine.ink)
-                    Text("Whoever shared it set one. Ask them if you don’t have it.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                    Text("Ask whoever shared it for the password.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity).padding(.horizontal, Alpine.Space.s6)
@@ -623,10 +623,10 @@ struct LinkBrowserView: View {
         switch problem {
         case .gone:
             EmptyStateView(title: "This link no longer works",
-                           message: "Whoever shared it turned it off, or it reached its end date. Ask them for a new link.")
+                           message: "It was turned off or has ended. Ask for a new link.")
         case .incomplete:
             EmptyStateView(title: "This link is incomplete",
-                           message: "The end of the link is missing, usually because it was cut off while copying. Paste the whole link.") {
+                           message: "The end of the link is missing. Paste the whole link.") {
                 // The same paste field as Shared's: the whole link opens here, in place of the broken one.
                 HStack(spacing: Alpine.Space.s2) {
                     Image(systemName: "doc.on.clipboard").foregroundStyle(Alpine.inkMuted).accessibilityHidden(true)
@@ -643,7 +643,7 @@ struct LinkBrowserView: View {
             }
         case .failed:
             EmptyStateView(title: "This link couldn’t be opened",
-                           message: "Check your connection and try again. If it keeps happening, ask for a new link.") {
+                           message: "Check your connection, or ask for a new link.") {
                 Button("Try again") { self.problem = nil; Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
             }
         case .damaged:
@@ -818,15 +818,15 @@ struct ReportSheet: View {
                                 .frame(width: 64, height: 64).background(Alpine.successSoft, in: Circle())
                             Text(duplicate ? "Already reported" : "Report sent").font(Theme.Text.title).foregroundStyle(Alpine.ink)
                             Text(duplicate
-                                 ? "You’ve reported “\(item.name)” before. They have it; there’s nothing more to do."
-                                 : "Thank you. The people who run this HushOS can now open “\(item.name)” and will look at it.")
+                                 ? "You already reported this. There’s nothing more to do."
+                                 : "Thank you. The people who run this HushOS will look at it.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     }
                 } else {
                     Section {} header: {
-                        Text("Reporting lets the people who run this HushOS open \(item.isFolder ? "this folder and everything inside it" : "this file"), so they can look. \(from.map { "\($0.split(separator: " ").first.map(String.init) ?? $0) isn’t" } ?? "Whoever shared it isn’t") told who reported it.")
+                        Text("If you report it, the people who run this HushOS can open \(item.isFolder ? "this folder, everything in it and anything added later" : "this file and its earlier versions"). \(from.map { "\($0.split(separator: " ").first.map(String.init) ?? $0)" } ?? "Whoever shared it") isn’t told.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                     }
                     Section {

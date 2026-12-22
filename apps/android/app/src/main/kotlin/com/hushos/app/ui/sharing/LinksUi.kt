@@ -506,7 +506,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                         when {
                             pins.isEmpty() && typed.isEmpty() -> "Type their email to share with someone new."
                             known -> "They already have this."
-                            else -> "No one by that name yet. Type their full email to add them."
+                            else -> "Nobody by that name yet. Type their full email."
                         },
                         style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2),
                     )
@@ -586,7 +586,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         var path by remember(act, item.id) { mutableStateOf<FamilyPath?>(null) }
         LaunchedEffect(act, item.id) { path = model.whoHasNow(item); checking = false }
         val who = if (checking) "Checking who could already have it." else alreadyOpenedBy(familyGroup?.let { model.families.name(it) }, path)
-        val lost = "The original, with its location and camera details, and its earlier versions are deleted for good."
+        val lost = "The original and its earlier versions are deleted for good."
         AlertDialog(
             onDismissRequest = { replacing = null },
             title = { Text("Replace “${item.name}” and delete the original?") },
@@ -618,7 +618,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                     PersonAvatar(name, seed, 48.dp)
                     Text(name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = AlpineSpace.S4))
                 }
-                Text("$name can open this through the folder “${folder.name}”. Change it there and it changes for everything inside.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                Text("$name gets in through “${folder.name}”. Change it there.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 androidx.compose.material3.FilledTonalButton(onClick = { inherited = null; moveTo(folder) }, modifier = Modifier.fillMaxWidth()) { Text("Open “${folder.name}”") }
             }
         }
@@ -652,7 +652,7 @@ private fun CleanOption(item: Opened, plan: ImageClean.Plan?, clean: Boolean, mo
         }
     }
     if (clean && plan != null && (!plan.replaceable || mode == ImageClean.Mode.COPY)) Text(
-        "What you share is a copy, “${ImageClean.cleanedName(item.name, plan.format)}”, beside the original.",
+        "You share a copy, “${ImageClean.cleanedName(item.name, plan.format)}”, saved beside the original.",
         style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
         modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S1),
     )
@@ -800,7 +800,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
                     }
                 }
             }
-            if (pin == null) Text("$first isn’t in your people any more, so what they can do can’t change. Add them again to change it.",
+            if (pin == null) Text("Add $first to Contacts to change what they can do.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
             if (waitingChange) Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { step = ContactStep.Changed(AccountChange(share.granteeId, share.granteeName, share.granteeEmail)) }
@@ -821,7 +821,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
     if (stopping) AlertDialog(
         onDismissRequest = { stopping = false },
         title = { Text("Stop sharing with $first?") },
-        text = { Text("They can’t open “${item.name}” in HushOS any more, but copies they downloaded stay with them.") },
+        text = { Text("They can’t open it any more. Copies they saved stay with them.") },
         confirmButton = { TextButton(onClick = {
             stopping = false; busy = true
             scope.launch {
@@ -858,7 +858,7 @@ private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<L
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Link, null, tint = alpine.inkMuted)
-            Text("No links. A link lets anyone who has it view “${item.name}”, with a password or an end date if you like.",
+            Text("No links yet. Anyone with a link can view “${item.name}”.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S3))
         }
         else -> Column(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
@@ -906,7 +906,7 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
                 }
             }
         }
-        if (url == null) Text(if (!link.current) OldLink().message!! else "This link was made before links could be shown again. Turn it off and make a new one.",
+        if (url == null) Text(if (!link.current) OldLink().message!! else "This link is too old to show or change. Turn it off and make a new one.",
             style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2))
         Button(
             enabled = url != null && !busy,
@@ -926,12 +926,12 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
     if (confirmOff) AlertDialog(
         onDismissRequest = { confirmOff = false },
         title = { Text("Turn off this link?") },
-        text = { Text("Anyone who has it can’t open “${item.name}” any more.") },
+        text = { Text("It stops working for everyone who has it.") },
         confirmButton = { TextButton(onClick = {
             confirmOff = false; busy = true
             scope.launch {
                 val stop = model.revokeLink(link, model.item(item.id) ?: item)
-                if (stop == StopWords.Stop.DONE) model.notify("Link turned off. Anyone who has it can’t open “${item.name}” any more.")
+                if (stop == StopWords.Stop.DONE) model.notify("Link turned off")
                 else if (stop == StopWords.Stop.FAILED) model.notify("Couldn’t turn the link off. Check your connection and try again.")
                 busy = false; onChanged()
             }
@@ -978,7 +978,7 @@ private fun LinkOptionsSheet(model: DriveViewModel, item: Opened, link: LinkView
                         }
                         if (newPassword == null && expiry == null) { dismiss(); return@launch }
                         if (model.updateLink(link, model.item(item.id) ?: item, newPassword, expiry)) {
-                            model.notify("Link updated. The link itself is the same."); onChanged(); dismiss()
+                            model.notify("Link updated"); onChanged(); dismiss()
                         } else error = "Couldn’t change the link. Check your connection and try again."
                         saving = false
                     }
@@ -1027,7 +1027,7 @@ private fun QrDialog(url: String, name: String, password: Boolean, dismiss: () -
                 if (bitmap != null) Box(Modifier.background(Color.White, RoundedCornerShape(12.dp)).padding(12.dp)) {
                     Image(bitmap.asImageBitmap(), contentDescription = "QR code for the link to $name", modifier = Modifier.size(240.dp))
                 }
-                Text("Whoever scans it can open “$name”${if (password) " with the password" else ""}.", textAlign = TextAlign.Center, modifier = Modifier.padding(top = AlpineSpace.S3))
+                Text("Whoever scans it, or a saved copy, can open “$name”${if (password) " with the password" else ""} until the link ends.", textAlign = TextAlign.Center, modifier = Modifier.padding(top = AlpineSpace.S3))
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
@@ -1148,7 +1148,7 @@ fun PeopleSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Unit) {
                 IconButton(onClick = dismiss) { Icon(Icons.Outlined.Close, "Close") }
                 Text("Contacts", style = MaterialTheme.typography.titleLarge)
             }
-            Text("People you share with. Add someone by the email they use for HushOS.",
+            Text("People you share with",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
             SheetRow("Add someone", Icons.Outlined.PersonAdd, action = true) { step = ContactStep.Add() }
             // Right under adding someone, above the list, so it is never buried however many people there are.
@@ -1193,10 +1193,8 @@ fun PeopleSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Unit) {
             }
             if (list == null) Box(Modifier.fillMaxWidth().padding(AlpineSpace.S6), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             // The web's and iOS's words for an empty list.
-            else if (list.isEmpty()) Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S4)) {
-                Text("Nobody here yet", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text("Add someone by their email, or add them while you share.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-            }
+            else if (list.isEmpty()) Text("Nobody here yet", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S4))
             for (pin in shown.orEmpty()) {
                 val standing = standings?.get(pin.userId.lowercase())
                 PersonRow(pin.displayName, pin.email, pin.userId, changed = standing?.changed == true,
@@ -1277,8 +1275,8 @@ fun ReportSheet(item: Opened, team: String, dismiss: () -> Unit, from: String? =
             onDismissRequest = dismiss,
             icon = { Icon(Icons.Outlined.CheckCircle, null, tint = alpine.primary) },
             title = { Text(if (already) "Already reported" else "Report sent") },
-            text = { Text(if (already) "You’ve reported “${item.name}” before. ${team.replaceFirstChar { it.uppercase() }} has it; there’s nothing more to do."
-                else "Thank you. ${team.replaceFirstChar { it.uppercase() }} can now open “${item.name}” and will look at it.") },
+            text = { Text(if (already) "You already reported this. There’s nothing more to do."
+                else "Thank you. The people who run this HushOS will look at it.") },
             confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
         )
         return
@@ -1287,7 +1285,7 @@ fun ReportSheet(item: Opened, team: String, dismiss: () -> Unit, from: String? =
     Sheet(onDismissRequest = { if (!pending) dismiss() }, full = true) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             Text("Report “${item.name}”", style = MaterialTheme.typography.titleLarge)
-            Text("Reporting lets $team open ${if (item.isFolder) "this folder and everything inside it" else "this file"}, so they can look. ${from?.let { "$it isn’t told who reported it." } ?: "Whoever shared it isn’t told who reported it."}",
+            Text("If you report it, $team can open ${if (item.isFolder) "this folder, everything in it and anything added later" else "this file and its earlier versions"}. ${from?.let { "$it isn’t told." } ?: "Whoever shared it isn’t told."}",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             // An exposed dropdown: the field shows the choice, the menu under it lists every category.
             Box {
@@ -1331,12 +1329,12 @@ fun ReportSheet(item: Opened, team: String, dismiss: () -> Unit, from: String? =
 
 /* What a link that won't open says, in the same words as iOS and the web. */
 internal enum class LinkTrouble(val title: String, val body: String) {
-    GONE("This link no longer works", "Whoever shared it turned it off, or it reached its end date. Ask them for a new link."),
-    INCOMPLETE("This link is incomplete", "The end of the link is missing, usually because it was cut off while copying. Paste the whole link."),
-    FAILED("This link couldn’t be opened", "Check your connection and try again. If it keeps happening, ask for a new link."),
-    OLD("This link can’t be opened", "This link was made by an older version of HushOS. Ask for a new link."),
+    GONE("This link no longer works", "It was turned off or has ended. Ask for a new link."),
+    INCOMPLETE("This link is incomplete", "The end of the link is missing. Paste the whole link."),
+    FAILED("This link couldn’t be opened", "Check your connection, or ask for a new link."),
+    OLD("This link can’t be opened", "This link is too old. Ask for a new one."),
     DAMAGED("This link couldn’t be opened", "This item could not be opened. It may be damaged."),
-    NEWER("Update HushOS", "This item was made by a newer version of HushOS. Update the app to open it."),
+    NEWER("Update HushOS", "Made by a newer HushOS. Update to open it."),
 }
 
 /*
@@ -1497,7 +1495,7 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                 session.needsPassword -> Column(Modifier.fillMaxWidth().padding(AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                     Box(Modifier.size(56.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Lock, null, tint = alpine.onTint) }
                     Text("This link has a password", style = MaterialTheme.typography.headlineSmall)
-                    Text("Whoever shared it set one. Ask them if you don’t have it.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    Text("Ask whoever shared it for the password.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                     PasswordField(session.password, { session.password = it; session.wrong = false }, "Password",
                         error = if (session.wrong) "That password didn’t work. Check it and try again." else null,
                         onGo = { if (session.password.isNotEmpty()) session.unlock() })
@@ -1506,7 +1504,6 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                 current == null -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Text("Opening the link", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = AlpineSpace.S4))
-                    Text("This takes a moment on a slow connection.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     if (stack.isEmpty() && top != null) item(key = "head") {
@@ -1523,7 +1520,7 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                     val listed = if (current.isFolder) children[current.id] else Listed(listOf(current))
                     val items = listed?.rows
                     if (items == null) item(key = "loading") { SkeletonRows(4) }
-                    else if (items.isEmpty() && listed.unread.isEmpty()) item(key = "empty") { EmptyState("Nothing in this folder.", modifier = Modifier.padding(top = 48.dp)) }
+                    else if (items.isEmpty() && listed.unread.isEmpty()) item(key = "empty") { EmptyState("This folder is empty", modifier = Modifier.padding(top = 48.dp)) }
                     else {
                         items(items, key = { it.id }) { item -> LinkRow(item, opening?.takeIf { it.first == item.id }?.second) { if (item.isFolder) stack.add(item) else openFile(item) } }
                         items(listed.unread, key = { "unread:" + it.id }) { UnreadableRow(it) }
