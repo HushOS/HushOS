@@ -13,12 +13,23 @@ import HushOSCore
 public enum Recovery {
     public static let words = 24
 
-    /* The phrase from a kit file the web or the apps saved: the line after "The same phrase on one line". */
+    /*
+     * The phrase's line in a kit file the web or the apps saved, as it is: a kit is known by its own marks (how it starts,
+     * and "The same phrase on one line"), so one with a damaged word is still a kit, and the word can be put right. Nil
+     * for any other file.
+     */
+    public static func line(fromKit text: String) -> String? {
+        // An editor may have put a byte-order mark before the first line.
+        guard text.drop(while: { $0.isWhitespace || $0 == "\u{feff}" }).hasPrefix("HushOS recovery kit") else { return nil }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let at = lines.firstIndex(where: { $0.hasPrefix("The same phrase on one line") }), at + 1 < lines.count, !lines[at + 1].isEmpty else { return nil }
+        return lines[at + 1]
+    }
+
+    /* The phrase from a kit whose line holds 24 plain words: what a camera's reading is taken for. */
     public static func phrase(fromKit text: String) -> [String]? {
-        guard text.drop(while: \.isWhitespace).hasPrefix("HushOS recovery kit") else { return nil }
-        let lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-        guard let at = lines.firstIndex(where: { $0.hasPrefix("The same phrase on one line") }), at + 1 < lines.count else { return nil }
-        let found = lines[at + 1].lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let line = line(fromKit: text) else { return nil }
+        let found = line.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard found.count == words, found.allSatisfy({ word in !word.isEmpty && word.allSatisfy { $0 >= "a" && $0 <= "z" } }) else { return nil }
         return found
     }
@@ -267,15 +278,24 @@ public struct TypedPhrase: Equatable, Sendable {
  */
 public struct TypedEcho {
     private var reported: [String] = []
+    /* The value SwiftUI handed over last. */
+    private var last: String?
 
     public init() {}
 
     /* The view's text changed by typing, pasting or deleting, and its binding was told. */
     public mutating func typed(_ text: String) { reported.append(text) }
 
-    /* Whether `given` should replace `shown`, what the view holds now. */
+    /*
+     * Whether `given` should replace `shown`, what the view holds now. The value of the update before, handed over again,
+     * brings nothing new: what was typed since is still on its way. A value from elsewhere equal to an earlier one is told
+     * apart by the updates between the two. Only one that comes before any update saw what was typed since can't be; typing
+     * wins there, since a lost letter goes unseen and what comes from elsewhere (a word offered, Clear) is a later tap.
+     */
     public mutating func writes(_ given: String, over shown: String) -> Bool {
+        defer { last = given }
         if given == shown { reported = []; return false }
+        if given == last { return false }
         if let at = reported.lastIndex(of: given) { reported.removeFirst(at); return false }
         reported = []
         return true

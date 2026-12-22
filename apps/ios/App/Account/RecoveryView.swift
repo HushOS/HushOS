@@ -211,7 +211,7 @@ private struct RecoverKitStep: View {
     var body: some View {
         ScrollViewReader { proxy in form.onChange(of: reveal) {
             guard let reveal else { return }
-            withAnimation { proxy.scrollTo(reveal, anchor: .top) }
+            withAnimation { proxy.scrollTo(reveal, anchor: .center) }
             self.reveal = nil
         } }
     }
@@ -245,11 +245,11 @@ private struct RecoverKitStep: View {
                 }
                 Section {
                     PasswordField(label: "New password", text: $password, content: .newPassword, once: true, wrong: tried && passwordProblem != nil, submit: submit)
-                        .disabled(pending).alpineRow()
+                        .disabled(pending).alpineRow().listRowSeparator(.hidden, edges: .bottom)
+                    if tried, let passwordProblem { reason(passwordProblem).id("password") }
                 } footer: {
-                    if tried, let passwordProblem { Text(passwordProblem).foregroundStyle(Alpine.danger) } else { PasswordHint(password).text }
+                    if !tried || passwordProblem == nil { PasswordHint(password).text }
                 }
-                .id("password")
                 Section {
                     Button(action: submit) { Text(pending ? "Resetting…" : "Reset password").frame(maxWidth: .infinity) }
                         .buttonStyle(PrimaryCapsuleStyle()).disabled(pending)
@@ -266,7 +266,7 @@ private struct RecoverKitStep: View {
         .sheet(isPresented: $scanning) {
             KitScanner { found in
                 scanning = false
-                use(found, from: "your kit’s code")
+                use(found.joined(separator: " "), from: "your kit’s code")
             }
         }
     }
@@ -277,7 +277,8 @@ private struct RecoverKitStep: View {
             PhraseEntry(text: $typed, cursor: $cursor, wrong: phrase.wrong(typingAt: cursor))
                 .frame(minHeight: 110)
                 .onChange(of: typed) { error = ""; triedWords = false }
-                .disabled(pending).alpineRow()
+                .disabled(pending).alpineRow().listRowSeparator(phraseProblem == nil ? .automatic : .hidden, edges: .bottom)
+            if let phraseProblem { reason(phraseProblem).id("phrase") }
             // The word at the cursor, completed from the BIP-39 list.
             let options = phrase.completions(at: cursor)
             if !options.isEmpty {
@@ -301,15 +302,20 @@ private struct RecoverKitStep: View {
             }
             .textCase(nil)
         } footer: {
-            VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-                if let phraseProblem { Text(phraseProblem).foregroundStyle(Alpine.danger) }
-                Button("Use your recovery kit instead") { source = nil }
-                    .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.plain)
-            }
+            Button("Use your recovery kit instead") { source = nil }
+                .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.plain)
         }
-        .id("phrase")
         // Said as it appears, for someone who can't see it under the box.
         .onChange(of: phrase.problem(typingAt: cursor)) { _, problem in if let problem { AccessibilityNotification.Announcement(problem).post() } }
+    }
+
+    /* What is wrong with the box above it, in a row of its own: a list can't scroll to a line in a section's footer, only to its section. */
+    private func reason(_ problem: String) -> some View {
+        Text(problem).font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
+            // Right under its box: a row is 44pt high at least, and a list would centre this one in it.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .listRowInsets(EdgeInsets(top: 0, leading: Alpine.Space.s4, bottom: Alpine.Space.s3, trailing: Alpine.Space.s4))
+            .listRowSeparator(.hidden, edges: .top).alpineRow()
     }
 
     private func choice(_ symbol: String, _ title: String, _ detail: String? = nil, action: @escaping () -> Void) -> some View {
@@ -332,12 +338,12 @@ private struct RecoverKitStep: View {
      * Words read from a kit: used as they are when they can be a phrase. A kit changed by hand or damaged opens in the
      * word box instead, where the word that is wrong is named and can be put right.
      */
-    private func use(_ found: [String], from name: String) {
+    private func use(_ text: String, from name: String) {
         notKit = false
         error = ""
-        let text = found.joined(separator: " ")
-        if TypedPhrase(text).valid {
-            words = found
+        let phrase = TypedPhrase(text)
+        if phrase.valid {
+            words = phrase.words.map { $0.lowercased() }
             source = .kit(name)
         } else {
             typed = text
@@ -350,11 +356,11 @@ private struct RecoverKitStep: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size < 64 * 1024, let data = try? Data(contentsOf: url), let found = Recovery.phrase(fromKit: String(decoding: data, as: UTF8.self)) else {
+        guard size < 64 * 1024, let data = try? Data(contentsOf: url), let line = Recovery.line(fromKit: String(decoding: data, as: UTF8.self)) else {
             notKit = true
             return
         }
-        use(found, from: url.lastPathComponent)
+        use(line, from: url.lastPathComponent)
     }
 
     /* Always answers: the reset, or what is missing, beside its box, brought into view and said aloud. */

@@ -35,6 +35,22 @@ struct RecoveryTests {
         #expect(Recovery.phrase(fromKit: kit(phrase.replacingOccurrences(of: "okay", with: "0kay"))) == nil)
     }
 
+    /* Someone locked out has one kit: a damaged word in it is theirs to put right, not a reason to call it no kit. */
+    @Test func aDamagedKitStillGivesItsLineAndAnotherFileDoesNot() {
+        let damaged = phrase.replacingOccurrences(of: "okay", with: "0kay")
+        #expect(Recovery.line(fromKit: kit(damaged)) == damaged)
+        #expect(TypedPhrase(damaged).refusal == "Word 1, “0kay”, isn’t a recovery word.")
+        let short = phrase.split(separator: " ").dropLast().joined(separator: " ")
+        #expect(Recovery.line(fromKit: kit(short)) == short)
+        // Saved by an editor on Windows, which marks the file's start.
+        #expect(Recovery.line(fromKit: "\u{feff}" + kit(damaged).replacingOccurrences(of: "\n", with: "\r\n")) == damaged)
+        #expect(Recovery.line(fromKit: phrase) == nil)
+        #expect(Recovery.line(fromKit: "Shopping list\nThe same phrase on one line, for pasting:\n" + phrase) == nil)
+        #expect(Recovery.line(fromKit: "HushOS recovery kit\nno phrase here") == nil)
+        #expect(Recovery.line(fromKit: kit("")) == nil)
+        #expect(Recovery.line(fromKit: "HushOS recovery kit\nThe same phrase on one line, for pasting:") == nil)
+    }
+
     @Test func aScannedKitReadsTheNumberedWordsInOrderWhateverTheReadingOrder() {
         let words = phrase.split(separator: " ").map(String.init)
         // A camera reads the four-across grid in any order, with noise around it.
@@ -174,6 +190,11 @@ struct TypedPhraseTests {
         #expect(made.cursor == 14)
         #expect(phrase.completions(at: 6) == [])
         #expect(phrase.completions(at: nil) == [])
+        // Between commas too: the words round it stay.
+        let commas = TypedPhrase("winn,thank,year")
+        #expect(commas.completions(at: 4) == ["winner"])
+        #expect(commas.completed(with: "winner", at: 4).text == "winner ,thank,year")
+        #expect(TypedPhrase(commas.completed(with: "winner", at: 4).text).words == ["winner", "thank", "year"])
     }
 }
 
@@ -184,21 +205,39 @@ struct TypedEchoTests {
         echo.typed("o")
         echo.typed("ol")
         // The update for "o" arrives after "ol" was typed.
-        #expect(!echo.writes("o", over: "ol"))
-        #expect(!echo.writes("ol", over: "ol"))
+        let written = [echo.writes("o", over: "ol"), echo.writes("ol", over: "ol")]
+        #expect(written == [false, false])
+    }
+
+    @Test func theValueOfTheUpdateBeforeNeverTakesALetterAwayEither() {
+        var echo = TypedEcho()
+        // The empty box, handed over again after the first letter.
+        var written = [echo.writes("", over: "")]
+        echo.typed("o")
+        written += [echo.writes("", over: "o"), echo.writes("o", over: "o")]
+        // Everything typed was seen back; then "l", and an update with the text from before it, twice.
+        echo.typed("ol")
+        written += [echo.writes("o", over: "ol"), echo.writes("o", over: "ol"), echo.writes("ol", over: "ol")]
+        #expect(written == Array(repeating: false, count: 6))
+        // From elsewhere now, and equal to what was typed before: the update between the two tells it apart.
+        let elsewhere = echo.writes("o", over: "ol")
+        #expect(elsewhere)
     }
 
     @Test func aTextFromElsewhereIsStillWritten() {
         var echo = TypedEcho()
         echo.typed("wint")
         // A word offered under the box, tapped before the last echo.
-        #expect(echo.writes("winter ", over: "wint"))
+        let offered = echo.writes("winter ", over: "wint")
+        #expect(offered)
         // Emptied by its screen, after everything typed was seen back.
         echo.typed("winter a")
-        #expect(!echo.writes("winter a", over: "winter a"))
-        #expect(echo.writes("", over: "winter a"))
+        let seen = echo.writes("winter a", over: "winter a")
+        let emptied = echo.writes("", over: "winter a")
+        #expect(!seen && emptied)
         // And back to something typed before: from elsewhere now, not an echo.
-        #expect(echo.writes("winter a", over: ""))
+        let back = echo.writes("winter a", over: "")
+        #expect(back)
     }
 }
 

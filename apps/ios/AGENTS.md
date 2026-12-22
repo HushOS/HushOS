@@ -195,7 +195,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - The eye shows a password in place by switching the field's secure entry (`ShowablePasswordField`: no autocorrection, predictions or Writing Tools). This is safe only because the app refuses third-party keyboards.
 - In the Files sign-in sheet (an extension that can't refuse them) it stays a secure field with the characters drawn over it (`revealed`).
 - The recovery phrase goes into `PhraseEntry` (no autocorrection, predictions or Writing Tools; paste, select and delete, but no copy, cut, share or drag).
-- A UIKit text view wrapped for SwiftUI never writes back a value it reported itself (`TypedEcho`, HushOSKit): with VoiceOver or another accessibility tool on, iOS announces each letter and SwiftUI updates the view with the text from before it, and writing that took the letter away (“old” became “od”). `if view.text != text { view.text = text }` alone is that bug. To see it, type fast in the simulator with accessibility on; without it the bug never shows.
+- A UIKit text view wrapped for SwiftUI never writes back a value it reported itself (`TypedEcho`, HushOSKit): with VoiceOver or another accessibility tool on, iOS announces each letter and SwiftUI updates the view with the text from before it, and writing that took the letter away (“old” became “od”). The same goes for the value of the update before, handed over again once everything typed was seen back. `if view.text != text { view.text = text }` alone is that bug. To see it, type fast in the simulator with accessibility on; without it the bug never shows.
 - An approval's code goes into `CodeEntry` (`ApprovalCodeField`, App/Account/DeviceApproval.swift), a UIKit field for the same reason: no autocorrection, spell checking, capitals, predictions (bar or inline), smart punctuation or Writing Tools. SwiftUI's `TextField` can only say the first three.
     - While the screen is recorded, mirrored or AirPlayed (`ScreenCapture`), the field and the words offered under it are blurred, as `StepField` is. A code a screen shows (`ShownCode`: the asking panel's, and the one drawn on Approve) is not drawn then, as the authenticator key and the backup codes are not. No unit test: `ScreenCapture` is the app target's, which has none.
 
@@ -587,6 +587,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
     - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
 - A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
+    - A kit file is known by its own marks (`Recovery.line(fromKit:)`), not by its words: one with a damaged word is still a kit. Another file is refused.
 - Reset password always answers: the reason is beside its box, scrolled to and announced.
 
 ### Words waiting

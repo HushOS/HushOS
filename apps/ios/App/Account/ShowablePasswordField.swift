@@ -142,6 +142,8 @@ final class PasswordTextField: UITextField {
         #selector(UIResponderStandardEditActions.select(_:)),
         #selector(UIResponderStandardEditActions.selectAll(_:)),
         #selector(UIResponderStandardEditActions.delete(_:)),
+        // Not in any menu: how a screen's button puts the keyboard away. Refused, it stayed up.
+        #selector(UIResponder.resignFirstResponder),
     ]
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
