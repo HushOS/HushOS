@@ -246,16 +246,17 @@ val hostCore = tasks.register<Exec>("hostCore") {
  * symbols with that one. scripts/build-core.sh writes the NDK it used beside them (jniLibs/.ndk); a pin change alone
  * leaves the old libraries (or ones built before the stamp) in place, so packaging stops and says to rebuild them.
  * Both ABIs the app ships must be there (build-core.sh builds them together): one missing is the core not built.
- * -PcoreAbis=arm64-v8a asks for that one alone, for CI's debug build, which goes on no phone; a release always needs both.
+ * -PcoreAbis=arm64-v8a asks for that one alone, for CI's debug build, which goes on no phone. Only the debug variant's
+ * own check reads it: every other packaging, however it was asked for, needs both.
  */
-val coreNdk = tasks.register("checkCoreNdk") {
+fun checkCore(name: String, abis: List<String>) = tasks.register(name) {
     val pinned = android.ndkVersion
     val libraries = File(repoRoot, "apps/android/core/src/main/jniLibs")
     val stamp = File(libraries, ".ndk")
-    val abis = (project.findProperty("coreAbis") as String?)?.takeUnless { askedForRelease }?.split(',') ?: listOf("arm64-v8a", "x86_64")
     doLast {
-        if (abis.any { !File(libraries, "$it/libhushos_native.so").isFile }) {
-            throw GradleException("The core's libraries aren't built. Build them: bun run core:android")
+        val missing = abis.filter { !File(libraries, "$it/libhushos_native.so").isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException("The core's libraries aren't built (${missing.joinToString()}). Build them: bun run core:android")
         }
         val built = stamp.takeIf { it.isFile }?.readText()?.trim()
         if (built != pinned) {
@@ -266,8 +267,11 @@ val coreNdk = tasks.register("checkCoreNdk") {
         }
     }
 }
+val shippedAbis = listOf("arm64-v8a", "x86_64")
+val coreNdk = checkCore("checkCoreNdk", shippedAbis)
+val debugCoreNdk = checkCore("checkDebugCoreNdk", (project.findProperty("coreAbis") as String?)?.split(',') ?: shippedAbis)
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }.configureEach {
-    dependsOn(coreNdk)
+    dependsOn(if (name.startsWith("mergeDebug")) debugCoreNdk else coreNdk)
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostCore)

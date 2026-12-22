@@ -4,7 +4,7 @@
 # the :core Gradle module.
 #
 #   build-core.sh                  both ABIs the app ships: arm64-v8a and x86_64
-#   build-core.sh arm64-v8a        only the ABIs named (CI; Gradle then needs -PcoreAbis=arm64-v8a)
+#   build-core.sh arm64-v8a        only the ABIs named (CI's debug build, with -PcoreAbis=arm64-v8a)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT="$ROOT/apps/android/core"

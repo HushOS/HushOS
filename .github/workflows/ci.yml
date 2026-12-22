@@ -105,6 +105,11 @@ jobs:
                       done
                       return 1
                   }
+                  # The app's Gradle file at a commit, with a valid version's number masked.
+                  gradle_unversioned() {
+                      git show "$1:apps/android/app/build.gradle.kts" |
+                          sed -E 's|^( *versionName = )"[0-9]+\.[0-9]+\.[0-9]+"( // x-release-please-version)$|\1"V"\2|'
+                  }
                   # Whether any file named on the input can change how the Android app builds or how its unit
                   # tests do: the app, the crates and tokens it is built on, and the fixtures its tests read.
                   touches_android() {
@@ -115,9 +120,9 @@ jobs:
                           fi
                           case "$file" in
                               crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
-                              # A release changes the version in it, and nothing else.
+                              # A release changes the version's number in it, and nothing else.
                               apps/android/app/build.gradle.kts)
-                                  if ! cmp -s <(git show "HEAD^1:$file" | grep -v x-release-please-version) <(git show "HEAD:$file" | grep -v x-release-please-version); then
+                                  if ! cmp -s <(gradle_unversioned HEAD^1) <(gradle_unversioned HEAD); then
                                       return 0
                                   fi
                                   ;;
@@ -553,7 +558,7 @@ jobs:
                       apps/android/core/src/main/jniLibs
                       apps/android/core/src/main/kotlin
                       target/release/libhushos_native.so
-                  key: android-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh') }}
+                  key: android-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh', '.github/actions/android-toolchain/**') }}
             - uses: Swatinem/rust-cache@v2
               if: steps.core.outputs.cache-hit != 'true'
               with:
