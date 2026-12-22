@@ -414,10 +414,13 @@ export async function discountFor(userId: string, productId?: string) {
     const offer = await findProviderDiscount(code);
     // An offer the operator limited to other products would be refused at checkout: none, then,
     // and the person may still type a code there.
-    if (offer && productId && offer.productIds.length && !offer.productIds.includes(productId))
-        return null;
+    if (offer && !coversProduct(offer.productIds, productId)) return null;
     return offer?.id ?? null;
 }
+
+/* Whether an offer limited to `productIds` (none is every product) is for this one; without one picked, it is. */
+export const coversProduct = (productIds: string[], productId?: string) =>
+    !productId || !productIds.length || productIds.includes(productId);
 
 /* A discount as Polar holds it, reduced to what a page and a checkout need. */
 export type ProviderDiscount = {
@@ -464,6 +467,15 @@ export async function findProviderDiscount(
     raw: string,
     caller?: string,
 ): Promise<ProviderDiscount | null> {
+    const found = await askProviderDiscount(raw, caller);
+    return found === 'unreachable' ? null : found;
+}
+
+/* The same, told apart from a Polar that didn't answer: sign-up doesn't call that code unknown. */
+export async function askProviderDiscount(
+    raw: string,
+    caller?: string,
+): Promise<ProviderDiscount | null | 'unreachable'> {
     const code = raw.trim().toUpperCase();
     if (!DISCOUNT_CODE.test(code) || !billingEnabled()) return null;
     const cached = discountCache.get(code);
@@ -486,7 +498,7 @@ export async function findProviderDiscount(
             message: 'Polar discount lookup failed',
             billing: { code, error: String(error) },
         });
-        return null;
+        return 'unreachable';
     }
     const now = Date.now();
     const match = page.items.find((discount) => discount.code?.toUpperCase() === code);

@@ -1,5 +1,10 @@
-import type { DiscountTerms, OfferLanding, ReferralLanding } from '@hushos/billing/api';
-import { getOfferLanding, getReferralLanding } from '@hushos/billing/growth';
+import type {
+    DiscountTerms,
+    OfferLanding,
+    ReferralLanding,
+    SignupInviteAnswer,
+} from '@hushos/billing/api';
+import { getOfferLanding, getReferralLanding, getSignupInvite } from '@hushos/billing/growth';
 import { queryOptions } from '@tanstack/react-query';
 import { createServerFn } from '@tanstack/react-start';
 import { formatMoney } from '@/lib/platform/format';
@@ -50,6 +55,18 @@ export const getOfferLandingServerFn = createServerFn()
         const { getRequest } = await import('@tanstack/react-start/server');
         const { requestAddress } = await import('@/lib/api/shared.server');
         return getOfferLanding(data.slug, requestAddress(getRequest()));
+    });
+
+/* What a code at sign-up stands for, for the plan picked if one was, under the same limit. */
+export const getSignupInviteServerFn = createServerFn()
+    .validator((input: { code: string; plan?: string }) => ({
+        ...word('code')(input),
+        ...(input.plan === undefined ? {} : word('plan')(input)),
+    }))
+    .handler(async ({ data }): Promise<SignupInviteAnswer> => {
+        const { getRequest } = await import('@tanstack/react-start/server');
+        const { requestAddress } = await import('@/lib/api/shared.server');
+        return getSignupInvite(data.code, requestAddress(getRequest()), data.plan);
     });
 
 /* "20%" or "$5.00": the size of a discount, for a headline. */

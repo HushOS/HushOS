@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet, redirect } from '@tanstack/react-router';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
+import { isInviteCode } from '@/lib/auth/invite-code';
 import { ensureSessionUser } from '@/lib/auth/session';
 
 export const Route = createFileRoute('/register')({
@@ -19,9 +20,7 @@ export const Route = createFileRoute('/register')({
         search.people <= 10_000
             ? { people: search.people }
             : {}),
-        ...(typeof search.ref === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(search.ref)
-            ? { ref: search.ref }
-            : {}),
+        ...(isInviteCode(search.ref) ? { ref: search.ref } : {}),
     }),
     headers: () => ({
         'Cache-Control': 'private, no-store',
