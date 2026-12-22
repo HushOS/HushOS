@@ -3,7 +3,7 @@ name: Probe Macs
 # token and the permissions are those of macs.yml.
 on:
     pull_request:
-        types: [opened]
+        types: [synchronize]
 permissions: {}
 jobs:
     again:

@@ -3,11 +3,16 @@
  * What the workflows decide about each other's runs. The rules are the exported functions, tried
  * against GitHub's own answers in ci-runs.test.ts; the rest reads those answers and acts.
  *
- *   bun scripts/ci-runs.ts macs        after a run with Mac jobs (macs.yml): asks again for a Mac
- *   bun scripts/ci-runs.ts full-ci     after the `full-ci` label (full-ci.yml): restarts CI if its
+ *   bun scripts/ci-runs.ts macs        after a run with Mac jobs (again.yml): asks again for a Mac
+ *   bun scripts/ci-runs.ts full-ci     after the `full-ci` label (again.yml): starts CI again if its
  *                                      run didn't see the label
- *   bun scripts/ci-runs.ts supersede   on a push to main (ci.yml): stops the older runs this one
- *                                      covers, and names the commit to compare with
+ *   bun scripts/ci-runs.ts supersede   on a push to main (ci.yml): stops older runs that this one
+ *                                      makes unnecessary
+ *   bun scripts/ci-runs.ts tested <workflow> <job>
+ *                                      on a push to main (ci.yml, kit.yml): names the last commit
+ *                                      that job tested, and one it is still to test
+ *   bun scripts/ci-runs.ts kit-newest  then, if HushOSKit is to run: stops the older runs that still
+ *                                      wait for a Mac
  */
 import { appendFileSync } from 'node:fs';
 
@@ -38,9 +43,10 @@ export type Job = {
 
 const at = (time: string) => new Date(time).getTime();
 
-/* How often one run asks for a Mac: GitHub gives up on a job after a quarter of an hour, so two
-   hours in all. The next attempt, started here, skips the Mac jobs (the same number is in kit.yml
-   and webkit.yml), which leaves the run neither failed nor cancelled. */
+/* How often one run asks for a Mac. GitHub gives up on a job after a quarter of an hour, so twelve
+   hours in all, and starts a run again fifty times at most. The next attempt, started here, skips
+   the Mac jobs (the same number is in kit.yml and webkit.yml), which leaves the run neither failed
+   nor cancelled. */
 export const MAC_TRIES = 2;
 
 /* GitHub gave up looking for a machine. A job stopped by a person or by a newer push has no runner
@@ -87,33 +93,53 @@ export type Landing = {
     release: boolean;
 };
 
-/* Moving `latest` on to a commit is where its deploy begins. */
-const deployBegun = ({ jobs }: Landing) =>
-    jobs.some(
-        ({ name, conclusion }) =>
-            ['Move latest to this commit', 'Deploy production'].includes(name) &&
-            conclusion !== 'skipped',
-    );
-
-/* How long main may go on without a deploy because newer pushes keep replacing older ones. */
-export const DEPLOY_WITHIN = 60 * 60_000;
-
-/* The runs a newer push makes unnecessary. `waitingSince` is when the first commit landed that no
-   finished run has covered: past an hour, the oldest run is left to finish. */
-export function superseded(older: Landing[], waitingSince: string | undefined, now: number) {
-    const spare = older
-        .filter((landing) => landing.contained && !landing.release && !deployBegun(landing))
-        .map(({ run }) => run)
-        .toSorted((a, b) => a.id - b.id);
-    const overdue = waitingSince !== undefined && now - at(waitingSince) > DEPLOY_WITHIN;
-    return overdue && !older.some(deployBegun) ? spare.slice(1) : spare;
+/* The runs a newer push to main makes unnecessary: those still testing, but for the oldest, which
+   goes on to deploy however fast the merges come. One that has begun to move `latest`, or has
+   moved it, is left alone. The job that asks holds the `latest` group, so none begins meanwhile. */
+export function superseded(older: Landing[]) {
+    const testing = older
+        .filter(
+            ({ jobs }) =>
+                !jobs.some(
+                    ({ name, status, conclusion }) =>
+                        name === 'Move latest to this commit' &&
+                        (status === 'in_progress' ||
+                            (status === 'completed' && conclusion !== 'skipped')),
+                ),
+        )
+        .sort((a, b) => a.run.id - b.run.id);
+    return testing
+        .slice(1)
+        .filter(({ contained, release }) => contained && !release)
+        .map(({ run }) => run);
 }
 
-/* The newest commit before this one that had a run of its own, not stopped: everything since is
-   this run's to test. A commit that landed below another in one push had none. Undefined when
-   there is none in reach. */
-export const lastCovered = (before: string[], ran: Set<string>, stopped: Set<string>) =>
-    before.find((sha) => ran.has(sha) && !stopped.has(sha));
+export type Tried = { sha: string; jobs: Job[]; stopped: boolean };
+
+/* What a suite has seen of main before this push, newest run first. `tested`: the last commit whose
+   suite ran to an end, passed or failed. A run that skipped the suite says nothing, nor does a
+   stopped one: what they left is still to test. `waiting`: a newer commit whose suite is running,
+   or waits for a machine. */
+export function lastTested(before: Tried[], suite: string) {
+    let waiting: string | undefined;
+    for (const { sha, jobs, stopped } of before) {
+        const job = jobs.find(({ name }) => name === suite);
+        if (job?.conclusion === 'success' || job?.conclusion === 'failure') {
+            return { tested: sha, waiting };
+        }
+        if (job && !stopped && job.conclusion !== 'skipped') waiting ??= sha;
+    }
+    return { tested: undefined, waiting };
+}
+
+const KIT = 'HushOSKit on macOS';
+
+/* Whether a run is one that has HushOSKit's tests to do, and no Mac for them yet. */
+export const waitsForMac = (run: Run, jobs: Job[]) =>
+    run.status !== 'completed' &&
+    jobs.every(
+        ({ name, status }) => name !== KIT || !['in_progress', 'completed'].includes(status),
+    );
 
 /* From here on: reading GitHub, and acting. */
 
@@ -150,6 +176,8 @@ const runsOf = async (workflow: number | string, query: string) =>
         )
     ).workflow_runs;
 
+const pushes = (workflow: number | string) => runsOf(workflow, 'event=push&branch=main');
+
 /* The newest run of a pull request's branch that tested anything (another label's is skipped). */
 const newestOf = async ({ workflow_id, head_branch, head_repository }: Run) =>
     (
@@ -175,25 +203,23 @@ async function stop(id: number) {
     });
 }
 
-/* Starts a run again. One pull request's runs share a concurrency group, in which the last to come
-   stops the others: had a push landed since the caller looked, this would stop the push's run. So
-   look again, and give the group back. */
-async function restart(run: Run, which: 'rerun' | 'rerun-failed-jobs') {
-    await api(`actions/runs/${run.id}/${which}`, 'POST');
-    if (run.event !== 'pull_request') return;
-    await Bun.sleep(10_000);
-    const newest = await newestOf(run);
-    if (!newest || newest.id <= run.id) return;
-    console.log(`${newest.head_sha} was pushed meanwhile: its run ${newest.id} goes first.`);
-    await stop(run.id);
-    if ((await settled(newest.id, 120)).conclusion === 'cancelled') {
-        await api(`actions/runs/${newest.id}/rerun`, 'POST');
-    }
-}
+/* Starts a run again, in a concurrency group of its own (`concurrency` in ci.yml, kit.yml and
+   webkit.yml), so it stops no newer push's run. */
+const restart = (run: Run, which: 'rerun' | 'rerun-failed-jobs') =>
+    api(`actions/runs/${run.id}/${which}`, 'POST');
 
-/* A pull request's run is worth a Mac while it is open and this is its latest commit; any other
-   run (main, nightly, by hand) always is. */
+/* A pull request's run is worth a Mac while it is open and this is its latest commit, a push's
+   until a later push asks for one, and a nightly or manual run always. */
 async function stillWanted(run: Run) {
+    if (run.event === 'push') {
+        const later = (await pushes(run.workflow_id)).filter(
+            ({ id, conclusion }) => id > run.id && conclusion !== 'cancelled',
+        );
+        const jobs = await Promise.all(later.map(jobsOf));
+        return !jobs
+            .flat()
+            .some(({ name, conclusion }) => name === KIT && conclusion !== 'skipped');
+    }
     if (run.event !== 'pull_request') return true;
     if ((await newestOf(run))?.id !== run.id) return false;
     const owner = run.head_repository?.full_name.split('/')[0];
@@ -223,7 +249,12 @@ async function macs() {
         return;
     }
     if (!(await stillWanted(run))) {
-        console.log(`${which}: the pull request has moved on or closed. Left alone.`);
+        console.log(`${which}: a newer run has its place, or the pull request closed.`);
+        // On main, not left as failed: started and stopped again, it ends as cancelled.
+        if (run.event === 'push') {
+            await api(`actions/runs/${run.id}/rerun-failed-jobs`, 'POST');
+            await stop(run.id);
+        }
         return;
     }
     if (next === 'stop') {
@@ -248,24 +279,38 @@ async function macs() {
     console.log(`${which}: started again${next === 'stop' ? ', without the Mac jobs' : ''}.`);
 }
 
-async function fullCi() {
-    type Pull = {
-        state: string;
-        created_at: string;
-        head: { sha: string };
-        labels: { name: string }[];
-    };
-    const labelled = (await runById(process.env.GITHUB_RUN_ID ?? '')).created_at;
-    const pull = await api<Pull>(`pulls/${process.env.PR}`);
-    if (pull.state !== 'open' || !pull.labels.some(({ name }) => name === 'full-ci')) {
-        console.log('Closed, or the label is gone again. Nothing to do.');
-        return;
+type Pull = {
+    number: number;
+    created_at: string;
+    head: { sha: string; ref: string; repo: { full_name: string } | null };
+    labels: { name: string }[];
+};
+
+async function labelledAt(pull: Pull) {
+    let last: string | undefined;
+    for (let page = 1; ; page += 1) {
+        const events = await api<{ event: string; created_at: string; label?: { name: string } }[]>(
+            `issues/${pull.number}/events?per_page=100&page=${page}`,
+        );
+        for (const { event, label, created_at } of events) {
+            if (event === 'labeled' && label?.name === 'full-ci') last = created_at;
+        }
+        if (events.length < 100) return last;
     }
-    const [run] = await runsOf('ci.yml', `event=pull_request&head_sha=${pull.head.sha}`);
-    if (!run) {
-        console.log(`No CI run for ${pull.head.sha} yet: it reads the label when it starts.`);
-        return;
+}
+
+async function startFullCi(pull: Pull) {
+    // By branch and repository too: two pull requests can have the same commit at their heads.
+    const query = `event=pull_request&head_sha=${pull.head.sha}&branch=${encodeURIComponent(pull.head.ref)}`;
+    let run: Run | undefined;
+    for (let waited = 0; !run && waited <= 60; waited += 10) {
+        if (waited > 0) await Bun.sleep(10_000);
+        run = (await runsOf('ci.yml', query)).find(
+            ({ head_repository }) => head_repository?.full_name === pull.head.repo?.full_name,
+        );
     }
+    if (!run) throw new Error(`CI has no run for ${pull.head.sha}`);
+    const labelled = (await labelledAt(pull)) ?? new Date().toISOString();
     if (seesLabel(run, await jobsOf(run), pull.created_at, labelled)) {
         console.log(`${run.html_url} sees the label itself.`);
         return;
@@ -275,62 +320,114 @@ async function fullCi() {
         // `CI ok` runs even in a stopped run, and may wait for a machine first.
         if ((await settled(run.id, 30)).status !== 'completed') {
             await api(`actions/runs/${run.id}/force-cancel`, 'POST').catch(() => {});
-            await settled(run.id, 120);
+            await settled(run.id, 330);
         }
     }
     await restart(run, 'rerun');
     console.log(`${run.html_url} started before the label: started again, with every suite.`);
 }
 
-async function supersede() {
-    const { GITHUB_RUN_ID, GITHUB_SHA, GITHUB_OUTPUT } = process.env;
-    const runs = await runsOf('ci.yml', 'event=push&branch=main');
-    const before = runs.filter(({ id }) => id < Number(GITHUB_RUN_ID));
-    const covered = before.find(({ conclusion }) => conclusion === 'success');
-    const waitingSince = before.findLast(({ id }) => id > (covered?.id ?? 0))?.created_at;
-    const older = await Promise.all(
-        before
-            .filter(({ status }) => status !== 'completed')
-            .map(async (run): Promise<Landing> => {
-                const [jobs, comparison, commit] = await Promise.all([
-                    jobsOf(run),
-                    api<{ status: string }>(`compare/${run.head_sha}...${GITHUB_SHA}`),
-                    api<{ files?: { filename: string }[] }>(`commits/${run.head_sha}`),
-                ]);
-                return {
-                    run,
-                    jobs,
-                    contained: comparison.status === 'ahead',
-                    release:
-                        commit.files?.some(
-                            ({ filename }) => filename === '.release-please-manifest.json',
-                        ) ?? true,
-                };
-            }),
+async function fullCi() {
+    const { head_sha, head_branch, head_repository } = await runById(process.env.RUN_ID ?? '');
+    const owner = head_repository?.full_name.split('/')[0];
+    const open = await api<Pull[]>(
+        `pulls?state=open&head=${owner}:${encodeURIComponent(head_branch)}`,
     );
-    const stopped = new Set(
-        before.filter(({ conclusion }) => conclusion === 'cancelled').map((run) => run.head_sha),
-    );
-    for (const run of superseded(older, waitingSince, Date.now())) {
-        await stop(run.id);
-        stopped.add(run.head_sha);
-        console.log(`Stopped ${run.html_url} (${run.head_sha}): this run has its changes.`);
+    for (const pull of open) {
+        // A later push's run reads the label itself.
+        if (pull.head.sha !== head_sha) continue;
+        if (!pull.labels.some(({ name }) => name === 'full-ci')) continue;
+        try {
+            await startFullCi(pull);
+        } catch (error) {
+            // The pass from before the label must not stand for suites that never ran.
+            await api('check-runs', 'POST', {
+                name: 'CI ok',
+                head_sha,
+                status: 'completed',
+                conclusion: 'action_required',
+                output: {
+                    title: 'Labelled full-ci, but not every suite has run',
+                    summary:
+                        'The CI run from before the label could not be started again (GitHub allows it for 30 days). Push a commit, or update the branch.',
+                },
+            });
+            console.log(`::warning title=CI not started again::#${pull.number}: ${String(error)}`);
+        }
     }
-    const commits = await api<{ sha: string }[]>(`commits?sha=${GITHUB_SHA}&per_page=50`);
-    const base = lastCovered(
-        commits.slice(1).map(({ sha }) => sha),
-        new Set(before.map((run) => run.head_sha)),
-        stopped,
+}
+
+/* The pushes to main before this run's, newest first, as this workflow ran them. */
+async function earlier(workflow: string) {
+    const own = Number(process.env.GITHUB_RUN_ID);
+    return (await pushes(workflow)).filter(({ id }) => id < own);
+}
+
+async function tested() {
+    const [workflow = '', suite = ''] = process.argv.slice(3);
+    const { GITHUB_SHA, GITHUB_OUTPUT } = process.env;
+    const before: Tried[] = [];
+    // One at a time, as far back as needed: the suite's last run is usually a few pushes away.
+    for (const run of (await earlier(workflow)).slice(0, 60)) {
+        // Past the last try, a run ended without its Mac jobs.
+        const stopped = run.conclusion === 'cancelled' || run.run_attempt > MAC_TRIES;
+        before.push({ sha: run.head_sha, jobs: await jobsOf(run), stopped });
+        if (lastTested(before, suite).tested) break;
+    }
+    const found = lastTested(before, suite);
+    console.log(`${suite}, before ${GITHUB_SHA}: ${JSON.stringify(found)}`);
+    for (const [name, sha] of Object.entries(found)) {
+        if (GITHUB_OUTPUT && sha) appendFileSync(GITHUB_OUTPUT, `${name}=${sha}\n`);
+    }
+}
+
+const contained = async (run: Run) =>
+    (await api<{ status: string }>(`compare/${run.head_sha}...${process.env.GITHUB_SHA}`))
+        .status === 'ahead';
+
+async function supersede() {
+    const unfinished = (await earlier('ci.yml')).filter(({ status }) => status !== 'completed');
+    const older = await Promise.all(
+        unfinished.map(async (run): Promise<Landing> => {
+            const [jobs, behind, commit] = await Promise.all([
+                jobsOf(run),
+                contained(run),
+                api<{ files?: { filename: string }[] }>(`commits/${run.head_sha}`),
+            ]);
+            const release =
+                commit.files?.some(
+                    ({ filename }) => filename === '.release-please-manifest.json',
+                ) ?? true;
+            return { run, jobs, contained: behind, release };
+        }),
     );
-    console.log(`Last commit whose run wasn't stopped: ${base ?? 'not found'}`);
-    if (GITHUB_OUTPUT && base) appendFileSync(GITHUB_OUTPUT, `base=${base}\n`);
+    for (const run of superseded(older)) {
+        await stop(run.id);
+        console.log(`Stopped ${run.html_url} (${run.head_sha}): a newer run has its changes.`);
+    }
+}
+
+async function kitNewest() {
+    for (const run of await earlier('kit.yml')) {
+        if (run.status === 'completed' || !(await contained(run))) continue;
+        // Read last: a Mac may come at any moment.
+        if (!waitsForMac(run, await jobsOf(run))) continue;
+        await stop(run.id);
+        console.log(`Stopped ${run.html_url} (${run.head_sha}): this run asks for the Mac now.`);
+    }
 }
 
 if (import.meta.main) {
-    const commands: Record<string, () => Promise<void>> = { macs, 'full-ci': fullCi, supersede };
+    const commands: Record<string, () => Promise<void>> = {
+        macs,
+        'full-ci': fullCi,
+        supersede,
+        tested,
+        'kit-newest': kitNewest,
+    };
     const command = commands[process.argv[2] ?? ''];
     if (!command) {
-        console.error('Usage: bun scripts/ci-runs.ts <macs|full-ci|supersede>');
+        console.error('Usage: bun scripts/ci-runs.ts <macs|full-ci|supersede|tested|kit-newest>');
         process.exit(1);
     }
     await command();

@@ -40,7 +40,7 @@ env:
 # would otherwise take the place of a run in progress and then skip, and a nightly or manual
 # run is never cut short by another.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'webkit') && (github.event.action != 'labeled' || github.event.label.name == 'webkit') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'webkit') && (github.event.action != 'labeled' || github.event.label.name == 'webkit') && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('run-{0}', github.run_id) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
