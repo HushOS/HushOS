@@ -168,6 +168,13 @@ Each yes is written into the sealed `backup` record: the people, the links, and 
 3. The refused upload is kept, not thrown away. The phone reads who can open the folder. Nobody new: it finishes with the smaller set. Somebody new: it reads the sealed record again, since another of the person's devices may just have written a yes, and then asks.
 4. "Keep backing up here" finishes what was refused, with nothing sent twice. "Choose another folder" drops it and encrypts those photos for the new one.
 
+_Built on the server 2026-12-22 (`audienceAt` and `settleCompletion` in `packages/db/src/drive.ts`; `docs/drive-design.md`, "Batches, and who may open the folder")._ What it settled:
+
+- **Only the batch routes ask,** so a phone never sends a backup through the single ones, not even when a server doesn't know the batches yet. It waits and says that the server needs an update.
+- **For the person's own files and a family's folders.** Someone who adds to another person's folder through a share isn't told who else can open it, not even by a yes or a no. Backing up into such a folder needs a rule of its own before it can be offered.
+- A refused upload is kept for three days, and up to 10 GiB for one person. Past that the oldest go first, and are sent again from the phone.
+- It is kept as well while the folder is in the Trash, and while a manager has paused the person.
+
 **What the family's entry holds through:**
 
 - **A key change.** The family's id stays the same when its keys, its members or its managers change, so the yes stands. The waiting photos need new keys, not a new yes (section 3.9).
@@ -334,7 +341,7 @@ A new phone that already holds the old one's photos (Quick Start, iCloud) finds 
 
 - They can't land under old keys. The server refuses a new file wherever the change hasn't arrived yet (`underUnrotatedParent`, `rotating`), and refuses to finish one begun under the old key (`conflicted`).
 - **Today a phone then throws the encrypted file away, encrypts it again and sends it all again.** For a photo that is bearable. For 200 of them at 3 AM it is 600 MB, and a video may never get through.
-- The server can already take new keys for a file it holds, without the file (`attachUpload`), and the web uses it. The phones can't, because they keep no key between encrypting and finishing. **Backup has to:** each waiting file's own key is kept beside it, sealed like the rest of the queue, and goes with it. Then a key change costs one small request per photo, for up to 50 at once. That is new work in both phones' queues, with tests.
+- The server can already take new keys for a file it holds, without the file (`attachUpload`), and the web uses it. The phones can't, because they keep no key between encrypting and finishing. **Backup has to:** each waiting file's own key is kept beside it, sealed like the rest of the queue, and goes with it. Then a key change costs one small request per photo, for up to 50 at once. That is new work in both phones' queues, with tests. _The server takes 50 at once since 2026-12-22 (`uploads/attach-batch`), each checked for itself. A waiting new file goes in as a new item, so the phone's list takes that item's id._
 - It never gives up for good. An upload by hand stops after half an hour of waiting; backup goes back in the line.
 - Someone who was removed is served none of these photos: their access ends before the key change begins. What stays open is what the web leaves open today: a dishonest server that kept a waiting photo's old envelope could let them open that one photo. Encrypting it all again would close that, at the price of sending it all again.
 
