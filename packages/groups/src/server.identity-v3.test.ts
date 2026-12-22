@@ -204,6 +204,9 @@ describe('seals and grants between the two versions', () => {
             [newer, another, { signer: another.who }],
             [newer, another, { signer: older.who }],
             [older, newer, { signer: fam.organizer.who }],
+            // Their own, with as much more in it as makes it the length of a larger key's.
+            [fam.organizer, older, { extra: 480 }],
+            [newer, older, { extra: 480 }],
         ];
         for (const [by, to, form] of wrong) {
             expect(await refusal(seal(fam, by, to, form))).toEqual({

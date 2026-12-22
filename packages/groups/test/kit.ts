@@ -124,8 +124,8 @@ export function wire(signed: SignedGroupStatement): SignedStatementWire {
     };
 }
 
-/* A seal in another form than the two people's keys ask for: signed and sized as one between these. */
-export type SealForm = { signer?: Person; recipient?: Person };
+/* A seal in another form than the two people's keys ask for: signed and sized as one between these, or with more in it. */
+export type SealForm = { signer?: Person; recipient?: Person; extra?: number };
 export const onVersion3 = (who: Person) => who.kemPublicKey.length === SIZES.mlKem[1024].publicKey;
 
 /*
@@ -139,11 +139,12 @@ async function sealBetween(
     domain: string,
     fields: (string | number)[],
     versionOne: (sealed: Uint8Array) => Promise<Uint8Array>,
-    { signer = by, recipient = to }: SealForm,
+    { signer = by, recipient = to, extra = 0 }: SealForm,
 ) {
+    const payload = randomBytes(payloadBytes + extra);
     if (onVersion3(signer) || onVersion3(recipient))
         return sealV3(
-            randomBytes(payloadBytes),
+            payload,
             {
                 encryptionPublicKey: Buffer.from(recipient.served.encryptionPublicKey, 'base64url'),
                 kemPublicKey: recipient.kemPublicKey,
@@ -157,7 +158,7 @@ async function sealBetween(
             },
         );
     // An ephemeral key, the ML-KEM-768 ciphertext, a nonce, and the payload with its tag.
-    const sealed = randomBytes(32 + 1088 + 24 + payloadBytes + 16);
+    const sealed = randomBytes(32 + 1088 + 24 + payload.length + 16);
     return Buffer.concat([sealed, await signHybrid(await versionOne(sealed), signer.signer)]);
 }
 
