@@ -1,0 +1,23 @@
+packages/db/drizzle/20261222143726_upload_audience/snapshot.json
+  s_4677cab5ae2f49::t_b464000b2051e5 2-154
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_fc9a218ab2c5b8 1199
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_626a8894677658 2258-2261
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "08f17ebb5d4673e5869c0172d484318582b697c4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
