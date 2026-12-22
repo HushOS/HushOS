@@ -157,6 +157,10 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - A request the system cancelled (`URLError.cancelled` while the task runs: a torn-down session, a killed request) stays `transport`, retried and reported. Otherwise a failed upload looks finished.
 - A save or upload loop never takes a cancellation for success. Save to HushOS stages through `StagedSave`, which puts the shared copy back and always has words.
 - Store-wide state (trust, mounts) is never left to a view's task to finish.
+- A 426 (this version is below the server's minimum) is `AppUpdate`: the same words everywhere, and a button to the App Store, or to the releases on GitHub for a sideloaded build (`AppUpdate.page`). Never the session's end.
+    - `GroupsAPI`'s reads say it too. A family write's own 426 stays "Update HushOS to do this."
+    - Every transfer waits for the update where it was, says so in the list, and keeps its files (`BackgroundTransfers.outdated`). The queue asks the server nothing more until the app comes on screen, gets background time or starts again.
+    - An upload already sealed must finish within `UPLOAD_TTL_HOURS` (24): past it the server has let go of it, and its file is gone from the phone.
 
 ## Design rules
 

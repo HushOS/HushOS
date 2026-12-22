@@ -295,6 +295,7 @@ final class TestFamilyDomains: FamilyDomainManaging, @unchecked Sendable {
         #expect(revised(.unchecked).letsFilesGo)
         #expect(FamilySync.cause(of: GroupsAPIError(status: 503, code: nil, message: "Busy.")) == .noAnswer)
         #expect(FamilySync.cause(of: DriveAPIError.transport("offline")) == .noAnswer)
+        #expect(FamilySync.cause(of: DriveAPIError.server(426, AppUpdate.words)) == .noAnswer, "an app too old for the server takes the family out of Files")
         #expect(FamilySync.cause(of: GroupsAPIError(status: 401, code: nil, message: "Sign in.")) == .session)
         #expect(FamilySync.cause(of: FamilyFailure(message: "The chain didn’t check.")) == .refusal)
     }

@@ -39,7 +39,7 @@ struct HushOSApp: App {
                     await model.checkAccount()
                     // Back on screen, signed in: notices no push showed (the start's own catch-up runs from signedIn).
                     if model.state == .signedIn { await PhonePush.shared.catchUp() }
-                    await BackgroundTransfers.shared.pump()
+                    await BackgroundTransfers.shared.look()
                 }
             }
         }

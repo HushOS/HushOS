@@ -482,6 +482,8 @@ public actor FamilySync: FamilyJudge {
         switch await sync(summary) {
         case .accepted: return
         case .failed(let words) where words == FamilyWords.noAnswer: throw DriveAPIError.transport(words)
+        // Refused for the app's version, not for the family: the queue waits for the update.
+        case .failed(let words) where words == AppUpdate.words: throw DriveAPIError.server(426, words)
         case .failed(let words): throw FamilyFailure(message: words)
         case .wiped: throw FamilyFailure.notInFamily
         default: throw FamilyFailure(message: FamilyWords.openAgain)
@@ -633,7 +635,7 @@ public actor FamilySync: FamilyJudge {
 
     /* Why a sync failed, as far as the Files locations care. */
     public enum FailureCause: Sendable, Equatable {
-        /* No answer, a timeout, the server busy or failing: nothing is decided about the family. */
+        /* No answer, a timeout, the server busy or failing, or this version of the app no longer served: nothing is decided about the family. */
         case noAnswer
         /* The session ended (401): the person signs in again. */
         case session
@@ -646,7 +648,7 @@ public actor FamilySync: FamilyJudge {
 
     static func cause(of error: Error) -> FailureCause {
         if FamilyFilesSource.endsSession(error) { return .session }
-        if transient(error) { return .noAnswer }
+        if transient(error) || AppUpdate.needed(error) { return .noAnswer }
         return .refusal
     }
 

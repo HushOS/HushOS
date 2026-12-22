@@ -721,8 +721,8 @@ extension OnFakeDrive {
     }
 
     /*
-     * A server too old for this app (or that finds this app too old) answers a pull with 426. Writes and the drive say what
-     * the server said, not that HushOS is catching up, which would never end. Fails if 426 reads as a network to wait for.
+     * A server that no longer serves this version answers a pull with 426. Writes and the drive say to update, not that
+     * HushOS is catching up, which would never end. Fails if 426 reads as a network to wait for.
      */
     @Test func aServerThatNeedsAnUpdateIsSaidAsThat() async throws {
         let feed = try FeedServer()
@@ -732,9 +732,10 @@ extension OnFakeDrive {
             _ = try await vault.move(feed.drive.f, to: feed.drive.b)
             Issue.record("moved on rows the server wouldn't bring up to date")
         } catch {
-            #expect(ErrorWords.say(error) == "refused 426", "\(error)")
+            #expect(ErrorWords.say(error) == AppUpdate.words, "\(error)")
+            #expect(!Resumable.retryable(error))
         }
-        #expect(await vault.catalogueBlocked == "refused 426")
+        #expect(await vault.catalogueBlocked == AppUpdate.words)
     }
 
     /*

@@ -39,12 +39,15 @@ class GroupsApiError(
     val reason: String? = null, val invitee: Boolean = false,
     /* The plans an `ends-lapsed` refusal names (`data.plans`): they end at once when this person goes. */
     val plans: List<FamilyLapsedPlan> = emptyList(),
+    /* The app is below the server's minimum. Only a read is refused with 426 for that alone; a write's names what that write needs. */
+    val outdated: Boolean = false,
 ) : Exception(message) {
     val isNotMember: Boolean get() = status == 404 && code == "not-member"
 
     /* What the families screens say, as the web's errorCopy words it for a read. */
     val words: String get() = when {
         status == 0 -> NO_ANSWER
+        outdated -> com.hushos.app.data.platform.Problems.outdated().body
         code == "not-member" -> "You’re not in this family any more."
         code == "rate-limited" -> "That’s been tried too often. Wait a little, then try again."
         code == "unsupported" -> "Update HushOS to do this."
@@ -55,7 +58,7 @@ class GroupsApiError(
     companion object {
         const val NO_ANSWER = "Couldn’t reach HushOS. Check your connection, then retry."
 
-        fun refusal(status: Int, text: String): GroupsApiError {
+        fun refusal(status: Int, text: String, read: Boolean = false): GroupsApiError {
             val body = runCatching { JSONObject(text) }.getOrNull()
             val data = body?.optJSONObject("data")
             val family = data?.optJSONObject("family")?.let { f ->
@@ -64,7 +67,7 @@ class GroupsApiError(
                 if (id != null && name != null) Invitation.Family(id, name) else null
             }
             return GroupsApiError(status, body?.optString("code")?.ifEmpty { null }, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
-                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data))
+                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read)
         }
     }
 }
@@ -339,7 +342,7 @@ class GroupsApi(private val session: Shared.Session) {
             throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         }
         if (status == 401) throw NotAuthenticated()
-        if (status !in 200..299) throw GroupsApiError.refusal(status, text)
+        if (status !in 200..299) throw GroupsApiError.refusal(status, text, read = method == "GET")
         return if (text.isEmpty()) JSONObject() else JSONObject(text)
     }
 

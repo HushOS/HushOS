@@ -205,6 +205,11 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - New nodes' key epochs (`Vault.newEpoch`): 1 in this account's own drive, without a request (a personal drive answers 1 to n and takes any epoch to `LOW_EPOCH_MAX`); a family folder or a share still asks just before each node is made. No pool: an epoch held ahead could predate a key change another device has begun. Tests: `NewNodeEpochsTest`, `WritesShownTest`, `FamilyPendingRowsTest`.
 - `adb logcat -s HushOS.write` (`WriteMarks`): `create:submitted`, `create:row-shown`, `create:confirmed`; `upload:queued`, `upload:row-shown`, `upload:begin`, `upload:completed`, each with the time since the first. `row-shown` is said once per row, when the row is placed in view (`Modifier.pendingShown`: a lazy list composes and measures rows ahead of its viewport but places only those in view), and may be said again only for a new row (`rowRetired`). A span ends on every end: confirmed or failed, completed or failed (the worker), cancelled (`TransferQueue.cancel`, or the queue seen cancelled or failed).
 
+### A version no longer served
+
+- A 426 (this version is below the server's minimum) is `Problems.outdated`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). On Android 10, which newer versions don't support, the browser instead. Never the session's end.
+- An upload that stopped for it keeps its file and its Retry.
+
 ### Items that don't open
 
 - One item whose envelope doesn't open (damaged, sealed by a changed client, a later format) is that row's problem. `Vault.list` and `LinkVault.list` open each row by itself and answer `Listed`: `rows`, and `unread`, the ones that didn't as they were served. `strict` (Compress) still refuses the whole listing.
