@@ -152,6 +152,11 @@ mod tests {
         ] {
             assert_eq!(fits(bytes, chunks), fit, "{bytes} bytes in {chunks}");
         }
+        assert!(content_root(object(100), vec![0; 32]).is_ok());
         assert!(content_root(object(100), vec![0; 40]).is_err());
+        assert!(content_root(object(100), vec![0; 64]).is_err());
+        assert!(content_root(object(100), vec![]).is_err());
+        let longer = StoredObject { content_nonce: vec![3; 24], ..object(100) };
+        assert!(content_root(longer, vec![0; 32]).is_err());
     }
 }

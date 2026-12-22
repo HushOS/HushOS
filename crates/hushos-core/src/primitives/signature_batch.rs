@@ -267,6 +267,9 @@ mod tests {
         assert_eq!(at(|place| place.path.truncate(64)), None);
         assert_eq!(at(|place| place.path.truncate(90)), None);
         assert_eq!(at(|place| place.path.extend([0; 32])), None);
+        // The same with paths of the right length: the last of 257, and a second one of one.
+        assert_eq!(root_of(b"record", &BatchPlace { count: 257, index: 256, path: vec![0; 32] }), None);
+        assert_eq!(root_of(b"record", &BatchPlace { count: 1, index: 1, path: vec![] }), None);
     }
 
     #[test]
