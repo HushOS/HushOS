@@ -182,8 +182,9 @@ export function Preview({
     current: DriveNode | null;
     onChange: (node: DriveNode | null) => void;
     /*
-     * Given once the files are no longer this person's to open (their share ended): called as soon as
-     * no editor holds anything unsaved. One that does stays until the person closes it.
+     * Given once the files are no longer this person's to open (their share ended, or the folder was
+     * moved out of it): an editor closes unless it holds something unsaved, and this is called once none
+     * is open. One that does stays until the person closes it.
      */
     onEnded?: () => void;
     onDownload: (node: DriveNode) => void;

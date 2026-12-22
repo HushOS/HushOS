@@ -117,7 +117,7 @@ import {
     type SortOrder,
 } from '@/lib/drive/drive';
 import { saveCopy } from '@/lib/drive/save-copy';
-import { forgetShared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
+import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
 import { SHARE_ENDED, sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
@@ -175,6 +175,7 @@ import {
 
 /* A folder of one's own, or a family's: no share it came through. */
 const NO_PATH: DriveNode[] = [];
+const STAY = () => {};
 
 // One PDF's dialog arrives when it is first asked for, not with the folder view.
 const PdfPagesDialog = lazy(() =>
@@ -605,10 +606,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
     const shared = crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
     // Who this person is in a shared folder, and whether they still are anyone there.
-    const { mounts, roles, ended, lost } = useSharedFolder(
-        shared ? crumbs : NO_PATH,
-        listing.error,
-    );
+    const { mounts, roles, ended, lost } = useSharedFolder(shared ? crumbs : NO_PATH, listing);
     // Trashed from here, or put back by Undo: the list changes as each lands, ahead of the
     // listing, until the one refresh after the batch has the listing say so itself.
     const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
@@ -778,10 +776,22 @@ export function FolderView({ folderId }: { folderId: string }) {
         if (left.current) return;
         left.current = true;
         sayEnded(crumbs.at(-1)!.name);
-        void navigate({ to: '/app/shared', replace: true }).then(() =>
-            forgetShared(queryClient, crumbs[0]!.workspaceId),
-        );
-    }, [crumbs, navigate, queryClient]);
+        void navigate({ to: '/app/shared', replace: true });
+    }, [crumbs, navigate]);
+    // Left by whatever way: what was listed here goes with the page, or Back would draw it again.
+    useEffect(() => {
+        if (!lost) return;
+        return () => {
+            // Once this page no longer watches its own listing.
+            window.setTimeout(() => {
+                queryClient.removeQueries({
+                    queryKey: driveKeys.folder(folderId),
+                    type: 'inactive',
+                });
+                forgetUnshared(queryClient, workspaceId);
+            });
+        };
+    }, [lost, queryClient, folderId, workspaceId]);
 
     const selecting = selection.length > 0;
     const single = selection.length === 1 ? selection[0]! : null;
@@ -940,8 +950,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Where a move or a copy is picked from: the top of what is shared. A viewer's copy goes to their
     // own files, the one place it can.
     const topId = shared ? crumbs[0]!.id : rootId;
-    const canAdd = thisFolder.add && !fromDevice;
-    const canMakeFolder = thisFolder.makeFolder && !fromDevice;
+    const canAdd = thisFolder.add && !fromDevice && !lost;
+    const canMakeFolder = thisFolder.makeFolder && !fromDevice && !lost;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
     // Who can open what, from everything this person shares; a folder in the path that is
@@ -2121,7 +2131,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 onChange={(node) =>
                     ended && !node ? leaveEnded() : showPreview(node, node !== null)
                 }
-                onEnded={ended ? leaveEnded : undefined}
+                onEnded={ended ? leaveEnded : lost ? STAY : undefined}
                 onDownload={(node) => download([node])}
                 onShare={thisFolder.share ? setSharing : undefined}
                 onInfo={setInfoOf}

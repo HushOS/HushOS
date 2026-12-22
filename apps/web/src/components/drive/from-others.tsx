@@ -2,7 +2,7 @@ import type { DriveNode, ShareMount } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NotificationsAsk } from '@/components/account/notifications-ask';
 import { useDrive } from '@/components/drive/drive-shell';
 import { FileMark } from '@/components/drive/file-mark';
@@ -23,8 +23,8 @@ import {
 } from '@/lib/drive/drive';
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { nodeTarget, type Added } from '@/lib/drive/everywhere';
-import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { familyQueryOptions } from '@/lib/families/families-shell';
+import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { nameWriter, writerName } from '@/lib/trust/integrity-lines';
 
 /*
@@ -57,12 +57,6 @@ type Row = { at: string } & ({ share: ShareMount } | { added: Added });
 export function FromOthers({ now, onLayer }: { now: number; onLayer: (open: boolean) => void }) {
     const { userId } = useDrive();
     const shares = useQuery(sharedQueryOptions);
-    // Here, not with the rows: the last share ending takes those away before they could say so.
-    const [previewing, setPreviewing] = useState<DriveNode | null>(null);
-    useClosesWithShare(
-        previewing,
-        useCallback(() => setPreviewing(null), []),
-    );
     const catalogues = useCataloguesVersion();
     const added = useMemo(
         () =>
@@ -80,31 +74,9 @@ export function FromOthers({ now, onLayer }: { now: number; onLayer: (open: bool
     ]
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
         .slice(0, ROWS);
-    if (rows.length === 0) return null;
+    // Mounted with no rows too: what was open when the last share ended still has to say so.
     return (
-        <section aria-labelledby="from-others" className="flex shrink-0 flex-col pb-6">
-            <SectionTitle
-                id="from-others"
-                action={
-                    <Link
-                        to="/app/shared"
-                        className="text-link text-[13px] font-semibold whitespace-nowrap"
-                    >
-                        All shared
-                    </Link>
-                }
-            >
-                From others
-            </SectionTitle>
-            <Rows
-                rows={rows}
-                now={now}
-                onLayer={onLayer}
-                previewing={previewing}
-                setPreviewing={setPreviewing}
-            />
-            {(shares.data?.length ?? 0) > 0 && <NotificationsAsk key={userId} userId={userId} />}
-        </section>
+        <Rows rows={rows} now={now} onLayer={onLayer} received={(shares.data?.length ?? 0) > 0} />
     );
 }
 
@@ -116,18 +88,18 @@ function Rows({
     rows,
     now,
     onLayer,
-    previewing,
-    setPreviewing,
+    received,
 }: {
     rows: Row[];
     now: number;
     onLayer: (open: boolean) => void;
-    previewing: DriveNode | null;
-    setPreviewing: (node: DriveNode | null) => void;
+    /* Something is shared with this account, listed here or not. */
+    received: boolean;
 }) {
     const { userId, rootId } = useDrive();
     const navigate = useNavigate();
     const queryClient = useQueryClient();
+    const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const shares = rows.flatMap((row) => ('share' in row ? [row.share] : []));
     const added = rows.flatMap((row) => ('added' in row ? [row.added.node] : []));
     const [menuOpen, setMenuOpen] = useState(false);
@@ -158,6 +130,10 @@ function Rows({
             const target = nodeTarget(node, { rootId, family: true });
             if (target) void navigate(target);
         },
+    });
+    useClosesWithShare(previewing ? [previewing, ...forShares.about] : forShares.about, () => {
+        setPreviewing(null);
+        forShares.close();
     });
     const layer = menuOpen || previewing !== null || forShares.open || forAdded.open;
     useEffect(() => {
@@ -248,8 +224,22 @@ function Rows({
             />
         );
     };
+    if (rows.length === 0) return null;
     return (
-        <>
+        <section aria-labelledby="from-others" className="flex shrink-0 flex-col pb-6">
+            <SectionTitle
+                id="from-others"
+                action={
+                    <Link
+                        to="/app/shared"
+                        className="text-link text-[13px] font-semibold whitespace-nowrap"
+                    >
+                        All shared
+                    </Link>
+                }
+            >
+                From others
+            </SectionTitle>
             <ul aria-labelledby="from-others" className="flex flex-col border-t border-rule">
                 {rows.map((row) => ('share' in row ? sharedRow(row.share) : addedRow(row.added)))}
             </ul>
@@ -264,7 +254,8 @@ function Rows({
                 onDownload={(node) => downloadNodes([node])}
                 onInfo={forShares.openInfo}
             />
-        </>
+            {received && <NotificationsAsk key={userId} userId={userId} />}
+        </section>
     );
 }
 

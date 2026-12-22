@@ -14,7 +14,7 @@ import {
     UserXIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useContactFlow } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
@@ -186,10 +186,6 @@ function WithMe() {
     const navigate = useNavigate();
     const shares = useQuery(sharedQueryOptions);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
-    useClosesWithShare(
-        previewing,
-        useCallback(() => setPreviewing(null), []),
-    );
     // Each row's menu is what the table gives a share's top item, by the role it was shared
     // with (lib/drive/folder-capabilities.ts): a viewer's changes nothing, an editor's may be
     // renamed, coloured and have its earlier versions handled, as inside the shared folder.
@@ -207,6 +203,10 @@ function WithMe() {
         received: {
             editor: (node) => roles.get(`${node.workspaceId}:${node.id}`) === 'editor',
         },
+    });
+    useClosesWithShare(previewing ? [previewing, ...list.about] : list.about, () => {
+        setPreviewing(null);
+        list.close();
     });
     // A row renamed or coloured from here is read again once its dialog closes: the list is the
     // shares as the server lists them, not a folder the change refreshes.
