@@ -1,0 +1,21 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/SettingsReuseTest.kt
+  s_4677cab5ae2f49::t_42e799d1924e04 54-56,122,140,145
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SettingsReuseTests.swift
+  s_4677cab5ae2f49::t_a69a3aaabd63b0 161-162,186-187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f5f02f561f2dcef93b96f5471c24f5a99a59b232",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
