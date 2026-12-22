@@ -169,7 +169,7 @@ function unavailable(error: KeyUnavailable) {
         twoStep: { row: error.row, sealedWith: error.keyId.toString('hex') },
     });
     return new AuthError(
-        'Two-step sign-in is unavailable on this server right now. Use your recovery phrase, or try again later.',
+        'Two-step sign-in isn’t working right now. Use your recovery phrase, or try later.',
         503,
         // The server's own 503, told apart by its code from one a proxy sends: this one says
         // nothing was looked at and nothing changed.
@@ -397,10 +397,10 @@ const refusals = {
                 : method === 'backup'
                   ? 'That backup code didn’t work. Each code works once.'
                   : method === 'webauthn'
-                    ? 'That passkey or security key didn’t work. Try again, or use another way.'
+                    ? 'That didn’t work. Try again, or use another way.'
                     : method === 'device'
-                      ? 'Your other device didn’t approve this. Try again, or use another way.'
-                      : 'That recovery phrase didn’t work. Check each word and try again.';
+                      ? 'That didn’t work. Try again, or use another way.'
+                      : 'That phrase didn’t work. Check each word and try again.';
         return new AuthError(message, flow === 'sign-in' ? 401 : 403, { code: 'step-wrong' });
     },
     expired: (flow: Flow) =>
@@ -413,16 +413,14 @@ const refusals = {
         ),
     frozen: () =>
         new AuthError(
-            'Your authenticator app is paused on this device. Use a backup code or your recovery phrase.',
+            'Your authenticator app is paused here. Use a backup code or your recovery phrase.',
             403,
             { code: 'step-frozen' },
         ),
     limited: () =>
-        new AuthError(
-            'Too many wrong codes. Try again in 15 minutes, or use your recovery phrase.',
-            429,
-            { code: 'step-limited' },
-        ),
+        new AuthError('Too many wrong codes. Wait 15 minutes, or use your recovery phrase.', 429, {
+            code: 'step-limited',
+        }),
     required: () => new AuthError('This needs your second step.', 403, { code: 'two-step' }),
     /* The other device has not answered yet: nothing was looked at, and nothing is counted. */
     pending: () => new AuthError('Waiting for your other device.', 409, { code: 'step-pending' }),
@@ -1363,7 +1361,7 @@ async function recordDefault(userId: string, kind: TwoStepDefaultKind) {
 const KEY_REGISTRATION_MS = 5 * 60_000;
 const keyLimit = () =>
     new AuthError(
-        `You can have up to ${twoStepRepository.WEBAUTHN_KEY_LIMIT} passkeys and security keys. Remove one first.`,
+        `You can have up to ${twoStepRepository.WEBAUTHN_KEY_LIMIT} passkeys and security keys.`,
         409,
         { code: 'limit' },
     );
@@ -1575,10 +1573,7 @@ export async function setTwoStepDefault(sessionToken: string | null, kind: TwoSt
             throw new AuthError('Sign in to change two-step sign-in.', 401);
         case 'step':
             // This session signed in before the step was on, and never passed it.
-            throw new AuthError(
-                'Sign out and sign in again on this device to change your default.',
-                403,
-            );
+            throw new AuthError('Sign in again on this device to change your default.', 403);
         default:
             throw new AuthError('Add that method first.', 404);
     }
@@ -1774,7 +1769,7 @@ export async function startDeviceApproval(
             throw requestOver(signedIn);
         case 'limit':
             throw new AuthError(
-                'Your other devices were asked too many times today. Use another way.',
+                'Your other devices were asked too often today. Use another way.',
                 429,
                 { code: 'device-limited' },
             );
@@ -1784,13 +1779,13 @@ export async function startDeviceApproval(
             });
         case 'busy':
             throw new AuthError(
-                'Another sign-in is waiting on your other device. Use another way, or try again in a few minutes.',
+                'Another sign-in is waiting there. Use another way, or try again soon.',
                 409,
                 { code: 'device-busy' },
             );
         default:
             throw new AuthError(
-                'Your other devices can’t confirm this right now. Use another way.',
+                'Your other devices can’t confirm this now. Use another way.',
                 409,
                 { code: 'device-unavailable' },
             );
@@ -2043,16 +2038,14 @@ export async function startDeviceEnrolment(sessionToken: string | null, input: T
                 code: 'exists',
             });
         case 'unavailable':
-            throw new AuthError(
-                'Sign in to HushOS on another device first, then turn this on.',
-                409,
-                { code: 'device-unavailable' },
-            );
+            throw new AuthError('Sign in on another device first.', 409, {
+                code: 'device-unavailable',
+            });
         case 'busy':
             // Refused, not replaced: the setup under way on the other device stands, and
             // whoever is refused learns that another device is at it.
             throw new AuthError(
-                'Another of your devices is turning this on. Try again in a few minutes.',
+                'Another of your devices is turning this on. Try again soon.',
                 409,
                 { code: 'device-busy' },
             );

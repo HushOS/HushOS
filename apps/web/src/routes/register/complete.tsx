@@ -58,7 +58,7 @@ function SignOutFirst({ user, onSignedOut }: { user: SessionUser; onSignedOut: (
             onSignedOut();
         } catch {
             cue('error');
-            setError('Signing out didn’t finish. Check your connection and try again.');
+            setError('Signing out didn’t finish. Check your connection, then try again.');
             setPending(false);
         }
     }

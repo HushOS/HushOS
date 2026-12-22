@@ -211,15 +211,14 @@ export function RecoveryPhrase({
             step={reason === 'signup' ? 4 : undefined}
             title={fresh ? 'Your new recovery phrase' : 'Save your recovery kit'}
             art="24"
-            description="These 24 words get you back in if you forget your password. HushOS can’t recover them for you."
+            description="These 24 words get you back in if you forget your password. Keep them private and offline: HushOS can’t recover them."
         >
             {ready ? (
                 <div className="flex flex-col gap-5">
                     {fresh && (
                         <AuthNote tone="info">
-                            {reason === 'master-key'
-                                ? 'Your account key is rotated, and your old phrase no longer works. Save these 24 words instead.'
-                                : 'Your old phrase no longer works. Save these 24 words before you leave this page.'}
+                            Your old phrase no longer resets your password. Save these 24 words now,
+                            then destroy your old kit.
                         </AuthNote>
                     )}
                     {error && <AuthNote tone="danger">{error}</AuthNote>}
@@ -454,15 +453,14 @@ export function KitSheet({ email, phrase }: { email: string; phrase: string }) {
             <div className="flex flex-col gap-2 border-l-[3px] border-[#2c428e] pl-4 text-[13px] leading-snug">
                 <span className="font-semibold text-[#2c428e]">If you forget your password</span>
                 <span>
-                    Choose “Forgot your password?” when you sign in to HushOS, on the web or in the
-                    app, and confirm your email. Then type these 24 words in order, or scan the code
-                    above in the app. You’ll get a new phrase afterwards; this page then stops
-                    working.
+                    Choose “Forgot your password?” when you sign in, confirm your email, then type
+                    these words in order or scan the code in the app. You’ll get a new phrase, and
+                    this page stops working.
                 </span>
                 <span className="pt-1 font-semibold text-[#2c428e]">Keep it private</span>
                 <span>
                     Anyone with these words and access to your email can open your account. HushOS
-                    can’t recover them for you.
+                    can’t recover them.
                 </span>
             </div>
         </div>,
@@ -493,12 +491,7 @@ function CheckWords({
     const right = (position: number) => picks[position] === words[position - 1];
     const done = questions.every((question) => right(question.position));
     return (
-        <AuthLayout
-            step={step}
-            art="CHECK"
-            title="Check you saved it"
-            description="Pick the missing words from your kit."
-        >
+        <AuthLayout step={step} art="CHECK" title="Check three words">
             {error && <AuthNote tone="danger">{error}</AuthNote>}
             {questions.map((question) => {
                 const pick = picks[question.position];

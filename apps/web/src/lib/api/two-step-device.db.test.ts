@@ -587,7 +587,7 @@ describe('turning it on', () => {
         expect(second.status).toBe(409);
         expect(second.body.code).toBe('device-busy');
         expect(second.body.message).toBe(
-            'Another of your devices is turning this on. Try again in a few minutes.',
+            'Another of your devices is turning this on. Try again soon.',
         );
         // The laptop's setup stands: asked, approved, and its code turns the method on.
         const asked = await ask(started.body.token, 'device-approval', laptop.key, {

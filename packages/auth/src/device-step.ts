@@ -366,7 +366,7 @@ export async function openApproval(
     if (!record(opened) || !key32(opened.approverKey)) throw new Error('Please try again.');
     if (opened.approverKey !== mine.approverKey)
         throw await refuse(
-            'The server changed this device’s part of the code, so nothing was approved. Ask again on the other device.',
+            'The approval didn’t match, so nothing was approved. Ask again on the other device.',
         );
     return mine;
 }

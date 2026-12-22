@@ -120,7 +120,7 @@ export function EmailStep({
             description={
                 register
                     ? 'We’ll email you a code.'
-                    : 'You’ll need your recovery kit, or the 24 words on it. We’ll email you a link to start.'
+                    : 'You’ll need your recovery kit or its 24 words.'
             }
             footer={
                 register ? (
@@ -351,11 +351,11 @@ function ChosenFamily({
         <ChosenCard title={`${familyTierName(plan)} · ${formatQuota(plan.quotaBytes)}`} family>
             {places > plan.includedMembers
                 ? `A family plan for ${places} people.`
-                : `A family plan with ${plan.includedMembers} members included.`}{' '}
+                : `${plan.includedMembers} members included.`}{' '}
             {plan.interval === 'year'
                 ? yearlyPrice(amount, price.currency, yearsByMonth(catalogue, price.currency)).line
                 : `${formatMoney(amount, price.currency)} a month.`}{' '}
-            You name your family and pay after your account is set up.
+            You pay after your account is set up.
         </ChosenCard>
     );
 }

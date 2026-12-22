@@ -335,7 +335,9 @@ test('changing the password asks for the step in the same dialog, keeps this bro
     await expect(other.getByRole('heading', { name: 'Welcome back' })).toBeVisible({
         timeout: 60_000,
     });
-    await expect(other.getByRole('alert')).toContainText('The server’s answer didn’t arrive');
+    await expect(other.getByRole('alert')).toContainText(
+        'We couldn’t tell whether you were signed in',
+    );
     await expect(other.locator('input[autocomplete=current-password]')).toHaveValue('');
     await other.unroute('**/api/auth/login/two-step');
     await enterPassword(other, email, next);
@@ -574,7 +576,7 @@ test('someone with only their recovery phrase resets the password and is not str
     await another(other, 'Recovery phrase');
     await other.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await other.getByRole('button', { name: 'Continue' }).click();
-    await expect(other.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
+    await expect(other.getByRole('alert')).toContainText('That phrase didn’t work', {
         timeout: 60_000,
     });
     await other.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
@@ -602,7 +604,7 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
     await expect(page.getByRole('heading', { name: 'Save your new recovery phrase' })).toBeVisible({
         timeout: 120_000,
     });
-    await expect(page.getByText('your old phrase no longer works')).toBeVisible();
+    await expect(page.getByText('your old phrase no longer resets it')).toBeVisible();
     const fresh = await wordsOn(page);
     expect(fresh.split(' ')).toHaveLength(24);
     expect(fresh).not.toBe(phrase);
@@ -620,7 +622,7 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
     await another(page, 'Recovery phrase');
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
+    await expect(page.getByRole('alert')).toContainText('That phrase didn’t work', {
         timeout: 60_000,
     });
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
@@ -687,7 +689,7 @@ test('a new recovery phrase whose reply is lost does not lock out someone with o
     await another(page, 'Recovery phrase');
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
+    await expect(page.getByRole('alert')).toContainText('That phrase didn’t work', {
         timeout: 60_000,
     });
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
@@ -722,7 +724,7 @@ test('a new recovery phrase is shown at once wherever the person lands, and is g
     await expect(gate.getByRole('heading', { name: 'Save your new recovery phrase' })).toBeVisible({
         timeout: 120_000,
     });
-    await expect(gate.getByText('Your old phrase no longer works.')).toBeVisible();
+    await expect(gate.getByText('Your old phrase no longer resets your password.')).toBeVisible();
     const fresh = (await gate.getByRole('listitem').allInnerTexts())
         .map((item) => item.trim().split(/\s+/).at(-1))
         .join(' ');

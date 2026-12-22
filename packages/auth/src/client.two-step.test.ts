@@ -563,7 +563,7 @@ describe('the second step at a security change', () => {
                 .changeSecurity(user, 'password', 'correct horse', 'a new one', twoStep)
                 .catch((error: Error) => error.message);
             expect(said).toBe(
-                `${refused.message} Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.`,
+                `${refused.message} Your password and recovery phrase weren’t changed. Try again.`,
             );
             expect(busy.cleared()).toBe(0);
         }
@@ -805,8 +805,8 @@ describe('proving the password again for two things at once', () => {
         // The browser is locked (or signed out) while the second waits its turn.
         await client.lock();
         answerFirst({ attemptToken: 'first' });
-        await expect(removal).rejects.toThrow(/locked or signed out meanwhile/);
-        await expect(another).rejects.toThrow(/locked or signed out meanwhile/);
+        await expect(removal).rejects.toThrow(/You were locked or signed out/);
+        await expect(another).rejects.toThrow(/You were locked or signed out/);
         // Neither exchange was finished for whoever is signed in now, and nothing was started.
         expect(secondExchange).toBe(false);
         expect(started).toEqual([]);
@@ -1018,7 +1018,7 @@ describe('a reset with the recovery phrase', () => {
         });
         const said = await reset().catch((error: Error) => error.message);
         expect(said).toBe(
-            'This link has expired. Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
+            'This link has expired. Your password and recovery phrase weren’t changed. Try again.',
         );
         expect(reached).toEqual([]);
     });
@@ -1147,8 +1147,8 @@ describe.each(['recovery-key', 'master-key'] as const)(
         }
         const notRotated =
             action === 'master-key'
-                ? 'Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.'
-                : 'Your recovery phrase was not replaced. Nothing changed, and your recovery phrase is still the one you have. Please try again.';
+                ? 'Your account key and recovery phrase weren’t changed. Try again.'
+                : 'Your recovery phrase wasn’t replaced. Try again.';
 
         test('only a refusal in the server’s own words says nothing changed: then no new words are handed over, and nothing is cleared', async () => {
             const { change, reached } = rotating({
@@ -1638,7 +1638,7 @@ describe('a key that answers after this browser was locked', () => {
         const refused = await adding;
         expect(refused).toBeInstanceOf(Error);
         expect((refused as Error).message).toBe(
-            'This browser was locked or signed out meanwhile. Nothing was changed.',
+            'You were locked or signed out, so nothing was changed.',
         );
         expect(sent).toEqual([]);
     });
@@ -1708,7 +1708,7 @@ describe('a key that answers after this browser was locked', () => {
         key.answer();
         const refused = await proving;
         expect(refused).toBeInstanceOf(Error);
-        expect((refused as Error).message).toContain('locked or signed out meanwhile');
+        expect((refused as Error).message).toContain('You were locked or signed out');
         // Unlocked throughout, the same press hands the change its answer.
         const again = slowKey();
         const open = setup({}, again.passkeys);

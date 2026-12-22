@@ -82,7 +82,7 @@ export function VerifiedEmailStep({
             <AuthLayout title="Checking your link…">
                 <output className="flex items-center gap-2.5 text-sm text-muted-foreground">
                     <Spinner />
-                    This only takes a moment.
+                    <span className="sr-only">Checking your link</span>
                 </output>
             </AuthLayout>
         );
@@ -101,15 +101,13 @@ export function VerifiedEmailStep({
                 !error
                     ? purpose === 'register'
                         ? 'This page needs the code or the link we emailed you.'
-                        : 'This page needs the link we emailed you. It works once, for 30 minutes.'
+                        : 'This page needs the link we emailed you.'
                     : otherFlow
                       ? purpose === 'register'
                           ? 'It resets a password. Open the newest email, or send a new one.'
-                          : 'It creates an account rather than resetting a password. Open the newest email, or ask for a new link here.'
+                          : 'It creates an account. Open the newest email, or send a new one.'
                       : expired
-                        ? purpose === 'register'
-                            ? 'Links work once, for 30 minutes.'
-                            : 'Links work once, for 30 minutes. Send yourself a new one and open the newest email.'
+                        ? 'Links work once, for 30 minutes.'
                         : error
             }
         >

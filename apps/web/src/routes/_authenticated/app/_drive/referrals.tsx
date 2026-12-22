@@ -149,7 +149,7 @@ function Invite({
         title: 'Join me on HushOS',
         url: data.url,
         ...(signup.given && {
-            text: `${signup.full ? 'You' : 'We both'} get ${bonus} more space when you join.`,
+            text: `${signup.full ? 'You' : 'We both'} get ${bonus} more space.`,
         }),
     };
 

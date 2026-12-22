@@ -370,7 +370,7 @@ No words, no second step.
 
 ### 6.5 Contacts
 
-- Header: **Contacts**. Description: "People you share with. Add someone by the email they use for HushOS."
+- Header: **Contacts**. Description: "People you share with"
 - Actions: **Add someone** (primary), Your twelve words (outline).
 - Row: avatar, name, email; at the right "Verified" or "Not verified" (muted).
 - A changed account: the row's second line "Account changed", with **Review**.

@@ -210,7 +210,9 @@ describe('turning two-step sign-in on', () => {
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
         const list = await screen.findByRole('list', { name: 'Backup codes' });
         expect(list).toHaveTextContent(codes[0]!);
-        expect(screen.getByRole('alert')).toHaveTextContent('Your other devices weren’t removed');
+        expect(screen.getByRole('alert')).toHaveTextContent(
+            'We couldn’t check whether your other devices were removed. Look under Devices.',
+        );
         await person.click(screen.getByRole('button', { name: 'Done' }));
         await waitFor(() =>
             expect(screen.queryByRole('heading', { name: 'Save your backup codes' })).toBeNull(),
@@ -223,7 +225,7 @@ describe('turning two-step sign-in on', () => {
         const person = await toTheOffer();
         await person.type(await toTheCode(person), '123456');
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
-        await screen.findByText(/can’t tell whether two-step sign-in was turned on/);
+        await screen.findByText(/Check whether two-step sign-in was turned on/);
         expect(screen.queryByRole('heading', { name: 'Save your backup codes' })).toBeNull();
         expect(toasts).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
         // The settings behind the dialog were read again, to show what is true.
@@ -314,7 +316,7 @@ describe('turning two-step sign-in off', () => {
             api.removeTwoStepMethod.mockRejectedValue(
                 kind === 'lost'
                     ? new LostReply(
-                          'The server’s answer didn’t arrive, so HushOS can’t tell whether two-step sign-in was turned off. Check before you try again.',
+                          'The answer didn’t arrive. Check whether two-step sign-in was turned off before you try again.',
                       )
                     : kind === 'gateway'
                       ? Object.assign(new Error('Bad gateway'), { status: 502 })
@@ -618,15 +620,14 @@ describe('passkeys, security keys and the default', () => {
     test('a refused Ask first is said, and nothing claims a change', async () => {
         account([method('k1', 'webauthn'), method('app', 'totp')], 'totp');
         api.setTwoStepDefault.mockRejectedValueOnce(
-            Object.assign(
-                new Error('Sign out and sign in again on this device to change your default.'),
-                { status: 403 },
-            ),
+            Object.assign(new Error('Sign in again on this device to change your default.'), {
+                status: 403,
+            }),
         );
         const person = userEvent.setup();
         view();
         await choose(person, 'Desk key', 'Ask first');
-        expect(await screen.findByRole('alert')).toHaveTextContent('Sign out and sign in again');
+        expect(await screen.findByRole('alert')).toHaveTextContent('Sign in again on this device');
         expect(toasts).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
         const items = await menu(person, 'Desk key');
@@ -735,7 +736,7 @@ describe('passkeys, security keys and the default', () => {
         await person.click(screen.getByRole('button', { name: 'Continue' }));
         api.addPasskey.mockResolvedValueOnce({ method: method('k1', 'webauthn') });
         await person.click(await screen.findByRole('button', { name: 'Add and turn on' }));
-        await screen.findByText(/can’t tell whether two-step sign-in was turned on/);
+        await screen.findByText(/Check whether two-step sign-in was turned on/);
         expect(toasts).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
     });
 
