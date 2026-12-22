@@ -1,0 +1,79 @@
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_4e05a7f047a9fe 138,141-147
+apps/web/src/lib/api/family-v3-body.test.ts
+  s_4677cab5ae2f49::t_a034147c436be3 1-140
+apps/web/src/lib/api/groups-responses.server.ts
+  s_4677cab5ae2f49::t_599c2b312ced7e 3,149
+apps/web/src/lib/api/groups-responses.test.ts
+  s_4677cab5ae2f49::t_c118391a095b0b 114-135,357
+apps/web/src/lib/api/groups.server.ts
+  s_4677cab5ae2f49::t_bcfbb73f9bdbf6 24-27,85,88,91,205
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_197fab34d83f19 421-429,436-437,792-795,797,804-816,823,832
+docs/groups-server.md
+  s_4677cab5ae2f49::t_db45bcab761bed 30-31,159-165,247,285
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_41ca15245bc378 51,186,248
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_234d0293fb1a8d 9
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_5e19ecbaa4f963 41
+packages/crypto/src/account/identity-v3.ts
+  s_4677cab5ae2f49::t_2a9f5b713784be 680-740
+packages/crypto/src/groups/group-testkit.ts
+  s_4677cab5ae2f49::t_37c67fd227fdfe 61,340-341,399-400,415-416,423,519
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_5094759dc53bb5 47,1061-1100
+packages/crypto/src/primitives/sealing-v3.ts
+  s_4677cab5ae2f49::t_4c745a3d210644 169-206,227
+packages/db/drizzle/20261222204722_identity_v3_families/migration.sql
+  s_4677cab5ae2f49::t_0c4de9d38f60e7 1-16
+packages/db/drizzle/20261222204722_identity_v3_families/snapshot.json
+  s_4677cab5ae2f49::t_f04868f7e9b571 1-215
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_d810d70ebae02c 7,9,79,87-88,274,279,456-481
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_d588f51a4f6a8a 5-6,179
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_885adb553e037c 2984,3007,3024
+packages/db/src/schema/bytes.ts
+  s_4677cab5ae2f49::t_e4ab9430d1fa90 1,3,11-20
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_c65c8136be94cf 21,609,668
+packages/db/src/schema/groups.ts
+  s_4677cab5ae2f49::t_6d7c9be72832be 20,56-58,103,229,271,309,375
+packages/db/src/schema/workspace-keys.ts
+  s_4677cab5ae2f49::t_24b43efb4ba995 14,107
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_ce1416e48ff6a0 24-27,57-59,61-64,66-69,76-77,97-98
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_cd7c917936c208 291-292
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_3d4ce7e44108e8 24,564-566,569-573
+packages/groups/src/protocol.test.ts
+  s_4677cab5ae2f49::t_270c4db2f178da 2-12,31-82
+packages/groups/src/protocol.ts
+  s_4677cab5ae2f49::t_e44b7b318d20e3 1,78-89,131,135,137,153
+packages/groups/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_d27ccc159e7a0a 1-433
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_e44fb5ea5e9d61 15-16,24,26,170-171,174-177,191-198,204,206,448-470,635-636,644,672-675,677,681,683,687-688,691-706,709-711,729-731,733,749-750,777-779,781,801-802,1070-1071,1073,1076-1077,1406,1436,1438,1485-1486,1494,1746
+packages/groups/test/kit.ts
+  s_4677cab5ae2f49::t_0f2f1040368e9d 24-25,34-35,83-97,111,127-163,170,180-196,202,213,224-241,248,406,408,414-418,435
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5b0fe978803967ea5b0df874d8d792be5acaea63",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
