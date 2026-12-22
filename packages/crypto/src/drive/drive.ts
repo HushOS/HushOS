@@ -157,7 +157,7 @@ export type ThumbnailContext = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function id(value: string, what: string) {
+export function id(value: string, what: string) {
     if (!UUID.test(value)) throw new CryptoError(`Invalid ${what}.`);
     return value;
 }
@@ -228,7 +228,7 @@ function join(nonce: Uint8Array, body: Uint8Array) {
     out.set(body, nonce.length);
     return out;
 }
-async function seal(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
+export async function seal(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
     const nonce = crypto.getRandomValues(new Uint8Array(ENVELOPE_NONCE_BYTES));
     return join(nonce, await encryptKey(plaintext, key, nonce, aad));
 }

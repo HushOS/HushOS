@@ -173,12 +173,14 @@ export async function sealV3(
  * decapsulated before.
  */
 export async function openV3(
-    envelope: Uint8Array,
+    served: Uint8Array,
     payloadBytes: number,
     sealers: readonly HybridPublicKey[],
     opener: SealOpener,
     kind: SealKindV3,
 ) {
+    // The checks are awaited, so what was checked is what is opened, whatever becomes of the caller's buffer.
+    const envelope = served.slice();
     await sodium.ready;
     const pair = PAIRS.find((at) => sealLength(at, payloadBytes) === envelope.length);
     if (!pair) throw new CryptoError(kind.invalid);
