@@ -1,0 +1,63 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "2442ef8c-feca-4c79-8a3e-77d5b48c0152",
+    "prevIds": ["8a7b93bd-e43b-49c4-bedf-a5d26b8bbb9b"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "created_link"],
+            "writes": [
+                "s|col|public.drive_nodes.created_link",
+                "n|col|public.drive_nodes.created_link",
+                "e|col|public.drive_nodes.created_link"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "others_seq"],
+            "writes": [
+                "s|col|public.drive_nodes.others_seq",
+                "n|col|public.drive_nodes.others_seq",
+                "e|col|public.drive_nodes.others_seq"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "created_link",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "others_seq",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        }
+    ]
+}

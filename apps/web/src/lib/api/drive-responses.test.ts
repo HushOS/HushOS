@@ -7,6 +7,7 @@ import type * as groups from '@hushos/groups/server';
 import {
     deletedWaitingResponse,
     takenInResponse,
+    undoneResponse,
     waitingFilesResponse,
     abortedUploadResponse,
     beginUploadResponse,
@@ -1758,6 +1759,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/nodes/:id/add-links': addLinksResponse,
     'PATCH /api/drive/add-links/:id': addLinkResponse,
     'DELETE /api/drive/add-links/:id': revokedResponse,
+    'POST /api/drive/add-links/:id/undo': undoneResponse,
     'GET /api/drive/add-links/waiting': waitingFilesResponse,
     'POST /api/drive/add-links/waiting/take-in': takenInResponse,
     'DELETE /api/drive/add-links/:id/waiting/:fileId': deletedWaitingResponse,

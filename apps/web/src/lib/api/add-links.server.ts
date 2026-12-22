@@ -19,6 +19,7 @@ import {
     receivedResponse,
     revokedResponse,
     takenInResponse,
+    undoneResponse,
     waitingFilesResponse,
 } from '@/lib/api/drive-responses.server';
 import {
@@ -227,6 +228,16 @@ const routes = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     addLinks.stopAddLink(user.id, body.workspaceId, params.id),
+            )
+            .post(
+                '/drive/add-links/:id/undo',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema }),
+                    response: { 200: undoneResponse },
+                },
+                async ({ user, params, body }) =>
+                    addLinks.undoAddLink(user.id, body.workspaceId, params.id),
             )
             // What was sent, for the link's maker: to take in, or to delete.
             .get(

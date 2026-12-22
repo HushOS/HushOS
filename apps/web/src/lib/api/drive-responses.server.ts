@@ -927,7 +927,21 @@ const addLink = t.Object({
 /* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
 export const addLinkResponse = t.Object({ link: addLink });
 /* GET /drive/nodes/:id/add-links. */
-export const addLinksResponse = t.Object({ links: t.Array(addLink) });
+export const addLinksResponse = t.Object({
+    links: t.Array(addLink),
+    undo: t.Array(
+        t.Object({
+            linkId: t.String(),
+            madeById: t.String(),
+            endedAt: t.Nullable(t.String()),
+            files: t.Integer(),
+            changed: t.Integer(),
+            waiting: t.Integer(),
+        }),
+    ),
+});
+/* POST /drive/add-links/:id/undo. */
+export const undoneResponse = t.Object({ trashed: t.Integer(), deleted: t.Integer() });
 
 /* GET /drive/add-links/open: what a token names, to whoever has it. Nothing of the folder or its maker. */
 export const openAddLinkResponse = t.Object({

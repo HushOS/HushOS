@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SIZES } from '@hushos/crypto/sizes';
-import { ADD_TICKET_MS, addLinksRepository, sealAddTicket, visitOfTicket } from '@hushos/db';
-import type { AddLinkView, OpenAddLinkView } from './api';
+import {
+    ADD_TICKET_MS,
+    addLinksRepository,
+    sealAddTicket,
+    undoLinkRepository,
+    visitOfTicket,
+} from '@hushos/db';
+import type { AddLinksView, AddLinkView, OpenAddLinkView } from './api';
 import {
     b64,
     decodeEnvelope,
@@ -146,10 +152,22 @@ export async function createAddLink(
     }
 }
 
-export async function listAddLinks(userId: string, workspaceId: string, nodeId: string) {
+export async function listAddLinks(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+): Promise<AddLinksView> {
     await requireMember(userId, workspaceId);
     const links = await addLinksRepository.listAddLinks(workspaceId, nodeId, userId);
-    return { links: links.map(addLinkView) };
+    const undo = await undoLinkRepository.listUndo(workspaceId, nodeId, userId);
+    return {
+        links: links.map(addLinkView),
+        undo: undo.map(({ makerUserId, endedAt, ...counts }) => ({
+            ...counts,
+            madeById: makerUserId,
+            endedAt: endedAt?.toISOString() ?? null,
+        })),
+    };
 }
 
 export async function updateAddLink(
@@ -208,6 +226,23 @@ export async function stopAddLink(userId: string, workspaceId: string, linkId: s
             throw new DriveError('ended', 'This link no longer exists.', 404);
         case 'ok':
             return { revoked: true };
+    }
+}
+
+/*
+ * Turns a link off, or takes one that is off already, and undoes what it did, in batches. If this is
+ * cut off, the link is off and asking again goes on.
+ */
+export async function undoAddLink(userId: string, workspaceId: string, linkId: string) {
+    await requireMember(userId, workspaceId);
+    const done = { trashed: 0, deleted: 0 };
+    for (;;) {
+        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId);
+        if (batch.status === 'not-found') throw linkEnded();
+        if (batch.status === 'forbidden') throw notYours();
+        done.trashed += batch.trashed;
+        done.deleted += batch.deleted;
+        if (!batch.more) return done;
     }
 }
 
