@@ -568,6 +568,8 @@ final class DriveStore {
         var noRoom = false
         /* A kept folder: one row for all its files, named after the folder. */
         var folder = false
+        /* The one file a keep is of: what came down of it goes with its failed row. */
+        var kept: Offline.KeptID? = nil
     }
     var transfers: [TransferItem] = [] {
         // The Live Activity follows every transfer, this session's and the background queue's.
@@ -629,6 +631,8 @@ final class DriveStore {
     private func removeRows(where which: (TransferItem) -> Bool) {
         for item in transfers where which(item) {
             if let upload = pendingUploads.removeValue(forKey: item.id) { try? FileManager.default.removeItem(at: upload.url) }
+            // Not while it is on its way again: that goes on from the same pieces.
+            if item.failed, let kept = item.kept, !keeping.contains(kept) { Task { await Offline.apart { Offline.dropUnfinished(kept) } } }
         }
         transfers.removeAll(where: which)
     }
@@ -826,6 +830,8 @@ final class DriveStore {
                 let ready = await asked.catalogueState == .ready
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
                 await catchUpCatalogue(pulling: pulling)
+                // What is kept, put right after a stop and sealed where it wasn't: behind the first screen, whatever it takes.
+                Task(priority: .utility) { [vault] in if (try? await vault.startKept()) != nil { self.offlineVersion += 1 } }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }
@@ -2460,6 +2466,7 @@ final class DriveStore {
             keeping.insert(at)
             defer { keeping.remove(at) }
             let ticket = begin(.keep, item.name)
+            if let index = transfers.firstIndex(where: { $0.id == ticket }) { transfers[index].kept = at }
             var why: String?
             let ok = await perform(in: nil, failed: { why = $0 }) { try await vault.keepDownloaded(item) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
             finish(ticket, failed: !ok, message: why)
@@ -3256,6 +3263,7 @@ final class DriveStore {
             try gate.check()
             return file
         }
+        if version == nil, try await Offline.copySealed(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file }
         opening[item.ref] = 0
         holdBackground()
         defer {
@@ -3322,6 +3330,12 @@ final class DriveStore {
         guard (try? gate.perform({ try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) })) != nil else { return nil }
         let file = directory.appendingPathComponent(item.name)
         if FileManager.default.fileExists(atPath: file.path) { return (try? gate.check()) == nil ? nil : file }
+        if version == nil {
+            do { if try await Offline.copySealed(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file } } catch {
+                report(error)
+                return nil
+            }
+        }
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         opening[item.ref] = 0
         holdBackground()

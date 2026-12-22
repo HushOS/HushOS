@@ -195,21 +195,12 @@ extension Offline {
 
     // MARK: A copy on its way
 
-    /* Where a family's file is decrypted: in its own folder, which every removal of it takes. */
+    /* Where an earlier version decrypted a family's file, before it was moved into place: one cut short left it. */
     static func staging(in node: URL) -> URL { node.appendingPathComponent("unfinished") }
 
-    /* Its staging file made, only while nothing removed the family or the folder since it was asked for (`mark`). */
-    static func stage(_ at: KeptID, mark: String, for session: SharedKeychain.Session) throws -> URL {
-        try acting(for: session) {
-            try check(at, mark)
-            let node = folder(at.id, workspace: at.workspaceId ?? "", family: at.groupId)
-            guard node.lastPathComponent != noFolder else { throw KeepEnded() }
-            Unbacked.folder(root())
-            try FileManager.default.createDirectory(at: node, withIntermediateDirectories: true)
-            let file = staging(in: node)
-            guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw KeepLater() }
-            return file
-        }
+    /* Only while nothing removed the family or the folder since the keep was asked for (`mark`). */
+    static func stillKept(_ at: KeptID, mark: String, for session: SharedKeychain.Session) throws {
+        try acting(for: session) { try check(at, mark) }
     }
 
     private static func check(_ at: KeptID, _ mark: String) throws {
@@ -218,17 +209,16 @@ extension Offline {
     }
 
     /*
-     * A finished copy of a family's file moved into place and recorded, as one step: while its mark and
-     * its session stand, and the folder it comes with is still kept.
+     * A family's file that was put in its place, recorded: while its mark and its session stand, and the
+     * folder it comes with is still kept.
      */
-    static func rememberFamily(_ item: Opened, family groupId: String, folder: String?, mark: String, from partial: URL, for session: SharedKeychain.Session) throws {
+    static func rememberFamily(_ item: Opened, family groupId: String, folder: String?, mark: String, for session: SharedKeychain.Session) throws {
         try acting(for: session) {
             let at = KeptID(item, family: groupId)
             try check(at, mark)
             if let folder, !isFolderKept(KeptID(id: folder, workspaceId: at.workspaceId, family: groupId)) { throw KeepEnded() }
-            // Removed from this phone while it came down: its staging file went with it.
-            guard let destination = file(for: item, family: groupId), FileManager.default.fileExists(atPath: partial.path) else { throw KeepEnded() }
-            try place(partial, at: destination)
+            // Removed from this phone while it came down: it went with that.
+            guard isSealed(item, family: groupId) else { throw KeepEnded() }
             guard remember(item, folder: folder, family: groupId) else { throw KeepLater() }
         }
     }
@@ -274,15 +264,17 @@ extension Offline {
         return (try? acting(for: session) { () -> Set<String> in
             var gone: Set<String> = []
             for going in families().going where going.owner == AccountOwner(session) {
-                let place = place(of: going)
-                try? FileManager.default.removeItem(at: place)
-                guard !FileManager.default.fileExists(atPath: place.path) else { continue }
+                // The sealed ones first need no key and no list that opens: what a family left goes whatever becomes of those.
+                let places = [KeptStore.folder(family: going.groupId, workspace: going.workspaceId), place(of: going)].compactMap { $0 }
+                for place in places { try? FileManager.default.removeItem(at: place) }
+                guard !places.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) else { continue }
                 let files = allEntries().filter { going.takes($0.keptID) }
                 let failures = keepFailures()
                 let failing = failures.filter { !going.takes($0.value.keptID) }
+                // Refused while the list can't be told: it may name them still, and the removal stays noted.
                 guard files.isEmpty || write(allEntries().filter { !going.takes($0.keptID) }),
-                      store(allFolders().filter { !going.takes($0.keptID) }, foldersFile),
-                      failing.count == failures.count || store(failing, failuresFile) else { continue }
+                      writeFolders(allFolders().filter { !going.takes($0.keptID) }),
+                      failing.count == failures.count || writeFailures(failing) else { continue }
                 gone.formUnion(files.map(\.id))
                 update { state in
                     state.going.removeAll { $0.isSame(going) }
@@ -309,6 +301,8 @@ extension Offline {
     static func rename(_ entry: Entry, to item: Opened) {
         _ = changing { () -> Void in
             guard let destination = file(for: item, family: entry.groupId) else { return }
+            // Sealed, its name is the list's alone.
+            if entry.sealed == true { return _ = remember(item, folder: entry.folderId, family: entry.groupId) }
             let old = file(for: entry)
             if old != destination, (try? FileManager.default.moveItem(at: old, to: destination)) == nil { return }
             // Not recorded: back under the name the record has.
@@ -321,7 +315,7 @@ extension Offline {
             var list = allFolders()
             guard let index = list.firstIndex(of: folder) else { return }
             list[index].name = name
-            store(list, foldersFile)
+            writeFolders(list)
         }
     }
 }

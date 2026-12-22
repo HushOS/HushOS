@@ -40,8 +40,9 @@ import Testing
         }
 
         /* An object as the server stores one, and its card. */
-        func seal(_ name: String, _ plain: Data, thumbnail: Data = Data()) throws -> (CopyCard, Data) {
-            let content = try contentNew(workspaceId: drive, plaintextSize: UInt64(plain.count), thumbnailBytes: UInt32(thumbnail.count))
+        func seal(_ name: String, _ plain: Data, thumbnail: Data = Data(), suite: UInt32? = nil) throws -> (CopyCard, Data) {
+            var content = try contentNew(workspaceId: drive, plaintextSize: UInt64(plain.count), thumbnailBytes: UInt32(thumbnail.count))
+            if let suite { content.suite = suite }
             var object = Data()
             for index in 0 ..< (try contentLayout(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes)).chunkCount {
                 let start = min(Int(index) * 8 * 1024 * 1024, plain.count)
@@ -57,19 +58,32 @@ import Testing
         }
 
         func keep(_ place: KeptPlace, _ text: String, name: String? = nil, step: @escaping (String) throws -> Void = { _ in }) throws {
+            try keep(place, Data(text.utf8), name: name ?? "\(text).txt", step: step)
+        }
+
+        func keep(_ place: KeptPlace, _ bytes: Data, name: String, step: @escaping (String) throws -> Void = { _ in }) throws {
             let key = try key()
             let store = store(step)
-            let (card, object) = try seal(name ?? "\(text).txt", Data(text.utf8))
-            try object.write(to: try store.partial(place))
+            let (card, object) = try seal(name, bytes)
+            try object.write(to: try store.partial(place, card.content))
             _ = try store.place(card, at: place, key, control())
-            try store.record(entry(place, name ?? "\(text).txt"), key)
+            try store.record(entry(place, name), key)
         }
 
         /* As far as a keep that stopped before the list named it. */
         func put(_ place: KeptPlace, _ text: String) throws {
             let (card, object) = try seal("\(text).txt", Data(text.utf8))
-            try object.write(to: try store().partial(place))
+            try object.write(to: try store().partial(place, card.content))
             _ = try store().place(card, at: place, try key(), control())
+        }
+
+        func age(_ part: URL, days: Double) throws {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -days * 86_400)], ofItemAtPath: part.path)
+        }
+
+        /* What is unfinished here. */
+        func parts() -> [URL] {
+            (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.pathExtension == "part" }
         }
 
         func read(_ place: KeptPlace) throws -> String? {
@@ -149,7 +163,7 @@ import Testing
                 let kept = try #require(try phone.named().first)
                 #expect(try phone.named().count == 1)
                 #expect(try phone.read(kept) == (kept == old ? "old" : "new"), "stopped at \(stop)")
-                #expect(!phone.files().contains { $0.hasSuffix(".part") }, "stopped at \(stop)")
+                #expect(!phone.files().contains { $0 == "card.part" || $0 == "list.part" }, "stopped at \(stop)")
                 try phone.keep(new, "new")
                 #expect(try phone.named() == [new])
                 #expect(phone.files() == ["card", "kept-key", "list", "object"], "stopped at \(stop)")
@@ -269,7 +283,7 @@ import Testing
             try phone.keep(kept, "kept")
             try phone.keep(family, "family")
             try phone.keep(broken, "broken")
-            try Data([1]).write(to: try phone.store().partial(try phone.place()))
+            try Data([1]).write(to: try phone.store().partial(try phone.place(), try phone.seal("x", Data([1])).0.content))
             try phone.change(phone.file(broken, "card"), 1) { $0 ^= 1 }
             try FileManager.default.removeItem(at: phone.path("kept-key"))
             #expect(Set(try phone.store().here()) == [kept, family, broken])
@@ -326,8 +340,8 @@ import Testing
             #expect(doubt(phone.store().open(place, try phone.key())) == .damaged)
             let other = try phone.place()
             let (card, object) = try phone.seal("empty.txt", Data())
-            try object.write(to: try phone.store().partial(other))
-            try phone.change(phone.file(other, "object.part"), 0) { $0 ^= 1 }
+            try object.write(to: try phone.store().partial(other, card.content))
+            try phone.change(try #require(phone.parts().first), 0) { $0 ^= 1 }
             #expect { try phone.store().place(card, at: other, try phone.key(), phone.control()) } throws: { if case CoreError.Sealed = $0 { true } else { false } }
             #expect(!phone.has(phone.file(other, "card")))
         }
@@ -381,7 +395,7 @@ import Testing
                 if phone.has(phone.root) { try phone.clear() }
                 let place = try phone.place()
                 func put(_ of: (CopyCard, Data)) throws -> KeptStore.Copy {
-                    try of.1.write(to: try phone.store().partial(place))
+                    try of.1.write(to: try phone.store().partial(place, of.0.content))
                     return try phone.store().place(of.0, at: place, try phone.key(), phone.control())
                 }
                 _ = try put(fetched)
@@ -398,7 +412,7 @@ import Testing
             let place = try phone.place()
             let (card, object) = try phone.seal("here.txt", Data("here".utf8))
             func again(_ step: @escaping (String) throws -> Void = { _ in }) throws {
-                try object.write(to: try phone.store().partial(place))
+                try object.write(to: try phone.store().partial(place, card.content))
                 _ = try phone.store(step).place(card, at: place, try phone.key(), phone.control())
             }
             try again()
@@ -570,13 +584,13 @@ import Testing
             let before = try Data(contentsOf: phone.file(place, "object"))
             let (card, object) = try phone.seal("whole.txt", Data("whole".utf8), thumbnail: Data(repeating: 7, count: 40))
             for at in [3, object.count - 3] {
-                let made = try phone.store().partial(place)
+                let made = try phone.store().partial(place, card.content)
                 try object.write(to: made)
                 try phone.change(made, at) { $0 ^= 1 }
                 #expect(throws: (any Error).self, "byte \(at)") { try phone.store().place(card, at: place, try phone.key(), phone.control()) }
                 #expect(try Data(contentsOf: phone.file(place, "object")) == before)
             }
-            try object.write(to: try phone.store().partial(place))
+            try object.write(to: try phone.store().partial(place, card.content))
             _ = try phone.store().place(card, at: place, try phone.key(), phone.control())
             #expect(try phone.read(place) == "whole")
         }
@@ -691,19 +705,20 @@ import Testing
             let leaving = try phone.place(family: family)
             try phone.keep(leaving, "family")
             let key = try phone.key()
-            // Written to an hour ago, by an extension the app knows nothing of; and two days ago.
-            let extensions = try phone.place()
-            for place in [coming, left, bare, extensions] {
-                try Data([1]).write(to: try phone.store().partial(place))
-                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: place == extensions ? -3600 : -2 * 86_400)], ofItemAtPath: phone.file(place, "object.part").path)
+            let content = try phone.seal("x", Data([1])).0.content
+            let parts = try [coming, left].map { place in
+                let part = try phone.store().partial(place, content)
+                try Data([1]).write(to: part)
+                try phone.age(part, days: 31)
+                return part
             }
             // An object whose card never came: nothing can open it.
-            try FileManager.default.moveItem(at: phone.file(bare, "object.part"), to: phone.file(bare, "object"))
+            try FileManager.default.createDirectory(at: phone.store().folder(bare), withIntermediateDirectories: true)
+            try Data([1]).write(to: phone.file(bare, "object"))
             try FileManager.default.removeItem(at: phone.root.appendingPathComponent("list"))
             let found = try phone.store().recover(key, coming: { $0 == coming }, leaving: { $0 == family && $1 == phone.drive })
             #expect(found == KeptStore.Recovered())
-            #expect(phone.has(phone.file(coming, "object.part")))
-            #expect(phone.has(phone.file(extensions, "object.part")))
+            #expect(phone.has(parts[0]))
             #expect(!phone.has(phone.store().folder(left)))
             #expect(!phone.has(phone.store().folder(bare)))
             #expect(phone.has(phone.file(leaving, "card")))
@@ -711,6 +726,448 @@ import Testing
             // Not being removed after all: it is the family's again.
             #expect(try phone.store().recover(key).adopted == [leaving])
             #expect(try phone.list().entries.map(\.groupId) == [family])
+        }
+    }
+
+    // MARK: A readable copy, for what takes only a file
+
+    private let gate = FamilyCopyGate(workspace: nil, generation: 0, account: CopyEpoch(), epoch: 0)
+
+    @Test func aSealedFileIsCopiedOutWhole() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), out = phone.home.appendingPathComponent("opened/long.bin")
+            try phone.keep(place, Self.long, name: "long.bin")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let entry = try #require(Offline.allEntries().first)
+            #expect(try await Offline.copySealed(entry, to: out, gate: gate))
+            #expect(try Data(contentsOf: out) == Self.long)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.deletingLastPathComponent().path) == ["long.bin"])
+        }
+    }
+
+    /* Damage behind its first piece, which only the reading finds: no half of it is handed on, and it may be fetched again. */
+    @Test func aDamagedFileIsNeverCopiedOutInPart() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), out = phone.home.appendingPathComponent("opened/long.bin")
+            try phone.keep(place, Self.long, name: "long.bin")
+            try phone.change(phone.file(place, "object"), 9 * 1024 * 1024) { $0 ^= 1 }
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            #expect(try await !Offline.copySealed(try #require(Offline.allEntries().first), to: out, gate: gate))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.deletingLastPathComponent().path).isEmpty)
+        }
+    }
+
+    /*
+     * What an earlier version kept, by where it is on the disk: in the folder by id alone, in its drive's own, and as a
+     * family's. Of two versions the newer; one never finished, or a name that is no id, is none.
+     */
+    @Test func whatIsStillReadableIsFoundByWhereItIs() throws {
+        try onPhone { phone in
+            let ids = (0 ..< 8).map { _ in UUID().uuidString.lowercased() }
+            func put(_ path: String, at seconds: TimeInterval = 0) throws {
+                let file = Offline.root().appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(path.utf8).write(to: file)
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + seconds)], ofItemAtPath: file.path)
+            }
+            try put("\(ids[0])/\(ids[1])/alone.txt")
+            try put("drives/\(ids[2])/\(ids[3])/\(ids[4])/older.txt")
+            try put("drives/\(ids[2])/\(ids[3])/\(ids[5])/newer.txt", at: 9)
+            try put("family/\(ids[6])/\(ids[2])/\(ids[7])/\(ids[1])/home.txt")
+            try put("\(ids[7])/\(ids[1])/cut-off.txt.part")
+            try put("none/\(ids[1])/nobody.txt")
+            let found = Offline.found().entries.sorted { $0.name < $1.name }
+            #expect(found.map(\.name) == ["alone.txt", "home.txt", "newer.txt"])
+            #expect(found.map(\.id) == [ids[0], ids[7], ids[3]])
+            #expect(found.map(\.workspaceId) == [nil, ids[2], ids[2]])
+            #expect(found.map(\.groupId) == [nil, ids[6], nil])
+            for entry in found { #expect(phone.has(Offline.file(for: entry))) }
+        }
+    }
+
+    /* An entry from before its drive was recorded is the same file's: its newer version, sealed, takes its place, kept now or found by a start. */
+    @Test(arguments: [false, true]) func aFileKeptEarlyIsReplacedByItsNewerVersion(found: Bool) throws {
+        try onPhone { phone in
+            let new = try phone.place(), key = try phone.key()
+            var early = phone.entry(try phone.place(new.nodeId), "early.txt")
+            early.workspaceId = nil
+            try phone.store().change(key) { $0.entries = [early] }
+            try phone.put(new, "new")
+            if found { _ = try phone.store().recover(key) } else { try phone.store().record(phone.entry(new, "new.txt"), key) }
+            #expect(try phone.list().entries.map(\.versionId) == [new.versionId])
+        }
+    }
+
+    /* An early version kept files of one id in one folder, whoever shared them: one sealed since takes nothing of the other's. */
+    @Test func aReadableFileStaysBesideASealedOneOfItsId() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            try phone.keep(place, "sealed")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let sealed = Offline.allEntries()
+            let other = Offline.Entry(id: place.nodeId, name: "other.txt", versionId: UUID().uuidString.lowercased(), size: 5, mime: nil, keptAt: "2026-12-01T00:00:00Z",
+                                      workspaceId: UUID().uuidString.lowercased(), folderId: nil)
+            let file = Offline.file(for: other)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: file)
+            try #require(Offline.write(sealed + [other]))
+            Offline.forget(try #require(sealed.first))
+            #expect(phone.has(file))
+            #expect(Offline.allEntries().map(\.name) == ["other.txt"])
+        }
+    }
+
+    private final class Last: @unchecked Sendable { var value: UInt64 = 0 }
+
+    /* Signed out while it is copied: nothing readable stays behind. */
+    @Test func aSignOutLeavesNothingCopiedOut() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), out = phone.home.appendingPathComponent("opened/long.bin")
+            try phone.keep(place, Self.long, name: "long.bin")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            // Before it begins, after its first piece (none is written after that one), and after its last.
+            for end in [0, 1 << 22, UInt64(Self.long.count)] {
+                let account = CopyEpoch(), last = Last()
+                let gate = FamilyCopyGate(workspace: nil, generation: 0, account: account, epoch: 0)
+                let signOut: @Sendable () -> Void = { TemporaryCopies.forgetLock.withLock { account.value += 1 } }
+                if end == 0 { signOut() }
+                await #expect(throws: CancellationError.self) {
+                    try await Offline.copySealed(place, to: out, gate: gate) { at in
+                        last.value = at
+                        if at == end { signOut() }
+                    }
+                }
+                #expect(last.value == end)
+                #expect(!phone.has(out) && !phone.has(out.appendingPathExtension("part")))
+            }
+        }
+    }
+
+    // MARK: A keep that was cut off
+
+    static let long = Data((0 ..< 20 * 1024 * 1024).map { UInt8(truncatingIfNeeded: $0 / 1000) })
+
+    private func onPhone(_ body: (Phone) async throws -> Void) async throws {
+        let phone = try Phone()
+        try await Offline.$home.withValue(phone.home) { try await body(phone) }
+    }
+
+    /* As Vault.download fetches one: the pieces asked for, cut off at `stop`. */
+    private func fetch(_ phone: Phone, _ place: KeptPlace, _ of: (CopyCard, Data), stop: UInt64? = nil) async throws -> [UInt64] {
+        let content = of.0.content
+        let layout = try contentLayout(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes)
+        var asked: [UInt64] = []
+        let part = try phone.store().partial(place, content)
+        try await Resumable.download(to: part.deletingPathExtension(), count: layout.chunkCount, chunkBytes: layout.chunkBytes + layout.tagBytes, finish: false,
+                                     held: { try KeptStore.pieces($0, content) }) { index in
+            if index == stop { throw Stopped() }
+            asked.append(index)
+            let range = try chunkRange(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes, index: index)
+            return of.1.subdata(in: Int(range.start) ..< Int(range.end) + 1)
+        }
+        return asked
+    }
+
+    private func cutOff(_ phone: Phone, _ place: KeptPlace, _ of: (CopyCard, Data), at stop: UInt64) async throws {
+        await #expect(throws: Stopped.self) { try await fetch(phone, place, of, stop: stop) }
+    }
+
+    /* HushOS closed with two of three pieces here, then with all of them: only what is missing is asked for. */
+    @Test func aKeepCutOffGoesOnWhereItWas() async throws {
+        try await onPhone { phone in
+            let place = try phone.place()
+            let sealed = try phone.seal("long.bin", Self.long, thumbnail: Data(repeating: 7, count: 5000))
+            try await cutOff(phone, place, sealed, at: 2)
+            #expect(try phone.store().recover(try phone.key()) == KeptStore.Recovered())
+            #expect(try await fetch(phone, place, sealed) == [2])
+            #expect(try phone.store().recover(try phone.key()) == KeptStore.Recovered())
+            #expect(try await fetch(phone, place, sealed) == [])
+            _ = try phone.store().place(sealed.0, at: place, try phone.key(), phone.control())
+            try phone.store().record(phone.entry(place, "long.bin"), try phone.key())
+            #expect(try Data(contentsOf: phone.file(place, "object")) == sealed.1)
+            #expect(phone.parts().isEmpty)
+        }
+    }
+
+    /* Closed with the whole text here and nothing of the thumbnail behind it. */
+    @Test func aKeepCutOffBeforeItsThumbnailAsksForItsLastPieceAgain() async throws {
+        try await onPhone { phone in
+            let place = try phone.place()
+            // One from before objects were padded, whose text ends with a piece.
+            let sealed = try phone.seal("full.bin", Self.long.prefix(16 * 1024 * 1024), thumbnail: Data(repeating: 7, count: 5000), suite: 2)
+            let text = 2 * (8 * 1024 * 1024 + 16)
+            #expect(sealed.1.count == text + 5016)
+            try sealed.1.prefix(text).write(to: try phone.store().partial(place, sealed.0.content))
+            #expect(try await fetch(phone, place, sealed) == [1])
+            _ = try phone.store().place(sealed.0, at: place, try phone.key(), phone.control())
+            #expect(try Data(contentsOf: phone.file(place, "object")) == sealed.1)
+        }
+    }
+
+    /* The length of the second piece was on the disk, its bytes weren't. */
+    @Test func aPieceThatDidntReachTheDiskIsFetchedAgain() async throws {
+        try await onPhone { phone in
+            let place = try phone.place()
+            let sealed = try phone.seal("long.bin", Self.long)
+            try await cutOff(phone, place, sealed, at: 2)
+            try phone.change(try #require(phone.parts().first), 9 * 1024 * 1024) { $0 ^= 1 }
+            #expect(try await fetch(phone, place, sealed) == [1, 2])
+            _ = try phone.store().place(sealed.0, at: place, try phone.key(), phone.control())
+            #expect(try Data(contentsOf: phone.file(place, "object")) == sealed.1)
+        }
+    }
+
+    /* Changed meanwhile, as a new version or as another object of the same one: from nothing, and the old pieces go. Another file's stay. */
+    @Test func anotherObjectStartsOver() async throws {
+        try await onPhone { phone in
+            let (place, other) = (try phone.place(), try phone.place())
+            let sealed = try phone.seal("long.bin", Self.long)
+            let again = try phone.seal("long.bin", Self.long)
+            try await cutOff(phone, other, sealed, at: 1)
+            for now in [try phone.place(place.nodeId), place] {
+                try await cutOff(phone, place, sealed, at: 2)
+                #expect(try await fetch(phone, now, again) == [0, 1, 2])
+                _ = try phone.store().place(again.0, at: now, try phone.key(), phone.control())
+                #expect(try Data(contentsOf: phone.file(now, "object")) == again.1)
+                #expect(phone.parts().count == 1)
+            }
+            #expect(try await fetch(phone, other, sealed) == [1, 2])
+        }
+    }
+
+    /* Its room is given back: after a month, once the file is here another way, and at once when its keep is given up or the file removed. */
+    @Test func whatWasCutOffGoesWithItsKeep() async throws {
+        try await onPhone { phone in
+            let sealed = try phone.seal("long.bin", Self.long)
+            let place = try phone.place()
+            try await cutOff(phone, place, sealed, at: 1)
+            for (days, left) in [(29.0, 1), (31.0, 0)] {
+                try phone.age(try #require(phone.parts().first), days: days)
+                _ = try phone.store().recover(try phone.key())
+                #expect(phone.parts().count == left, "\(days) days")
+            }
+            // On a phone with little room left: what was written to today is a keep still going on, anything older isn't worth its room.
+            try await cutOff(phone, place, sealed, at: 1)
+            let full = KeptStore(userId: phone.userId, room: { KeptStore.littleRoom - 1 })
+            _ = try full.recover(try phone.key())
+            #expect(phone.parts().count == 1)
+            try phone.age(try #require(phone.parts().first), days: 2)
+            _ = try full.recover(try phone.key())
+            #expect(!phone.has(phone.store().folder(place)))
+
+            let kept = try phone.place()
+            try await cutOff(phone, kept, sealed, at: 1)
+            let part = try #require(phone.parts().first)
+            let aside = phone.home.appendingPathComponent("aside")
+            try FileManager.default.copyItem(at: part, to: aside)
+            try phone.put(kept, "kept")
+            try FileManager.default.copyItem(at: aside, to: part)
+            _ = try phone.store().recover(try phone.key())
+            #expect(phone.parts().isEmpty)
+            #expect(try phone.read(kept) == "kept")
+
+            let other = try phone.place()
+            try await cutOff(phone, place, sealed, at: 1)
+            try await cutOff(phone, other, sealed, at: 1)
+            // Of one that is kept already, a newer version the list never named goes too; the kept one stays.
+            try phone.keep(try #require(KeptPlace(workspace: phone.drive, node: place.nodeId, version: place.versionId)), "named")
+            let newer = try phone.place(place.nodeId)
+            try phone.put(newer, "newer")
+            try await cutOff(phone, try phone.place(place.nodeId), sealed, at: 1)
+            try phone.store().dropUnfinished({ $0.item == place.item }, named: [place], try phone.key())
+            #expect(try phone.read(place) == "named")
+            #expect(try phone.read(newer) == nil)
+            #expect(phone.parts().map { $0.deletingLastPathComponent().lastPathComponent } == [other.versionId])
+            try phone.store().remove(other, try phone.key())
+            #expect(!phone.has(phone.store().folder(other)))
+        }
+    }
+
+    /* The server picks the object's id, and it is part of a file's name here. */
+    // MARK: The lists in clear, moved
+
+    private func clearLists(_ phone: Phone) throws -> KeptList {
+        let place = try phone.place()
+        return KeptList(entries: [phone.entry(place, "Old.txt")], folders: [Offline.KeptFolder(id: UUID().uuidString, name: "Old", workspaceId: phone.drive, keptAt: "2026-12-01T00:00:00Z")],
+                        failures: ["x": Offline.KeepFailure(fileId: "x", folderId: "y", reason: "why", attempts: 1, retryAt: Date(timeIntervalSince1970: 1_800_000_000))])
+    }
+
+    /* Whatever step a phone goes off at. Fails if the lists in clear go before the sealed one is on the disk with them in it. */
+    @Test func theOldListsGoAwayOnlyOnceTheSealedOneHoldsThemWhereverItStops() throws {
+        try onPhone { phone in
+            let before = try clearLists(phone)
+            var steps = 0
+            try phone.store { _ in steps += 1 }.begin(try phone.key(), old: { before }, drop: {})
+            #expect(steps > 2)
+            for stop in 0 ..< steps {
+                try phone.clear()
+                var old: KeptList? = before
+                let key = try phone.key()
+                #expect(throws: Stopped.self) { try phone.store(stopping(at: stop)).begin(key, old: { old }, drop: { old = nil }) }
+                if old == nil { #expect(try phone.list() == before, "stopped at \(stop)") }
+                try phone.store().begin(key, old: { old }, drop: { old = nil })
+                #expect(try phone.list() == before && old == nil, "stopped at \(stop)")
+            }
+        }
+    }
+
+    /* Removed from the sealed list after a stop left the old ones behind: they are dropped, not read again. */
+    @Test func whatWasRemovedSinceNeverComesBackOutOfTheOldLists() throws {
+        try onPhone { phone in
+            var old: KeptList? = try clearLists(phone)
+            let key = try phone.key()
+            #expect(throws: Stopped.self) { try phone.store { if $0 == "drop the old lists" { throw Stopped() } }.begin(key, old: { old }, drop: { old = nil }) }
+            #expect(old != nil)
+            try phone.store().change(key) { $0.entries = [] }
+            try phone.store().begin(key, old: { old }, drop: { old = nil })
+            #expect(try phone.list().entries.isEmpty && old == nil)
+        }
+    }
+
+    @Test func aLostListIsBegunWithTheOldOnesThatAreStillHere() throws {
+        try onPhone { phone in
+            let place = try phone.place(), before = try clearLists(phone)
+            var old: KeptList? = before
+            try phone.keep(place, "sealed")
+            try FileManager.default.removeItem(at: phone.path("list"))
+            let key = try phone.key()
+            try phone.store().begin(key, old: { old }, drop: { old = nil })
+            #expect(old != nil, "they stay while the sealed one can't be told")
+            _ = try phone.store().recover(key, old: { old })
+            #expect(try phone.named() == [place, try #require(KeptPlace(before.entries[0]))])
+            #expect(try phone.list().folders == before.folders)
+        }
+    }
+
+    @Test func aFileWhoseFamilyWasLetGoOfWhileItCameDownIsntPut() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            let (card, object) = try phone.seal("late.txt", Data("late".utf8))
+            try object.write(to: try phone.store().partial(place, card.content))
+            #expect(throws: Stopped.self) { _ = try phone.store().place(card, at: place, try phone.key(), phone.control()) { throw Stopped() } }
+            #expect(try phone.store().here().isEmpty)
+        }
+    }
+
+    @Test func anObjectIdThatIsNoIdNamesNoFile() throws {
+        try onPhone { phone in
+            var content = try phone.seal("x", Data([1])).0.content
+            content.objectId = "../../../list"
+            #expect(throws: KeptDoubt.damaged) { try phone.store().partial(try phone.place(), content) }
+        }
+    }
+
+    // MARK: What lands in the middle of a start
+
+    /* What another thread found, read once it is through. */
+    private final class Found: @unchecked Sendable {
+        var error: (any Error)?
+        var work: () throws -> Void
+        init(_ work: @escaping () throws -> Void) { self.work = work }
+    }
+
+    /* On another thread, as a job's or a screen's is: were the start to hold the lock from one file to the next, this would wait for it. */
+    private func meanwhile(_ phone: Phone, _ work: @escaping () throws -> Void) throws {
+        let found = Found(work)
+        let home = phone.home
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            Offline.$home.withValue(home) { do { try found.work() } catch { found.error = error } }
+            done.signal()
+        }
+        try #require(done.wait(timeout: .now() + 10) == .success, "it had to wait for the start")
+        if let error = found.error { throw error }
+    }
+
+    /* A start that `work` lands in, before its file number `at` or, as the last, before it writes the list. */
+    @discardableResult
+    private func startMeeting(_ phone: Phone, at: Int, within: @escaping (() throws -> Void) throws -> Bool = { try $0(); return true }, _ work: @escaping () throws -> Void) throws -> KeptStore.Recovered {
+        var next = 0
+        let key = try phone.key()
+        let store = KeptStore(userId: phone.userId, within: within) { step in
+            guard step == "next" else { return }
+            defer { next += 1 }
+            if next == at { try meanwhile(phone, work) }
+        }
+        let found = try store.recover(key, now: phone.later)
+        #expect(next == 3)
+        return found
+    }
+
+    @Test(arguments: 0 ... 2, [false, true]) func aFileKeptInTheMiddleOfAStartIsTheOneTheListNames(_ at: Int, _ newer: Bool) throws {
+        try onPhone { phone in
+            let other = try phone.place()
+            // Here, and not in the list: what a start takes back.
+            let old = try phone.place()
+            let new = try phone.place(old.nodeId)
+            try phone.keep(other, "other")
+            try phone.put(old, "old")
+            if newer { try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 3600)], ofItemAtPath: phone.file(old, "card").path) }
+            try startMeeting(phone, at: at) { try phone.keep(new, "new") }
+            #expect(try phone.named() == [other, new])
+            #expect(try phone.read(new) == "new")
+            #expect(try phone.read(other) == "other")
+        }
+    }
+
+    @Test(arguments: 0 ... 2, [false, true]) func aFileRemovedInTheMiddleOfAStartStaysGone(_ at: Int, _ listed: Bool) throws {
+        try onPhone { phone in
+            let other = try phone.place()
+            let gone = try phone.place()
+            try phone.keep(other, "other")
+            if listed { try phone.keep(gone, "gone") } else { try phone.put(gone, "gone") }
+            let found = try startMeeting(phone, at: at) { try phone.store().remove(gone, try phone.key()) }
+            #expect(found.adopted.isEmpty && found.unopened.isEmpty)
+            #expect(try phone.named() == [other])
+            #expect(phone.files() == ["card", "kept-key", "list", "object"])
+        }
+    }
+
+    @Test(arguments: 0 ... 2, [false, true]) func aSignOutInTheMiddleOfAStartLeavesTheNextAccountsFilesAlone(_ at: Int, _ lost: Bool) throws {
+        try onPhone { phone in
+            let next = KeptStore(userId: UUID().uuidString.lowercased())
+            let nextKey = try randomBytes(length: 32)
+            let nextSettings = try settingsKeyCreate(userId: next.userId, accountKey: nextKey).envelope
+            var ended = false
+            let coming = try phone.place()
+            let content = try phone.seal("x", Data([1])).0.content
+            var part: URL?
+            let folder = Offline.KeptFolder(id: UUID().uuidString.lowercased(), name: "Next", workspaceId: phone.drive, keptAt: "2026-12-22T10:00:00Z")
+            try phone.keep(try phone.place(), "one")
+            try phone.put(try phone.place(), "two")
+            if lost { try FileManager.default.removeItem(at: phone.path("list")) }
+            #expect(throws: CancellationError.self) {
+                try startMeeting(phone, at: at, within: { if ended { return false }; try $0(); return true }) {
+                    ended = true
+                    try phone.clear()
+                    try next.change(try next.makeKey(accountKey: nextKey, served: nextSettings)) { $0.folders = [folder] }
+                    let made = try next.partial(coming, content)
+                    try Data([1]).write(to: made)
+                    try phone.age(made, days: 31)
+                    part = made
+                }
+            }
+            guard case .there(let list) = next.openList(try next.makeKey(accountKey: nextKey, served: nextSettings)) else { Issue.record("the next account's list is gone"); return }
+            #expect(list.folders == [folder])
+            #expect(phone.has(try #require(part)))
+        }
+    }
+
+    /* A job that was still writing as the account left. */
+    @Test func nothingIsKeptForAnAccountThatLeft() throws {
+        try onPhone { phone in
+            var ended = false
+            let store = KeptStore(userId: phone.userId, within: { if ended { return false }; try $0(); return true })
+            let place = try phone.place()
+            let key = try phone.key()
+            let (card, object) = try phone.seal("late.txt", Data("late".utf8))
+            let part = try store.partial(place, card.content)
+            try object.write(to: part)
+            ended = true
+            #expect(throws: CancellationError.self) { try store.place(card, at: place, key, phone.control()) }
+            #expect(throws: CancellationError.self) { try store.record(phone.entry(place, "late.txt"), key) }
+            #expect(throws: CancellationError.self) { try store.change(key) { $0.entries = [phone.entry(place, "late.txt")] } }
+            #expect(phone.files() == ["kept-key", part.lastPathComponent])
         }
     }
 
@@ -750,5 +1207,14 @@ import Testing
             try phone.store().change(try phone.key()) { $0 = list }
             #expect(try phone.list() == list)
         }
+    }
+}
+
+extension Offline {
+    /* Tests: what a kept file says, sealed or readable; nil where it doesn't open. */
+    static func bytes(_ entry: Entry) -> Data? {
+        guard entry.sealed == true else { return try? Data(contentsOf: file(for: entry)) }
+        guard let kept = KeptLists.sealed, let place = KeptPlace(entry), case .there(let copy) = kept.store.open(place, kept.key), let reader = try? copy.reader() else { return nil }
+        return try? reader.readAt(offset: 0, length: reader.size())
     }
 }

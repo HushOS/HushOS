@@ -332,8 +332,17 @@ final class BackgroundTransfers {
         inFlight[id] = nil
         endMark(id)
         save()
-        // What a stop in the middle of it left decrypted in the family's folder.
-        if let at = record.familyKeep?.keptID { await Offline.apart { Offline.dropUnfinished(at) } }
+        await dropUnfinished([record])?.value
+    }
+
+    /* What a stop left of keeps that were given up: the pieces put together so far, or a file no list names. One asked for again since keeps its own. */
+    @discardableResult
+    private func dropUnfinished(_ gone: [Record]) -> Task<Void, Never>? {
+        let files = gone.filter { $0.kind == .keep && $0.state != .done }.compactMap { record in
+            record.familyKeep?.keptID ?? record.nodeId.map { Offline.KeptID(id: $0, workspaceId: nil, family: nil) }
+        }.filter { file in !records.contains { $0.kind == .keep && $0.state != .done && $0.nodeId?.lowercased() == file.id.lowercased() } }
+        guard !files.isEmpty else { return nil }
+        return Task { await Offline.apart { for file in files { Offline.dropUnfinished(file) } } }
     }
 
     /* Takes a failed transfer off the panel, and the file it kept for a retry. */
@@ -353,6 +362,7 @@ final class BackgroundTransfers {
         for record in gone { try? FileManager.default.removeItem(at: folder(record.id)) }
         records.removeAll(where: which)
         save()
+        dropUnfinished(gone)
     }
 
     /* Signing out: every transfer belongs to the account leaving, so all of them stop and their files go. */

@@ -1,0 +1,117 @@
+import Foundation
+import HushOSCore
+
+/*
+ * A file kept on this phone, held open for whoever reads it: sealed (KeptStore), and opened piece by piece into memory, or
+ * readable, as an earlier HushOS kept it. Open already, it is read to its end whatever takes its place or removes it; what may
+ * no longer be shown is stopped by its reader (ArchiveSessions, PhotoHold), never by the file being gone.
+ */
+enum KeptFile: Sendable {
+    case readable(any LocalSource)
+    case sealed(KeptFileSource, Content)
+
+    func archive(tar: Bool, _ control: RunControl) throws -> ZipArchiveSession {
+        switch self {
+        case .readable(let copy): try tar ? .openLocalTar(source: copy, control: control) : .openLocal(source: copy, control: control)
+        case .sealed(let file, let content):
+            try tar ? .openSealedTar(source: file, content: content, control: control) : .openSealed(source: file, content: content, control: control)
+        }
+    }
+
+    func photoInfo(_ control: RunControl) throws -> PhotoInfo {
+        switch self {
+        case .readable(let copy): try photoInfoLocal(source: copy, control: control)
+        case .sealed(let file, let content):
+            try HushOSCore.photoInfo(reader: try VersionReader.overFile(source: file, content: content, control: control))
+        }
+    }
+}
+
+extension Offline {
+    /*
+     * This version's file, from what is sealed or else the readable copy at `url`; nil when neither is here or opens. A
+     * family's together with what it is held to, opened in the one hold of the lock that asks whether it is being removed.
+     * It reads the file's first and last piece: never on the main thread.
+     */
+    static func keptFile(_ place: KeptPlace?, readable url: URL?, family groupId: String?, workspace: String?) throws -> (KeptFile, Hold?)? {
+        var sealed: KeptStore.Copy?
+        if let place, let kept = KeptLists.sealed, case .there(let copy) = kept.store.open(place, kept.key) { sealed = copy }
+        guard sealed != nil || url.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else { return nil }
+        let open = { () throws -> KeptFile in
+            if let sealed { return .sealed(try KeptFileSource(sealed.object), sealed.card.content) }
+            return .readable(try KeptCopy(url: url!))
+        }
+        guard let groupId else { return (try open(), nil) }
+        let (file, hold) = try opening(family: groupId, workspace: workspace ?? "", open)
+        return (file, hold)
+    }
+
+    static func keptFile(of item: Opened, family groupId: String?) throws -> (KeptFile, Hold?)? {
+        try keptFile(KeptPlace(item, family: groupId), readable: file(for: item, family: groupId), family: groupId, workspace: item.node.workspaceId)
+    }
+
+    static func keptFile(_ entry: Entry) throws -> (KeptFile, Hold?)? {
+        try keptFile(entry.sealed == true ? KeptPlace(entry) : nil, readable: entry.sealed == true ? nil : file(for: entry), family: entry.groupId, workspace: entry.workspaceId)
+    }
+
+    /*
+     * A readable copy of a sealed file at `destination`, for what takes only a file (Quick Look, the share sheet), written under
+     * `gate` and there only once it is whole. False when it isn't kept sealed, is being removed, or a piece of it doesn't open: it is fetched then.
+     */
+    public static func copySealed(_ item: Opened, family groupId: String?, to destination: URL, gate: FamilyCopyGate) async throws -> Bool {
+        try await copySealed(KeptPlace(item, family: groupId), to: destination, gate: gate)
+    }
+
+    public static func copySealed(_ entry: Entry, to destination: URL, gate: FamilyCopyGate) async throws -> Bool {
+        try await copySealed(entry.sealed == true ? KeptPlace(entry) : nil, to: destination, gate: gate)
+    }
+
+    /* `written`: after each piece, for a test. */
+    static func copySealed(_ place: KeptPlace?, to destination: URL, gate: FamilyCopyGate, written: @escaping @Sendable (UInt64) -> Void = { _ in }) async throws -> Bool {
+        guard let place, hasSealed(place) else { return false }
+        let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
+        defer { control.finish() }
+        return try await withTaskCancellationHandler {
+            // Not detached: a test's own folders go with it.
+            try await Task(priority: .userInitiated) {
+                let kept: KeptFile?
+                do { kept = try keptFile(place, readable: nil, family: place.groupId, workspace: place.workspaceId)?.0 } catch is KeepEnded { return false } catch is KeepLater { return false }
+                guard case .sealed(let file, let content)? = kept else { return false }
+                let reader = try VersionReader.overFile(source: file, content: content, control: control)
+                let partial = destination.appendingPathExtension("part"), files = FileManager.default
+                do {
+                    try gate.perform {
+                        try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try Data().write(to: partial)
+                    }
+                    let handle = try FileHandle(forWritingTo: partial)
+                    defer { try? handle.close() }
+                    var at: UInt64 = 0, handedOn = true
+                    while at < reader.size() {
+                        // Damaged, or not to be read now: nothing of it is handed on, and it is fetched.
+                        guard let piece = try? reader.readAt(offset: at, length: 1 << 22), !piece.isEmpty else {
+                            handedOn = false
+                            break
+                        }
+                        try gate.perform { try handle.write(contentsOf: piece) }
+                        at += UInt64(piece.count)
+                        written(at)
+                    }
+                    guard handedOn else {
+                        try? files.removeItem(at: partial)
+                        try Task.checkCancellation()
+                        return false
+                    }
+                    try gate.perform {
+                        if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
+                        try files.moveItem(at: partial, to: destination)
+                    }
+                    return true
+                } catch {
+                    try? files.removeItem(at: partial)
+                    throw error
+                }
+            }.value
+        } onCancel: { control.cancel() }
+    }
+}

@@ -1,0 +1,201 @@
+import Foundation
+import HushOSCore
+
+/*
+ * What is kept on this phone, as this process has it: the sealed list (KeptStore), or the lists in clear of earlier versions
+ * until they went into it (`Vault.startKept`), which takes the kept key and with it one answer from the server. `Offline` asks
+ * here and changes it here, so nobody else has to know which it is.
+ *
+ * Read from the disk and held, and read again once the file is another: the app and its extensions each hold their own.
+ */
+enum KeptLists {
+    final class Sealed: Sendable {
+        let userId: String
+        let key: KeptFileKey
+        let list: KeptList
+        /* As the lists in clear are read: the newest first. */
+        let entries: [Offline.Entry]
+        let folders: [Offline.KeptFolder]
+
+        init(userId: String, key: KeptFileKey, list: KeptList) {
+            (self.userId, self.key, self.list) = (userId, key, list)
+            entries = list.entries.sorted { $0.keptAt > $1.keptAt }
+            folders = list.folders.sorted { $0.keptAt > $1.keptAt }
+        }
+
+        /* For a change `Offline` makes, whose caller holds what a session asks for (`FamilyCopyGate`, `acting`); a keep has its own (`Vault`). */
+        var store: KeptStore { KeptStore(userId: userId) }
+    }
+
+    enum State: Sendable {
+        /* The lists in clear count. */
+        case clear
+        case sealed(Sealed)
+        /* What is kept can't be told: never taken for nothing, and nothing new is kept. */
+        case unsure(KeptDoubt)
+    }
+
+    /* Which file it was, and how it was last written to; nil for none. */
+    private struct Stamp: Equatable {
+        let inode: UInt64, size: Int64, seconds: Int, nanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            (inode, size, seconds, nanoseconds) = (UInt64(info.st_ino), Int64(info.st_size), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        }
+    }
+
+    private struct Held {
+        let key: Stamp?, list: Stamp?
+        let state: State
+    }
+    /* The kept key as it was opened, so a change of the list doesn't take the keychain's answer again. */
+    private struct Opened {
+        let file: Stamp
+        let userId: String
+        let key: KeptFileKey
+    }
+
+    private static let turn = NSLock()
+    /* By the folder: a test has one of its own (`Offline.home`). */
+    nonisolated(unsafe) private static var held: [String: Held] = [:]
+    nonisolated(unsafe) private static var opened: [String: Opened] = [:]
+
+    static func of() -> State {
+        let root = KeptStore.root()
+        return turn.withLock {
+            // Looked at before it is read: one written meanwhile is read again by the next to ask.
+            let key = Stamp(root.appendingPathComponent(KeptStore.key)), list = Stamp(root.appendingPathComponent(KeptStore.list))
+            if let held = held[root.path], held.key == key, held.list == list { return held.state }
+            let state = read(root.path, key)
+            // A disk or a keychain that didn't answer is asked again.
+            if case .unsure(.unreadable) = state { held[root.path] = nil } else { held[root.path] = Held(key: key, list: list, state: state) }
+            return state
+        }
+    }
+
+    /* A key this process has just opened or made (`Vault.startKept`). */
+    static func opened(_ key: KeptFileKey, userId: String) {
+        let root = KeptStore.root()
+        turn.withLock {
+            held[root.path] = nil
+            opened[root.path] = Stamp(root.appendingPathComponent(KeptStore.key)).map { Opened(file: $0, userId: userId, key: key) }
+        }
+    }
+
+    private static func read(_ root: String, _ file: Stamp?) -> State {
+        // Nothing sealed yet, as on every phone before its first start with this version: no key is asked for.
+        do {
+            if try FileManager.default.contentsOfDirectory(atPath: KeptStore.root().path).isEmpty { return .clear }
+        } catch CocoaError.fileReadNoSuchFile { return .clear } catch { return .unsure(.unreadable) }
+        if let known = opened[root], known.file == file { return read(known.key, known.userId) }
+        guard let account = signedIn() else { return .unsure(.unreadable) }
+        switch KeptStore(userId: account.userId).openKey(accountKey: account.accountKey) {
+        case .none: return .clear
+        case .cannotTell(let doubt): return .unsure(doubt)
+        case .there(let key):
+            opened[root] = file.map { Opened(file: $0, userId: account.userId, key: key) }
+            return read(key, account.userId)
+        }
+    }
+
+    private static func read(_ key: KeptFileKey, _ userId: String) -> State {
+        switch KeptStore(userId: userId).openList(key) {
+        // The key was made, and the lists hadn't gone into the sealed one yet.
+        case .none: return .clear
+        case .cannotTell(let doubt): return .unsure(doubt)
+        case .there(let list): return .sealed(Sealed(userId: userId, key: key, list: list))
+        }
+    }
+
+    private static func signedIn() -> (userId: String, accountKey: Data)? {
+        guard let session = Auth.currentSession, let device = try? SharedKeychain.device?.open(),
+              let key = try? deviceRestore(bundle: device.bundle, deviceKey: device.key) else { return nil }
+        return (session.userId, key)
+    }
+
+    static var sealed: Sealed? {
+        if case .sealed(let sealed) = of() { return sealed }
+        return nil
+    }
+
+    /* One change of the sealed list, on the disk when this returns. False where it can't be made: nothing is taken for changed then. */
+    static func change(_ body: (inout KeptList) -> Void) -> Bool {
+        guard let sealed else { return false }
+        return (try? sealed.store.change(sealed.key, body)) != nil
+    }
+
+    /* The account left, its files with it (`Offline.forgetAll`). */
+    static func clear() {
+        let root = KeptStore.root().path
+        turn.withLock { (held[root], opened[root]) = (nil, nil) }
+    }
+
+    /* Off the caller's actor, for what reads whole files. Not detached: a test's own folders go with it. */
+    static func apart(_ work: @escaping @Sendable () throws -> Void) async throws {
+        try await Task(priority: .utility) { try work() }.value
+    }
+}
+
+extension Vault {
+    /*
+     * What is kept is ready to be kept in, once in a process and session, before the first file is and never before the first
+     * screen: the kept key had or made, the lists in clear put into the sealed one, and what a stop left finished
+     * (KeptStore.recover). What it throws leaves everything as it was, and whoever comes next tries again.
+     */
+    @discardableResult
+    func startKept() async throws -> KeptLists.Sealed {
+        if keptStarted == nil {
+            let task = Task { try await self.prepareKept() }
+            keptStarted = task
+            do { try await task.value } catch {
+                if keptStarted == task { keptStarted = nil }
+                throw error
+            }
+        } else { try await keptStarted?.value }
+        switch KeptLists.of() {
+        case .sealed(let sealed): return sealed
+        case .unsure(let doubt): throw doubt
+        case .clear: throw KeptDoubt.missing
+        }
+    }
+
+    /* The kept store's writes for this vault: while its session stands, and under the copies' lock. */
+    nonisolated var keptStore: KeptStore {
+        let session = copySession
+        return KeptStore(userId: self.session.userId, within: { body in try session.whileOpen { try body(); return true } ?? false })
+    }
+
+    private func prepareKept() async throws {
+        let accountKey = try unlockAccount()
+        let key: KeptFileKey
+        switch keptStore.openKey(accountKey: accountKey) {
+        case .there(let opened): key = opened
+        case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())
+        case .cannotTell(.needsSettingsKey): key = try keptStore.renewKey(accountKey: accountKey, served: try await servedSettingsKey())
+        case .cannotTell(let doubt): throw doubt
+        }
+        let session = copySession, userId = self.session.userId
+        KeptLists.opened(key, userId: userId)
+        // Thousands of kept files take seconds.
+        try await KeptLists.apart {
+            let store = KeptStore(userId: userId, within: { body in try session.whileOpen { try body(); return true } ?? false })
+            let old = { Offline.clearLists() ?? Offline.found() }
+            try store.begin(key, old: old, drop: Offline.dropClearLists)
+            let going = Offline.families().going
+            _ = try store.recover(key, leaving: { group, workspace in going.contains { $0.takes(Offline.KeptID(id: "", workspaceId: workspace, family: group)) } },
+                                  old: old)
+            // A list that was lost has the lists in clear in it now, if they were still here.
+            try store.begin(key, old: { nil }, drop: Offline.dropClearLists)
+            session.whileOpen { Offline.dropReadable(of: Offline.allEntries(), superseded: true) }
+        }
+    }
+
+    /* The settings key's envelope as the server has it now, never the one held here; one gets made for an account that has none. */
+    private func servedSettingsKey() async throws -> SettingsKeyEnvelope {
+        _ = try await marksKey(kept: nil, create: true)
+        guard let served = try await Auth.settings(as: session).key else { throw AuthError.message("Your settings key is missing. Sign in again.") }
+        return served
+    }
+}
