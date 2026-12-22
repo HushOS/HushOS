@@ -1,0 +1,14 @@
+packages/crypto/src/drive/signed-records.test.ts
+  h_f7ba60a6997566 293,299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ef4046d5ec2a36d5066ed688f84633b778c4f358",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
