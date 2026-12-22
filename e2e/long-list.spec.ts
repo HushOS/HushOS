@@ -433,7 +433,9 @@ test('when Info narrows the grid, the tiles at the top of the screen stay there'
                 .getAttribute('aria-label')!;
         });
         const tile = row(page, Number(picked.slice(4)));
-        await tile.locator('[data-row-name]').click();
+        // Without a scroll of the test's own: a click on a tile still coming in is tried again,
+        // and Playwright's second try puts it at the foot of the screen, which is not where it was.
+        await tile.locator('[data-row-name]').click({ scroll: 'none' });
         await expect(tile).toHaveAttribute('data-selected', 'true');
         const columns = () =>
             page.evaluate(
