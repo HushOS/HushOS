@@ -2257,7 +2257,8 @@ extension Vault: SaveRunWriter {
                     case .purged(let id):
                         remove(id, in: workspaceId)
                         fates[id] = .done
-                    case let .refused(id, reason, _): fates[id] = reason == "changed" ? .changed : reason == "not-trashed" ? .putBack : reason == "not-found" ? .gone : .refused
+                    // Not theirs alone to delete either (`forbidden`): in the Trash for good, and asking again wouldn't change it.
+                    case let .refused(id, reason, _): fates[id] = reason == "changed" || reason == "forbidden" ? .changed : reason == "not-trashed" ? .putBack : reason == "not-found" ? .gone : .refused
                     case .covered, .trashed, .restored: break
                     }
                 }
