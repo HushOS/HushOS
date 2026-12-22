@@ -36,7 +36,13 @@ import {
     type CatalogueProduct,
     type FamilyCatalogueProduct,
 } from './provider';
-import { GROUP_CUSTOMER_PREFIX, lapsedPlan, livePlan, type CancellationReason } from './protocol';
+import {
+    GROUP_CUSTOMER_PREFIX,
+    familyPlaces,
+    lapsedPlan,
+    livePlan,
+    type CancellationReason,
+} from './protocol';
 
 export {
     BillingError,
@@ -173,13 +179,17 @@ export async function getSummary(user: BillingUser): Promise<BillingSummary> {
     const familyPlan = intent?.planProductId
         ? intendedFamilyOf(intent.planProductId, families)
         : null;
-    const priced = families.find((plan) => plan.id === familyPlan)?.prices;
+    const named = families.find((plan) => plan.id === familyPlan);
     const intendedFamily = familyPlan
         ? {
               plan: familyPlan,
               currency:
-                  intent?.currency && priced && Object.hasOwn(priced, intent.currency)
+                  intent?.currency && named && Object.hasOwn(named.prices, intent.currency)
                       ? intent.currency
+                      : null,
+              people:
+                  intent?.people && named && familyPlaces(named, intent.people)
+                      ? intent.people
                       : null,
           }
         : null;

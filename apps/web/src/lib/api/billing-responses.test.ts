@@ -341,7 +341,7 @@ const cases: Record<string, Case> = {
                 hasCustomer: false,
                 subscription: null,
                 intendedPlan: 'prod_pro_month',
-                intendedFamily: { plan: 'prod_family_pro_month', currency: 'eur' },
+                intendedFamily: { plan: 'prod_family_pro_month', currency: 'eur', people: 8 },
                 family: null,
             } satisfies Summary,
             'lapsed, in no currency': {
@@ -352,7 +352,7 @@ const cases: Record<string, Case> = {
                     amount: null,
                     currency: null,
                 },
-                intendedFamily: { plan: 'prod_family', currency: null },
+                intendedFamily: { plan: 'prod_family', currency: null, people: null },
             } satisfies Summary,
             'ended, pooled in a family with no live plan': {
                 ...liveSummary,

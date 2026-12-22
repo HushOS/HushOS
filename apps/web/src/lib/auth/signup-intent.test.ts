@@ -51,6 +51,17 @@ describe('the sign-up intent at the HTTP boundary', () => {
         }
     });
 
+    test('keeps how many people a family tier was priced for, and refuses what is no count', async () => {
+        const kept = registerEmail();
+        expect((await kept.post({ plan: 'prod_family_pro', people: 8 })).status).toBe(200);
+        expect(kept.seen).toEqual([{ plan: 'prod_family_pro', people: 8 }]);
+        for (const people of [0, -1, 2.5, 10_001, 'many']) {
+            const { seen, post } = registerEmail();
+            expect((await post({ plan: 'prod_family_pro', people })).status).toBe(422);
+            expect(seen).toEqual([]);
+        }
+    });
+
     test('is the schema the server’s register route takes', async () => {
         const routes = (await loadApi()).routes as unknown as ApiRoute[];
         const route = routes.find(

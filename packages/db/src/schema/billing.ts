@@ -90,6 +90,8 @@ export const accountIntents = pgTable('account_intents', {
     planProductId: text('plan_product_id'),
     /* The currency a family tier was shown in on Pricing (`^[a-z]{3}$`), for its checkout. */
     currency: text(),
+    /* How many people a family tier was priced for on the site, for its checkout's places. */
+    people: integer(),
     referralCode: text('referral_code'),
     source: text(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

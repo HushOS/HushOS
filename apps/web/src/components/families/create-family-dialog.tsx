@@ -55,7 +55,8 @@ export function CreateFamilyDialog({
     userId: string;
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    plan?: { plan: FamilyPlan; currency: string };
+    /* `places`: how many to buy; without them, the plan's included ones. */
+    plan?: { plan: FamilyPlan; currency: string; places?: number };
     /* The name filled in until they type their own (defaultFamilyName). */
     defaultName?: string;
     personalPlan?: string | null;
@@ -132,6 +133,8 @@ export function CreateFamilyDialog({
                             groupId,
                             plan.plan.id,
                             plan.currency,
+                            undefined,
+                            plan.places,
                         );
                         if (!stillHere()) {
                             // They went elsewhere meanwhile: the family is made, and its plan is
@@ -217,7 +220,7 @@ export function CreateFamilyDialog({
                         <DialogDescription>
                             {refusal ||
                                 (plan
-                                    ? `You pay for ${familyTierName(plan.plan)}, ${formatQuota(plan.plan.quotaBytes)} for the whole family.`
+                                    ? `You pay for ${familyTierName(plan.plan)}${(plan.places ?? 0) > plan.plan.includedMembers ? ` with ${plan.places} places` : ''}, ${formatQuota(plan.plan.quotaBytes)} for the whole family.`
                                     : null)}
                         </DialogDescription>
                     )}

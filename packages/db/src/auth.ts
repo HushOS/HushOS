@@ -232,6 +232,7 @@ export async function registerAccount(input: {
                 userId: user.id,
                 planProductId: enrollment.intent.plan ?? null,
                 currency: enrollment.intent.currency ?? null,
+                people: enrollment.intent.people ?? null,
                 referralCode: enrollment.intent.referral ?? null,
                 source: enrollment.intent.source ?? null,
             });
