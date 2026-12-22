@@ -1,0 +1,39 @@
+name: Macs
+
+# GitHub is short of arm64 Macs (actions/runner-images#15291): it cancels a job no Mac took after
+# about a quarter of an hour, and marks the run failed. That says nothing about the code, so this
+# starts such a run again. Only when every job that didn't pass never began: a failed test, or a run
+# stopped by a person or a newer push, is left as it is. No pause between tries, since a try is
+# itself a quarter of an hour in the queue. After eight, the commit gets a grey "not run" check and
+# the run ends without its Mac jobs (scripts/ci-runs.ts, `macs`).
+on:
+    workflow_run:
+        workflows: [HushOSKit, WebKit]
+        types: [completed]
+
+permissions: {}
+
+jobs:
+    again:
+        name: Ask for a Mac again
+        # A run stopped by a person or a newer push ends as cancelled, not failed.
+        if: github.event.workflow_run.conclusion == 'failure'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            pull-requests: read
+            # Starts the run again.
+            actions: write
+            # Reads why a job was cancelled, and writes the "not run" check.
+            checks: write
+        steps:
+            # Always main's script: a workflow_run event checks out the default branch.
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-runs.ts macs
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RUN_ID: ${{ github.event.workflow_run.id }}

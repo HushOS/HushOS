@@ -4,7 +4,8 @@ name: WebKit
 # crashed pages mid sign-up and differs in drag and drop, so its results said little about
 # Safari. Its own workflow, not a job in ci.yml: GitHub's macOS runners run short now and then,
 # and a job no runner picked up is cancelled, which failed `CI ok` and the whole run for a
-# commit no test had found wrong. It gates neither pull requests nor deploys. It runs:
+# commit no test had found wrong. macs.yml starts such a run again, up to eight tries, and then
+# leaves a grey "WebKit not run" on the commit. It gates neither pull requests nor deploys. It runs:
 #   - every night, against main's head (a failure opens or updates an issue, webkit-report);
 #   - by hand (workflow_dispatch), against main or the ref given;
 #   - on a pull request that carries the `webkit` label, from the moment it gets it and on
@@ -22,8 +23,10 @@ on:
                 description: Branch, tag or commit to test (main when empty)
                 required: false
                 default: ''
+    # Not `opened`: a label a pull request is opened with is announced as `labeled` too, and with
+    # both events it had two runs.
     pull_request:
-        types: [opened, synchronize, reopened, labeled]
+        types: [synchronize, reopened, labeled]
 
 permissions:
     contents: read
@@ -44,14 +47,17 @@ jobs:
     # The server output carries native modules for the platform it was built on (takumi's OG
     # renderer among them): a Linux build cannot start on macOS. Built once here for the five
     # shards. On a pull request only while it is open and carries `webkit`, and on a `labeled`
-    # event only when that label is `webkit`, so adding any other label restarts nothing.
+    # event only when that label is `webkit`, so adding any other label restarts nothing. The
+    # first condition, here and on the shards, is the attempt macs.yml starts once no Mac came for
+    # eight (MAC_TRIES in scripts/ci-runs.ts).
     build-macos:
         name: Build (macOS, for WebKit)
         if: >-
-            github.event_name != 'pull_request' ||
+            !(github.run_attempt > 8 && github.triggering_actor == 'github-actions[bot]') &&
+            (github.event_name != 'pull_request' ||
             (github.event.pull_request.state == 'open' &&
             contains(github.event.pull_request.labels.*.name, 'webkit') &&
-            (github.event.action != 'labeled' || github.event.label.name == 'webkit'))
+            (github.event.action != 'labeled' || github.event.label.name == 'webkit')))
         runs-on: macos-15
         outputs:
             sha: ${{ steps.commit.outputs.sha }}
@@ -88,6 +94,7 @@ jobs:
     e2e-webkit:
         name: Browser tests (webkit ${{ matrix.shard }}/5, macOS)
         needs: build-macos
+        if: ${{ !(github.run_attempt > 8 && github.triggering_actor == 'github-actions[bot]') }}
         runs-on: macos-15
         timeout-minutes: 40
         strategy:
