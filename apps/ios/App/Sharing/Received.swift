@@ -208,6 +208,8 @@ struct SharedView: View {
                         } else {
                             Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }
                         }
+                    } else if can.item.keepOffline {
+                        KeepItems(item: root, store: store)
                     }
                     if can.item.saveCopy {
                         Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
