@@ -1,0 +1,33 @@
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_6476b805d098c6 3725-3752,3759-3775,3777-3782,3792,3818-3820
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_e8677bd57bbc60 177-206,211-226,230,242,247,256-257
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_8f887531e91342 430-459,465-471,478
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_eec5392eab6b0b 868
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_809dce7989fc89 209-248,250-251,256-278,290,295,304-306
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/LooksTests.swift
+  s_4677cab5ae2f49::t_8053a75c1b2c5e 443-444,446-471,480
+docs/drive-design.md
+  s_4677cab5ae2f49::t_dd67b890ffdf38 989,991-994
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_7a6c62a5c942b1 6,676-687,693-727,730-732,734-735,737-740,742-762
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fb671639f5622874927d23982f0683e178dfe426",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
