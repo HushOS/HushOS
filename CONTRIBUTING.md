@@ -696,8 +696,9 @@ bun run e2e -- --project=webkit
 WebKit is not part of CI and gates neither pull requests nor deploys.
 
 - `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way.
-- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `full-ci`.
-- Add `full-ci` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
+- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit`. `full-ci` doesn't start it.
+- Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
+- Before a release, run it by hand on `main` and wait for it.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue. A run cancelled because no macOS runner was free does not.
 - Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
 - That runner has no Docker. `scripts/infra-native.sh` starts Postgres, Mailpit and Garage from Homebrew.

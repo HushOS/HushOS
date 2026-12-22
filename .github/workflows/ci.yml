@@ -1002,7 +1002,7 @@ jobs:
 
     # `latest` is what hushos.com and the published compose file pull, so it never
     # gets a build the Linux suites refused. WebKit is not in this workflow: webkit.yml runs it
-    # nightly, by hand, or on a pull request labelled `full-ci`, and it holds up nothing.
+    # nightly, by hand, or on a pull request labelled `webkit`, and it holds up nothing.
     # A job skipped by its own condition (Rust or browser suites a change cannot affect) does
     # not hold it back; one skipped because a job it needs failed cannot happen here, since
     # changes and build must both have passed. It only moves forward. Runs for different commits overlap, so this takes them one at a time

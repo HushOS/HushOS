@@ -7,9 +7,11 @@ name: WebKit
 # commit no test had found wrong. It gates neither pull requests nor deploys. It runs:
 #   - every night, against main's head (a failure opens or updates an issue, webkit-report);
 #   - by hand (workflow_dispatch), against main or the ref given;
-#   - on a pull request that carries the `full-ci` label, from the moment it gets it and on
+#   - on a pull request that carries the `webkit` label, from the moment it gets it and on
 #     every push after, for a change to what WebKit treats differently (on-device storage,
-#     device keys, the file viewer).
+#     device keys, the file viewer). `full-ci` doesn't start it: macOS runners are few, and a
+#     run of six jobs on every large change kept the others waiting for an hour.
+# Before a release it is run by hand on `main`.
 on:
     schedule:
         # Nightly, at an hour nothing else runs (Fuzz is at 03:17).
@@ -31,25 +33,25 @@ env:
 
 # A pull request run that tests something shares one group per pull request, so a new push
 # cancels the run it supersedes. Every other run has a group of its own, so it cancels
-# nothing: a pull request event that tests nothing (no `full-ci`, or another label added)
+# nothing: a pull request event that tests nothing (no `webkit`, or another label added)
 # would otherwise take the place of a run in progress and then skip, and a nightly or manual
 # run is never cut short by another.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'full-ci') && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'webkit') && (github.event.action != 'labeled' || github.event.label.name == 'webkit') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
     # The server output carries native modules for the platform it was built on (takumi's OG
     # renderer among them): a Linux build cannot start on macOS. Built once here for the five
-    # shards. On a pull request only while it is open and carries `full-ci`, and on a `labeled`
-    # event only when that label is `full-ci`, so adding any other label restarts nothing.
+    # shards. On a pull request only while it is open and carries `webkit`, and on a `labeled`
+    # event only when that label is `webkit`, so adding any other label restarts nothing.
     build-macos:
         name: Build (macOS, for WebKit)
         if: >-
             github.event_name != 'pull_request' ||
             (github.event.pull_request.state == 'open' &&
-            contains(github.event.pull_request.labels.*.name, 'full-ci') &&
-            (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
+            contains(github.event.pull_request.labels.*.name, 'webkit') &&
+            (github.event.action != 'labeled' || github.event.label.name == 'webkit'))
         runs-on: macos-15
         outputs:
             sha: ${{ steps.commit.outputs.sha }}
