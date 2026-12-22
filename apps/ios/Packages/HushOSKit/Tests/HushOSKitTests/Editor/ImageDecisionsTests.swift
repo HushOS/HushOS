@@ -46,7 +46,7 @@ extension OnFakeDrive {
 
         /* What the server says now: who can open the file as it lists it, and `versions`. */
         private func now(_ vault: Vault, _ file: Opened, versions: [String] = ["opened"]) -> ImageDecisions.Ask {
-            { _ in .init(audience: try await vault.asked(of: file, family: false, versions: false, firstName: { $0.name }).audience, versions: versions) }
+            { _ in .init(audience: try await vault.asked(of: file, family: false, versions: false, firstName: { $0.name }).audience, versions: versions, mayReplace: true) }
         }
 
         private func editor() -> ImageDecisions {
@@ -76,7 +76,7 @@ extension OnFakeDrive {
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
-            #expect(steps == [.ask(.init(reason: .location, who: "Anyone with the link", onTopOf: nil))])
+            #expect(steps == [.ask(.init(reason: .location, who: "Anyone with the link", onTopOf: nil, mayReplace: true))])
         }
 
         /* Only this person can open the file, so the answer, when it comes, would have saved it behind the question. */
@@ -141,7 +141,7 @@ extension OnFakeDrive {
             try await until { !steps.isEmpty }
             // And with the question up.
             editor.marking.delete()
-            #expect(steps == [.ask(.init(reason: .redaction, who: nil, onTopOf: nil))] && editor.marking.edit == asked)
+            #expect(steps == [.ask(.init(reason: .redaction, who: nil, onTopOf: nil, mayReplace: true))] && editor.marking.edit == asked)
             editor.marking.answered()
 
             editor.marking.choose(.text)
@@ -172,12 +172,35 @@ extension OnFakeDrive {
             #expect(editor.asking && editor.marking.list.removeDetails)
             late.letGo()
             try await until { steps.count == 2 }
-            #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs"))])
+            #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs", mayReplace: true))])
             #expect(editor.marking.list.asking == Self.removing)
             // Replace and delete was confirmed before the stale answer: its confirmation again, whoever can open it.
-            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil) }) { steps.append($0) }
+            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil, mayReplace: true) }) { steps.append($0) }
             try await until { steps.count == 3 }
-            #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs")))
+            #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs", mayReplace: true)))
+            // Theirs isn't this person's to delete: asked again, with a new file as the only answer.
+            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil, mayReplace: false) }) { steps.append($0) }
+            try await until { steps.count == 4 }
+            #expect(steps.last == .ask(.init(reason: .redaction, who: nil, onTopOf: "theirs", mayReplace: false)))
+        }
+
+        /* What the server says of each version decides whether Replace is offered. Fails if one of somebody else's is passed over. */
+        @Test(arguments: [([true, true], true), ([true, false], false), ([nil, nil], true)] as [([Bool?], Bool)])
+        func replaceIsOfferedOnlyWhenEveryVersionIsTheirs(_ may: [Bool?], _ offered: Bool) async throws {
+            let server = try FakeDrive()
+            let (vault, file) = try await ready(server)
+            server.intercept = { @Sendable method, parts, _ in
+                guard method == "GET", parts.last == "versions" else { return nil }
+                let rows = may.enumerated().map { index, may in
+                    var row: [String: Any] = ["id": "v\(index)", "objectId": "o\(index)", "contentKeyEnvelope": "", "status": "ready", "contentSuite": 3,
+                                              "contentNonce": "", "current": index == 0, "createdAt": "2026-12-01T00:00:00Z"]
+                    if let may { row["mayDelete"] = may }
+                    return row
+                }
+                return (200, ["versions": rows])
+            }
+            let now = try await vault.asked(of: file, family: true, versions: true, firstName: { $0.name })
+            #expect(now.versions == ["v0", "v1"] && now.mayReplace == offered)
         }
 
         /*
@@ -200,7 +223,7 @@ extension OnFakeDrive {
             editor.save(over: "mine", ask: now(vault, file, versions: ["theirs", "mine"])) { steps.append($0) }
             try await until { steps.count == 3 }
             let who = "Anyone with the link"
-            #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: who, onTopOf: "theirs")), .ask(.init(reason: .location, who: who, onTopOf: nil))])
+            #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: who, onTopOf: "theirs", mayReplace: true)), .ask(.init(reason: .location, who: who, onTopOf: nil, mayReplace: true))])
         }
 
         /* A refusal of the session, to either question: thrown, so it is ended, and the edit is let go of with nothing decided. */
@@ -231,14 +254,14 @@ extension OnFakeDrive {
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "opened", ask: { versions in
                 asked.append(versions)
-                return .init(audience: .unknown, versions: nil)
+                return .init(audience: .unknown, versions: nil, mayReplace: false)
             }) { steps.append($0) }
             try await until { !steps.isEmpty }
             #expect(asked == [false] && steps == [.newFile(.noLocation)])
             // The same photo without a location: nothing for the name to say.
             editor.marking.answered()
             editor.state = .on(apart: true, hasLocation: false)
-            editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil) }) { steps.append($0) }
+            editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil, mayReplace: false) }) { steps.append($0) }
             try await until { steps.count == 2 }
             #expect(steps.last == .newFile(.none))
         }
@@ -252,7 +275,7 @@ extension OnFakeDrive {
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
-            #expect(steps == [.ask(.init(reason: .location, who: ImageEditing.peopleWhoCanOpen, onTopOf: nil))])
+            #expect(steps == [.ask(.init(reason: .location, who: ImageEditing.peopleWhoCanOpen, onTopOf: nil, mayReplace: true))])
         }
     }
 }

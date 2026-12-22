@@ -275,6 +275,12 @@ export const fileVersions = pgTable(
         originDroppedBy: uuid('origin_dropped_by'),
         // As metadata_unopened on drive_nodes.
         unopened: boolean().notNull().default(false),
+        /*
+         * Whose upload or copy this version is, set once and never by a key change, which may put
+         * another account in every column above. No foreign key, as an origin's signer. It decides who
+         * may delete the version (deletes.ts). Null: not known, so only who holds the drive may.
+         */
+        writtenBy: uuid('written_by'),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),

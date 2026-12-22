@@ -1,6 +1,6 @@
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
@@ -52,15 +52,18 @@ const row = (id: string, workspaceId: string, name: string): TrashItem => {
         node: node({ parentId: root.id, trashedAt: '2026-12-01T00:00:00Z' }),
         ancestors: [root],
         parentTrashed: false,
+        mayDelete: true,
     };
 };
 
 let sent: string[];
+let client: QueryClient;
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
 let after: () => void;
 let restoreTo: (node: DriveNode) => void;
 beforeEach(() => {
     toasts.length = 0;
+    refetch.now = async () => {};
     sent = [];
     after = () => {};
     restoreTo = () => {};
@@ -98,14 +101,15 @@ async function show(items: TrashItem[]) {
         ...familyTrash({ userId: 'me', groupId: GROUP, areas } as never),
         query: {
             queryKey: ['trash'],
-            queryFn: async () => ({ items, unopened: false }),
+            queryFn: async () => ({ items: [...items], unopened: false }),
             staleTime: Infinity,
             retry: 0,
         },
         begin: () => trashRun(spaces as never, { groupId: GROUP }, () => true),
     };
+    client = new QueryClient();
     render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
             <TrashView place={place} />
         </QueryClientProvider>,
     );
@@ -173,4 +177,50 @@ test('Try again restores a row as the list has it since the refusal, not as it w
     await user.keyboard('{Enter}');
     await user.click(await screen.findByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(sentAt).toEqual([3, 9]));
+});
+
+test('what someone else added can be restored, and only a member’s own is deleted', async () => {
+    const theirs = { ...row('b', 'house', 'Beach.jpg'), mayDelete: false };
+    const user = await show([row('a', 'house', 'Lease.pdf'), theirs]);
+    expect(screen.getByText(/^Only a family manager can delete what others added/)).toBeVisible();
+    // It couldn't empty it, so it doesn't say it could.
+    expect(screen.queryByRole('button', { name: 'Empty Trash' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Restore “Beach.jpg”' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete “Beach.jpg” forever' })).toBeNull();
+
+    // Alone it isn't asked about, by key either.
+    await user.click(screen.getByRole('checkbox', { name: /Beach\.jpg/ }));
+    await user.keyboard('{Delete}');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete forever' })).toBeNull();
+
+    // Beside one that is theirs, that one goes and the question says what stays.
+    await user.click(screen.getByRole('checkbox', { name: /Lease\.pdf/ }));
+    await user.keyboard('{Delete}');
+    const question = await screen.findByRole('alertdialog', {
+        name: 'Delete “Lease.pdf” forever?',
+    });
+    expect(question).toHaveTextContent('1 item others added or changed stays.');
+    await user.click(within(question).getByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(screen.queryByText('Lease.pdf')).toBeNull());
+    expect(sent).toEqual(['house a']);
+    expect(screen.getByText('Beach.jpg')).toBeInTheDocument();
+});
+
+test('someone else’s item arriving while it asks to empty the Trash takes the question away', async () => {
+    const items = [row('a', 'house', 'Lease.pdf')];
+    const user = await show(items);
+    await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    // One more of their own changes nothing about the question.
+    items.push(row('c', 'house', 'Deed.pdf'));
+    await client.refetchQueries({ queryKey: ['trash'] });
+    await screen.findByText('Deed.pdf');
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    items.push({ ...row('b', 'house', 'Beach.jpg'), mayDelete: false });
+    await client.refetchQueries({ queryKey: ['trash'] });
+    await screen.findByText('Beach.jpg');
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(sent).toEqual([]);
 });

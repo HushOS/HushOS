@@ -41,7 +41,7 @@ A relaunch finishes from the joins record. Nobody compares words to join.
 
 - A family folder's nodes open only through `open_listed_node`, and its writes take keys from the ledger only, at the epoch opened: `new_node_key` (dropped with `forget_node_key` when the server refuses), `writable_node_key`, and `rewrap_node` for a move. Never the personal key path.
 - A record signed again (a rename, a copy, a replacement's name) takes its form from the core's `copy_form` over the committed chain, never from the person's own trust set alone.
-- Delete forever deletes exactly the row given, in its own workspace: a family's or this account's, never a share's.
+- Delete forever deletes exactly the row given, in its own workspace: a family's or this account's, never a share's. It is offered where the server's `mayDelete` says so: to a manager, and to others for what is theirs alone (`docs/drive-design.md`, "Who may delete for good").
 - Restore puts an item back in place, or under its family folder's own top folder while its folder is in the Trash too.
 - Copy stays within its place. Only Move crosses between one's own files and a family folder, as the web's `lib/drive/move-across.ts`:
     - each file is downloaded at the version read and uploaded under the destination's keys, with `moveOf` on begin;

@@ -146,7 +146,10 @@ export function driveOf(workspaceId: string, owner: string) {
         return { id, key, epoch };
     }
     /* Begins an upload of a new file, or of a new version of `onto`, and returns how to finish it. */
-    async function upload(input: { into: Item; name?: string } | { onto: Item }, by = owner) {
+    async function upload(
+        input: { into: Item; name?: string; moveOf?: drive.MoveOf } | { onto: Item },
+        by = owner,
+    ) {
         const existing = 'onto' in input;
         const item: Item = existing
             ? input.onto
@@ -157,6 +160,7 @@ export function driveOf(workspaceId: string, owner: string) {
         const begun = await signed.beginUpload({
             workspaceId,
             userId: by,
+            ...(!existing && input.moveOf && { moveOf: input.moveOf }),
             node: existing
                 ? {
                       existing: true,

@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { rememberReturn, returnTarget, safeReturnPath } from '@/lib/auth/return-to';
 import { ensureSessionUser, sessionQueryOptions } from '@/lib/auth/session';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { authError, emailValue } from '@/lib/platform/form';
 import { oneOf } from '@/lib/platform/search';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
@@ -36,7 +37,7 @@ const storage = oneOf(['blocked', 'timeout', 'unavailable']);
 
 const loginFields = z.object({
     email: emailValue,
-    password: z.string().min(1, 'Enter your password.').max(128),
+    password: z.string().min(1, 'Enter your password.'),
 });
 
 export const Route = createFileRoute('/login')({
@@ -179,6 +180,9 @@ function LoginPage() {
             }
         },
     });
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'email' || name === 'password') form.setFieldValue(name, value);
+    });
     const notice = securityChanged
         ? securityChanged === 'password' && unreadable
             ? {
@@ -227,6 +231,7 @@ function LoginPage() {
                     <div className="flex flex-col gap-5">
                         <AuthHead title="Welcome back" />
                         <form
+                            ref={early}
                             method="post"
                             onSubmit={(event) => {
                                 event.preventDefault();
@@ -290,7 +295,6 @@ function LoginPage() {
                                             errors={field.state.meta.errors}
                                             disabled={pending}
                                             required
-                                            maxLength={128}
                                         />
                                     )}
                                 </form.Field>

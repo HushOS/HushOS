@@ -885,6 +885,19 @@ export async function trashNode(userId: string, workspaceId: string, nodeId: str
 }
 
 /*
+ * Deleting for good is for the owner of a drive or a family's managers, and for others only what is
+ * theirs alone (packages/db/src/deletes.ts). Apps from before the rule show these words as they are.
+ */
+const notYoursToDelete = () => forbidden('Only a family manager can delete this for good.');
+const notEveryVersion = () =>
+    forbidden('Only a family manager can delete everyone’s earlier versions.');
+const notWholeTrash = () => forbidden('Only a family manager can empty this Trash.');
+async function requireHolder(userId: string, workspaceId: string, refused: () => DriveError) {
+    await requireMember(userId, workspaceId);
+    if (!(await driveRepository.holdsDrive(workspaceId, userId))) throw refused();
+}
+
+/*
  * The words a refusal in a batch carries: the single route's for the same
  * refusal, so a client shows what it would have shown for one item.
  */
@@ -904,6 +917,8 @@ const purgeRefusals = {
     'not-found': () => notFound(),
     root: () => topFolderPurge(),
     'not-trashed': () => notTrashedYet(),
+    // Only a member gets this far, so the drive is a family's.
+    forbidden: () => notYoursToDelete(),
     // Not reached in this request's share of the lock: the client sends it again.
     busy: () =>
         new DriveError('conflict', 'There wasn’t time to delete this one yet. Try again.', 409),
@@ -1114,6 +1129,8 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
             throw topFolderPurge();
         case 'not-trashed':
             throw notTrashedYet();
+        case 'forbidden':
+            throw notYoursToDelete();
         case 'ok':
             return { purged: true };
     }
@@ -1218,7 +1235,7 @@ export async function copyNode(
 /* A file's versions, current first. */
 export async function listVersions(userId: string, workspaceId: string, nodeId: string) {
     await requireAccess(userId, workspaceId, nodeId, 'viewer');
-    const result = await driveRepository.listVersions(workspaceId, nodeId);
+    const result = await driveRepository.listVersions(workspaceId, nodeId, userId);
     if (!result) throw notFound();
     return {
         versions: result.versions.map((version) => ({
@@ -1226,6 +1243,7 @@ export async function listVersions(userId: string, workspaceId: string, nodeId: 
             current: version.id === result.currentVersionId,
             supersededAt: version.supersededAt?.toISOString() ?? null,
             createdAt: version.createdAt.toISOString(),
+            mayDelete: version.mayDelete,
         })),
     };
 }
@@ -1269,6 +1287,12 @@ export async function discardVersion(
                 'Someone saved a newer version, so the earlier ones were kept.',
                 409,
                 { currentVersionId: result.currentVersionId },
+            );
+        case 'forbidden':
+            throw forbidden(
+                result.family
+                    ? 'Only a family manager can delete this version.'
+                    : 'Only the owner can delete this version.',
             );
         case 'ok':
             return { discarded: true };
@@ -1625,28 +1649,38 @@ export async function putWorkspaceDocument(
     return { document: documentView(result.document) };
 }
 
-/* Removes every file's earlier version now, a batch at a time; current versions are never touched. */
+/*
+ * Removes every file's earlier version now, a batch at a time; current versions are never touched.
+ * Refused part of the way too, once the person no longer manages the family: the rest stay.
+ */
 export async function discardSupersededVersions(userId: string, workspaceId: string) {
-    await requireMember(userId, workspaceId);
-    const purged = await driveRepository.purgeExpiredSupersededVersions(0, 200, workspaceId);
+    await requireHolder(userId, workspaceId, notEveryVersion);
+    const { status, purged } = await driveRepository.discardSupersededVersions(workspaceId, userId);
+    if (status === 'forbidden') throw notEveryVersion();
     const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).supersededVersions;
     return { purged, remaining };
 }
 
-/* Empties the trash a batch of roots at a time; the client calls until nothing remains. */
+/*
+ * Empties the trash a batch of roots at a time; the client calls until nothing remains. Refused part
+ * of the way too, as discardSupersededVersions.
+ */
 export async function emptyTrash(userId: string, workspaceId: string) {
-    await requireMember(userId, workspaceId);
-    return driveRepository.emptyTrash(workspaceId, 100, userId);
+    await requireHolder(userId, workspaceId, notWholeTrash);
+    const result = await driveRepository.emptyTrash(workspaceId, 100, userId);
+    if (result.status === 'forbidden') throw notWholeTrash();
+    return { purged: result.purged, remaining: result.remaining };
 }
 
 export async function listTrash(userId: string, workspaceId: string, after?: string) {
     await requireMember(userId, workspaceId);
-    const result = await driveRepository.listTrash({ workspaceId, after });
+    const result = await driveRepository.listTrash({ workspaceId, asking: userId, after });
     return {
         items: result.items.map((item) => ({
             node: nodeView(item.node),
             ancestors: item.ancestors.map(nodeView),
             parentTrashed: item.parentTrashed,
+            mayDelete: item.mayDelete,
         })),
         nextCursor: result.nextCursor,
     };

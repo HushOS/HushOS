@@ -56,6 +56,7 @@ import {
     purgeRequests,
     restoreAll,
     restoreRequests,
+    othersStay,
     staysLine,
     trashKey,
     type TrashListing,
@@ -199,8 +200,12 @@ export function TrashView({
     // What Empty Trash deletes and what stays, from the same reading as the list and the line under it.
     const plan = emptyPlan(rows, place.refused, trash.data?.unopened);
     const stays = staysLine(plan);
-    // Only what may be acted on is selected, so Select all and the keys skip the rest.
-    const ids = plan.going.map((item) => trashKey(item.node));
+    // Not with others' items there: it could empty only some of it.
+    const emptiable = plan.going.length > 0 && plan.others === 0;
+    // Only what may be acted on is selected, so Select all and the keys skip the rest. All of it can be
+    // restored; not all of it need be this person's to delete.
+    const changeable = rows.filter(mayChange);
+    const ids = changeable.map((item) => trashKey(item.node));
     const listRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -216,8 +221,9 @@ export function TrashView({
         focusShown,
     } = useListSelection(ids, listRef);
     // Only rows still in the trash count: one restored or deleted elsewhere drops out of the selection.
-    const picked = plan.going.filter((item) => selected.has(trashKey(item.node)));
-    const allPicked = picked.length > 0 && picked.length === plan.going.length;
+    const picked = changeable.filter((item) => selected.has(trashKey(item.node)));
+    const allPicked = picked.length > 0 && picked.length === changeable.length;
+    const deletable = picked.filter((item) => item.mayDelete);
     const working = batch !== null || active !== null || emptying !== null;
     /* A row as the list has it now: the one a refusal kept may hold the key of before a key change. */
     const listed = (item: TrashItem) =>
@@ -236,10 +242,10 @@ export function TrashView({
     useHotkey('Mod+A', selectAll, { enabled: keys, ignoreInputs: true });
     useHotkey('Escape', clear, { enabled: keys });
     // In the Trash the delete key deletes forever, so it always asks first.
-    useHotkey('Backspace', () => picked.length > 0 && setConfirm({ kind: 'many' }), {
+    useHotkey('Backspace', () => deletable.length > 0 && setConfirm({ kind: 'many' }), {
         enabled: keys,
     });
-    useHotkey('Delete', () => picked.length > 0 && setConfirm({ kind: 'many' }), {
+    useHotkey('Delete', () => deletable.length > 0 && setConfirm({ kind: 'many' }), {
         enabled: keys,
     });
     // Enter acts on the selection as it opens in Files: here that is bringing it back.
@@ -451,7 +457,8 @@ export function TrashView({
         });
     }
 
-    const asked = confirm?.kind === 'one' ? [confirm.item] : picked;
+    const asked = confirm?.kind === 'one' ? [confirm.item] : deletable;
+    const kept = confirm?.kind === 'many' ? picked.length - deletable.length : 0;
     const asking =
         confirm?.kind === 'empty'
             ? {
@@ -464,12 +471,14 @@ export function TrashView({
                       asked.length === 1
                           ? `Delete “${asked[0]!.node.name}” forever?`
                           : `Delete ${asked.length} items forever?`,
-                  text: place.words.deleteText(asked),
+                  text: [place.words.deleteText(asked), othersStay(kept)].filter(Boolean).join(' '),
                   action: 'Delete forever',
               };
     // As it closes the dialog keeps what it asked, not what the answer made of it ("0 items").
     const [said, setSaid] = useState(asking);
-    if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
+    // The list changed under the question, somebody else's item in it now: it can't be answered as asked.
+    if (confirm?.kind === 'empty' && !emptiable) setConfirm(null);
+    else if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
     const words = confirm ? asking : said;
     const empty = trash.data !== undefined && rows.length === 0 && !trash.data.unopened;
     return (
@@ -490,7 +499,7 @@ export function TrashView({
                 // Empty, the message in the middle says the same.
                 description={empty ? undefined : place.words.description}
             >
-                {plan.going.length > 0 && (
+                {emptiable && (
                     <Button
                         variant="outline"
                         disabled={working}
@@ -756,19 +765,21 @@ export function TrashView({
                                                                 : 'Restore'}
                                                         </span>
                                                     </Button>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        aria-label={`Delete “${item.node.name}” forever`}
-                                                        title="Delete forever"
-                                                        className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                                                        disabled={working}
-                                                        onClick={() =>
-                                                            setConfirm({ kind: 'one', item })
-                                                        }
-                                                    >
-                                                        <Trash2Icon />
-                                                    </Button>
+                                                    {item.mayDelete && (
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            aria-label={`Delete “${item.node.name}” forever`}
+                                                            title="Delete forever"
+                                                            className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                                                            disabled={working}
+                                                            onClick={() =>
+                                                                setConfirm({ kind: 'one', item })
+                                                            }
+                                                        >
+                                                            <Trash2Icon />
+                                                        </Button>
+                                                    )}
                                                 </span>
                                             )}
                                         </td>
@@ -791,23 +802,29 @@ export function TrashView({
                                                 {keyLabel('Enter')}
                                             </ContextMenuShortcut>
                                         </ContextMenuItem>
-                                        <ContextMenuSeparator />
-                                        <ContextMenuItem
-                                            variant="destructive"
-                                            disabled={working}
-                                            onClick={() =>
-                                                setConfirm(
-                                                    isSelected && picked.length > 1
-                                                        ? { kind: 'many' }
-                                                        : { kind: 'one', item },
-                                                )
-                                            }
-                                        >
-                                            Delete forever
-                                            <ContextMenuShortcut>
-                                                {keyLabel('Backspace')}
-                                            </ContextMenuShortcut>
-                                        </ContextMenuItem>
+                                        {(isSelected && picked.length > 1
+                                            ? deletable.length > 0
+                                            : item.mayDelete) && (
+                                            <>
+                                                <ContextMenuSeparator />
+                                                <ContextMenuItem
+                                                    variant="destructive"
+                                                    disabled={working}
+                                                    onClick={() =>
+                                                        setConfirm(
+                                                            isSelected && picked.length > 1
+                                                                ? { kind: 'many' }
+                                                                : { kind: 'one', item },
+                                                        )
+                                                    }
+                                                >
+                                                    Delete forever
+                                                    <ContextMenuShortcut>
+                                                        {keyLabel('Backspace')}
+                                                    </ContextMenuShortcut>
+                                                </ContextMenuItem>
+                                            </>
+                                        )}
                                     </ContextMenuContent>
                                 </ContextMenu>
                             );
@@ -838,12 +855,14 @@ export function TrashView({
                         disabled={working}
                         onClick={() => void restoreMany(picked)}
                     />
-                    <SelectionAction
-                        icon={Trash2Icon}
-                        label="Delete forever"
-                        disabled={working}
-                        onClick={() => setConfirm({ kind: 'many' })}
-                    />
+                    {deletable.length > 0 && (
+                        <SelectionAction
+                            icon={Trash2Icon}
+                            label="Delete forever"
+                            disabled={working}
+                            onClick={() => setConfirm({ kind: 'many' })}
+                        />
+                    )}
                     {!allPicked && (
                         <SelectionAction
                             icon={ListChecksIcon}
@@ -869,7 +888,7 @@ export function TrashView({
                                 const target = confirm;
                                 setConfirm(null);
                                 if (target?.kind === 'empty') void emptyAll();
-                                else if (target?.kind === 'many') void purgeMany(picked);
+                                else if (target?.kind === 'many') void purgeMany(deletable);
                                 else if (target?.kind === 'one') void purge(target.item);
                             }}
                         >

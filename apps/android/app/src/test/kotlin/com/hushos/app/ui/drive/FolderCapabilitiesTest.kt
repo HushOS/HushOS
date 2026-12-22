@@ -193,11 +193,14 @@ class FolderCapabilitiesTest {
     fun cleaningAPhotoIsOfferedWhereItsCopyAndItsReplacementMayBeMade() {
         val jpeg = com.hushos.app.data.transfers.ImageClean.Plan(com.hushos.core.ImageFormat.JPEG, replaceable = true)
         val heic = jpeg.copy(replaceable = false)
-        assertEquals(jpeg, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), jpeg))
-        assertEquals(heic, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), heic))
-        assertEquals("read-only", null, cleanIn(FolderPlace.Family(writable = false, waiting = false, mayShare = true), jpeg))
-        assertEquals("waiting", null, cleanIn(FolderPlace.Family(writable = true, waiting = true, mayShare = true), jpeg))
-        for (mine in listOf(FolderPlace.Mine(), FolderPlace.Mine(known = false))) assertEquals(listOf(jpeg, heic), listOf(cleanIn(mine, jpeg), cleanIn(mine, heic)))
+        assertEquals(jpeg, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), jpeg, allTheirs = true))
+        assertEquals(heic, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), heic, allTheirs = true))
+        assertEquals("read-only", null, cleanIn(FolderPlace.Family(writable = false, waiting = false, mayShare = true), jpeg, allTheirs = true))
+        assertEquals("waiting", null, cleanIn(FolderPlace.Family(writable = true, waiting = true, mayShare = true), jpeg, allTheirs = true))
+        // A version somebody else wrote is in it: a copy only. One's own drive asks nothing.
+        assertEquals("not theirs", heic, cleanIn(FolderPlace.Family(writable = true, waiting = false, mayShare = true), jpeg, allTheirs = false))
+        for (mine in listOf(FolderPlace.Mine(), FolderPlace.Mine(known = false)))
+            assertEquals(listOf(jpeg, heic), listOf(cleanIn(mine, jpeg, allTheirs = false), cleanIn(mine, heic, allTheirs = false)))
     }
 
     /*

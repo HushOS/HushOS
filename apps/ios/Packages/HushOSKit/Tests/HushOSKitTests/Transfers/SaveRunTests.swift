@@ -2698,7 +2698,7 @@ extension OnFakeDrive {
          * work in it, and nothing was deleted forever; without it the same cancel deletes the folder. A server from before
          * refuses to be told what was made, and nothing is sent it that deletes without looking.
          */
-        @Test(arguments: ["nothing", "moved in", "saved over", "put back", "an older server", "an older server, past its cap"])
+        @Test(arguments: ["nothing", "moved in", "saved over", "not theirs to delete", "put back", "an older server", "an older server, past its cap"])
         func whatAnotherDeviceDidInTheRunsFolderSurvivesACancel(_ since: String) async throws {
             let server = try FakeDrive()
             let vault = try await vault(server)
@@ -2714,6 +2714,11 @@ extension OnFakeDrive {
                 // Its body had to have `nodeIds`.
                 if since == "an older server" { return (422, ["type": "validation", "on": "body"]) }
                 if since == "an older server, past its cap" { return (413, ["code": "too-large", "message": "Too large."]) }
+                // A family folder's, for a member who doesn't manage it.
+                if since == "not theirs to delete" {
+                    let made = body["made"] as? [[String: Any]] ?? []
+                    return (200, ["results": made.map { ["id": $0["id"] ?? "", "status": "refused", "reason": "forbidden", "message": "Only a family manager can delete this for good."] }])
+                }
                 if since == "put back" { server.locked { for (id, node) in server.nodes where node.trashedAt != nil { server.nodes[id] = node.with(trashedAt: .some(nil)) } } }
                 return server.locked { purgeMadeAnswer(body, nodes: &server.nodes, trashed: \.trashedAt) }
             }

@@ -796,6 +796,6 @@ test('a reset refused at its last step keeps the server’s code, beside words s
         auth.recover({ id: 'e1', email: 'maya@example.com' }, 'new horse', 'words'),
     ).rejects.toMatchObject({
         code: 'enrollment-changed',
-        message: expect.stringContaining('Your password wasn’t changed'),
+        message: expect.stringContaining('Your password and recovery phrase weren’t changed'),
     });
 });

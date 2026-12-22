@@ -315,7 +315,7 @@ export function unsettledAbort(fate: AbortFate) {
  * forever), `gone` (not found: nothing to remove), `refused` (anything else, a
  * purge left `busy` after its retries included), `denied` (the whole request
  * refused because the workspace is no longer this person's: 403 or 404), `changed` (not what the
- * run made any more: not deleted forever, in the Trash whole), `put-back` (no longer in the Trash:
+ * run made any more, or not only theirs to delete: not deleted forever, in the Trash whole), `put-back` (no longer in the Trash:
  * someone took it out).
  */
 export type ItemFate = 'done' | 'gone' | 'refused' | 'denied' | 'held' | 'changed' | 'put-back';

@@ -1,4 +1,4 @@
-import type { Plan } from '@hushos/billing/api';
+import type { OfferLanding, Plan } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound, useNavigate } from '@tanstack/react-router';
 import { ArrowRightIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -33,8 +33,34 @@ const periodLabel = { month: 'Monthly', year: 'Yearly' } as const;
  * An offer page: a creator's discount, by their slug or code, or a code the
  * operator made at Polar and shared as a link. The plans are priced with the
  * discount. Signing up from here carries the code, so the discount is already
- * applied at checkout; anyone can also type the code there.
+ * applied at checkout; anyone can also type the code there. A creator without a
+ * discount at Polar keeps the page, their name and the sign-ups, with no word of one.
  */
+function headOf({ kind, name, terms }: OfferLanding) {
+    if (!terms)
+        return {
+            title: `HushOS · ${name}`,
+            description: `HushOS through ${name}: private storage that is simple to use.`,
+            card: {
+                title: 'Private storage, simple to use',
+                description: `HushOS through ${name}.`,
+            },
+        };
+    const amount = `${discountAmount(terms)} off HushOS`;
+    const offer = describeDiscount(terms);
+    return {
+        title: kind === 'affiliate' ? `${amount} · ${name}` : amount,
+        description:
+            kind === 'affiliate'
+                ? `${offer} on HushOS through ${name}: private storage that is simple to use.`
+                : `${offer} on HushOS, private storage that is simple to use.`,
+        card: {
+            title: amount,
+            description: `${offer}. Private storage that is simple to use.`,
+        },
+    };
+}
+
 export const Route = createFileRoute('/go/$slug')({
     loader: async ({ context, params }) => {
         const landing = await getOfferLandingServerFn({ data: { slug: params.slug } });
@@ -51,39 +77,26 @@ export const Route = createFileRoute('/go/$slug')({
         return { origin: publicOrigin(), landing, currency, slug: params.slug };
     },
     headers: () => ({ 'Cache-Control': 'private, no-store' }),
-    head: ({ loaderData }) =>
-        loaderData
-            ? {
-                  meta: [
-                      {
-                          title:
-                              loaderData.landing.kind === 'affiliate'
-                                  ? `${discountAmount(loaderData.landing.terms)} off HushOS · ${loaderData.landing.name}`
-                                  : `${discountAmount(loaderData.landing.terms)} off HushOS`,
-                      },
-                      {
-                          name: 'description',
-                          content:
-                              loaderData.landing.kind === 'affiliate'
-                                  ? `${describeDiscount(loaderData.landing.terms)} on HushOS through ${loaderData.landing.name}: private storage that is simple to use.`
-                                  : `${describeDiscount(loaderData.landing.terms)} on HushOS, private storage that is simple to use.`,
-                      },
-                      { name: 'robots', content: 'noindex' },
-                      // A creator's offer has its own card; a Polar code shares the fixed one.
-                      ...cardMeta({
-                          origin: loaderData.origin,
-                          card:
-                              loaderData.landing.kind === 'affiliate'
-                                  ? `go-${loaderData.slug}`
-                                  : 'offer',
-                          title: `${discountAmount(loaderData.landing.terms)} off HushOS`,
-                          description: `${describeDiscount(loaderData.landing.terms)}. Private storage that is simple to use.`,
-                      }),
-                  ],
-                  // Opened cold from a link: prices in rupees need the rest of the font up front.
-                  links: moneyFontLinks(loaderData.currency),
-              }
-            : {},
+    head: ({ loaderData }) => {
+        if (!loaderData) return {};
+        const { title, description, card } = headOf(loaderData.landing);
+        return {
+            meta: [
+                { title },
+                { name: 'description', content: description },
+                { name: 'robots', content: 'noindex' },
+                // A creator's offer has its own card; a Polar code shares the fixed one.
+                ...cardMeta({
+                    origin: loaderData.origin,
+                    card:
+                        loaderData.landing.kind === 'affiliate' ? `go-${loaderData.slug}` : 'offer',
+                    ...card,
+                }),
+            ],
+            // Opened cold from a link: prices in rupees need the rest of the font up front.
+            links: moneyFontLinks(loaderData.currency),
+        };
+    },
     component: OfferPage,
 });
 
@@ -102,7 +115,8 @@ function OfferPage() {
             year: tier.year && (!limited.size || limited.has(tier.year.id)) ? tier.year : undefined,
         }))
         .filter((tier) => tier.month || tier.year);
-    const offer = describeDiscount(landing.terms);
+    const { terms } = landing;
+    const offer = terms && describeDiscount(terms);
     const appliesTo = limited.size
         ? landing.catalogue.plans
               .filter((plan) => limited.has(plan.id))
@@ -119,15 +133,18 @@ function OfferPage() {
           })
         : null;
     // Signed in: the code is kept for this account's next checkout, so it applies without typing.
+    // Once a visit: `terms` is a new object after every refresh of the page's data, and asking
+    // again then could bring back a code the checkout has just used.
+    const discounts = terms !== null;
     const [remembered, setRemembered] = useState<'pending' | 'done' | 'failed'>('pending');
     const remembering = useRef<Promise<unknown> | null>(null);
     useEffect(() => {
-        if (!hasSession) return;
+        if (!hasSession || !discounts) return;
         remembering.current = growthApi.rememberCoupon(landing.code).then(
             () => setRemembered('done'),
             () => setRemembered('failed'),
         );
-    }, [hasSession, landing.code]);
+    }, [hasSession, discounts, landing.code]);
     // Signed in, the plan's button is the checkout itself, once the code is on record.
     const navigate = useNavigate();
     const [starting, setStarting] = useState<string | null>(null);
@@ -160,16 +177,26 @@ function OfferPage() {
                     <div className="flex flex-col gap-6">
                         <p className="text-[15px] text-muted-foreground">
                             {/* Whoever carries the offer, a creator or a campaign, named without claiming the offer is theirs. */}
-                            Offer · {landing.name}
+                            {terms ? 'Offer · ' : 'Through '}
+                            {landing.name}
                         </p>
                         <h1 className="max-w-3xl text-5xl font-bold tracking-tight text-balance sm:text-6xl">
-                            {discountAmount(landing.terms)} off HushOS.
+                            {terms
+                                ? `${discountAmount(terms)} off HushOS.`
+                                : 'Private storage, simple to use.'}
                         </h1>
                         <p className="max-w-xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg">
-                            Private storage for your files, simple to use. Sign up through this page
-                            and the code{' '}
-                            <span className="font-mono text-foreground">{landing.code}</span> is
-                            applied for you: {offer}. Every account starts free with{' '}
+                            {terms && (
+                                <>
+                                    Private storage for your files, simple to use. Sign up through
+                                    this page and the code{' '}
+                                    <span className="font-mono text-foreground">
+                                        {landing.code}
+                                    </span>{' '}
+                                    is applied for you: {offer}.{' '}
+                                </>
+                            )}
+                            Every account starts free with{' '}
                             {formatQuota(landing.catalogue.freeQuotaBytes)}.
                         </p>
                         <div className="flex flex-wrap gap-3">
@@ -191,7 +218,7 @@ function OfferPage() {
                                 </Link>
                             )}
                         </div>
-                        {hasSession && (
+                        {hasSession && terms && (
                             <p className="text-sm text-muted-foreground" aria-live="polite">
                                 {remembered === 'done'
                                     ? `${landing.code} will be applied at your next checkout.`
@@ -205,7 +232,7 @@ function OfferPage() {
                     <aside className="rounded-xl border border-rule bg-[var(--id-raised,var(--card))]">
                         <div className="overflow-hidden rounded-t-[11px]">
                             <Cover
-                                word={ticketWord(landing.terms)}
+                                word={terms ? ticketWord(terms) : 'HUSH'}
                                 tone="lime"
                                 seed={landing.code}
                                 // Wide enough for "20%" at twice the dot size, with room for the wash below.
@@ -219,8 +246,12 @@ function OfferPage() {
                             <dl className="text-sm">
                                 {[
                                     ['Code', landing.code],
-                                    ['Discount', offer],
-                                    ['Applies to', appliesTo],
+                                    ...(offer
+                                        ? [
+                                              ['Discount', offer],
+                                              ['Applies to', appliesTo],
+                                          ]
+                                        : []),
                                     ...(ends ? [['Ends', ends]] : []),
                                     [
                                         'Free to start',
@@ -247,7 +278,7 @@ function OfferPage() {
                 {tiers.length > 0 && (
                     <section id="plans" aria-labelledby="plans-title" className="scroll-mt-8">
                         <h2 id="plans-title" className="text-lg font-bold">
-                            Plans with {landing.code} applied
+                            {terms ? `Plans with ${landing.code} applied` : 'Plans'}
                         </h2>
                         <div
                             className={`mt-6 grid gap-6 md:grid-cols-2 ${tiers.length + 1 === 4 ? 'xl:grid-cols-4' : 'lg:grid-cols-3'}`}
@@ -260,8 +291,9 @@ function OfferPage() {
                                         {formatQuota(landing.catalogue.freeQuotaBytes)}
                                     </p>
                                     <p className="text-sm leading-relaxed text-muted-foreground">
-                                        The same protection as every paid plan, with no card. The
-                                        code stays on your account if you want more room later.
+                                        The same protection as every paid plan, with no card.
+                                        {terms &&
+                                            ' The code stays on your account if you want more room later.'}
                                     </p>
                                 </div>
                                 {hasSession ? (
@@ -302,11 +334,9 @@ function OfferPage() {
                                             const plan = tier[interval];
                                             if (!plan) return null;
                                             const price = priceOf(plan, currency);
-                                            const after = discounted(
-                                                price.amount,
-                                                price.currency,
-                                                landing.terms,
-                                            );
+                                            const after =
+                                                terms &&
+                                                discounted(price.amount, price.currency, terms);
                                             return (
                                                 <div
                                                     key={interval}
@@ -403,8 +433,10 @@ function OfferPage() {
                         )}
                         <p className="mt-6 max-w-3xl text-xs leading-relaxed text-muted-foreground">
                             Prices before tax, in the plan's default currency; the checkout shows
-                            your own, and takes a fixed amount off in its own currency. The discount
-                            comes off every payment it applies to, as described above.
+                            your own
+                            {terms
+                                ? ', and takes a fixed amount off in its own currency. The discount comes off every payment it applies to, as described above.'
+                                : '.'}
                         </p>
                     </section>
                 )}

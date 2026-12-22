@@ -299,7 +299,8 @@ export type OfferLanding = {
     /* The creator's name, or the discount's name at the provider. */
     name: string;
     code: string;
-    terms: DiscountTerms;
+    /* Null for a creator without a discount at the provider: checkout would take nothing off. */
+    terms: DiscountTerms | null;
     endsAt: string | null;
     /* Plans the offer is limited to, by product id; empty means every paid plan. */
     productIds: string[];

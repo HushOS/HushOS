@@ -175,6 +175,8 @@ class FakeDrive : AutoCloseable {
     @Volatile var trashAlsoLists: String? = null
     /* A folder the Trash listing puts nearest above a node, whatever workspace it is in: a node's id to the folder's. */
     @Volatile var trashAlsoAbove: Map<String, String> = emptyMap()
+    /* What the Trash and versions listings say of rows as `mayDelete`, by id; nothing of the others, as a server from before it. */
+    @Volatile var mayDelete: Map<String, Boolean> = emptyMap()
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
@@ -901,7 +903,7 @@ class FakeDrive : AutoCloseable {
             }
             get && at("drive", "workspaces", "*", "trash") -> ok(JSONObject().put("items", JSONArray(nodes.values.filter { it.trashedAt != null && (it.workspaceId == segments[2] || it.workspaceId == trashAlsoLists) }.map { node ->
                 JSONObject().put("node", node.json()).put("ancestors", JSONArray((above(node).reversed() + listOfNotNull(trashAlsoAbove[node.id]?.let(::node))).map { it.json() }))
-                    .put("parentTrashed", above(node).any { it.trashedAt != null })
+                    .put("parentTrashed", above(node).any { it.trashedAt != null }).also { row -> mayDelete[node.id]?.let { row.put("mayDelete", it) } }
             })).put("nextCursor", JSONObject.NULL))
 
             get && at("drive", "workspace") -> ok(JSONObject().put("workspaceId", workspace).put("changeSeq", changeSeq).put("grant", grant).put("root", node(root).json())
@@ -989,6 +991,7 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("versions", JSONArray(node.versions.map {
                     it.json().put("status", "ready").put("current", it.id == node.version?.id).put("createdAt", "2026-10-01T00:00:00Z")
                         .apply { if (it.unopened) put("unopened", true) }
+                        .also { row -> mayDelete[it.id]?.let { may -> row.put("mayDelete", may) } }
                 })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }

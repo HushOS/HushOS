@@ -43,6 +43,7 @@ import {
     sentIn,
     subscribeSent,
 } from '@/lib/auth/link-sent';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -108,6 +109,9 @@ export function EmailStep({
             }
         },
     });
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'email') form.setFieldValue(name, value);
+    });
     return (
         <AuthLayout
             step={register ? 1 : undefined}
@@ -140,6 +144,7 @@ export function EmailStep({
                 <ChosenPlan id={intent.plan} currency={intent.currency} people={intent.people} />
             )}
             <form
+                ref={early}
                 method="post"
                 onSubmit={(event) => {
                     event.preventDefault();

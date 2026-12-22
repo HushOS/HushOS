@@ -38,6 +38,8 @@ self.onmessage = async (event: MessageEvent<Message>) => {
         const kept = error instanceof RefusedError;
         // The saved unlock does not open with its device key: the client's cue to erase it.
         const invalid = error instanceof SavedAccessError;
+        // The password itself is wrong (`wrongPassword`): the client may have another to try.
+        const wrongPassword = (error as { wrongPassword?: unknown } | null)?.wrongPassword === true;
         if (!kept && !ordinaryFailure(String(event.data.operation))) session.reset();
         self.postMessage({
             id,
@@ -47,6 +49,7 @@ self.onmessage = async (event: MessageEvent<Message>) => {
                     : 'Something went wrong on this device. Please try again.',
             ...(kept ? { kept } : {}),
             ...(invalid ? { invalid } : {}),
+            ...(wrongPassword ? { wrongPassword } : {}),
         });
     }
 };

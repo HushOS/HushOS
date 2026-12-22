@@ -334,10 +334,12 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     // Rows picked to restore or delete together; a long press starts it, as in Files.
     var picked by retain { mutableStateOf<Set<String>>(emptySet()) }
     var confirmMany by rememberSaveable { mutableStateOf(false) }
-    val ids = plan.going.map { it.item.id }.toSet()
+    val ids = plan.changeable.map { it.item.id }.toSet()
     // Rows restored or deleted, here or elsewhere, and rows this phone can't change any more, leave the selection.
     LaunchedEffect(ids) { picked = picked intersect ids }
-    val chosen = plan.going.filter { it.item.id in picked }
+    val chosen = plan.changeable.filter { it.item.id in picked }
+    // All of it can be restored; not all of it need be this person's to delete.
+    val deletable = chosen.filter { it.mayDelete }
     // The other list, or the family gone from this phone: nothing asked for in the last one is answered in this one.
     var was by retain { mutableStateOf<TrashPlace>(place) }
     LaunchedEffect(place) {
@@ -370,9 +372,9 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             // The rows being restored or deleted are never the ones picked now, so this selection can still be let go.
             enabled = shown.working.isEmpty(),
             clearEnabled = true,
-            actions = listOf(
+            actions = listOfNotNull(
                 com.hushos.app.ui.drive.SelectionAction("Restore", Icons.Outlined.Restore, enabled = chosen.isNotEmpty()) { model.restoreTrash(place, chosen); picked = emptySet() },
-                com.hushos.app.ui.drive.SelectionAction("Delete forever", Icons.Outlined.DeleteForever, enabled = chosen.isNotEmpty(), danger = true) { confirmMany = true },
+                com.hushos.app.ui.drive.SelectionAction("Delete forever", Icons.Outlined.DeleteForever, enabled = true, danger = true) { confirmMany = true }.takeIf { deletable.isNotEmpty() },
             ),
         ) else DestinationBar("Trash", onBack = onBack) {
             if (shown.emptying == null && TrashWords.empties(plan, place)) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
@@ -453,7 +455,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                         if (entry.parentTrashed) "Its folder “${entry.wasIn ?: "its folder"}” is in the Trash too." else entry.wasIn?.let { "Back to $it" },
                         Icons.Outlined.Restore,
                     ) { model.restoreTrash(place, listOf(entry)); selected = null }
-                    TrashSheetRow("Delete forever", null, Icons.Outlined.DeleteForever, danger = true) { deleting = entry; selected = null }
+                    if (entry.mayDelete) TrashSheetRow("Delete forever", null, Icons.Outlined.DeleteForever, danger = true) { deleting = entry; selected = null }
                 }
             }
         }
@@ -467,12 +469,12 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
-    if (confirmMany && chosen.isNotEmpty()) {
+    if (confirmMany && deletable.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { confirmMany = false },
-            title = { Text(if (chosen.size == 1) "Delete “${chosen[0].item.name}” forever?" else "Delete ${chosen.size} items forever?") },
-            text = { Text(TrashWords.delete(chosen, place)) },
-            confirmButton = { TextButton(onClick = { model.purgeTrash(place, chosen); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = alpine.danger) } },
+            title = { Text(if (deletable.size == 1) "Delete “${deletable[0].item.name}” forever?" else "Delete ${deletable.size} items forever?") },
+            text = { Text(TrashWords.deletePicked(chosen, place)) },
+            confirmButton = { TextButton(onClick = { model.purgeTrash(place, deletable); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { confirmMany = false }) { Text("Cancel") } },
         )
     }

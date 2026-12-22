@@ -43,6 +43,8 @@ import Testing
         var removal: CopyRemoval = .gone
         let rows = journal()
         var onDiscard: (() -> Void)?
+        /* Versions this person may not delete. */
+        var others: Set<String> = []
 
         init(file: Opened, bytes: Data, versions: [String] = ["v-original"]) {
             self.file = file
@@ -89,7 +91,7 @@ import Testing
             versions.enumerated().map { index, id in
                 VersionListView(id: id, objectId: "o-\(id)", contentKeyEnvelope: "", status: "ready", contentSuite: 3, contentNonce: "",
                                 plaintextSize: nil, ciphertextSize: nil, current: index == 0, supersededAt: index == 0 ? nil : "2026-12-01",
-                                createdAt: "2026-12-01")
+                                createdAt: "2026-12-01", mayDelete: !others.contains(id))
             }
         }
         func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
@@ -462,6 +464,17 @@ import Testing
         #expect(drive.versions == ["ver-1"])
         #expect(cleaned.item.id == "photo")
         #expect(cleaned.versionId == "ver-1")
+    }
+
+    /* A member who doesn't manage the family, over a version somebody else wrote. Fails if anything is read or saved before the refusal. */
+    @Test func anOriginalThisPersonCannotDeleteIsNeverReplaced() async throws {
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["v-original", "v-older"])
+        drive.others = ["v-older"]
+        await #expect(throws: ImageConvertRefused(ImageClean.notYoursToReplaceWords("quadrants.jpg"))) { _ = try await Self.clean(drive, .replace) }
+        #expect(!drive.read && drive.discarded.isEmpty)
+        // A cleaned copy beside it is still theirs to make.
+        _ = try await Self.clean(drive, .copy)
+        #expect(drive.read)
     }
 
     @Test func aReplacementWhoseVersionCanNotBeToldDeletesNothing() async throws {

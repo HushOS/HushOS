@@ -126,8 +126,12 @@ object TrashRuns {
     }
 }
 
-/* What Empty Trash takes and what stays: only rows in folders this phone may write are asked for. */
+/*
+ * What Empty Trash takes and what stays: only rows in folders this phone may write, and only those this person may delete for
+ * good. `changeable`: what may be restored, theirs to delete or not.
+ */
 data class EmptyTrashPlan(
+    val changeable: List<TrashItem>,
     val going: List<TrashItem>, val stays: Int,
     /* Some of what stays is in a folder whose keys changed. */
     val keysChanged: Boolean,
@@ -135,13 +139,16 @@ data class EmptyTrashPlan(
     val unopened: Boolean,
     val unread: List<com.hushos.app.data.vault.UnreadTrash> = emptyList(),
 ) {
+    /* What stays too: in folders this phone can change, but not this person's to delete. */
+    val others: Int get() = changeable.size - going.size
+
     /* Rows that didn't open here and are inside one of `ids`: deleted with it. */
     fun unreadInside(ids: Set<String>): Int = unread.count { row -> row.above.any { it in ids } }
 
     companion object {
         fun of(list: TrashList, refused: (TrashItem) -> TrashRefused?): EmptyTrashPlan {
-            val going = list.rows.filter { refused(it) == null }
-            return EmptyTrashPlan(going, list.rows.size - going.size, list.rows.any { refused(it) == TrashRefused.KEYS_CHANGED }, list.unopened, list.unread)
+            val changeable = list.rows.filter { refused(it) == null }
+            return EmptyTrashPlan(changeable, changeable.filter { it.mayDelete }, list.rows.size - changeable.size, list.rows.any { refused(it) == TrashRefused.KEYS_CHANGED }, list.unopened, list.unread)
         }
     }
 }
@@ -158,9 +165,19 @@ object TrashWords {
     fun stays(plan: EmptyTrashPlan): String? = listOfNotNull(
         "Items this device can’t change stay up to 30 days.".takeIf { plan.stays > 0 },
         OPEN_TO_CHECK.takeIf { plan.stays > 0 && plan.keysChanged },
-        "Some family folders couldn’t be opened, so their Trash isn’t shown.".takeIf { plan.unopened },
+        "Only a family manager can delete what others added or changed.".takeIf { plan.others > 0 },
+        "Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.".takeIf { plan.unopened },
         "${items(plan.unread.size)} couldn’t be opened on this phone, so ${if (plan.unread.size == 1) "it isn’t" else "they aren’t"} shown here.".takeIf { plan.unread.isNotEmpty() },
     ).ifEmpty { null }?.joinToString(" ")
+
+    /* Added when some of what is picked isn't this person's to delete. */
+    fun othersStay(n: Int): String? = "${items(n)} others added or changed ${if (n == 1) "stays" else "stay"}.".takeIf { n > 0 }
+
+    /* What Delete forever says before it deletes the `picked` rows that may go. */
+    fun deletePicked(picked: List<TrashItem>, place: TrashPlace): String {
+        val going = picked.filter { it.mayDelete }
+        return listOfNotNull(delete(going, place), othersStay(picked.size - going.size)).joinToString(" ")
+    }
 
     /* What Delete forever says before it deletes `rows`. */
     fun delete(rows: List<TrashItem>, place: TrashPlace): String {
@@ -180,7 +197,9 @@ object TrashWords {
     }
 
     /* Whether there is anything to empty: in My files what didn't open here too, which the server's batches take with the rest. */
-    fun empties(plan: EmptyTrashPlan, place: TrashPlace): Boolean = plan.going.isNotEmpty() || (place == TrashPlace.Mine && plan.unread.isNotEmpty())
+    /* Not with others' items there: it could empty only some of it. */
+    fun empties(plan: EmptyTrashPlan, place: TrashPlace): Boolean =
+        plan.others == 0 && (plan.going.isNotEmpty() || (place == TrashPlace.Mine && plan.unread.isNotEmpty()))
 
     /* What Empty Trash says: what goes and for whom, what goes with a folder, and what stays. */
     fun emptying(plan: EmptyTrashPlan, place: TrashPlace, inFamily: Boolean): String {
@@ -218,7 +237,8 @@ object TrashWords {
         val failed = plan.going.count { it.item.id !in gone }
         val unread = plan.unread.size - plan.unreadInside(gone)
         val left = listOfNotNull(
-            "${items(plan.stays)} this device can’t change ${if (plan.stays == 1) "is" else "are"} still there.".takeIf { plan.stays > 0 },
+            "${items(plan.stays)} in folders this phone can’t change ${if (plan.stays == 1) "is" else "are"} still there.".takeIf { plan.stays > 0 },
+            othersStay(plan.others),
             "${items(unread)} this phone couldn’t open ${if (unread == 1) "is" else "are"} still there.".takeIf { unread > 0 },
             "Trash in family folders that couldn’t be opened is still there.".takeIf { plan.unopened },
         )
@@ -240,6 +260,8 @@ object TrashWords {
     /* A failure the general words say badly (a family folder's refusal, a key change that hasn't reached it); null for any other. */
     fun problem(error: Throwable): String? = when {
         error is ApiError && error.code == "rotating" -> FamilyWords.KEY_CHANGE_WAIT
+        // Not this person's to delete: the server says who can, where the general words would say to ask who shared it.
+        error is ApiError && error.code == "forbidden" -> error.message
         error is FamilyFailure -> FamilyWords.error(error)
         else -> null
     }

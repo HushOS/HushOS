@@ -101,6 +101,7 @@ import {
     COPY_LEFT,
     COPY_UNKNOWN,
     CopyKept,
+    mayReplaceOriginal,
     type CleanMode,
 } from '@/lib/images/clean-plan';
 import type { Cleaned } from '@/lib/images/clean-copy';
@@ -203,6 +204,9 @@ type Over =
     | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' }
     | { kind: 'replace'; act: ReplaceAct };
 
+/* Counts the sheet's openings, each with its own answer on what may be replaced (ShareForm). */
+let openings = 0;
+
 function ShareForm({
     node,
     made: madeBefore,
@@ -252,6 +256,17 @@ function ShareForm({
         ? folderCapabilities({ kind: 'family', ...access, mayShare: area?.mayShare ?? false })
         : null;
     const offered = cleanPlan(node);
+    const [clean, setClean] = useState(false);
+    // Replacing deletes the original, so it is offered once the server says all of it is theirs to delete,
+    // in answer to this opening: what an earlier one was told may no longer hold (versions-dialog.tsx).
+    const [opening] = useState(() => ++openings);
+    const versions = useQuery({
+        queryKey: [...driveKeys.versions(node.id), 'mine', opening],
+        queryFn: () => clientFor(node.workspaceId).versionsNow(node),
+        enabled: inFamily && clean && offered?.replaceable === true,
+        staleTime: 0,
+        gcTime: 0,
+    });
     const plan =
         !offered || (inFamily && !may?.tools)
             ? null
@@ -259,10 +274,14 @@ function ShareForm({
               ? {
                     ...offered,
                     replaceable:
-                        offered.replaceable && !!may?.edit && !!may.change && !!may.versions,
+                        offered.replaceable &&
+                        !!may?.edit &&
+                        !!may.change &&
+                        !!may.versions &&
+                        versions.isSuccess &&
+                        mayReplaceOriginal(versions.data),
                 }
               : offered;
-    const [clean, setClean] = useState(false);
     // Stays in sight while it is on, so what Share will do is never hidden.
     const shownPlan =
         plan ?? (clean ? { format: offered?.format ?? null, replaceable: false } : null);

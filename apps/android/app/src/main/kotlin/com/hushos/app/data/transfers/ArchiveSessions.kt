@@ -127,8 +127,17 @@ class ArchiveSessions {
         words: String = FamilyWords.OPEN_AGAIN,
     ) = finish(revoke(session, ids, nodes), words)
 
-    /* Tests only: heard on the call's thread once a session is made and handed to its archive, before the caller hears. */
-    @Volatile internal var made: ((ZipArchiveSession) -> Unit)? = null
+    /*
+     * Tests only: heard on the thread each happens on. MADE, the core's session before its archive has it; HELD, once it does
+     * and before the caller hears; CLOSED, its password and key gone.
+     */
+    internal enum class Step { MADE, HELD, CLOSED }
+    @Volatile internal var heard: ((ZipArchiveSession, Step) -> Unit)? = null
+
+    internal fun end(session: ZipArchiveSession) {
+        session.closeArchive()
+        heard?.invoke(session, Step.CLOSED)
+    }
 
     /*
      * Opens the archive whose object `source` reads and `content` opens, reading its directory under
@@ -283,9 +292,10 @@ class OpenArchive internal constructor(
      * once (its key wiped) if not, so no session outlives an archive whose caller stopped waiting.
      */
     internal fun adopt(made: ZipArchiveSession) {
+        owner.heard?.invoke(made, ArchiveSessions.Step.MADE)
         val kept = synchronized(life) { if (closed) false else { session = made; true } }
-        if (!kept) made.closeArchive()
-        owner.made?.invoke(made)
+        if (!kept) return owner.end(made)
+        owner.heard?.invoke(made, ArchiveSessions.Step.HELD)
     }
     /*
      * For a family's file: null while its family folder stands, the family's words once it was let
@@ -407,7 +417,7 @@ class OpenArchive internal constructor(
         owner.remove(this)
         // The core's close waits for a call still in it (a piece being written): in the background, never here.
         // The calls are cancelled already, so it returns as soon as that piece does, and the key goes then.
-        if (held != null) ArchiveSessions.closer.execute { held.closeArchive() }
+        if (held != null) ArchiveSessions.closer.execute { owner.end(held) }
     }
 
     /*

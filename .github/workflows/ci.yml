@@ -139,7 +139,7 @@ jobs:
                   files=''
                   # Both sides of a rename: a file moved out of the app into docs/ is an app change.
                   if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
-                      files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+                      files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
                   fi
                   if [ -z "$files" ]; then
                       echo "Not a pull request, labelled full-ci, or no diff to read: running everything."
@@ -147,12 +147,13 @@ jobs:
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       echo "relay=true" >> "$GITHUB_OUTPUT"
-                      # A push of one commit is a pull request landing: what it changed is known, no deploy
-                      # waits for the kit or the Android app, and runners are few. Any other push runs both.
+                      # A pull request, and a push of one commit (one landing): what it changed is known, no
+                      # deploy waits for the kit or the Android app, and runners are few, Macs above all. So
+                      # `full-ci` runs these two only where the change can reach them. Any other push runs both.
                       kit=true
                       android=true
-                      if [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; then
-                          landed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+                      if [ "$EVENT" = pull_request ] || { [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; }; then
+                          landed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
                           if [ -n "$landed" ] && ! touches_kit <<< "$landed"; then
                               kit=false
                           fi
@@ -172,7 +173,7 @@ jobs:
                   android=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
                   # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
-                  deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
+                  deleted=$(git -c core.quotePath=false diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
                   if [ -n "$deleted" ]; then
                       app=true
                   fi
@@ -1002,7 +1003,7 @@ jobs:
 
     # `latest` is what hushos.com and the published compose file pull, so it never
     # gets a build the Linux suites refused. WebKit is not in this workflow: webkit.yml runs it
-    # nightly, by hand, or on a pull request labelled `full-ci`, and it holds up nothing.
+    # nightly, by hand, or on a pull request labelled `webkit`, and it holds up nothing.
     # A job skipped by its own condition (Rust or browser suites a change cannot affect) does
     # not hold it back; one skipped because a job it needs failed cannot happen here, since
     # changes and build must both have passed. It only moves forward. Runs for different commits overlap, so this takes them one at a time

@@ -6,9 +6,9 @@ import { hash } from './internal';
 import { ENROLLMENT_SECONDS } from './tokens';
 
 /*
- * The six-digit code a web sign-up's email carries beside its link
+ * The six-digit code a sign-up's email carries beside its link
  * (docs/opaque-auth-design.md, "The sign-up code"). Six digits are guessable, so a code is
- * worth something only together with the handle the asking tab was given, is kept only as an
+ * worth something only together with the handle the asking tab or app was given, is kept only as an
  * HMAC under a key the database never holds, and can be tried a few times. Every budget here
  * stops codes and never links.
  */
@@ -44,7 +44,7 @@ const handleMac = (expiry: number, random: Buffer, email: string) =>
     mac(['hushos/signup-code/handle', 1, expiry, random.toString('base64url'), email]);
 
 /*
- * The handle for the tab that asked. It carries its own expiry and is made the same way when
+ * The handle for the tab or app that asked. It carries its own expiry and is made the same way when
  * the address already has an account and nothing is stored, so holding one says nothing.
  */
 function makeHandle(email: string, expiresAt: Date) {

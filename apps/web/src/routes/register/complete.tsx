@@ -4,7 +4,7 @@ import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useState } from 'react';
 import { z } from 'zod';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
+import { PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { AuthInput, StrengthHint } from '@/components/auth/auth-input';
 import { AuthActions, AuthFields, AuthLayout, AuthNote } from '@/components/auth/auth-layout';
 import { VerifiedEmailStep } from '@/components/auth/verified-email-step';
@@ -13,6 +13,7 @@ import { getCurrentEnrollment } from '@/lib/auth/auth';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError, newPasswordValue } from '@/lib/platform/form';
 import { forgetSession } from '@/lib/auth/session';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { cue } from '@/lib/platform/sounds';
 import { signOut as signOutOfBrowser } from '@/lib/auth/sign-out';
 
@@ -127,6 +128,9 @@ function CompleteForm({
             }
         },
     });
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'name' || name === 'password') form.setFieldValue(name, value);
+    });
     return (
         <AuthLayout
             step={3}
@@ -140,6 +144,7 @@ function CompleteForm({
             }
         >
             <form
+                ref={early}
                 method="post"
                 onSubmit={(event) => {
                     event.preventDefault();
@@ -184,7 +189,6 @@ function CompleteForm({
                                     errors={field.state.meta.errors}
                                     disabled={pending}
                                     required
-                                    maxLength={PASSWORD_MAX_LENGTH}
                                 />
                                 {field.state.meta.errors.length === 0 && (
                                     <StrengthHint

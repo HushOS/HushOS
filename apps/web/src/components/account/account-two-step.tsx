@@ -1,7 +1,6 @@
 import type { KeyCreationOptions, TwoStepMethod, TwoStepStatus } from '@hushos/auth/api';
 import { LostReply } from '@hushos/auth/client';
 import type { SessionUser } from '@hushos/auth/protocol';
-import { PASSWORD_MAX_LENGTH } from '@hushos/auth/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadIcon, EllipsisIcon } from 'lucide-react';
 import {
@@ -835,7 +834,6 @@ function PasswordField({
             label="Password"
             type="password"
             autoComplete="current-password"
-            maxLength={PASSWORD_MAX_LENGTH}
             value={value}
             disabled={disabled}
             onChange={(event) => onChange(event.target.value)}

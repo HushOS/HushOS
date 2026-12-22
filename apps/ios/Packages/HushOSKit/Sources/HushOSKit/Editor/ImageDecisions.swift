@@ -23,10 +23,13 @@ import Observation
     public struct Now: Sendable {
         public let audience: ImageEditing.Audience
         public let versions: [String]?
+        /* Every version it has is this person's to delete, so Replace and delete may be offered; false without an answer. */
+        public let mayReplace: Bool
 
-        public init(audience: ImageEditing.Audience, versions: [String]?) {
+        public init(audience: ImageEditing.Audience, versions: [String]?, mayReplace: Bool) {
             self.audience = audience
             self.versions = versions
+            self.mayReplace = mayReplace
         }
     }
     /* `versions`: whether the list is needed. Throws when its session is refused: nothing is left to decide. */
@@ -43,6 +46,8 @@ import Observation
         public let reason: ImageEditing.Reason
         public let who: String?
         public let onTopOf: String?
+        /* Whether Replace and delete is one of its answers. */
+        public let mayReplace: Bool
     }
 
     public enum Step: Equatable, Sendable {
@@ -72,15 +77,19 @@ import Observation
         // What is being typed or dragged is taken into it, and from here nothing changes it.
         let edit = marking.ask()
         let step = { [state] (now: Now) -> Step in
-            if case .replace(let reason) = attempt { return .confirm(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf)) }
+            // A version somebody else wrote meanwhile can't be deleted: asked again, with a new file as the answer.
+            if case .replace(let reason) = attempt {
+                let question = Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace)
+                return now.mayReplace ? .confirm(question) : .ask(question)
+            }
             switch state.plan(edit, shared: now.audience.shared, behind: state.behind(now.versions, over: over)) {
             case .version: return .version(onTopOf: onTopOf)
             case .newFile(let mark): return .newFile(mark)
-            case .ask(let reason): return .ask(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf))
+            case .ask(let reason): return .ask(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace))
             }
         }
         // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
-        if attempt == nil || attempt == .version, !state.removes(edit) { return go(step(Now(audience: .unknown, versions: nil))) }
+        if attempt == nil || attempt == .version, !state.removes(edit) { return go(step(Now(audience: .unknown, versions: nil, mayReplace: false))) }
         asking = true
         // A new file leaves nothing behind it but the original it is beside, which its name speaks of.
         let apart = state.apart
@@ -89,7 +98,7 @@ import Observation
             guard !Task.isCancelled else { return }
             guard let now else { return letGo() }
             asking = false
-            go(step(apart ? Now(audience: now.audience, versions: over.map { [$0] }) : now))
+            go(step(apart ? Now(audience: now.audience, versions: over.map { [$0] }, mayReplace: false) : now))
         }
     }
 
@@ -124,7 +133,7 @@ extension Vault {
         }
         let audience = family ? nil : try await answer { try await sharingNow(of: file, firstName: firstName) }
         let listed = versions ? try await answer { try await api.versions(of: file.id, workspaceId: file.node.workspaceId) } : nil
-        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.map(\.id))
+        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.map(\.id), mayReplace: listed.map(ImageClean.mayReplaceOriginal) ?? false)
     }
 
     /*

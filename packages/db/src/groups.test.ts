@@ -3382,6 +3382,7 @@ describe('departures', () => {
             expect((await nodeRow(old.node.id)).purgedAt).toBeNull();
             // A member empties it between the walk's read and its send.
             expect(await drive.emptyTrash(group.areaId, 100, creator.userId)).toEqual({
+                status: 'ok',
                 purged: 2,
                 remaining: 0,
             });

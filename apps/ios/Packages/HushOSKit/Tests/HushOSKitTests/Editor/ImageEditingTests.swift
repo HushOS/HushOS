@@ -488,7 +488,7 @@ extension ImageSaveState {
         func step(over id: String) async -> ImageDecisions.Step {
             let versions = await bench.listing(id).map(\.id)
             return await withCheckedContinuation { next in
-                decisions.save(over: versions.first, ask: { _ in .init(audience: .init(shared: true, who: "Sam"), versions: versions) },
+                decisions.save(over: versions.first, ask: { _ in .init(audience: .init(shared: true, who: "Sam"), versions: versions, mayReplace: true) },
                                go: { next.resume(returning: $0) })
             }
         }

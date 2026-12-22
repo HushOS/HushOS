@@ -307,7 +307,11 @@ internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
  * A trashed node opened, whether its old folder is in the trash too, that folder's name ("Files" for the top; a family
  * folder's own name for its), and the folders above it, nearest first, as far as this phone knows them.
  */
-data class TrashItem(val item: Opened, val parentTrashed: Boolean, val wasIn: String? = null, val above: List<Opened> = emptyList())
+data class TrashItem(
+    val item: Opened, val parentTrashed: Boolean, val wasIn: String? = null, val above: List<Opened> = emptyList(),
+    /* Whether this person may delete it for good, as the server says: the owner or a family manager, others only what is theirs alone. */
+    val mayDelete: Boolean = true,
+)
 
 /* A trashed row that didn't open here, so isn't listed: which, and the folders the server says are above it. */
 data class UnreadTrash(val id: String, val above: Set<String>)
@@ -2695,7 +2699,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val above = entry.ancestors.map { open(it, replace = true) }.asReversed()
                 val item = open(entry.node, replace = true)
                 // A newer row held here says it came back or went elsewhere: not in the Trash any more.
-                if (item.node.trashedAt != null) rows.add(TrashItem(item, entry.parentTrashed, above.firstOrNull()?.name, above))
+                if (item.node.trashedAt != null) rows.add(TrashItem(item, entry.parentTrashed, above.firstOrNull()?.name, above, entry.mayDelete))
             } catch (error: Exception) {
                 requireFamilyEpoch(workspaceId, epoch)
                 unread.add(UnreadTrash(entry.node.id, entry.ancestors.filter { it.workspaceId.equals(workspaceId, ignoreCase = true) }.map { it.id }.toSet()))

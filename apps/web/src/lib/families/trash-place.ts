@@ -51,8 +51,9 @@ function familyTrashQuery(space: FamilySpace): TrashPlace['query'] {
 
 /*
  * The family folders' Trash as a place of the one Trash view (components/drive/trash-view.tsx,
- * docs/families-shared-pool.md 7.1), inside the family's space. Anyone in the family may restore
- * and delete, as in the folders themselves, and only where this device may write in that folder.
+ * docs/families-shared-pool.md 7.1), inside the family's space. Anyone in the family may restore;
+ * a manager may delete anything, anyone else what is theirs alone (packages/db/src/deletes.ts). Both
+ * only where this device may write in that folder.
  */
 export function useFamilyTrash(): TrashPlace {
     return familyTrash(useFamilySpace());

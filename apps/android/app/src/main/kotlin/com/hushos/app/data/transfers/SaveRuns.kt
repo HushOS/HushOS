@@ -1915,7 +1915,8 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
                 }
                 for (answer in answers) fates[answer.id] = when {
                     answer is Purged -> SaveItemFate.DONE
-                    answer is BatchRefusal && answer.reason == "changed" -> SaveItemFate.CHANGED
+                    // Not theirs alone to delete either (`forbidden`): in the Trash for good, and asking again wouldn't change it.
+                    answer is BatchRefusal && (answer.reason == "changed" || answer.reason == "forbidden") -> SaveItemFate.CHANGED
                     answer is BatchRefusal && answer.reason == "not-trashed" -> SaveItemFate.PUT_BACK
                     answer is BatchRefusal && answer.reason == "not-found" -> SaveItemFate.GONE
                     else -> SaveItemFate.REFUSED

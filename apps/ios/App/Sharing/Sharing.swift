@@ -41,6 +41,8 @@ struct ShareItemSheet: View {
     @State private var clean = false
     @State private var cleanMode: ImageClean.Mode = .copy
     @State private var cleaning = false
+    /* The version at which the server said every version of the item is this person's to delete. */
+    @State private var allTheirs: String?
     /* The share or link waiting for "Replace and delete the original?", and who could already have the photo, read as it was asked. */
     @State private var replacing: ReplaceAct?
     @State private var audience: FamilyWhoCanOpen.Reach?
@@ -72,7 +74,7 @@ struct ShareItemSheet: View {
     /* One share or link at a time: every way in waits for the one under way. */
     private var busy: Bool { sharing || making || cleaning || checkingWho }
     private var choiceNow: CleanChoice {
-        ImageClean.choice(item, on: clean, mode: cleanMode, mayReplace: store.capabilities(of: item).replaceOriginal)
+        ImageClean.choice(item, on: clean, mode: cleanMode, mayReplace: mayReplaceHere)
     }
 
     enum ReplaceAct: Equatable, Identifiable {
@@ -94,8 +96,19 @@ struct ShareItemSheet: View {
      */
     private var plan: ImageClean.Plan? { clean || store.capabilities(of: item).editTools ? ImageClean.plan(item) : nil }
 
-    /* Replace and delete the original: a format kept as it is, where this device may change the file and its versions now. */
-    private func mayReplace(_ plan: ImageClean.Plan?) -> Bool { plan?.replaceable == true && store.capabilities(of: item).replaceOriginal }
+    /*
+     * Replace and delete the original: a format kept as it is, where this device may change the file and its versions now, and
+     * in a family folder once the server says every version is this person's to delete.
+     */
+    private func mayReplace(_ plan: ImageClean.Plan?) -> Bool { plan?.replaceable == true && mayReplaceHere }
+    private var mayReplaceHere: Bool { store.capabilities(of: item).replaceOriginal && (!store.isFamily(item) || allTheirs == version) }
+    private var version: String? { item.node.currentVersion?.id }
+
+    private func checkVersions() async {
+        guard clean, store.isFamily(item), let version, allTheirs != version else { return }
+        guard let listed = try? await store.vault.versions(of: item.ref), ImageClean.mayReplaceOriginal(listed) else { return }
+        allTheirs = version
+    }
 
     private var sharedIds: Set<String> { Set(shares.map(\.grantee.id)) }
 
@@ -295,6 +308,7 @@ struct ShareItemSheet: View {
                     .environment(store)
             }
             .task { await load() }
+            .task(id: "\(clean) \(version ?? "")") { await checkVersions() }
             .alert(replacing.map { _ in "Replace “\(item.name)” and delete the original?" } ?? "",
                    isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }), presenting: replacing) { act in
                 Button("Cancel", role: .cancel) { replacing = nil }

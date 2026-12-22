@@ -422,7 +422,7 @@ The repository does not configure DNS, certificates, or Tailscale.
         ```
 
     4. Database backups and WAL from before that still hold the setup, and it can't be changed. Delete them when you no longer need them.
-- **Sign-up codes need it in the environment to outlive a restart.** The email for a web sign-up has a six-digit code and a link. The code is kept under a key that is never in the database: made from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise made at random by each web process when it starts.
+- **Sign-up codes need it in the environment to outlive a restart.** The email for a sign-up has a six-digit code and a link. The code is kept under a key that is never in the database: made from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise made at random by each web process when it starts.
     - Without it, a code asked for before a restart, or from another web process, can't be checked. The person sees "Codes don’t work right now. Open the link in the email instead.", loses no try, and the link in the same email works. So does Send a new code.
     - The limits on wrong codes are then counted by each process on its own, and start over with it.
     - To make codes work across restarts and processes, set `OPAQUE_SERVER_SETUP`. An instance that already has accounts moves the one the database made, as above; never put a new one in its place.

@@ -41,7 +41,7 @@ export default function VerifyEmail({
 }: {
     purpose?: 'register' | 'recover';
     verificationUrl?: string;
-    /** The six digits to type, on a web sign-up. Never in the preview line. */
+    /** The six digits to type, on a sign-up that can take them. Never in the preview line. */
     code?: string;
     /** The logo: the brand square as one image, the same in both colour schemes. */
     logoUrl?: string;
@@ -214,9 +214,9 @@ export default function VerifyEmail({
                                     color: '#17203a',
                                 }}
                             >
-                                Type this code only on the HushOS page where you asked for it. Don’t
-                                tell it to anyone, and we will never ask you for it. Whoever has it
-                                can create an account with your email address.
+                                Type this code only on the HushOS page or app where you asked for
+                                it. Don’t tell it to anyone, and we will never ask you for it.
+                                Whoever has it can create an account with your email address.
                             </Text>
                         </Section>
                     )}

@@ -95,6 +95,7 @@ import com.hushos.app.data.editor.SaveSession
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextSaved
+import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.app.data.transfers.SaveRunJournal
 import com.hushos.app.data.transfers.SaveRunStopped
@@ -194,7 +195,7 @@ suspend fun imageSharing(model: DriveViewModel, vault: Vault, item: Opened): Ima
 /*
  * The same, from where the file is: a family folder's or someone else's share is shared with "People who can open this
  * folder"; the own drive asks `own`. Replace and delete is offered wherever an earlier version may be deleted here
- * (FolderCapabilities.change: a writable family folder too); the vault checks the family's write gate again before each
+ * (FolderCapabilities.change: a writable family folder too) and every version is this person's to delete (`decide`); the vault checks the family's write gate again before each
  * deletion (Vault.discardVersion, familyTarget).
  */
 fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEditing.Sharing {
@@ -600,15 +601,18 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             }
             val who = now(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)) { sharing(token.owner, file) }
             // A new file leaves nothing behind it but the original it is beside, which its name speaks of.
-            val versions = if (apart) listOfNotNull(over)
-                else now(null) { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) }.map { it.id } }
+            val listed = if (apart) null
+                else now(null) { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) } }
+            val versions = if (apart) listOfNotNull(over) else listed?.map { it.id }
+            // Replace and delete only where every version is this person's to delete; without an answer, never.
+            val mayReplace = listed != null && ImageClean.mayReplaceOriginal(listed)
             // Let go of meanwhile, whether or not `sharing` noticed: its answer does nothing.
             ensureActive()
             if (!session.live(token)) return@launch
             deciding = false
             when (val mode = ImageEditing.mode(apart, edit, record, record.behind(versions, over), who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
-                is ImageEditing.SaveMode.Ask -> question = Question(mode, who, edit, onTopOf)
+                is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf)
                 else -> {
                     marking.release()
                     ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit) }

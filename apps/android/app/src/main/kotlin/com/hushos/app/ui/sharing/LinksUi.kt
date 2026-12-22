@@ -272,7 +272,14 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     val context = LocalContext.current
     val plan = ImageClean.plan(item)
     // What of it this place offers now (a family folder: where this device may write, and no key change is on its way).
-    val offered = plan?.let { cleanIn(placeOf(model, state, item), it) }
+    // In a family folder replacing waits for the server to say every version is this person's to delete; kept by the version it said it of.
+    var theirsAt by remember(target.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(clean, target.id, item.node.currentVersion?.id) {
+        val version = item.node.currentVersion?.id
+        if (clean && plan?.replaceable == true && theirsAt != version && placeOf(model, state, item) is com.hushos.app.ui.drive.FolderPlace.Family && model.mayReplaceOriginal(item)) theirsAt = version
+    }
+    fun allTheirs(of: Opened) = theirsAt != null && theirsAt == of.node.currentVersion?.id
+    val offered = plan?.let { cleanIn(placeOf(model, state, item), it, allTheirs(item)) }
     // The version this sheet opened for this item: what a replacement saves on top of, never one a refresh brought in.
     val openedVersion = rememberSaveable(target.id) { item.node.currentVersion?.id ?: "" }.ifEmpty { null }
     // One share or link at a time: every way in waits for the one under way.
@@ -281,7 +288,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     fun choiceNow(on: Boolean = clean, mode: ImageClean.Mode = cleanMode): ImageClean.Choice {
         val current = model.item(target.id) ?: target
         val able = ImageClean.plan(current)
-        return ImageClean.choice(on, mode, able, able?.let { cleanIn(placeOf(model, state, current), it) })
+        return ImageClean.choice(on, mode, able, able?.let { cleanIn(placeOf(model, state, current), it, allTheirs(current)) })
     }
     /* Asked to clean what can't be cleaned now (at once, or by the time Review or the question was answered): the words to stop with. */
     fun cantClean(choice: ImageClean.Choice): String? {

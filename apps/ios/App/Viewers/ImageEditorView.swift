@@ -188,7 +188,9 @@ struct ImageEditorScreen: View {
         .confirmationDialog(asking.map { ImageEditing.askTitle($0.reason) } ?? "", isPresented: $choosingSave, titleVisibility: .visible,
                             presenting: asking) { question in
             Button(ImageEditing.saveNewFile) { asking = nil; begin { await saveNewFile(mark: ImageEditing.mark(question.reason)) } }
-            Button(ImageEditing.replaceAndDelete, role: .destructive) { asking = nil; begin { await replace(question) } }
+            if question.mayReplace {
+                Button(ImageEditing.replaceAndDelete, role: .destructive) { asking = nil; begin { await replace(question) } }
+            }
             Button(EditorWords.cancel, role: .cancel) { asking = nil; marking.answered() }
         } message: { question in
             Text(ImageEditing.askText(question.reason))

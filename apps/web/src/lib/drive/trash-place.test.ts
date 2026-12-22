@@ -52,6 +52,7 @@ const row = (id: string, over: Partial<DriveNode> = {}, inside: string[] = []): 
             ...inside.map((name) => node(name, { workspaceId: at.workspaceId, kind: 'folder' })),
         ],
         parentTrashed: inside.length > 0,
+        mayDelete: true,
     };
 };
 
@@ -615,6 +616,18 @@ describe('emptying the family folders’ Trash', () => {
             '1 item is deleted for everyone in the family. 1 item this device can’t change stays. This can’t be undone.',
         );
         expect(staysLine(plan)).toBe('Items this device can’t change stay up to 30 days.');
+    });
+
+    test('what isn’t this person’s to delete is never asked for, and is said to wait', () => {
+        const mine = row('a');
+        const plan = emptyPlan(
+            [mine, { ...row('b'), mayDelete: false }, row('c', { workspaceId: PHOTOS })],
+            refusedIn(PHOTOS, 'read-only'),
+        );
+        expect(plan).toMatchObject({ going: [mine], others: 1, stays: 1 });
+        expect(staysLine(plan)).toContain(
+            'Only a family manager can delete what others added or changed.',
+        );
     });
 
     test('a folder whose keys changed points to Check again, which this device can do', () => {

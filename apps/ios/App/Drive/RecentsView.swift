@@ -318,7 +318,7 @@ struct TrashView: View {
      * word up here beside the title.
      */
     @ViewBuilder private var trashActions: some View {
-        let rows = plan.going
+        let rows = plan.changeable
         if selecting {
             let all = !rows.isEmpty && selection.count == rows.count
             Button { selection = all ? [] : Set(rows.map(\.id)) } label: { HeaderWord(text: all ? "Deselect all" : "Select all") }
@@ -366,7 +366,7 @@ struct TrashView: View {
             }
             ForEach(state.list.rows) { row in trashRow(row, state) }
             // Nothing listed to select, yet something in it: what doesn't open here, which Empty Trash takes.
-            if plan.going.isEmpty, state.emptying == nil, TrashWords.empties(plan, in: place) {
+            if plan.changeable.isEmpty, state.emptying == nil, TrashWords.empties(plan, in: place) {
                 asking(Button("Empty Trash", role: .destructive) { confirmEmpty = true }.foregroundStyle(Alpine.danger), plan)
             }
         }
@@ -389,7 +389,7 @@ struct TrashView: View {
             await store.sync()
             await store.refreshTrash(place)
         }
-        .onChange(of: plan.going.map(\.id)) { _, ids in
+        .onChange(of: plan.changeable.map(\.id)) { _, ids in
             // Rows restored or deleted, here or elsewhere, and rows this phone can't change any more, leave the selection.
             selection.formIntersection(ids)
             if ids.isEmpty { selecting = false }
@@ -516,7 +516,7 @@ struct TrashView: View {
                 SwipeAction("Restore", symbol: "arrow.uturn.backward") { restore(row) }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { deleting = row }
+                if row.mayDelete { SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { deleting = row } }
             }
             .contextMenu {
                 Group {
@@ -527,7 +527,7 @@ struct TrashView: View {
                             Text(restoreDetail(row) ?? "")
                         } icon: { Image(systemName: "arrow.uturn.backward") }
                     }
-                    Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = row }
+                    if row.mayDelete { Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = row } }
                 }.menuItems()
             }
             .itemRow()
@@ -554,36 +554,37 @@ struct TrashView: View {
      */
     @ToolbarContentBuilder private func selectionBar(_ state: DriveStore.TrashState, _ plan: EmptyTrashPlan) -> some ToolbarContent {
         let all = selection.isEmpty
-        let picked = plan.going.filter { selection.contains($0.id) }
-        let off = plan.going.isEmpty || !state.working.isEmpty || state.emptying != nil
+        let picked = plan.changeable.filter { selection.contains($0.id) }
+        let deletable = picked.filter(\.mayDelete)
+        let off = plan.changeable.isEmpty || !state.working.isEmpty || state.emptying != nil
         ToolbarItem(placement: .bottomBar) {
             Button(all ? "Restore all" : "Restore") {
                 let place = place
                 endSelecting()
-                Task { await store.restore(all ? plan.going : picked, in: place) }
+                Task { await store.restore(all ? plan.changeable : picked, in: place) }
             }
             .disabled(off)
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) {
+        if all ? TrashWords.empties(plan, in: place) : !deletable.isEmpty { ToolbarItem(placement: .bottomBar) {
             asking(Button(all ? "Empty Trash" : "Delete forever", role: .destructive) {
                 if all { confirmEmpty = true } else { confirmDelete = true }
             }.tint(Alpine.danger), plan)
             // On the button, so iOS 26's popover points at it, not at the top of the list.
             .confirmationDialog(
-                selection.count == 1 ? "Delete this item forever?" : "Delete \(selection.count) items forever?",
+                deletable.count == 1 ? "Delete this item forever?" : "Delete \(deletable.count) items forever?",
                 isPresented: $confirmDelete, titleVisibility: .visible
             ) {
                 Button("Delete forever", role: .destructive) {
                     let place = place
                     endSelecting()
-                    Task { await store.purge(picked, in: place) }
+                    Task { await store.purge(deletable, in: place) }
                 }
             } message: {
-                Text(TrashWords.delete(picked, in: place))
+                Text(TrashWords.delete(picked: picked, in: place))
             }
             .disabled(off)
-        }
+        } }
     }
 }
 
@@ -993,12 +994,12 @@ private struct TrashItemSheet: View {
             .padding(.horizontal, Alpine.Space.s6).padding(.top, Alpine.Space.s6).padding(.bottom, Alpine.Space.s3)
             Theme.divider.frame(height: 1).padding(.horizontal, Alpine.Space.s4)
             action(title, detail: detail, symbol: "arrow.uturn.backward", danger: false, run: restore)
-            action("Delete forever", detail: nil, symbol: "trash.slash", danger: true, run: delete)
+            if row.mayDelete { action("Delete forever", detail: nil, symbol: "trash.slash", danger: true, run: delete) }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Alpine.ground)
-        .presentationDetents([.height(250)])
+        .presentationDetents([.height(row.mayDelete ? 250 : 190)])
         .presentationDragIndicator(.visible)
     }
 
