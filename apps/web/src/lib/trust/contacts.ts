@@ -107,11 +107,17 @@ export const EMPTY: LoadedSettings['settings'] = { version: 2, contacts: {} };
 let opened: { userId: string; promise: Promise<OwnIdentity> } | undefined;
 let settingsKeyOpened: { userId: string; promise: Promise<void> } | undefined;
 let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } | undefined;
+/*
+ * By account and contact, the settings an upgrade was found not to fit: until they change, another
+ * look at one of the many items shared with her would read them and fail to save them again.
+ */
+const upgradesWithoutRoom = new Map<string, number>();
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId !== previous.unlockedUserId) {
         opened = undefined;
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
+        upgradesWithoutRoom.clear();
         // The worker forgot the settings it opened: they are fetched and opened again.
         forgetSettingsRead();
         settingsChanges++;
@@ -1362,7 +1368,9 @@ async function stand(
             chain.replaced,
         );
     const next = await after(from);
-    if (!act) return { kind: 'ok', pin: next, entry, followed: true };
+    const looked = `${userId} ${contactId}`;
+    const noRoom = !chain.replaced && upgradesWithoutRoom.get(looked) === loaded.version;
+    if (!act || noRoom) return { kind: 'ok', pin: next, entry, followed: true };
     try {
         ({ pin, entry } = await commitTrust(
             boundQueryClient,
@@ -1388,6 +1396,7 @@ async function stand(
         // every time. A replacement isn't, and one was never followed without being saved.
         if (chain.replaced || !(error instanceof Error) || error.message !== CONTACTS_FULL)
             throw error;
+        upgradesWithoutRoom.set(looked, loaded.version);
         return { kind: 'ok', pin: next, entry, followed: true };
     }
     return { kind: 'ok', pin, entry, followed: true };

@@ -52,6 +52,8 @@ vi.stubGlobal('window', {
     },
 });
 
+/* What the module does at a lock or an unlock. */
+const listeners = vi.hoisted(() => [] as ((state: object, previous: object) => void)[]);
 const auth = vi.hoisted(() => ({
     rpc: vi.fn(),
     settings: vi.fn(),
@@ -62,7 +64,13 @@ const auth = vi.hoisted(() => ({
 vi.mock('@/lib/auth/auth-client', () => ({
     authClient: {
         ...auth,
-        store: { subscribe: () => () => {}, getState: () => ({ unlockedUserId: ME }) },
+        store: {
+            subscribe: (listener: (typeof listeners)[number]) => {
+                listeners.push(listener);
+                return () => {};
+            },
+            getState: () => ({ unlockedUserId: ME }),
+        },
     },
 }));
 vi.mock('@/lib/drive/drive-api', () => ({ onStaleIdentity: () => {} }));
@@ -86,6 +94,8 @@ const {
 const query = undefined as never;
 beforeEach(() => {
     for (const mock of Object.values(auth)) mock.mockReset();
+    // Each test is another account under the same id: what a lock forgets is forgotten.
+    for (const listener of listeners) listener({ unlockedUserId: null }, { unlockedUserId: ME });
 });
 
 type Upgrade = NonNullable<ContactIdentity['upgrade']>;
@@ -359,10 +369,23 @@ describe('a contact who upgraded', () => {
         expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
         expect(await listed(contact)).toHaveProperty('keys.signingPublicKey');
         expect(await pin()).toEqual(before);
-        // Room again: followed as if for the first time.
+    });
+
+    test('is saved once over full settings however many items are looked at, and again when they change', async () => {
+        const { serve, server, stored, replace, pin, her } = await known();
+        const { contact } = await her.upgrade();
+        serve(contact);
+        server.full = true;
+        auth.saveSettings.mockClear();
+        for (let item = 0; item < 3; item++)
+            expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
+        expect(auth.saveSettings).toHaveBeenCalledTimes(1);
+        // Another device made room.
         server.full = false;
+        await replace(await stored());
         await trustGrantee(ME, MAYA, contact);
         expect((await pin()).keyVersion).toBe(contact.keyVersion);
+        expect(await pinTrust(await pin())).toBe('verified');
     });
 
     test('and was removed is added again on purpose without a warning', async () => {
