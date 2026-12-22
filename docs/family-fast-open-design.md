@@ -108,6 +108,14 @@ The device ledger has no write functions at all. It needs no identity and holds 
 - **An inventory** per account of the workspaces proven to be a family's: the id derived under the family, and a grant that checked. The records are not proof: older Apple records hold unproven hints, and the web writes roster areas before route 25 proves them. An entry stays until its cleanup has finished. Sign-out, wipes and route 2 reconciliation all work from it.
 - **The kept area key.** It uses the seal the device record already has (`crates/hushos-core/src/account/device_record.rs`: a key derived from the account root, bound to the account, the family and the store), under a store name of its own, with the workspace and the key version bound in. No new construction. It is written only after the settlement of 3.3. A root rotation makes it unreadable, and that family waits for its sync once.
 - **What is stored.** A versioned schema of the node as the server serves it: envelopes, epochs, suites, signatures and signers, re-key records, nested versions. Absent and null are kept distinct, because `signedNodeOf` reads a missing signature as unsigned. Nothing that was opened or decorated is stored. `AreaState` and `DriveNode` carry plaintext, and today's mirror stores whatever it is handed (`packages/drive/src/mirror.ts:136–150`).
+- **Who wrote it: the members' keys and names.** The member list is kept encrypted today, but it isn't enough for the marks.
+    - **What the list can do.** It names each member's Ed25519 key in full, and that is what signs a file or folder today. So a row signed with the key the list names can be checked from the list alone (`group_writer_trust` and `groupWriterTrust` with no `served` or `links`; both sides have a test). It has only the digest of a member's ML-DSA key.
+    - **What is missing** is held in memory only, on every client:
+        - from route 6, each member's identity as served and the links between their old and new keys. Without them a row reads "Couldn't check" when it was signed with a key since replaced, when its signature is bad, or when this person's pin of the writer differs from the list. File signatures that are hybrid (`docs/identity-v3-design.md`) will need the whole ML-DSA key too;
+        - from route 3, names and addresses. Without them Info can't say which member added something.
+    - **Today every row would say "Couldn't check"** offline, also those the list can vouch for: the phones judge nothing until route 6 has answered (`verdicts` in both `FamilySync`), and every client first loads this person's settings, with their pins, from the server.
+    - **So route 6's identities and links and route 3's names and addresses are kept too,** encrypted beside the member list with the device record's seal, under a store name of their own. They are written only after an accepted sync and deleted with the member list. They are for the marks and Info only: a write, a share, a key change and anything else that signs, seals or opens loads its own from the server, as today. What the web keeps is decided in this step.
+    - **This person's own keys and pins have to be there as well,** as the guard allows them. Their own rows are judged by their own keys. A pin that didn't load must never pass for no pin: a writer whose keys differ from the ones this person checked would read as verified by the family, where online it says "Keys don't match". How they are kept is settled in this step. Until they load, the mark is "Couldn't check".
 - **"Nothing decrypted on disk"** holds for this store. Keep Downloaded stores decrypted copies by design (`Drive/Offline.swift:5–15`).
 - **State on the device**, kept durably and checked before every device open, across tabs, processes and extensions.
     - **Membership, per family:** `member` or `removed`. These mark it `removed`:
@@ -311,7 +319,7 @@ Client parity: each PR changes the web, the iPhone with the Mac, and Android, wi
     - the guard check against the record;
     - the device ledger;
     - `AreaLedger::open_batch`, with the TS twin, fixtures and fuzz.
-5. **The store:** the Android migration, scoped thumbnails, the schema, kept keys, family pulls on `Feed`. Nothing draws from it yet.
+5. **The store:** the Android migration, scoped thumbnails, the schema, kept keys, the members' keys and names for the marks (3.1), family pulls on `Feed`. Nothing draws from it yet.
 6. **Draw from the device** (3.2, 3.3), with batches on the phones and the web's provisional gates. This is the change that should be felt.
 7. **The numbers after**, written here. The web's pool for family records (3.5) is decided from them.
 
