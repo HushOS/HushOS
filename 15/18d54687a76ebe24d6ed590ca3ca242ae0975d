@@ -1,0 +1,37 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_98462ccda9289e 353,365
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_ce0b75c745ee7d 610-618,620,630,634,636-638,640,647,664,669-671
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_4f2f392095a9f9 508
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeptTest.kt
+  s_4677cab5ae2f49::t_a0815cdd714580 438-466
+  s_4677cab5ae2f49::t_9d4ecd0d629af9 586-587
+  s_4677cab5ae2f49::t_40eb5ff9c958e0 549
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_fc05902a8f5742 463,479
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Kept.swift
+  s_4677cab5ae2f49::t_5111061f0e52a7 685-696,698,711,715,717-718,723,731,750,754-755,757-759
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_3d56af3fc155d9 794
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeptTests.swift
+  s_4677cab5ae2f49::t_fda87a4e9ac417 469-509
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/KeptFamilyTest.kt
+  s_4677cab5ae2f49::t_8c935bc2cefab8 19,71-87,153-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1518d54687a76ebe24d6ed590ca3ca242ae0975d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

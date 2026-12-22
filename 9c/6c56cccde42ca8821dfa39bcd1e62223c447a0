@@ -1,0 +1,38 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_9eead2e144d73f 208-209,427
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_7c4d69235597ad 258-260,262,318,327-341,343-362,364-372,375-379
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_fb1ceaa23a0be2 29,57-60,80-84,94,268-270,288,300,304-305,457-461,509-517,550-557,594,598-604,607-616,620-634,638-642,645-648,650-653,655,657-659,662-673
+  s_4677cab5ae2f49::t_2cd02cdd08b124 11
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_5d26f95f88d401 37-38,215-217,219,227-228,271-272,292-299,429,441,455,499-500,507-508,518,577-578
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_165d5be5bc48d9 2303-2304,3682-3683
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_2d8fd392c604a0 991
+apps/android/app/src/test/kotlin/com/hushos/app/data/KeptShelf.kt
+  s_4677cab5ae2f49::t_c994453cead3eb 7-8,10,152-167
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/KeptFamilyTest.kt
+  s_4677cab5ae2f49::t_e225cd8e0139ad 10,12,18,20-21,29,113-152,155-169
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeptTest.kt
+  s_4677cab5ae2f49::t_f838cc1a15072b 14-15,19,22-23,28-29,408-519,521-556,559-562
+docs/drive-design.md
+  s_4677cab5ae2f49::t_04582e9e74d700 803-805
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9c6c56cccde42ca8821dfa39bcd1e62223c447a0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
