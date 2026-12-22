@@ -1,0 +1,18 @@
+.github/workflows/typed-early-probe.yml
+  h_f7ba60a6997566 1-73
+e2e/typed-early-probe.spec.ts
+  h_f7ba60a6997566 1-29
+e2e/typed-early-step1.spec.ts
+  h_f7ba60a6997566 1-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a728d403706d0cd5e83daa7f790a561518a722c1",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
