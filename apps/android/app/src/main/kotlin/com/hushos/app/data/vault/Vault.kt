@@ -104,6 +104,7 @@ import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.ContactProblem
 import com.hushos.app.data.trust.GranterTrust
 import com.hushos.app.data.trust.GuardUnreadable
+import com.hushos.app.data.trust.GuardLate
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.MountPass
 import com.hushos.app.data.trust.OwnedShare
@@ -553,7 +554,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var familyGuardWrites: () -> Boolean = { true }
 
     /* How long a write waits for a check of its family to store its guard, before it is refused as late (awaitingGuards); a test's may be shorter. */
-    internal var guardWaitMs = 10_000L
+    internal var guardWaitMs: Long
+        get() = familyState.guardWaitMs
+        set(value) { familyState.guardWaitMs = value }
     internal var afterFamilyGuard: (() -> Unit)? = null
     /* Tests: runs right after the ledger opened a family node's key, before it is kept (a forget landing there). */
     internal var afterFamilyOpen: (() -> Unit)? = null
@@ -2092,6 +2095,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun <T> refusedHere(body: () -> T): T = try {
         body()
     } catch (refused: Exception) {
+        // A check of the family still running: nothing was refused, and the parts wait for it (UploadFinish).
+        if (refused is GuardLate) throw refused
         if (refused is GuardUnsaved || refused is FamilyFailure || refused is FamilyUnavailable || refused is SessionEnded) throw UploadFinish.RefusedHere(refused)
         throw refused
     }
@@ -3680,6 +3685,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } catch (refused: UploadFinish.RefusedHere) {
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
             throw refused.cause!!
+        } catch (late: GuardLate) {
+            madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
+            throw late
         } catch (conflict: ApiError) {
             // A key change reached the file or its folder while the parts went up: aborted (UploadFinish), sealed afresh
             // after the wait. Someone else's newer version of a replaced file stays the conflict it is.

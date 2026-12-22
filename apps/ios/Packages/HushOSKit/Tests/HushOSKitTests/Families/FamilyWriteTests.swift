@@ -2026,6 +2026,6 @@ func temporaryFile(_ name: String, _ data: Data) throws -> URL {
     return url
 }
 
-private extension Vault {
+extension Vault {
     func setGuardWait(_ wait: Duration) { guardWait = wait }
 }

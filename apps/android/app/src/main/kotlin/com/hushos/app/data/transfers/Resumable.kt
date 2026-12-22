@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.trust.GuardLate
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -31,6 +32,8 @@ object Resumable {
 
     fun retryable(error: Throwable): Boolean = when (error) {
         is Unreachable, is IOException -> true
+        // Nothing was sent: a check of the family was still running, and it ends.
+        is GuardLate -> true
         // Nothing was sent; whether it is worth trying again is what stopped it: no network or a busy server, yes; a
         // refusal or a workspace that doesn't open, no.
         is com.hushos.app.data.drive.NotCaughtUp -> error.cause?.let(::retryable) ?: false

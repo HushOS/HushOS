@@ -19,6 +19,8 @@ import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyGuardKept
+import com.hushos.app.data.vault.oweFamilyGuard
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -134,6 +136,27 @@ class UploadWorkerTest {
         assertEquals(ListenableWorker.Result.retry(), result)
         assertTrue("its copy is kept for the retry", file.exists())
         assertEquals("nothing was begun", 0, begins())
+    }
+
+    /*
+     * A queued family upload meets another job's check that takes longer than the write's wait: the job goes back in the
+     * queue with its copy and no failed row, and its next run lands the file once the check has ended. Fails if a check that
+     * is merely slow ends an upload for good.
+     */
+    @Test
+    fun aCheckLongerThanTheWaitLeavesTheUploadQueuedUntilItEnds() {
+        val id = UUID.randomUUID()
+        val file = staged(id)
+        val checker = Vault.fromShared(app)!!
+        checker.guardWaitMs = 50
+        val running = checker.oweFamilyGuard(family.groupId)
+        assertEquals(ListenableWorker.Result.retry(), run(worker(id, file)))
+        assertTrue("its copy is kept for the retry", file.exists())
+        assertEquals("nothing was begun", 0, begins())
+        assertEquals(emptyList<String>(), FailedTransfers.of(app).all().map { it.id })
+        checker.familyGuardKept(running)
+        assertTrue(run(worker(id, file)) is ListenableWorker.Result.Success)
+        assertEquals(1, begins())
     }
 
     /*

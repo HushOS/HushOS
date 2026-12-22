@@ -179,6 +179,45 @@ class FamilyUploadsTest {
     }
 
     /*
+     * A file whose parts are up as another job's check begins, which takes longer than the write's wait: its completion is
+     * asked for again and lands, sent once, with nothing uploaded anew. Fails if a slow check ends the upload.
+     */
+    @Test
+    fun anUploadWhoseCompletionMeetsASlowCheckLandsOnceItEnds() {
+        val (writer, checker) = job() to job()
+        writer.guardWaitMs = 50
+        var checks = 0
+        var running: GuardDebt? = null
+        writer.beforeWriteGate = {
+            if ("POST /api/drive/uploads" in server.requests) when (++checks) {
+                1 -> running = checker.oweFamilyGuard(family.groupId)
+                3 -> checker.familyGuardKept(running!!)
+            }
+        }
+        assertEquals("Notes.txt", upload(writer).name)
+        assertEquals(1, begins())
+        assertEquals(1, completed().size)
+        assertEquals(emptyList<String>(), aborted())
+    }
+
+    /*
+     * A folder a member list named, proven no family's here, while another family's guard is left owed: refused at once, in the
+     * words for a guard that couldn't be stored. No check is running, so there is nothing to wait for. Fails if every write
+     * into it takes the whole wait first.
+     */
+    @Test
+    fun aFolderHeldByAGuardLeftOwedElsewhereIsRefusedWithoutWaiting() {
+        val vault = job()
+        val folder = UUID.randomUUID().toString()
+        vault.familyHeld[folder] = mutableSetOf(UUID.randomUUID().toString())
+        family.leaveGuardOwed(vault)
+        val began = System.nanoTime()
+        val refused = assertThrows(GuardUnsaved::class.java) { vault.requireGuardKept(folder) }
+        assertFalse("refused as late", refused is GuardLate)
+        assertTrue("waited for a check that isn't running", System.nanoTime() - began < 5_000_000_000)
+    }
+
+    /*
      * The family's guard becomes owed while the job's upload is on its way (a sync elsewhere that couldn't store it): the
      * completion isn't sent and the reserved upload is aborted; its record goes once an abort is answered. Fails if a refused
      * completion leaves its room reserved.

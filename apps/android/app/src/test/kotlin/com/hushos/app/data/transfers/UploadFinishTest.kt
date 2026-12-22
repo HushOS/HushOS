@@ -3,6 +3,7 @@ package com.hushos.app.data.transfers
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.trust.GuardLate
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -63,6 +64,15 @@ class UploadFinishTest {
         assertEquals(0, server.aborts)
         assertEquals(UploadFinish.ATTEMPTS, server.completes)
         assertEquals(listOf(1_000L, 2_000L, 4_000L), server.waits)
+    }
+
+    /* A check of the family that never ends: the completion was never sent, so the room is given back before the job tries later. */
+    @Test
+    fun aCompletionACheckHeldBackToTheEndIsAborted() {
+        val server = Server(GuardLate(), GuardLate(), GuardLate(), GuardLate())
+        assertTrue(failsWith(server) is GuardLate)
+        assertEquals(UploadFinish.ATTEMPTS, server.completes)
+        assertEquals(1, server.aborts)
     }
 
     /*

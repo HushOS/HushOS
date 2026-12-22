@@ -665,25 +665,34 @@ internal fun Vault.requireGuardKept(workspaceId: String) {
  * is judged afresh by what the check came to. Refused at once when only a guard that couldn't be stored holds it, and as
  * GuardLate when the check is still running past the wait. Never waited for under the copies lock, which the check itself
  * takes: refused there, and waited for by who took it.
+ *
+ * Refused with nothing owed that would explain it: the debt went as it was judged, so it is asked once more, and that answer
+ * stands. With no debt there is no check to wait for.
  */
 private fun Vault.awaitingGuards(workspaceId: String, judge: () -> Unit) {
     val until = System.nanoTime() + guardWaitMs * 1_000_000
+    var askedAgain = false
     while (true) try {
         return judge()
     } catch (refused: GuardUnsaved) {
-        if (!guardStoring(workspaceId)) throw if (refused is GuardLate) GuardUnsaved() else refused
+        val debts = guardDebtsOver(workspaceId)
+        if (debts.none { it.left == null } && (debts.isNotEmpty() || askedAgain)) throw if (refused is GuardLate) GuardUnsaved() else refused
+        askedAgain = debts.isEmpty()
+        if (askedAgain) continue
         if (Thread.holdsLock(familyCopiesLock) || System.nanoTime() >= until) throw GuardLate()
         Thread.sleep(GUARD_LOOK_MS)
     }
 }
 private const val GUARD_LOOK_MS = 10L
 
-/* Whether a check that may bring the barrier down is still running (its debt not left owed), or the last of them just ended. */
-private fun Vault.guardStoring(workspaceId: String): Boolean {
+/*
+ * What may hold back a write into `workspaceId`, as the gates judge it: the debts of every family that named it and of the one
+ * it is proven to be of, and, proven no family's, every family's (requireGuardKept). `left` ones no check will bring down.
+ */
+private fun Vault.guardDebtsOver(workspaceId: String): List<GuardDebt> {
     val id = workspaceId.lowercase()
-    val groups = familyHeld[id].orEmpty() + setOfNotNull(familyAreas[id])
-    val debts = groups.ifEmpty { familyGuardOwed }.flatMap { familyGuardDebts[it].orEmpty() }
-    return debts.isEmpty() || debts.any { it.left == null }
+    val groups = familyHeld[id].orEmpty() + (familyAreas[id]?.let { setOf(it) } ?: familyGuardOwed)
+    return groups.flatMap { familyGuardDebts[it].orEmpty() }
 }
 
 /* Right before a write leaves for the server: a sync may have committed and failed to store its guard meanwhile. */
