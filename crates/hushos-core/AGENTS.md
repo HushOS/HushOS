@@ -187,6 +187,8 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
     - **A kept key reads, and vouches for nothing.** An item already at the target that only a kept key of its folder opens is not carried (`NOT_CARRIED`): a removed member, with the server's help, could have planted it.
 - `kept_item_page` takes one item's page out of a page this device's own tries ran out on, so an app needn't ask for each.
 - `metadata_read` tells a name a later app wrote (there, and never written over) from bytes that are no name. `metadata_open` refuses both alike.
+- `metadata_words_open` and `metadata_words_seal` are for a key change: the name's bytes as they were sealed, for everything the judge calls opened, a later app's name included. A stricter reader would stop the change at a name the judge had said opens, for good.
+- `RotatedNode.unopened_links` names the links no key tried so far opened the secret of. They are among `unsealable_links` too, which the server ends for good. An app reads what is kept of the item, and tries again with it, before it sends such a node.
 - `AreaLedger::holds_key_of` says whether the key held is the one a row wraps. A swapped key has the epoch of the one it replaced, so the epoch doesn't.
 - `Repair.carries` says the new keys have to take the present name along unopened (rule 9). An app whose key changes can't do that begins none and leaves the item waiting. The web's walk always can, so its twin has no such field.
 - The rules are `fixtures/kept-cases.md`, for both twins. Change neither alone.

@@ -61,7 +61,8 @@ use crate::groups::group_verdicts::{
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
 use crate::groups::rotation_records::{
-    carried_only, carry_items, rekey_node_records, reseal_grants, OldKeys, RotatedNode, RotatingNode,
+    carried_only, carry_items, rekey_node_records, reseal_grants, OldKeys, ResealedGrants, RotatedNode,
+    RotatingNode,
 };
 use crate::primitives::bytes::{random, SecretBytes};
 use crate::primitives::canonical::uuid;
@@ -2404,11 +2405,11 @@ impl AreaLedger {
                 shares: vec![],
                 links: vec![],
                 unsealable_links: vec![],
+                unopened_links: vec![],
             },
             Rotation::Fresh { key_envelope, result: ((metadata, versions), grants), .. } => {
-                let (shares, links, unsealable_links) = grants.map_or_else(Default::default, |grants| {
-                    (grants.shares, grants.links, grants.unsealable_links)
-                });
+                let ResealedGrants { shares, links, unsealable_links, unopened_links } =
+                    grants.unwrap_or_default();
                 RotatedNode {
                     node_id: node.node_id,
                     key_envelope,
@@ -2418,6 +2419,7 @@ impl AreaLedger {
                     shares,
                     links,
                     unsealable_links,
+                    unopened_links,
                 }
             }
         })
@@ -4464,6 +4466,71 @@ mod tests {
             let sealed = carried.node.metadata.unwrap().envelope;
             assert_eq!(metadata_open(name, fresh.key.to_vec(), sealed).unwrap().name, "plan.txt");
         }
+    }
+
+    /*
+     * A link made on a device that still held a key swapped in: its item opens by itself, and only what is kept opens the
+     * link. Ended for good once a batch names it, so a walk is told which those are and tries what is kept first. One of
+     * another derivation is none of them: no key would open it.
+     */
+    #[test]
+    fn a_link_only_a_kept_key_opens_is_named_before_it_would_end_and_then_carried() {
+        use crate::drive::links::{link_create, LinkContext, LINK_KDF_VERSION};
+        use crate::groups::family_shares::{family_list_entry, sign_share_record, write_family_shares};
+        use crate::groups::family_shares::{ShareGrantee, ShareRole};
+        use crate::groups::rotation_records::RotatingLink;
+        const LINKS: [&str; 2] =
+            ["c1c1c1c1-0000-4000-8000-000000000001", "c1c1c1c1-0000-4000-8000-000000000002"];
+        let f = family();
+        let ledger = f.ledger(1);
+        let me = &f.people[0].keys;
+        let (right, swapped) = (vec![0x51u8; 32], vec![0x52u8; 32]);
+        let mut now = file_node(&f, &right, 1, 2, Some(2));
+        let records = LINKS.map(|id| {
+            let grantee = ShareGrantee::Link { link_id: id.into() };
+            sign_share_record(&f.chain, AREA, &node(FILE), &grantee, ShareRole::Viewer, &f.id(1), me).unwrap()
+        });
+        let entries = [&records[0], &records[1]].map(|record| family_list_entry(record).unwrap());
+        let (document, _) = write_family_shares(&f.chain, AREA, None, &entries, &f.id(1), me).unwrap();
+        now.link_ids = LINKS.map(String::from).to_vec();
+        now.links = LINKS
+            .into_iter()
+            .zip(records)
+            .zip([LINK_KDF_VERSION, LINK_KDF_VERSION + 1])
+            .map(|((id, record), kdf_version)| {
+                let at = LinkContext {
+                    workspace_id: AREA.into(),
+                    node_id: node(FILE),
+                    key_epoch: 1,
+                    link_id: id.into(),
+                };
+                let made = link_create(at, swapped.clone(), None).unwrap();
+                RotatingLink {
+                    id: id.into(),
+                    has_password: false,
+                    secret_envelope: Some(
+                        crate::primitives::bytes::decode("s", &made.secret_envelope, None).unwrap(),
+                    ),
+                    kdf_version: Some(kdf_version),
+                    record: Some(record),
+                }
+            })
+            .collect();
+        let carry = ledger.family_carry(AREA.into(), Some(document), Some(1), vec![], None).unwrap();
+        let alone = ledger
+            .rotate_node_carrying(AREA.into(), now.clone(), 2, me.clone(), Arc::clone(&carry))
+            .unwrap()
+            .node;
+        assert_eq!(alone.unopened_links, [LINKS[0]]);
+        assert_eq!(alone.unsealable_links, LINKS);
+        assert_eq!(ledger.rotate_drop(AREA.into(), vec![node(FILE)]), 1);
+        let page = kept_page(&f, &now, &[&file_node(&f, &swapped, 1, 2, None)]);
+        let kept = ledger.judge_kept(AREA.into(), page, None).unwrap();
+        let opened =
+            ledger.rotate_node_with_kept(AREA.into(), now, 2, me.clone(), Some(carry), kept).unwrap().node;
+        assert!(opened.unopened_links.is_empty());
+        assert_eq!(opened.links.iter().map(|link| link.id.as_str()).collect::<Vec<_>>(), [LINKS[0]]);
+        assert_eq!(opened.unsealable_links, [LINKS[1]]);
     }
 
     /*

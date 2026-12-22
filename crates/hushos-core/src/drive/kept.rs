@@ -12,8 +12,8 @@
 //! opens with them and never hands one out.
 
 use crate::drive::drive::{
-    metadata_open, metadata_read, node_open_checked, node_wrap_checked, previous_root_key_open, version_open,
-    ContentKey, MetadataContext, MetadataRead, NodeKeyContext, NodeMetadata, VersionContext,
+    metadata_read, metadata_words_open, node_open_checked, node_wrap_checked, previous_root_key_open,
+    version_open, ContentKey, MetadataContext, MetadataRead, NodeKeyContext, NodeMetadata, VersionContext,
 };
 use crate::drive::links::{link_secret_open, LinkContext, LinkSecret};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes, KEY_BYTES};
@@ -1081,14 +1081,16 @@ impl KeptKeys {
         Ok(SecretBytes::new(opened.to_vec()))
     }
 
-    /// An item's name under any key it had at `key_epoch`.
-    pub fn open_metadata(
+    /// An item's name under any key it had at `key_epoch`, as
+    /// [`crate::metadata_words_open`] gives it: every name the verdicts count
+    /// as one, or a key change they asked for couldn't finish.
+    pub fn open_metadata_words(
         &self,
         ctx: MetadataContext,
         key_epoch: u64,
         envelope: Vec<u8>,
-    ) -> CoreResult<NodeMetadata> {
-        self.with_each(&ctx.node_id, key_epoch, |key| metadata_open(ctx.clone(), key, envelope.clone()))
+    ) -> CoreResult<Vec<u8>> {
+        self.with_each(&ctx.node_id, key_epoch, |key| metadata_words_open(ctx.clone(), key, envelope.clone()))
     }
 
     /// A version's content key under any key its file had at `key_epoch`.

@@ -201,8 +201,10 @@ pub struct RotatedLink {
 /// the fresh key; or, for a node already at the target (`rewrap`), only its
 /// key wrapped again under its re-keyed parent, its records untouched. A walk
 /// that carries shares and links seals the carried ones again too
-/// (`shares`, `links`); a link whose secret no longer opens is in
-/// `unsealable_links`, to end.
+/// (`shares`, `links`); a link that can't be is in `unsealable_links`, to end.
+/// Those of them no key at hand opened are in `unopened_links` too: ended for
+/// good once sent, so what is kept of the item is tried first
+/// ([`crate::AreaLedger::rotate_node_with_kept`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RotatedNode {
@@ -217,6 +219,8 @@ pub struct RotatedNode {
     pub links: Vec<RotatedLink>,
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub unsealable_links: Vec<String>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub unopened_links: Vec<String>,
 }
 
 /*
@@ -274,10 +278,12 @@ pub(crate) fn carried_only(node: &RotatingNode, carried: &[String]) -> RotatingN
 }
 
 /* A node's carried shares and links, sealed again under its fresh key. */
+#[derive(Default)]
 pub(crate) struct ResealedGrants {
     pub(crate) shares: Vec<RotatedShare>,
     pub(crate) links: Vec<RotatedLink>,
     pub(crate) unsealable_links: Vec<String>,
+    pub(crate) unopened_links: Vec<String>,
 }
 
 /*
@@ -298,7 +304,7 @@ pub(crate) fn reseal_grants(
     granter_user_id: &str,
     granter: &IdentityKeys,
 ) -> CoreResult<ResealedGrants> {
-    let mut out = ResealedGrants { shares: vec![], links: vec![], unsealable_links: vec![] };
+    let mut out = ResealedGrants::default();
     for share in &node.shares {
         let kem = share.grantee_kem_public_key.clone().ok_or_else(|| input("Invalid grantee keys."))?;
         let seal_at = |key: &[u8], key_epoch: u64| {
@@ -341,6 +347,7 @@ pub(crate) fn reseal_grants(
         let Ok(opened) =
             old.first(|old| link_secret_open(context(node.key_epoch), old.to_vec(), envelope.clone()))
         else {
+            out.unopened_links.push(link.id.clone());
             out.unsealable_links.push(link.id.clone());
             continue;
         };

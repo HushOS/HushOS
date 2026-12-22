@@ -91,7 +91,7 @@ fn a_repair_says_its_new_keys_carry_the_name_exactly_where_none_opens() {
                 };
                 let envelope = name["metadataEnvelope"].as_str().expect("an envelope");
                 base64url_decode(envelope.to_owned()).is_ok_and(|envelope| {
-                    judged.open_metadata(ctx, epoch.as_u64().expect("an epoch"), envelope).is_ok()
+                    judged.open_metadata_words(ctx, epoch.as_u64().expect("an epoch"), envelope).is_ok()
                 })
             });
             // Without new keys (only a name was lost, or one from a later app is there), there is nothing to carry.
