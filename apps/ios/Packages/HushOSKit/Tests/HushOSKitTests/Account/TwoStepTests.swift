@@ -293,6 +293,9 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         step.draft.totp = "123456"
         #expect(step.failed(StepError.refused(.wrong, "That code didn’t work. Codes change every 30 seconds.")) == .again)
         #expect(step.problem == "That code didn’t work. Codes change every 30 seconds.")
+        // The code is spent: the next one is typed from the first cell.
+        #expect(step.draft.totp == "")
+        step.draft.totp = "123456"
         #expect(step.failed(StepError.refused(.expired, "This confirmation timed out. Start again.")) == .renew)
         #expect(step.error == "This confirmation timed out. Start again.")
         var next = challenge()

@@ -147,6 +147,8 @@ public struct StepAnswer: Sendable, Equatable {
 
 /* What HushOS says itself about a step; everything else on these screens is the server's own sentence. */
 public enum StepWords {
+    /* The step's title when no way is left to answer it. */
+    public static let oneMore = "One more step"
     /* The password's reply was not the server's answer: the person tries again from the password. */
     public static let lostSignIn = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
@@ -489,6 +491,9 @@ public struct StepDraft: Sendable, Equatable {
     /* 0 to 9 only: `isNumber` also takes digits of other scripts, which no authenticator shows. */
     public static func digit(_ character: Character) -> Bool { character.isASCII && character.isNumber }
 
+    /* The app's code out of what was typed or pasted ("123 456"): its first six digits. */
+    public static func code(_ text: String) -> String { String(text.filter(digit).prefix(6)) }
+
     /* The method shown: the chosen one while it is still offered, else the first that is; nil when none is. */
     public func shown(among methods: [StepMethod]) -> StepMethod? { methods.contains(method) ? method : methods.first }
 
@@ -577,6 +582,8 @@ public struct SignInStep: Sendable, Equatable {
     }
     /* What the server, or a lost reply, said: above the field. */
     public private(set) var notice = ""
+    /* How many answers the field's own way was refused: its cells shake and take the cursor back. */
+    public private(set) var refusals = 0
     /* The last reply was lost: the same answer goes again. Another device's approval that got no verdict is kept in the draft (`deviceApproved`). */
     public private(set) var lost: StepAnswer?
 
@@ -608,6 +615,14 @@ public struct SignInStep: Sendable, Equatable {
     public mutating func choose(_ method: StepMethod) {
         guard methods.contains(method) else { return }
         draft.method = method
+    }
+
+    /* The app's code as its field holds it now. True when its sixth digit just came: nothing but signing in hangs on it, so it sends itself. */
+    public mutating func typed(code text: String) -> Bool {
+        let code = StepDraft.code(text)
+        guard code != draft.totp else { return false }
+        draft.totp = code
+        return code.count == 6
     }
 
     /*
@@ -666,7 +681,14 @@ public struct SignInStep: Sendable, Equatable {
         switch StepOutcome.after(error, methods: methods, tried: tried) {
         case .again(let message, let field, let left)?:
             methods = left
-            if field { fieldError = message } else { notice = message }
+            if field {
+                // A wrong code is of no more use, and the next one is typed from the first cell.
+                if tried == .totp { draft.totp = "" }
+                fieldError = message
+                refusals += 1
+            } else {
+                notice = message
+            }
         case .retry(let message)?:
             notice = message
             lost = answer
@@ -747,6 +769,51 @@ actor PasswordTurn {
 /* What a change asks the step for: the server binds the token to the session and this purpose. */
 public enum StepPurpose: String, Sendable {
     case password, masterKey = "master-key", recoveryKey = "recovery-key", delete, twoStep = "two-step"
+}
+
+/* Each way to answer the step, in the web's words (two-step-answer.tsx). */
+extension StepMethod {
+    /* The page's title while it is the way on screen. */
+    public var title: String {
+        switch self {
+        case .webauthn: "Use your passkey"
+        case .totp: "Enter your app’s code"
+        case .device: "Approve on another device"
+        case .backup: "Enter a backup code"
+        case .phrase: "Enter your recovery phrase"
+        }
+    }
+
+    /* Under the title. The request to another device has a panel that says what to do. */
+    public var detail: String? {
+        switch self {
+        case .webauthn: "Your phone asks for your fingerprint, face or security key."
+        case .totp: "It changes every 30 seconds."
+        case .backup: "Each one works once."
+        case .device, .phrase: nil
+        }
+    }
+
+    /* Its name, and what it needs, in the list behind Use another way. */
+    public var name: String {
+        switch self {
+        case .webauthn: "Passkey"
+        case .totp: "Authenticator app"
+        case .device: "Another device"
+        case .backup: "Backup code"
+        case .phrase: "Recovery phrase"
+        }
+    }
+
+    public var needs: String {
+        switch self {
+        case .webauthn: "Your fingerprint, face or a security key"
+        case .totp: "A six-digit code"
+        case .device: "Approve it where you’re signed in"
+        case .backup: "One you saved"
+        case .phrase: "Your 24 words"
+        }
+    }
 }
 
 /* A kind of method an account can have: one of them is what the step asks for first. */
@@ -1350,6 +1417,8 @@ public struct StepUp: Sendable, Equatable {
     public private(set) var error = ""
     /* Set once the person has tried to send it: the field's own complaint shows from then. */
     public private(set) var tried = false
+    /* How many codes were refused: the cells shake and take the cursor back. */
+    public private(set) var refusals = 0
 
     public init(purpose: StepPurpose) { self.purpose = purpose }
 
@@ -1465,6 +1534,9 @@ public struct StepUp: Sendable, Equatable {
         case .wrong:
             error = message
             tried = false
+            refusals += 1
+            // A wrong code is of no more use, and the next one is typed from the first cell.
+            if carried == .totp { draft.totp = "" }
             // An approval the step refused is not offered to it again: the other device is asked afresh, or another way used.
             if carried == .device { draft.approved = nil }
             return .again

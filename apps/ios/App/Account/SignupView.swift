@@ -279,73 +279,22 @@ private struct EmailAgain: View {
     }
 }
 
-/*
- * Six cells over one field: the keyboard offers the code from Mail, a paste keeps its digits, and VoiceOver meets a
- * single field. The field's own text is see-through, never hidden, or none of that would reach it.
- */
+/* The email's code, sent by its sixth digit. */
 private struct CodeField: View {
     let flow: SignupFlow
-    @Environment(\.accessibilityReduceMotion) private var still
-    @FocusState private var focused: Bool
-    @State private var text = ""
-    @ScaledMetric(relativeTo: .title2) private var height = 56.0
+    /* How many new codes were sent while this page is up. */
+    @State private var resent = 0
 
     var body: some View {
-        let digits = Array(flow.code)
-        ZStack {
-            HStack(spacing: Alpine.Space.s2) {
-                ForEach(0 ..< SignupFlow.digits, id: \.self) { place in
-                    let next = focused && place == min(digits.count, SignupFlow.digits - 1) && flow.doing != .checking
-                    let edge = flow.right ? Alpine.success : !flow.wrong.isEmpty ? Alpine.danger : next ? Alpine.primary : Alpine.field
-                    Text(place < digits.count ? String(digits[place]) : " ")
-                        .font(.title2.monospacedDigit().weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1)
-                        .foregroundStyle(flow.right ? Alpine.success : Alpine.ink)
-                        .frame(maxWidth: .infinity, minHeight: min(height, 84))
-                        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous))
-                        .overlay { RoundedRectangle(cornerRadius: Alpine.Radius.control, style: .continuous).strokeBorder(edge, lineWidth: next || flow.right ? 2 : 1) }
-                        .scaleEffect(flow.right && !still ? 1.04 : 1)
-                }
-            }
-            .opacity(flow.doing == .checking && !flow.right ? 0.6 : 1)
-            .accessibilityHidden(true)
-            TextField("", text: $text)
-                .keyboardType(.numberPad).textContentType(.oneTimeCode)
-                .foregroundStyle(.clear).tint(.clear)
-                .focused($focused)
-                .frame(maxWidth: .infinity, minHeight: min(height, 84)).contentShape(Rectangle())
-                .accessibilityLabel("Code from the email")
-        }
-        .modifier(Shake(turns: still ? 0 : CGFloat(flow.refusals)))
-        .animation(still ? nil : .linear(duration: 0.36), value: flow.refusals)
-        .animation(still ? nil : .snappy(duration: 0.3), value: flow.right)
-        .sensoryFeedback(.error, trigger: flow.refusals)
-        .sensoryFeedback(.success, trigger: flow.right) { _, right in right }
-        // Back from a link that failed, with some digits typed before it: the next one goes after them.
-        .onAppear { (text, focused) = (flow.code, true) }
-        .onChange(of: text) {
-            if flow.type(text) { Task { await flow.check() } }
-            if text != flow.code { text = flow.code }
-        }
-        .onChange(of: flow.code) { if text != flow.code { text = flow.code } }
-        .onChange(of: flow.refusals) {
-            focused = true
-            AccessibilityNotification.Announcement(flow.wrong).post()
-        }
-        .onChange(of: flow.doing) { if flow.doing == .checking { AccessibilityNotification.Announcement("Checking the code").post() } }
+        CodeCells(
+            label: "Code from the email", code: flow.code, type: { if flow.type($0) { Task { await flow.check() } } },
+            wrong: flow.wrong, refusals: flow.refusals, checking: flow.doing == .checking, right: flow.right, refocus: resent
+        )
         .onChange(of: flow.resent) {
             guard flow.resent else { return }
-            focused = true
+            resent += 1
             AccessibilityNotification.Announcement("New code sent to \(flow.address).").post()
         }
-    }
-}
-
-/* Side to side and back, once for each whole turn. */
-private struct Shake: GeometryEffect {
-    var turns: CGFloat
-    var animatableData: CGFloat { get { turns } set { turns = newValue } }
-    func effectValue(size _: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 8 * sin(turns * .pi * 6), y: 0))
     }
 }
 

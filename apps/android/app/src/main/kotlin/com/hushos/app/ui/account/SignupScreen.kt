@@ -2,9 +2,6 @@ package com.hushos.app.ui.account
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,7 +9,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -53,16 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -71,21 +56,15 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -102,8 +81,6 @@ import com.hushos.app.ui.openWebPage
 import com.hushos.app.ui.privacyUrl
 import com.hushos.app.ui.termsUrl
 import com.hushos.tokens.AlpineSpace
-import kotlin.math.PI
-import kotlin.math.sin
 
 /*
  * Create an account, in the app, with the web's steps and words (apps/web routes/register): the email, the code it
@@ -250,7 +227,10 @@ private fun SignupCode(model: DriveViewModel, flow: SignupFlow) {
     SignupHeader(2, "Enter the code", naming("We sent it to ", flow.address, ". The link in that email works too."))
     if (flow.resent) Said("New code sent to ${flow.address}.", danger = false)
     Said(flow.failed)
-    CodeField(flow, onType = model::typeSignupCode, onGo = { model.checkSignupCode() })
+    CodeCells(
+        "Code from the email", flow.code, onType = model::typeSignupCode, onGo = { model.checkSignupCode() },
+        wrong = flow.wrong, refusals = flow.refusals, checking = flow.doing == SignupFlow.Doing.CHECKING, right = flow.right, focus = true,
+    )
     if (flow.wrong.isNotEmpty()) Text(flow.wrong, color = Alpine.colors.danger, style = MaterialTheme.typography.bodyMedium)
     if (flow.failed.isNotEmpty() && flow.code.length == SignupFlow.DIGITS)
         Button(onClick = { model.checkSignupCode() }, enabled = flow.doing == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Try again") }
@@ -266,67 +246,6 @@ private fun EmailAgain(model: DriveViewModel, flow: SignupFlow, send: String) {
         TextButton(onClick = { flow.leave() }) { Text("Use another email") }
     }
     Text("Not there? Check your spam folder.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
-}
-
-/*
- * Six cells over one field: the keyboard offers the code, a paste keeps its digits, and TalkBack meets a single field.
- * The field's own text is see-through, never left out, or none of that would reach it.
- */
-@Composable
-private fun CodeField(flow: SignupFlow, onType: (String) -> Unit, onGo: () -> Unit) {
-    val alpine = Alpine.colors
-    val haptics = LocalHapticFeedback.current
-    val focus = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
-    val checking = flow.doing == SignupFlow.Doing.CHECKING
-    // Side to side and back, once a refusal; only for those said while this page is up.
-    val shake = remember { Animatable(0f) }
-    var shaken by remember { mutableStateOf(flow.refusals) }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(flow.refusals) {
-        if (flow.refusals == shaken) return@LaunchedEffect
-        shaken = flow.refusals
-        haptics.performHapticFeedback(HapticFeedbackType.Reject)
-        shake.snapTo(0f)
-        shake.animateTo(1f, tween(360, easing = LinearEasing))
-    }
-    LaunchedEffect(flow.right) { if (flow.right) haptics.performHapticFeedback(HapticFeedbackType.Confirm) }
-    val settled by animateFloatAsState(if (flow.right) 1.04f else 1f, tween(260), label = "right")
-    BasicTextField(
-        // The cursor is always after the last digit: the cells show no other place for it.
-        TextFieldValue(flow.code, TextRange(flow.code.length)), { onType(it.text) },
-        textStyle = TextStyle(color = Color.Transparent), cursorBrush = SolidColor(Color.Transparent), singleLine = true,
-        // Digits, but no password: the number keyboard that offers a code, not the one that hides what is typed.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { onGo() }),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused }
-            .graphicsLayer { translationX = (sin(shake.value * PI * 6) * 8).toFloat() * density }
-            .semantics {
-                contentType = ContentType.SmsOtpCode
-                contentDescription = "Code from the email"
-                if (checking) stateDescription = "Checking the code"
-                if (flow.wrong.isNotEmpty()) error(flow.wrong)
-                liveRegion = LiveRegionMode.Polite
-            },
-        decorationBox = { inner ->
-            Box {
-                Row(Modifier.fillMaxWidth().alpha(if (checking && !flow.right) 0.6f else 1f).clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    for (at in 0 until SignupFlow.DIGITS) {
-                        val next = focused && !checking && at == flow.code.length.coerceAtMost(SignupFlow.DIGITS - 1)
-                        val edge = when { flow.right -> alpine.success; flow.wrong.isNotEmpty() -> alpine.danger; next -> alpine.primary; else -> alpine.field }
-                        Box(
-                            Modifier.weight(1f).heightIn(min = 58.dp).scale(settled).background(alpine.surface, RoundedCornerShape(8.dp))
-                                .border(if (next || flow.right) 2.dp else 1.dp, edge, RoundedCornerShape(8.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(flow.code.getOrNull(at)?.toString().orEmpty(), color = if (flow.right) alpine.success else alpine.ink, maxLines = 1, textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold))
-                        }
-                    }
-                }
-                Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterStart) { inner() }
-            }
-        },
-    )
 }
 
 /* Only the link will do: the server sent no code, or the code was given up on. */

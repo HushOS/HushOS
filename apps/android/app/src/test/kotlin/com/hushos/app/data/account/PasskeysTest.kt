@@ -163,7 +163,8 @@ class PasskeysTest {
         val appFirst = read(step(listOf("totp", "webauthn", "backup", "phrase")))
         assertEquals(listOf(StepMethod.TOTP, StepMethod.WEBAUTHN, StepMethod.BACKUP, StepMethod.PHRASE), appFirst.methods)
         assertEquals(StepMethod.TOTP, SignInStep(appFirst).shown)
-        assertEquals("Continue", SignInStep(appFirst).button(busy = false))
+        // The app's code has no button to press: its sixth digit sends it.
+        assertFalse(SignInStep(appFirst).pressable(busy = false))
         assertEquals(appFirst.methods, SignInStep(appFirst).methods)
         assertEquals(StepMethod.TOTP, StepUp(StepPurpose.PASSWORD).take(appFirst).shown)
         assertEquals(appFirst.methods, StepUp(StepPurpose.PASSWORD).take(appFirst).methods)

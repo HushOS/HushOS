@@ -25,37 +25,42 @@ private extension StepMethod {
         }
     }
 
-    var other: String {
+    var symbol: String {
         switch self {
-        case .totp: "Use your authenticator app"
-        case .backup: "Use a backup code"
-        case .phrase: "Use your recovery phrase"
-        case .webauthn: "Use your passkey or security key"
-        case .device: "Use another device"
+        case .totp: "iphone"
+        case .backup: "key"
+        case .phrase: "text.document"
+        case .webauthn: "touchid"
+        case .device: "laptopcomputer.and.iphone"
         }
     }
+
+    /* The press that asks another device. */
+    static let askAnother = "Use another device"
 }
 
-/* The other ways to answer a step, behind one control: the system's menu, in the server's order. */
+/* The other ways to answer a step inside a form, behind one row: opened, they are rows of their own, each with what it needs. */
 private struct OtherWays: View {
     let others: [StepMethod]
+    var disabled = false
     let choose: (StepMethod) -> Void
+    @State private var open = false
 
     var body: some View {
         if !others.isEmpty {
-            Menu("Use another way") {
-                Group {
-                    ForEach(others, id: \.self) { other in
-                        Button(other.other) { choose(other) }
-                    }
-                }.menuItems()
+            if open {
+                ForEach(others, id: \.self) { other in
+                    Button { open = false; choose(other) } label: { WayRow(symbol: other.symbol, title: other.name, note: other.needs) }
+                        .buttonStyle(.plain).disabled(disabled).alpineRow()
+                }
             }
-            .foregroundStyle(Alpine.ink)
+            Button(open ? "Back" : "Use another way") { withAnimation { open.toggle() } }
+                .foregroundStyle(Alpine.primary).disabled(disabled).alpineRow()
         }
     }
 }
 
-/* The one field a step's answer is typed in: a code (filled from a password manager or a message), a backup code, or the phrase. A passkey or security key has none. */
+/* The one field a step's answer is typed in: a backup code or the phrase. The app's code has six cells (CodeCells); a passkey or security key has none. */
 struct StepField: View {
     let method: StepMethod
     @Binding var draft: StepDraft
@@ -71,10 +76,6 @@ struct StepField: View {
     var body: some View {
         Group {
             switch method {
-            case .totp:
-                TextField("000000", text: Binding(get: { draft.totp }, set: { draft.totp = String($0.filter { StepDraft.digit($0) || $0 == " " }.prefix(7)) }))
-                    .keyboardType(.numberPad).textContentType(.oneTimeCode)
-                    .kerning(3)
             case .backup:
                 TextField("XXXXX-XXXXX", text: Binding(get: { draft.backup }, set: { draft.backup = String($0.prefix(16)) }))
                     .keyboardType(.asciiCapable).textInputAutocapitalization(.characters)
@@ -83,8 +84,8 @@ struct StepField: View {
                 // The field the recovery screens type the phrase in (PhraseEntry): no predictions, spelling, smart
                 // punctuation or Writing Tools, so the keyboard neither learns the words nor offers them elsewhere.
                 PhraseEntry(text: $draft.phrase, cursor: $cursor).frame(minHeight: 112)
-            case .webauthn, .device:
-                // Nothing to type: the step's own button asks the key, or the other device.
+            case .totp, .webauthn, .device:
+                // Typed in cells of its own, or nothing to type: the step's own button asks the key, or the other device.
                 EmptyView()
             }
         }
@@ -144,16 +145,24 @@ struct StepUpSections: View {
                     } else if method == .device {
                         // No field either: the other device is asked on a press, and the form's own button sends the change once it approved.
                         if step.asking.idle && !step.step.deviceApproved {
-                            Button(method.other) { step.askDevice() }.foregroundStyle(Alpine.primary).disabled(disabled).alpineRow()
+                            Button(StepMethod.askAnother) { step.askDevice() }.foregroundStyle(Alpine.primary).disabled(disabled).alpineRow()
                         } else {
                             DeviceAskView(model: step.asking, inlineAgain: true) { step.askDevice() }.disabled(disabled).alpineRow()
                         }
+                    } else if method == .totp {
+                        // The form's own button sends it: a change to the account is never made by a digit.
+                        CodeCells(
+                            label: method.label, code: step.step.draft.totp, type: { step.step.draft.totp = StepDraft.code($0); step.step.typed() },
+                            wrong: step.step.problem, refusals: step.step.refusals, focus: false, secret: true
+                        )
+                        .disabled(disabled)
+                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                     } else {
                         StepField(method: method, draft: Binding(get: { step.step.draft }, set: { step.step.draft = $0; step.step.typed() }), cursor: $cursor)
                             .disabled(disabled).alpineRow()
                     }
-                    OtherWays(others: step.step.others) { step.choose($0) }
-                        .disabled(disabled).alpineRow()
+                    OtherWays(others: step.step.others, disabled: disabled) { step.choose($0) }
                 } header: {
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                         Text("This needs your second step too.")
@@ -300,99 +309,145 @@ struct SignInStepView: View {
     @State private var asking = DeviceAskModel()
     /* The usual way has been started for this step (`start`). */
     @State private var started = false
+    /* Use another way: the list of the others is the page. */
+    @State private var choosing = false
 
     init(pending: PendingSignIn) {
         self.pending = pending
         _step = State(initialValue: SignInStep(challenge: pending.challenge, passkeys: Passkeys.usable(for: pending.origin), device: pending.deviceKey != nil))
     }
 
+    /* With one way left there is nothing to choose: never a list with no way back out of it. */
+    private var listing: Bool { choosing && !step.others.isEmpty }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Alpine.Space.s6) {
-                    // The usual way is not on offer, or a newer HushOS has more: one line, never why.
-                    if !step.note.isEmpty {
-                        Text(step.note).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                            .padding(.horizontal, Alpine.Space.s4)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Alpine.Space.s4) {
+                SignupHeader(title: listing ? "Use another way" : step.shown?.title ?? StepWords.oneMore, text: listing ? nil : step.shown?.detail.map { Text($0) })
+                    .padding(.horizontal, Alpine.Space.s1)
+                if !step.notice.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "exclamationmark.circle").font(Theme.Text.callout.weight(.semibold))
+                        Text(step.notice).font(Theme.Text.callout).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if !step.notice.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: "exclamationmark.circle").font(Theme.Text.callout.weight(.semibold))
-                            Text(step.notice).font(Theme.Text.callout).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .foregroundStyle(Alpine.warning)
-                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
-                        .background(Alpine.warningSoft, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .highContrastEdge(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .accessibilityElement(children: .combine)
-                    }
-                    if let method = step.shown {
-                        VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                            // What is typed has a label. The passkey's button says Use your passkey, and the other device's panel says what to do.
-                            if method != .webauthn, method != .device {
-                                FieldLabel(method.label).padding(.horizontal, Alpine.Space.s4)
-                            }
-                            if method == .device {
-                                if step.deviceApproved, asking.idle {
-                                    // Approved, and the answer that carried it got no verdict: the button sends the same one again.
-                                    ApprovedLine().padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s4)
-                                } else {
-                                    // Nothing is typed here: the other device's QR code, then the code to type there.
-                                    DeviceAskView(model: asking, inlineAgain: false) { askDevice() }
-                                }
-                                if !step.fieldError.isEmpty {
-                                    Text(step.fieldError).font(Theme.Text.footnote).foregroundStyle(Alpine.danger).padding(.horizontal, Alpine.Space.s4)
-                                }
-                            } else {
-                                // A passkey or security key has no field: the button below asks it.
-                                if method != .webauthn {
-                                    StepField(method: method, draft: $step.draft, cursor: $cursor, submit: { submit() }, focus: true)
-                                        .disabled(busy)
-                                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
-                                        .frame(minHeight: 52)
-                                        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                                        .alpineCardEdge(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                                }
-                                if method != .webauthn || !step.fieldError.isEmpty {
-                                    StepNote(method: method, draft: step.draft, problem: step.fieldError, cursor: cursor).padding(.horizontal, Alpine.Space.s4)
-                                }
-                            }
-                        }
-                    } else {
-                        // Nothing this build knows was offered: update. The ways ran out after refusals: updating would not help.
-                        Text(step.nothingLeft)
-                            .font(Theme.Text.callout).foregroundStyle(Alpine.danger).padding(.horizontal, Alpine.Space.s4)
-                    }
-                    // The button under the field, as the web has it. Another device has none while it is asked: its approval signs in.
-                    if step.shown != nil, !(step.shown == .device && step.lost == nil && (asking.out || asking.phase == .approved)) {
-                        Button(action: { submit() }) {
-                            Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
-                        }
-                        .buttonStyle(PrimaryCapsuleStyle())
-                        .disabled(busy)
-                    }
-                    // One row under it: the other ways at the start, Start again at the end, in line with the field's text.
-                    HStack {
-                        OtherWays(others: step.others) { choose($0) }
-                            .font(Theme.Text.callout.weight(.semibold)).disabled(busy)
-                        Spacer(minLength: Alpine.Space.s4)
-                        Button("Start again") { model.cancelStep() }
-                            .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).disabled(busy)
-                    }
-                    .frame(minHeight: Theme.control)
-                    .padding(.horizontal, Alpine.Space.s4)
+                    .foregroundStyle(Alpine.warning)
+                    .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
+                    .background(Alpine.warningSoft, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .highContrastEdge(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .accessibilityElement(children: .combine)
                 }
-                .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s4)
+                if listing { ways } else { answer }
+                // One row under it: the other ways at the start, Start again at the end.
+                ViewThatFits(in: .horizontal) {
+                    HStack { another; Spacer(minLength: Alpine.Space.s4); again }
+                    VStack(alignment: .leading, spacing: 0) { another; again }
+                }
+                .buttonStyle(.plain).disabled(busy)
+                .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
+                .padding(.horizontal, Alpine.Space.s1)
             }
-            .scrollDismissesKeyboard(.interactively)
+            .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s4)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Alpine.ground.ignoresSafeArea())
-        .navigationTitle("One more step")
         .onAppear(perform: start)
+        // A refusal, or a way taken away, puts the list away: the field it shows is the news.
+        .onChange(of: step.refusals) { choosing = false }
+        .onChange(of: step.shown) { choosing = false }
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(busy)
+        // Back from the list is the way it was opened over; from there it is the password.
+        .navigationBarBackButtonHidden(busy || listing)
+        .toolbar {
+            if listing { ToolbarItem(placement: .topBarLeading) { Button("Back", systemImage: "chevron.backward") { choosing = false } } }
+        }
         // Left (answered, started again, timed out): nothing goes on asking behind a screen that is gone.
         .onDisappear { asking.stop() }
+    }
+
+    @ViewBuilder private var another: some View {
+        if !step.others.isEmpty, !listing {
+            Button { choosing = true } label: { Text("Use another way").frame(minHeight: Theme.control).contentShape(Rectangle()) }
+        }
+    }
+
+    private var again: some View {
+        Button { model.cancelStep() } label: { Text("Start again").frame(minHeight: Theme.control).contentShape(Rectangle()) }
+    }
+
+    /* The other ways, in the server's order, each with what it needs. A request made to another device goes on meanwhile. */
+    private var ways: some View {
+        VStack(spacing: 0) {
+            ForEach(step.others, id: \.self) { other in
+                Button { choosing = false; choose(other) } label: {
+                    WayRow(symbol: other.symbol, title: other.name, note: other.needs)
+                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3).frame(minHeight: 60)
+                }
+                .buttonStyle(.plain).disabled(busy)
+                if other != step.others.last { Divider().overlay(Theme.divider).padding(.leading, 58) }
+            }
+        }
+        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .alpineCardEdge(RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+
+    /* The way on screen: its field, or its panel, and the button where it has one. */
+    @ViewBuilder private var answer: some View {
+        // The usual way is not on offer, or a newer HushOS has more: one line, never why.
+        if !step.note.isEmpty { Text(step.note).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.horizontal, Alpine.Space.s1) }
+        if let method = step.shown {
+            VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+                switch method {
+                case .device:
+                    if step.deviceApproved, asking.idle {
+                        // Approved, and the answer that carried it got no verdict: the button sends the same one again.
+                        ApprovedLine().padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s4)
+                    } else {
+                        // Nothing is typed here: the other device's QR code, then the code to type there.
+                        DeviceAskView(model: asking, inlineAgain: false) { askDevice() }
+                    }
+                case .webauthn:
+                    // A passkey or security key has no field: the button below asks it.
+                    EmptyView()
+                case .totp:
+                    CodeCells(
+                        label: method.label, code: step.draft.totp, type: { if !busy, step.typed(code: $0) { submit() } }, submit: { submit() },
+                        wrong: step.fieldError, refusals: step.refusals, checking: busy, secret: true
+                    )
+                case .backup, .phrase:
+                    StepField(method: method, draft: $step.draft, cursor: $cursor, submit: { submit() }, focus: true)
+                        .disabled(busy)
+                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
+                        .frame(minHeight: 52)
+                        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .alpineCardEdge(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                }
+                if method == .phrase || !step.fieldError.isEmpty {
+                    StepNote(method: method, draft: step.draft, problem: step.fieldError, cursor: cursor).padding(.horizontal, Alpine.Space.s1)
+                }
+            }
+            if pressable(method) {
+                Button(action: { submit() }) {
+                    Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
+                }
+                .buttonStyle(PrimaryCapsuleStyle())
+                .disabled(busy)
+            }
+        } else {
+            // Nothing this build knows was offered: update. The ways ran out after refusals: updating would not help.
+            Text(step.nothingLeft).font(Theme.Text.callout).foregroundStyle(Alpine.danger).padding(.horizontal, Alpine.Space.s1)
+        }
+    }
+
+    /*
+     * Whether the way has a button now. Another device has none while it is asked: its approval signs in. Nor has the
+     * app's code, which its sixth digit sends, until one that was sent got no verdict: Try again.
+     */
+    private func pressable(_ method: StepMethod) -> Bool {
+        switch method {
+        case .device: !(step.lost == nil && (asking.out || asking.phase == .approved))
+        case .totp: !busy && step.draft.totp.count == CodeCells.digits
+        case .webauthn, .backup, .phrase: true
+        }
     }
 
     /* The one button: it sends what was typed, or asks the key or the other device. */
@@ -400,12 +455,13 @@ struct SignInStepView: View {
         if busy { return "Checking" }
         if step.lost != nil { return StepWords.tryAgain }
         switch step.shown {
-        case .webauthn: return "Use your passkey"
+        case .webauthn: return StepMethod.webauthn.title
+        case .totp: return StepWords.tryAgain
         case .device:
             if case .ended = asking.phase { return StepWords.askAgain }
             if !asking.idle { return StepWords.askWaiting }
             // An approval is held: the same answer goes again, and the other device is not asked for another.
-            return step.sendsAgain ? StepWords.tryAgain : StepMethod.device.other
+            return step.sendsAgain ? StepWords.tryAgain : StepMethod.askAnother
         default: return "Continue"
         }
     }
@@ -699,10 +755,7 @@ struct AuthenticatorSheet: View {
 
     private var replacing: Bool { mode == .replace }
 
-    private var codeReady: Bool {
-        let digits = code.filter { !$0.isWhitespace }
-        return digits.count == 6 && digits.allSatisfy(StepDraft.digit)
-    }
+    private var codeReady: Bool { code.count == CodeCells.digits }
 
     var body: some View {
         NavigationStack {
@@ -743,9 +796,14 @@ struct AuthenticatorSheet: View {
                         .alpineRow()
                     }
                     Section {
-                        TextField("000000", text: Binding(get: { code }, set: { code = String($0.filter { StepDraft.digit($0) || $0 == " " }.prefix(7)); error = "" }))
-                            .keyboardType(.numberPad).textContentType(.oneTimeCode).font(.body.monospaced()).kerning(3)
-                            .disabled(pending).alpineRow()
+                        CodeCells(
+                            label: "Code from your authenticator app", code: code,
+                            type: { let next = StepDraft.code($0); if next != code { (code, error) = (next, "") } },
+                            wrong: tried && !codeReady ? "Enter the 6-digit code the app shows." : "", checking: pending, focus: false, secret: true
+                        )
+                        .disabled(pending)
+                        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                     } header: {
                         FieldLabel("Code from your authenticator app")
                     } footer: {

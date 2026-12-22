@@ -868,7 +868,9 @@ class TwoStepTest {
         val (again, wrong) = typed.failed(StepRefused(StepRefusal.WRONG, "That code didn’t work. Codes change every 30 seconds."))
         assertEquals(StepUp.Next.AGAIN, again)
         assertEquals("That code didn’t work. Codes change every 30 seconds.", wrong.problem)
-        val (renew, ended) = wrong.failed(StepRefused(StepRefusal.EXPIRED, "This confirmation timed out. Start again."))
+        // The code is spent: the next one is typed from the first cell.
+        assertEquals("", wrong.draft.totp)
+        val (renew, ended) = wrong.typed(wrong.draft.copy(totp = "123456")).failed(StepRefused(StepRefusal.EXPIRED, "This confirmation timed out. Start again."))
         assertEquals(StepUp.Next.RENEW, renew)
         assertEquals("This confirmation timed out. Start again.", ended.error)
         val fresh = ended.take(challenge(token = "n".repeat(43)), keep = true)

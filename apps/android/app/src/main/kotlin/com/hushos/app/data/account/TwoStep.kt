@@ -379,6 +379,8 @@ data class StepAnswer(val token: String, val proof: StepProof) {
 
 /* What HushOS says itself about a step; everything else on these screens is the server's own sentence. */
 object StepWords {
+    /* The step's title when no way is left to answer it. */
+    const val ONE_MORE = "One more step"
     /* The password's reply was not the server's answer: the person tries again from the password. */
     const val LOST_SIGN_IN = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
@@ -594,6 +596,40 @@ sealed class StepOutcome {
     }
 }
 
+/* Each way to answer the step, in the web's words (two-step-answer.tsx): the page's title while it is the way on screen. */
+val StepMethod.title: String get() = when (this) {
+    StepMethod.WEBAUTHN -> "Use your passkey"
+    StepMethod.TOTP -> "Enter your app’s code"
+    StepMethod.DEVICE -> "Approve on another device"
+    StepMethod.BACKUP -> "Enter a backup code"
+    StepMethod.PHRASE -> "Enter your recovery phrase"
+}
+
+/* Under the title. The request to another device has a panel that says what to do. */
+val StepMethod.detail: String? get() = when (this) {
+    StepMethod.WEBAUTHN -> "Your phone asks for your fingerprint, face or security key."
+    StepMethod.TOTP -> "It changes every 30 seconds."
+    StepMethod.BACKUP -> "Each one works once."
+    StepMethod.DEVICE, StepMethod.PHRASE -> null
+}
+
+/* Its name in the list behind Use another way, and what it needs. */
+val StepMethod.shortName: String get() = when (this) {
+    StepMethod.WEBAUTHN -> "Passkey"
+    StepMethod.TOTP -> "Authenticator app"
+    StepMethod.DEVICE -> "Another device"
+    StepMethod.BACKUP -> "Backup code"
+    StepMethod.PHRASE -> "Recovery phrase"
+}
+
+val StepMethod.needs: String get() = when (this) {
+    StepMethod.WEBAUTHN -> "Your fingerprint, face or a security key"
+    StepMethod.TOTP -> "A six-digit code"
+    StepMethod.DEVICE -> "Approve it where you’re signed in"
+    StepMethod.BACKUP -> "One you saved"
+    StepMethod.PHRASE -> "Your 24 words"
+}
+
 /*
  * What a person has typed for a step: one field for each method, so switching loses nothing. A
  * passkey or security key has no field: its answer is made when the step is sent (`proved`).
@@ -651,6 +687,11 @@ data class StepDraft(
     companion object {
         fun of(methods: List<StepMethod>) = StepDraft(methods.firstOrNull() ?: StepMethod.TOTP)
 
+        /* The app's code out of what was typed or pasted ("123 456"): its first six digits. */
+        fun code(text: String): String = text.filter { it in '0'..'9' }.take(CODE_DIGITS)
+
+        const val CODE_DIGITS = 6
+
         /* The core's own sentence for a phrase it refused (it writes these for people), without the type around it. */
         fun phraseRefused(error: CoreException): String =
             error.message?.substringAfter(": ")?.takeIf { it.startsWith("Enter your 24-word") || it.startsWith("That is not a valid recovery phrase") }
@@ -676,6 +717,8 @@ data class StepUp(
     val error: String = "",
     /* Set once the person has tried to send it: the field's own complaint shows from then. */
     val tried: Boolean = false,
+    /* How many codes were refused: the cells shake and take the cursor back. */
+    val refusals: Int = 0,
 ) {
     /* Whether the form shows the step's fields. */
     val asked: Boolean get() = challenge != null
@@ -756,7 +799,8 @@ data class StepUp(
             // Asked for the first time: the fields appear, and say nothing yet.
             StepRefusal.REQUIRED -> Next.RENEW to copy(error = if (challenge == null) "" else message)
             StepRefusal.EXPIRED -> Next.RENEW to copy(error = message)
-            StepRefusal.WRONG -> Next.AGAIN to copy(error = message, tried = false, draft = refused())
+            // A wrong code is of no more use, and the next one is typed from the first cell.
+            StepRefusal.WRONG -> Next.AGAIN to copy(error = message, tried = false, refusals = refusals + 1, draft = refused().let { if (shown == StepMethod.TOTP) it.copy(totp = "") else it })
             // The method on screen is the one the refused change carried.
             StepRefusal.FROZEN, StepRefusal.LIMITED, StepRefusal.UNAVAILABLE, StepRefusal.DEVICE_UNAVAILABLE, StepRefusal.DEVICE_BUSY, StepRefusal.DEVICE_LIMITED ->
                 Next.AGAIN to copy(error = message, tried = false, methods = StepOutcome.left(methods, failure.refusal, shown), draft = refused())
