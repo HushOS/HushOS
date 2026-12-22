@@ -18,6 +18,7 @@ import {
     familyIdFromSidebar,
     familyItem,
     hydrated,
+    listSettled,
     moveWithNoise,
     newContext,
     newFolder,
@@ -136,10 +137,13 @@ async function upload(who: Person, name: string, text: string) {
 
 /*
  * Selects a row by its padding, as a person does. One already selected is left as it is: a click
- * there lets go of it, unless it comes soon enough after the last to be a double click.
+ * there lets go of it, unless it comes soon enough after the last to be a double click. A folder
+ * just opened draws its rows from the device first, inert: a click before it settles selects nothing.
  */
 async function selectRow(who: Person, name: string) {
     const file = fileRow(who.page, name);
+    await expect(file).toBeVisible();
+    await listSettled(who.page);
     if ((await file.getAttribute('aria-selected')) !== 'true') {
         const box = (await file.boundingBox())!;
         await who.page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
