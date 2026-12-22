@@ -372,7 +372,8 @@ public final class DriveAPI: Sendable {
     /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
     func kept(workspaceId: String, after: String? = nil, item: String? = nil) async throws -> Data {
         let query = [after.map { URLQueryItem(name: "after", value: $0) }, item.map { URLQueryItem(name: "item", value: $0) }]
-        return try await performData(try request("/workspaces/\(workspaceId)/kept", query: query.compactMap { $0 }))
+        // `certain`, as the other pages of what is kept: a no ends what was asked for (`NotServed`), so only the server's own is one.
+        return try await performData(try request("/workspaces/\(workspaceId)/kept", query: query.compactMap { $0 }), certain: true)
     }
 
     /* The device says so in as many words: every kept key that opens is the present one. The server drops what it kept. */

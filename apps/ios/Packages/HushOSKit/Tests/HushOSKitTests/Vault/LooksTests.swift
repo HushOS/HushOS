@@ -276,21 +276,34 @@ extension OnFakeDrive {
         }
 
         /*
-         * Not this account's to look at (403), or a server from before looks (404): the rest is done, nothing is set aside or taken
+         * Not this account's to look at (403), or a server without it (404, 501): the rest is done, nothing is set aside or taken
          * along, and the change stays open and owed.
          */
-        @Test(arguments: [403, 404]) func withoutLooksItWaits(status: Int) async throws {
+        @Test(arguments: [(403, "forbidden"), (404, "not-found"), (501, "unsupported")]) func withoutLooksItWaits(status: Int, code: String) async throws {
             let b = try await kept.bench(sibling: true)
             let server = b.server
             try server.nameless(server.f)
             // As a stopped share leaves it: owed until the change is done.
             _ = await b.vault.rotationsOwed.add(server.a, in: server.workspace, quietly: true)
-            server.intercept = { _, path, _ in path.last == "look" ? (status, ["message": "No"]) : nil }
-            await #expect(throws: (any Error).self) { try await changeKeys(b) }
+            server.intercept = { _, path, _ in path.last == "look" ? (status, ["code": code, "message": "No"]) : nil }
+            await #expect { try await changeKeys(b) } throws: { !FamilySync.unanswered($0) }
             let left = try #require(server.nodes[server.f])
             #expect(left.keyEpoch == 1 && left.frozen != true && left.metadataUnopened != true)
             #expect(server.nodes[server.f2]?.keyEpoch == 2 && server.running[server.a] == 2 && server.freezes.isEmpty)
             #expect(await !nothingOwed(b))
+        }
+
+        /* The same status from something in front of the server is no answer: nothing is given up on, and once a look is served the change ends. */
+        @Test(arguments: [403, 404, 501]) func aProxysNoIsNoAnswerToALook(status: Int) async throws {
+            let b = try await kept.bench(sibling: true)
+            let server = b.server
+            try server.nameless(server.f)
+            server.intercept = { _, path, _ in path.last == "look" ? (status, ["message": "No"]) : nil }
+            await #expect { try await changeKeys(b) } throws: { FamilySync.unanswered($0) }
+            #expect(server.nodes[server.f]?.frozen != true && server.running[server.a] == 2 && server.freezes.isEmpty)
+            server.intercept = nil
+            _ = try await changeKeys(b)
+            #expect(server.running.isEmpty && server.nodes[server.f]?.keyEpoch == server.nodes[server.a]?.keyEpoch)
         }
 
         /*
@@ -386,7 +399,7 @@ extension OnFakeDrive {
                 $0 = $0.with(version: .some(version))
             }
             try shut(server, server.f)
-            server.intercept = { _, path, _ in path.last == "look" ? (404, ["message": "No"]) : nil }
+            server.intercept = { _, path, _ in path.last == "look" ? (404, ["code": "not-found", "message": "No"]) : nil }
             await #expect(throws: (any Error).self) { try await changeKeys(b) }
             #expect(server.nodes[server.f]?.keyEpoch == 1 && server.nodes[server.f2]?.keyEpoch == 2)
             #expect(server.running[server.a] == 2)

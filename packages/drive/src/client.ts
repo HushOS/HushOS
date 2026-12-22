@@ -922,19 +922,19 @@ function accessRefused(error: unknown) {
     return error.status === 401 || (error.status === 404 && error.code === 'not-found');
 }
 /*
- * Whether a key change goes on with nothing compared, by what the server said when asked for what batches
- * replaced: that this isn't the account's to see (what anyone who doesn't manage the family is told, and
- * their device finishes a change too), that there is nothing of that name, or that it has no such route.
- * Each only in the server's own words. After anything else, a proxy's page with the same status included,
- * the walk stops and is tried again. A server that says one of these falsely gains delay and nothing more:
+ * Whether a key change goes on without what it asked the server to see, a look or what batches replaced:
+ * told that this isn't the account's to see (what anyone who doesn't manage the family is told, and their
+ * device finishes a change too), that there is nothing of that name, or that it has no such route. Each
+ * only in the server's own words. After anything else, a proxy's page with the same status included, the
+ * walk stops and is tried again. A server that says one of these falsely gains delay and nothing more:
  * what was replaced stays until a manager's device has compared it.
  */
-const UNCOMPARED: Partial<Record<DriveApiError['code'], number>> = {
+const NOT_SERVED: Partial<Record<DriveApiError['code'], number>> = {
     forbidden: 403,
     'not-found': 404,
     unsupported: 501,
 };
-const goesUncompared = ({ code, status }: DriveApiError) => UNCOMPARED[code] === status;
+const notServed = ({ code, status }: DriveApiError) => NOT_SERVED[code] === status;
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
 export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
@@ -5476,7 +5476,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     page = await api.lookAt(ws, { items: batch, had: single ? [] : had });
                 } catch (error) {
                     // Not this account's to look at (a member of a family), or a server from before.
-                    if (error instanceof DriveApiError && [403, 404, 501].includes(error.status)) {
+                    if (error instanceof DriveApiError && notServed(error)) {
                         canLook = false;
                         return moved;
                     }
@@ -5624,7 +5624,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         await new Promise((done) => setTimeout(done, LOOK_REST_MS));
                         continue;
                     }
-                    if (!goesUncompared(error)) throw error;
+                    if (!notServed(error)) throw error;
                     canCompare = false;
                     break;
                 }

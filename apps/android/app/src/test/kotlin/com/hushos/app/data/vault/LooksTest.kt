@@ -322,6 +322,22 @@ class LooksTest {
     @Test fun whereLooksAreRefusedItWaits() = withoutLooksItWaits { server.holds = { false } }
     @Test fun onAServerWithoutLooksItWaits() = withoutLooksItWaits { server.shelf = null }
 
+    /* The same status from something in front of the server is no answer: nothing is given up on, and once a look is served the change ends. */
+    @Test
+    fun aProxysNoIsNoAnswerToALook() {
+        server.node(f).metadataEnvelope = noise(300)
+        vault.listChildren(server.root)
+        for (status in listOf(403, 404, 501)) {
+            server.extraRoutes = { _, path, _, _ -> if (path.last() == "look") status to JSONObject().put("message", "Not now.") else null }
+            assertThrows("$status", Unreachable::class.java) { vault.rotate(vault.item(a)!!) }
+            assertTrue(server.running(a) && !server.node(f).frozen)
+        }
+        server.extraRoutes = null
+        vault.rotate(vault.item(a)!!)
+        assertFalse(server.running(a))
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+    }
+
     /*
      * The folder above the change's own item opens for nobody: the item is set aside itself, so the change ends. Fails if it stays
      * open: that folder's own change could never begin.

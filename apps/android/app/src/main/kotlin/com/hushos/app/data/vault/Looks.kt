@@ -3,6 +3,7 @@ package com.hushos.app.data.vault
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.BatchRefusal
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Purged
 import com.hushos.app.data.drive.Unreachable
@@ -158,13 +159,13 @@ internal fun topsFirst(rows: List<NodeView>): List<NodeView> {
 }
 
 /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
-private fun cannotLook(error: Exception) = error is KeptUnjudged || error is NotFound || (error is ApiError && error.status in listOf(403, 404, 501))
+private fun cannotLook(error: Exception) = error is KeptUnjudged || notServed(error)
 
 /* The key that opens the own drive's envelopes, or none for a family folder's, which its ledger has. */
 private fun Vault.lookKey(ws: String): KeptWorkspaceKey? {
     if (isFamilyWorkspace(ws)) { familyTarget(ws); return null }
     val own = loadWorkspace()
-    if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotFound("This drive isn’t open here any more.")
+    if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotCaughtUp(NotFound("This drive isn’t open here any more."))
     return KeptWorkspaceKey(own.grant?.grant?.workspaceKeyVersion ?: own.root?.parentKeyEpoch ?: 1uL, workspaceKeyBytes() ?: throw Unreachable())
 }
 

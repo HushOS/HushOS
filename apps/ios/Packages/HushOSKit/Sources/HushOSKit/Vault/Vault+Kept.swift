@@ -121,6 +121,25 @@ struct KeptUnjudged: Error {
     let reason: any Error
 }
 
+/*
+ * One of the pages of what is kept or replaced, refused by the server itself: that this isn't the account's to see (what anyone who
+ * doesn't manage a family is told), that there is nothing of that name, or that it has no such route. Each in its own words, with
+ * its code; the same status from anything in front of it is no answer.
+ */
+struct NotServed: Error, LocalizedError {
+    let refusal: DriveAPIError
+    var errorDescription: String? { refusal.errorDescription }
+
+    static func asking(isolation: isolated (any Actor)? = #isolation, _ page: () async throws -> Data) async throws -> Data {
+        do { return try await page() } catch let refusal as DriveAPIError {
+            switch refusal {
+            case .forbidden, .notFound, .server(501, _): throw NotServed(refusal: refusal)
+            default: throw refusal
+            }
+        }
+    }
+}
+
 struct KeptConfirmed: Decodable, Sendable {
     let id: String
     let status: String
@@ -298,7 +317,7 @@ extension Vault {
             // No answer, too many questions (429), the session over: the next sync goes on from the page this one was at. No
             // longer this device's to look at, or a server without it: nothing until its feed says so again.
             switch error {
-            case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _):
+            case is NotServed:
                 (keptWalks[ws], keptSaid[ws]) = (nil, KeptSaid(kept: false, replaced: said.replaced, head: said.head))
             // Refused by the judge: it would be again. Nothing is decided, and it isn't asked for until the drive changes.
             case is KeptUnjudged:
@@ -456,7 +475,7 @@ extension Vault {
     private func refusesItem(_ error: Error) -> Bool {
         switch error {
         case DriveAPIError.rotating, DriveAPIError.newerEnvelope, is KeptPassing: false
-        case is KeptUnjudged, is DriveAPIError: true
+        case is KeptUnjudged, is NotServed, is DriveAPIError: true
         default: false
         }
     }
@@ -485,7 +504,7 @@ extension Vault {
             guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw CatchingUp() }
             key = KeptWorkspaceKey(version: own.grant?.workspaceKeyVersion ?? own.root?.parentKeyEpoch ?? 1, key: held)
         }
-        let body = if let own { Data(own.utf8) } else { try await api.kept(workspaceId: ws, after: after, item: item) }
+        let body = if let own { Data(own.utf8) } else { try await NotServed.asking { try await api.kept(workspaceId: ws, after: after, item: item) } }
         // Signed out, or another account's by now: nothing of the answer is opened.
         if let ended = sessionEnded() { throw ended }
         return try await Task.detached(priority: .utility) { [areaLedger] in
@@ -813,13 +832,7 @@ struct KeptSpares {
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */
-    private static func nothingThere(_ error: Error) -> Bool {
-        switch error {
-        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _),
-             is KeptUnjudged: true
-        default: false
-        }
-    }
+    private static func nothingThere(_ error: Error) -> Bool { error is NotServed || error is KeptUnjudged }
 }
 
 extension Array where Element == KeptKeys {

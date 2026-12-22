@@ -11,6 +11,8 @@ import com.hushos.app.data.families.Rekey
 import com.hushos.app.data.families.WalkStopped
 import com.hushos.app.data.families.rekeyFamilyItem
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.trust.GuardUnreadable
+import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.core.AskedFile
 import com.hushos.core.FileSaid
 import com.hushos.core.FileStep
@@ -79,7 +81,8 @@ private const val REPLACED_BYTES = 268_435_456uL
 private const val REPLACED_CHUNK = 8_388_608uL
 /*
  * How often one item is put right here before it is left as it is: a record replaced again and again would keep this phone at it
- * for as long as that goes on. A time nobody answered isn't one of them, nor one that found another key change running.
+ * for as long as that goes on. A time nobody answered isn't one of them, nor one that found another key change running, nor one this
+ * phone's own guard held back.
  */
 private const val REPLACED_REPAIRS = 3
 private const val REPLACED_ASKED = 200
@@ -312,7 +315,8 @@ private fun Vault.putBack(pass: Comparison, restored: (RestoredItem) -> Unit): B
         fun tried() { for (id in under) replacedTries.merge("$ws/$id", 1, Int::plus) }
         val outcome = try { rekeyFamilyItem(ws, target, thawing = pass.nodes[target]?.frozen == true, repair = true) } catch (error: Exception) {
             error.rethrowIfCancelled()
-            if (error is NotAuthenticated || error is NotCaughtUp || endsPass(error) || FamilySync.transient(error)) throw error
+            if (error is NotAuthenticated || error is NotCaughtUp || endsPass(error) || FamilySync.transient(error) ||
+                error is GuardUnsaved || error is GuardUnreadable) throw error
             tried()
             if (error !is WalkStopped) throw error
             Rekey.WAITS
@@ -348,15 +352,14 @@ private fun Vault.putBack(pass: Comparison, restored: (RestoredItem) -> Unit): B
 }
 
 /*
- * Whether a walk goes on with nothing compared, by what the server said: that this isn't the account's to see (what anyone who
- * doesn't manage the family is told, and their phone finishes a change too), that there is nothing of that name, or that it has no
- * such route. Each only in the server's own words. After any other answer, or none, the walk is tried again. A server that says
- * one of these falsely gains delay and nothing more: what was replaced stays until a manager's device has compared it.
+ * Whether a walk goes on with nothing compared: where the server doesn't serve it (`notServed`: a member's phone finishes a change
+ * too), or nothing here can be. After any other answer, or none, the walk is tried again, and so where this phone may not write
+ * to the family just then, its guard still being stored. A server that says one of these falsely gains delay and nothing more:
+ * what was replaced stays until a manager's device has compared it.
  */
-private fun goesUncompared(error: Exception) = when (error) {
-    is NotFound -> error.answered()
-    is ApiError -> (error.status == 403 && error.code == "forbidden") || (error.status == 501 && error.code == "unsupported")
-    is NotAuthenticated, is GroupsApiError -> false
+internal fun goesUncompared(error: Exception) = when (error) {
+    is NotFound, is ApiError -> notServed(error)
+    is NotAuthenticated, is GroupsApiError, is GuardUnsaved, is GuardUnreadable -> false
     else -> !endsPass(error) && !FamilySync.transient(error)
 }
 

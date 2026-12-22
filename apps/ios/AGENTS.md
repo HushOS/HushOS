@@ -913,9 +913,9 @@ What a batch from somebody who doesn't manage the family replaced in a family fo
 - The feed's `replaced` says there is something. The pass runs after the one over what moves and renames left (`settleKept`), from the same places, and never in the Files extension.
 - The same is confirmed. What isn't goes back in an ordinary key change started with `repair`, and is compared once more: that second look confirms it, not the change.
 - Each pass: 10 pages, 25 key changes, 256 MB of stored files, one file at a time and the smallest item first. **Files are read on Wi-Fi only**, and not in Low Data Mode (`filesCost`). An item that needs none is settled on any network.
-- One item is put right three times here, then left. A time nobody answered, or another key change ran, isn't one of them.
+- One item is put right three times here, then left. A time nobody answered, another key change ran, or this phone's own guard held it back (`GuardError`), isn't one of them.
 - What it could do nothing about is in `state/replaced-looks.json` (`KeptLooks`) at its change number, and not asked about again until that, or what this phone can open (`replacedReach`), has changed.
-- In a manager's own key change, `compareFirst` tries this before a look, reading no file. It goes on without where the server says 403 `forbidden`, 404 `not-found` or 501 `unsupported`, or where this phone can't compare a page. Any other answer, a proxy's page included, stops the walk, which is tried again.
+- In a manager's own key change, `compareFirst` tries this before a look, reading no file. It goes on without where the server says 403 `forbidden`, 404 `not-found` or 501 `unsupported`, or where this phone can't compare a page. Any other answer, a proxy's page included, stops the walk, which is tried again, and so does `GuardError` (the family's guard still being stored). Every page of what is kept or replaced, and every look, goes by the same three (`NotServed`).
 - The person sees "Restored after Carol’s change", as above. For what was the same, nothing.
 - Tests: `ReplacedFamilyTests`, against `ReplacedShelf`, which keeps by the server's rules.
 

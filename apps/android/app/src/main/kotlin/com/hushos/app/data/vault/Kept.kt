@@ -293,8 +293,11 @@ private fun Vault.settleKept(ws: String, said: KeptSaid, restored: (RestoredItem
     return pass.moved
 }
 
-/* Not this account's to read (a family's member), or a server that doesn't keep anything. */
-internal fun notServed(error: Exception) = error is NotFound || (error is ApiError && error.status in listOf(403, 404, 501))
+/*
+ * Refused by the server itself: that this isn't the account's to see (what anyone who doesn't manage a family is told), that there is
+ * nothing of that name, or that it has no such route. Each in its own words, with its code.
+ */
+internal fun notServed(error: Exception) = (error is NotFound && error.said) || (error is ApiError && error.notServed)
 
 /* Nothing is written down for an account that left the phone meanwhile. */
 internal fun Vault.whileOpen(write: () -> Unit) = synchronized(familyCopiesLock) { if (!closed) runCatching(write) }
@@ -442,7 +445,7 @@ internal fun Vault.keptPage(ws: String, after: String? = null, item: String? = n
     // Not checked yet, or its keys on the move: for later, and no verdict of the judge's.
     val key = if (family) { familyTarget(ws); null } else {
         val own = loadWorkspace()
-        if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotFound("This drive isn’t open here any more.")
+        if (!own.workspaceId.equals(ws, ignoreCase = true)) throw NotCaughtUp(NotFound("This drive isn’t open here any more."))
         KeptWorkspaceKey(own.grant?.grant?.workspaceKeyVersion ?: own.root?.parentKeyEpoch ?: 1uL, workspaceKeyBytes() ?: throw Unreachable())
     }
     val body = own ?: api.kept(ws, after, item)

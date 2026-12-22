@@ -5,16 +5,22 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.ReplacedShelf
 import com.hushos.app.data.batchedBy
-import com.hushos.app.data.drive.ApiError
-import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.trust.GuardLate
+import com.hushos.app.data.trust.GuardUnreadable
+import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.KeptLooks
+import com.hushos.app.data.vault.KeptUnjudged
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
+import com.hushos.app.data.vault.familyGuardKept
+import com.hushos.app.data.vault.goesUncompared
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
+import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.app.data.vault.replacedLooks
 import com.hushos.core.base64urlEncode
 import com.hushos.core.randomBytes
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -43,7 +49,7 @@ class ReplacedFamilyTest {
     private lateinit var deep: String
     private val bytes = "marker-deep".toByteArray()
     private val sam get() = family.creator.id
-    /* Answers instead of the server's own, by the last part of the path, with the times each was given. */
+    /* Answers instead of the server's own, by what the path ends in, with each time one was given. */
     private val refusing = HashMap<String, Int>()
     private var refusingCode: String? = "forbidden"
     private val refused = ArrayList<String>()
@@ -63,9 +69,9 @@ class ReplacedFamilyTest {
         phone.vault.filesCost = { false }
         val routes = server.extraRoutes
         server.extraRoutes = { method, path, query, body ->
-            val status = refusing[path.last()]
+            val which = refusing.keys.firstOrNull { "/${path.joinToString("/")}".endsWith("/$it") }
             when {
-                status != null -> { refused.add(path.last()); status to JSONObject().put("message", "Not now.").apply { refusingCode?.let { put("code", it) } } }
+                which != null -> { refused.add(which); refusing.getValue(which) to JSONObject().put("message", "Not now.").apply { refusingCode?.let { put("code", it) } } }
                 busy && method == "POST" && path.last() == "rotation" -> 409 to JSONObject().put("code", "rotating").put("message", "Keys are being rotated.")
                 else -> routes?.invoke(method, path, query, body)
             }
@@ -91,14 +97,16 @@ class ReplacedFamilyTest {
     /*
      * A name that isn't the one its writer sealed goes back, in a key change that says it puts something back, and is said to
      * have been restored after the change of whoever replaced it. Fails if the present name is taken for the item's, or the
-     * record isn't said to come from the kept one: the server would keep the writer of the wrong one beside it.
+     * record isn't said to come from the kept one: the server would keep the writer of the wrong one beside it. Sam wrote it, and
+     * it is the other member's batch: nobody else's name passes for either.
      */
     @Test
     fun aNameThatIsNotItsWritersGoesBack() {
         val version = server.node(deep).metadataVersion
-        server.batchedBy(family.creator, deep, name = "Theirs.txt")
+        assertEquals(sam, server.node(deep).signer)
+        server.batchedBy(family.member, deep, name = "Theirs.txt")
         assertEquals("Theirs.txt", server.record(deep).name)
-        assertEquals(listOf(RestoredItem(family.workspaceId, deep, sam)), look())
+        assertEquals(listOf(RestoredItem(family.workspaceId, deep, family.member.id)), look())
         assertEquals("Packing.txt" to version, server.record(deep).name to server.node(deep).metadataVersion)
         assertTrue(shelf.isEmpty)
         assertEquals(listOf(deep), server.repairs)
@@ -194,23 +202,57 @@ class ReplacedFamilyTest {
         assertEquals(2 to 2, asked("page") to filesAsked())
     }
 
-    /* Not this account's to see: the phone asks once and waits for its feed. */
+    /* A check of the family that never ends to store its guard holds back what would be put right. That is none of the three times either. */
     @Test
-    fun aMemberWhoManagesNothingAsksForNothingMore() {
+    fun aGuardStillBeingStoredUsesNoneOfThemUp() {
         server.batchedBy(family.creator, deep, name = "Theirs.txt")
-        refusing["replaced"] = 403
-        look()
-        assertEquals(emptyList<String>(), phone.vault.keptToCheck())
-        assertEquals(listOf("replaced"), refused)
+        phone.vault.guardWaitMs = 20
+        val debt = phone.vault.oweFamilyGuard(family.groupId)
+        repeat(4) { assertEquals(emptyList<RestoredItem>(), look()) }
+        assertEquals(4 to 0, asked("page") to server.repairs.size)
+        phone.vault.familyGuardKept(debt)
+        assertEquals(listOf(deep), look().map { it.nodeId })
+        assertTrue(shelf.isEmpty)
+    }
+
+    /* Nor does a walk go by what it was to compare for it: the guard is stored in a moment, and the walk is tried again. */
+    @Test
+    fun aWalkHeldBackByTheGuardIsNotOneThatMayNotCompare() {
+        for (held in listOf(GuardLate(), GuardUnsaved(), GuardUnreadable())) assertFalse("$held", goesUncompared(held))
+        assertTrue(goesUncompared(KeptUnjudged(JSONException("no page"))))
+    }
+
+    /*
+     * Not this account's to see, or not there, in the server's own words: the phone asks once and waits for its feed. The same from
+     * something in front of the server is no answer, and it asks again at the next sync. So for what moves and renames replaced too.
+     */
+    @Test
+    fun onlyTheServersOwnNoIsWaitedOutTillTheFeedSaysSo() {
+        server.batchedBy(family.creator, deep, name = "Theirs.txt")
+        for (page in listOf("kept", "replaced")) for ((status, code) in listOf(403 to "forbidden", 404 to "not-found", 501 to "unsupported")) {
+            refusing.clear()
+            refusing[page] = status
+            for ((said, again) in listOf(null to listOf(family.workspaceId), code to emptyList())) {
+                refusingCode = said
+                refused.clear()
+                clock += KeptLooks.LONG_REST
+                phone.vault.keptNow = { clock }
+                phone.vault.heardKept(family.workspaceId, page == "kept", server.head, page == "replaced")
+                for (ws in phone.vault.keptToCheck()) phone.vault.checkKept(ws) {}
+                assertEquals("$page $status $said", listOf(page) to again, refused.toList() to phone.vault.keptToCheck())
+            }
+        }
+        refusing.clear()
+        assertEquals(listOf(deep), look().map { it.nodeId })
     }
 
     /*
      * The family's keys change, and a file in it has a key from another member's batch that opens for nobody. The manager's phone
-     * walks the change, and the file's own key goes back in it; a member's phone, told nothing, goes by it. Fails if the file is
-     * set aside, or if a walk that may not compare stops there.
+     * walks the change, and the file's own key goes back in it; a member's phone, told nothing and shown nothing, goes by it and says
+     * what is left. Fails if the file is set aside, or if the member's walk stops at the first no.
      */
     @Test fun aKeyThatOpensForNobodyGoesBackInTheChangeThatMeetsIt() = deadKeyMet(manager = true)
-    @Test fun aWalkThatMayNotCompareGoesByIt() = deadKeyMet(manager = false)
+    @Test fun aMembersWalkGoesByIt() = deadKeyMet(manager = false)
     /* Its keys change, and the file has a dead one from another member's batch, which is returned. */
     private fun deadKeyDue(): String {
         server.batchedBy(family.creator, deep)
@@ -225,13 +267,16 @@ class ReplacedFamilyTest {
     private fun deadKeyMet(manager: Boolean) {
         val dead = deadKeyDue()
         if (!manager) refusing["look"] = 403
-        val walked = runCatching { walk() }.getOrNull()
+        val walked = runCatching { walk() }
         assertEquals(emptyList<List<String>>(), server.freezes)
         assertEquals(server.node(family.rootId).keyEpoch, server.node(sub).keyEpoch)
         if (manager) {
-            assertEquals(WalkEnd.WALKED, walked)
+            assertEquals(WalkEnd.WALKED, walked.getOrThrow())
             assertEquals("Packing.txt" to server.node(sub).keyEpoch, server.record(deep).name to server.node(deep).keyEpoch)
-        } else assertEquals(dead to 2, server.node(deep).keyEnvelope to refused.size)
+        } else {
+            assertTrue("$walked", walked.exceptionOrNull() is WalkStopped)
+            assertEquals(dead to 2, server.node(deep).keyEnvelope to refused.size)
+        }
         assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
     }
 
@@ -271,19 +316,22 @@ class ReplacedFamilyTest {
 
     /*
      * Which answers a walk goes on without comparing for: that it isn't this account's to see, and that the server has no such
-     * thing, in its own words. After any other it stops, with nothing set aside, and the next one puts the file's key back.
+     * thing, in its own words. It is asked once, the look that is served then finds that nothing opens the file, and the change ends
+     * around it. After any other answer it stops, with nothing set aside, and the next one puts the file's key back.
      */
+    @Test fun aWalkThatMayNotCompareGoesByIt() = goesWithout(403, "forbidden")
     @Test fun aServerWithoutItHoldsNoChangeUp() = goesWithout(404, "not-found")
     @Test fun norOneThatDoesNotKnowTheRoute() = goesWithout(501, "unsupported")
     private fun goesWithout(status: Int, code: String) {
+        server.shelf = com.hushos.app.data.KeptShelf()
         val dead = deadKeyDue()
         refusingCode = code
-        refusing["look"] = status
-        // Past the file, which nothing here opens: never the answer itself.
-        val stopped = runCatching { walk() }.exceptionOrNull()
-        assertFalse("$stopped", stopped is ApiError || stopped is NotFound)
+        refusing["replaced/look"] = status
+        assertEquals(WalkEnd.WALKED, walk())
+        assertEquals(listOf("replaced/look") to listOf(listOf(deep)), refused.toList() to server.freezes)
         assertEquals(dead to server.node(family.rootId).keyEpoch, server.node(deep).keyEnvelope to server.node(sub).keyEpoch)
-        assertTrue("$refused", refused.size >= 2)
+        // What is kept stays for a pass that may compare it.
+        assertFalse(shelf.isEmpty)
     }
     @Test fun aPauseStopsTheWalkAndTheNextOnePutsItBack() = stops(403, "held")
     @Test fun aRefusedRequestStopsTheWalkAndTheNextOnePutsItBack() = stops(400, "invalid")
@@ -293,7 +341,7 @@ class ReplacedFamilyTest {
     private fun stops(status: Int, code: String?) {
         deadKeyDue()
         refusingCode = code
-        refusing["look"] = status
+        refusing["replaced/look"] = status
         assertTrue(runCatching { walk() }.isFailure)
         assertEquals(1 to 0, refused.size to server.freezes.size)
         refusing.clear()

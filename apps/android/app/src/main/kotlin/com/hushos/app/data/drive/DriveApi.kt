@@ -18,6 +18,9 @@ import java.net.URLEncoder
 class NotAuthenticated : Exception("Sign in to HushOS to see your files.")
 /* `data`: the structured part of the server's refusal (its `data`), e.g. a completion's `conflicted` and `currentVersionId`. */
 open class ApiError(val status: Int, message: String, val code: String? = null, val data: JSONObject? = null) : Exception(message) {
+    /* This server's own word, with its code, that something isn't this account's, or that it has no such route. The same status from anything in front of it isn't. */
+    val notServed: Boolean get() = (status == 403 && code == "forbidden") || (status == 501 && code == "unsupported")
+
     /*
      * A family manager's pause: 403 `held`, or, from a server before the code, 403 with these words (as the legacy abort
      * answers are read by their words).
@@ -468,9 +471,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
                 if (it.isNull("replaced")) null else it.getBoolean("replaced"))
         }
 
+    /*
+     * A page whose refusal ends what it was asked for (`notServed`): only the server's own is one, with its code, and any other
+     * (a proxy's page, a hotel's sign-in page) is no answer.
+     */
+    private fun certain(ask: () -> String): String = try { ask() } catch (refused: NotFound) {
+        refused.answered()
+        throw refused
+    } catch (refused: ApiError) {
+        if (refused.status in listOf(403, 501) && !refused.notServed) throw Unreachable()
+        throw refused
+    }
+
     /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
     fun kept(workspaceId: String, after: String? = null, item: String? = null): String =
-        answer(open("/workspaces/$workspaceId/kept" + q("after" to after, "item" to item), "GET"))
+        certain { answer(open("/workspaces/$workspaceId/kept" + q("after" to after, "item" to item), "GET")) }
 
     /* The device says so in as many words: every kept key that opens is the present one. Each item with why it was refused, or null. */
     fun confirmKept(workspaceId: String, items: List<Pair<String, ULong>>): List<Pair<String, String?>> {
@@ -481,11 +496,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* A page of what members' batches of key changes replaced in a family folder, as the server sent it. */
-    fun replaced(workspaceId: String, after: String?): String = answer(open("/workspaces/$workspaceId/replaced" + q("after" to after), "GET"))
+    fun replaced(workspaceId: String, after: String?): String =
+        certain { answer(open("/workspaces/$workspaceId/replaced" + q("after" to after), "GET")) }
 
     /* The same of these items alone, at most two hundred; a key change that runs asks so too. It changes nothing, so no write's gate is in its way. */
     fun replaced(workspaceId: String, items: List<String>): String =
-        send("/workspaces/$workspaceId/replaced/look", JSONObject().put("items", JSONArray(items))).toString()
+        certain { send("/workspaces/$workspaceId/replaced/look", JSONObject().put("items", JSONArray(items))).toString() }
 
     /* Compared at these change numbers, and nothing of the items is lost: the server drops what it kept. Each with why it was refused, or null. */
     fun confirmReplaced(workspaceId: String, items: List<com.hushos.core.ItemAt>): List<Pair<String, String?>> {
@@ -631,7 +647,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun lookAt(workspaceId: String, ask: com.hushos.core.LookAsk): String {
         val had = JSONArray(ask.had.map { JSONObject().put("nodeId", it.nodeId).put("keyEpoch", it.keyEpoch.toLong()).put("changeSeq", it.changeSeq.toLong()) })
         // It asks and changes nothing, so no write's gate is in its way.
-        return send("/workspaces/$workspaceId/kept/look", JSONObject().put("items", JSONArray(ask.items)).put("had", had)).toString()
+        return certain { send("/workspaces/$workspaceId/kept/look", JSONObject().put("items", JSONArray(ask.items)).put("had", had)).toString() }
     }
 
     /* Each node's outcome, by id. */

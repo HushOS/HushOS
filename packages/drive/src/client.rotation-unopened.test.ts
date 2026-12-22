@@ -1316,11 +1316,14 @@ describe('a link whose secret opens with no key of its item as it is now', () =>
         // A look that isn't answered ends nothing: the change waits, and the link stands.
         const { client, api } = await looking(await unlocked());
         const lookAt = api.lookAt.bind(api);
-        api.lookAt = async () => {
-            throw new DriveApiError('Try later.', 'unavailable', 503);
-        };
-        expect(await changeKeys(client)).toMatchObject({ status: 503 });
-        expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+        // Nor does one that something in front of the server refuses, whatever its status.
+        for (const status of [503, 403, 404, 501]) {
+            api.lookAt = async () => {
+                throw new DriveApiError('Try later.', 'unavailable', status);
+            };
+            expect(await changeKeys(client)).toMatchObject({ status });
+            expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+        }
 
         api.lookAt = lookAt;
         const { client: later } = await looking(await unlocked());

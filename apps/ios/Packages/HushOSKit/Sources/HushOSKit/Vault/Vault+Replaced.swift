@@ -86,12 +86,11 @@ private struct Comparison {
 extension DriveAPI {
     /* A page of what members' batches replaced, as the server sent it: the core reads it whole. */
     func replaced(workspaceId: String, after: String?) async throws -> Data {
-        try await performDataPublic(try requestPublic("/workspaces/\(workspaceId)/replaced", query: after.map { [URLQueryItem(name: "after", value: $0)] } ?? []))
+        try await performDataPublic(try requestPublic("/workspaces/\(workspaceId)/replaced", query: after.map { [URLQueryItem(name: "after", value: $0)] } ?? []), certain: true)
     }
 
     /* The same of these items alone, at most two hundred; a key change that runs asks so too. */
     func replaced(workspaceId: String, items: [String]) async throws -> Data {
-        // `certain`: a key change goes on without what it asked for on the server's own no alone.
         try await performDataPublic(try mutationPublic("/workspaces/\(workspaceId)/replaced/look", body: ["items": items]), certain: true)
     }
 
@@ -114,7 +113,8 @@ extension Vault {
     private static let replacedChunk: UInt64 = 8 << 20
     /*
      * How often one item is put right here before it is left as it is: a record replaced again and again would keep this phone at it
-     * for as long as that goes on. A time nobody answered isn't one of them, nor one that found another key change running.
+     * for as long as that goes on. A time nobody answered isn't one of them, nor one that found another key change running, nor one this
+     * phone's own guard held back.
      */
     static let replacedRepairs = 3
     private static let replacedAsked = 200
@@ -150,7 +150,7 @@ extension Vault {
         } catch {
             switch error {
             // No longer this device's to see, or a server from before it: nothing until its feed says so again.
-            case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(404, _), DriveAPIError.server(403, _), DriveAPIError.server(501, _):
+            case is NotServed:
                 (replacedWalks[ws], keptSaid[ws]) = (nil, KeptSaid(kept: said.kept, replaced: false, head: said.head))
             // No answer, too many questions, the session over: the next sync tries again.
             case _ where endsPass(error) || FamilySync.transient(error): break
@@ -181,7 +181,9 @@ extension Vault {
     }
 
     private func replacedPage(in ws: String, after: String? = nil, items: [String]? = nil) async throws -> ReplacedPage {
-        let body = if let items { try await api.replaced(workspaceId: ws, items: items) } else { try await api.replaced(workspaceId: ws, after: after) }
+        let body = try await NotServed.asking {
+            if let items { try await api.replaced(workspaceId: ws, items: items) } else { try await api.replaced(workspaceId: ws, after: after) }
+        }
         if let ended = sessionEnded() { throw ended }
         do { return try ReplacedPage(body) } catch { throw KeptUnjudged(reason: error) }
     }
@@ -340,7 +342,7 @@ extension Vault {
             func tried() { for id in under { replacedTries[NodeRef(workspaceId: ws, nodeId: id), default: 0] += 1 } }
             let outcome: FamilyRekey
             do { outcome = try await rekeyFamilyItem(target, in: ws, thawing: pass.nodes[target]?.frozen == true, repair: true) } catch {
-                if endsPass(error) || FamilySync.transient(error) { throw error }
+                if endsPass(error) || FamilySync.transient(error) || error is GuardError { throw error }
                 tried()
                 guard error is WalkStopped else { throw error }
                 outcome = .left
@@ -380,15 +382,15 @@ extension Vault {
     }
 
     /*
-     * Whether a walk goes on with nothing compared, by what the server said: that this isn't the account's to see (what anyone who
-     * doesn't manage the family is told, and their phone finishes a change too), that there is nothing of that name, or that it has no
-     * such route. Each only in the server's own words. After any other answer, or none, the walk is tried again. A server that says
-     * one of these falsely gains delay and nothing more: what was replaced stays until a manager's device has compared it.
+     * Whether a walk goes on with nothing compared: where the server doesn't serve it (`NotServed`: a member's phone finishes a change
+     * too), or nothing here can be. After any other answer, or none, the walk is tried again, and so where this phone may not write
+     * to the family just then, its guard still being stored. A server that says one of these falsely gains delay and nothing more:
+     * what was replaced stays until a manager's device has compared it.
      */
-    private func goesUncompared(_ error: Error) -> Bool {
+    func goesUncompared(_ error: Error) -> Bool {
         switch error {
-        case DriveAPIError.forbidden, DriveAPIError.notFound, DriveAPIError.server(501, _): true
-        case is DriveAPIError, is GroupsAPIError: false
+        case is NotServed: true
+        case is DriveAPIError, is GroupsAPIError, is GuardError: false
         default: !endsPass(error) && !FamilySync.transient(error)
         }
     }

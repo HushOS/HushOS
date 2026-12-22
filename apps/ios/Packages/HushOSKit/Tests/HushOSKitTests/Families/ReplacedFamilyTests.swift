@@ -80,7 +80,7 @@ extension OnFakeDrive {
             let phone: FamilyFixture.Phone
             let shelf: ReplacedShelf
             let deep: NodeView
-            /* Every answer but a page's is this one, for the paths that end so. */
+            /* The answer instead of the server's own, for a path that ends so. */
             let refusing = Switch<[String: Int]>([:])
             /* The code beside it; none for a page of something in front of the server. */
             let refusingCode = Switch<String?>("forbidden")
@@ -99,7 +99,7 @@ extension OnFakeDrive {
             server.rotations.replaced = shelf
             await b.phone.vault.fetches(at: false)
             server.keptRoute = { [unowned server] method, rest, sent, query in
-                if let path = rest.last, let status = refusing.value[path] {
+                if let (path, status) = refusing.value.first(where: { "/\(rest.joined(separator: "/"))".hasSuffix("/\($0.key)") }) {
                     shelf.note(path, sent)
                     return (status, code.value.map { ["code": $0, "message": "Not now."] } ?? ["message": "Not now."])
                 }
@@ -133,14 +133,14 @@ extension OnFakeDrive {
 
         /*
          * Another member's device gave `id` new keys in a key change that has ended, and what it had is kept. Its name comes out as
-         * `name`, and its file's key as `contentKey`: as they were, without either.
+         * `name`, and its file's key as `contentKey`: as they were, without either. `who`: Sam, without one.
          */
-        func batch(_ b: Bench, _ id: String, name: String? = nil, contentKey: Data? = nil) throws {
+        func batch(_ b: Bench, _ id: String, by who: FamilyPerson? = nil, name: String? = nil, contentKey: Data? = nil) throws {
             try b.server.lock.withLock {
                 let old = try #require(b.server.tree[id])
                 let (before, fresh) = (try #require(b.server.keyOf(id)), try randomBytes(length: 32))
                 let (parent, epoch) = (try #require(old.parentId), old.keyEpoch + 1)
-                b.shelf.keep(old, by: b.family.creator.userId)
+                b.shelf.keep(old, by: (who ?? b.family.creator).userId)
                 b.server.rotations.previousKeys["\(id)@\(old.keyEpoch)"] = before
                 let names = MetadataContext(workspaceId: old.workspaceId, nodeId: id, metadataVersion: old.metadataVersion)
                 var metadata = try metadataOpen(ctx: names, nodeKey: before, envelope: base64urlDecode(value: old.metadataEnvelope))
@@ -176,14 +176,16 @@ extension OnFakeDrive {
         /*
          * A name that isn't the one its writer sealed goes back, in a key change that says it puts something back, and is said to
          * have been restored after the change of whoever replaced it. Fails if the present name is taken for the item's, or the
-         * record isn't said to come from the kept one: the server would keep the writer of the wrong one beside it.
+         * record isn't said to come from the kept one: the server would keep the writer of the wrong one beside it. Sam wrote it, and
+         * it is the other member's batch: nobody else's name passes for either.
          */
         @Test func aNameThatIsNotItsWritersGoesBack() async throws {
             let b = try await bench()
             defer { b.phone.done() }
-            try batch(b, b.deep.id, name: "Theirs.txt")
+            #expect(b.deep.metadataSigner?.id == b.family.creator.userId)
+            try batch(b, b.deep.id, by: b.family.member, name: "Theirs.txt")
             #expect(b.server.name(of: b.deep.id) == "Theirs.txt")
-            #expect(await look(b) == [RestoredItem(ref: b.deep.ref, by: b.family.creator.userId)])
+            #expect(await look(b) == [RestoredItem(ref: b.deep.ref, by: b.family.member.userId)])
             #expect(b.server.name(of: b.deep.id) == "Packing.txt" && b.shelf.isEmpty)
             #expect(b.shelf.asked("change").map { $0["repair"] as? Bool } == [true])
             let row = try #require(b.server.node(b.deep.id))
@@ -280,21 +282,56 @@ extension OnFakeDrive {
             #expect(b.shelf.asked("page").count == 2 && b.shelf.asked("file").count == 2)
         }
 
-        /* Not this account's to see: the phone asks once and waits for its feed. */
-        @Test func aMemberWhoManagesNothingAsksForNothingMore() async throws {
+        /* A check of the family that never ends to store its guard holds back what would be put right. That is none of the three times either. */
+        @Test func aGuardStillBeingStoredUsesNoneOfThemUp() async throws {
             let b = try await bench()
             defer { b.phone.done() }
+            let vault = b.phone.vault
             try batch(b, b.deep.id, name: "Theirs.txt")
-            b.refusing.value = ["replaced": 403]
-            await look(b)
-            #expect(await b.phone.vault.keptToCheck().isEmpty)
-            #expect(b.shelf.asked("replaced").count == 1)
+            await vault.setGuardWait(.milliseconds(20))
+            let debt = await vault.oweFamilyGuard(b.family.groupId)
+            for _ in 0 ..< 4 { #expect(await look(b).isEmpty) }
+            #expect(b.shelf.asked("page").count == 4 && b.shelf.asked("change").isEmpty)
+            await vault.familyGuardKept(debt)
+            #expect(await look(b).map(\.ref) == [b.deep.ref] && b.shelf.isEmpty)
+        }
+
+        /* Nor does a walk go by what it was to compare for it: the guard is stored in a moment, and the walk is tried again. */
+        @Test func aWalkHeldBackByTheGuardIsNotOneThatMayNotCompare() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            for held in [GuardError.late, .unsaved, .unreadable, .raced] { #expect(await !b.phone.vault.goesUncompared(held), "\(held)") }
+            #expect(await b.phone.vault.goesUncompared(KeptUnjudged(reason: GuardError.raced)))
+        }
+
+        /*
+         * Not this account's to see, or not there, in the server's own words: the phone asks once and waits for its feed. The same from
+         * something in front of the server is no answer, and it asks again at the next sync. So for what moves and renames replaced too.
+         */
+        @Test(arguments: ["kept", "replaced"], [(403, "forbidden"), (404, "not-found"), (501, "unsupported")])
+        func onlyTheServersOwnNoIsWaitedOutTillTheFeedSaysSo(page: String, own: (Int, String)) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (vault, ws) = (b.phone.vault, b.family.workspaceId)
+            try batch(b, b.deep.id, name: "Theirs.txt")
+            b.refusing.value = [page: own.0]
+            for code in [nil, own.1] {
+                b.refusingCode.value = code
+                b.kept.clock.pass(KeptLooks.longRest)
+                let before = b.shelf.asked(page).count
+                await vault.heard(kept: page == "kept", replaced: page == "replaced", head: b.server.lock.withLock { b.server.rotations.seq }, of: ws)
+                for ws in await vault.keptToCheck() { await vault.checkKept(in: ws, walk: { _ in .nothing }) { _ in } }
+                #expect(b.shelf.asked(page).count == before + 1)
+                #expect(await vault.keptToCheck() == (code == nil ? [ws] : []), "\(code ?? "none")")
+            }
+            b.refusing.value = [:]
+            #expect(await look(b).map(\.ref) == [b.deep.ref])
         }
 
         /*
          * The family's keys change, and a file in it has a key from another member's batch that opens for nobody. The manager's phone
-         * walks the change, and the file's own key goes back in it; a member's phone, told nothing, goes by it. Fails if the file is
-         * set aside, or if a walk that may not compare stops there.
+         * walks the change, and the file's own key goes back in it; a member's phone, told nothing and shown nothing, goes by it and
+         * says what is left. Fails if the file is set aside, or if the member's walk stops at the first no.
          */
         @Test(arguments: [true, false]) func aKeyThatOpensForNobodyGoesBackInTheChangeThatMeetsIt(manager: Bool) async throws {
             let b = try await bench()
@@ -303,12 +340,14 @@ extension OnFakeDrive {
             let dead = try deadKeyDue(b)
             if !manager { b.refusing.value = ["look": 403] }
             let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
-            let walked = try? await b.phone.sync.walk(b.family.groupId, target)
+            let walked: Result<WalkOutcome, any Error>
+            do { walked = .success(try await b.phone.sync.walk(b.family.groupId, target)) } catch { walked = .failure(error) }
             #expect(server.lock.withLock { server.rotations.freezes.isEmpty })
             #expect(server.node(b.family.docs.id)?.keyEpoch == 100)
             if manager {
-                #expect(walked == .walked() && server.name(of: id) == "Packing.txt" && server.node(id)?.keyEpoch == 100)
+                #expect(try walked.get() == .walked() && server.name(of: id) == "Packing.txt" && server.node(id)?.keyEpoch == 100)
             } else {
+                #expect(throws: WalkStopped.self) { try walked.get() }
                 #expect(server.node(id)?.keyEnvelope == dead && b.shelf.asked("look").count == 2)
             }
             #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
@@ -365,21 +404,22 @@ extension OnFakeDrive {
         }
 
         /*
-         * Which answers a walk goes on without comparing for: that it isn't this account's to see (above), and that the server has no
-         * such thing, in its own words. After any other it stops, with nothing set aside, and the next one puts the file's key back.
+         * Which answers a walk goes on without comparing for: that it isn't this account's to see, and that the server has no such
+         * thing, in its own words. It is asked once, the look that is served then finds that nothing opens the file, and the change
+         * ends around it. After any other answer it stops, with nothing set aside, and the next one puts the file's key back.
          */
-        @Test(arguments: [(404, "not-found"), (501, "unsupported")]) func aServerWithoutItHoldsNoChangeUp(status: Int, code: String) async throws {
+        @Test(arguments: [(403, "forbidden"), (404, "not-found"), (501, "unsupported")]) func aServerWithoutItHoldsNoChangeUp(status: Int, code: String) async throws {
             let b = try await bench()
             defer { b.phone.done() }
             let dead = try deadKeyDue(b)
             b.refusingCode.value = code
-            b.refusing.value = ["look": status]
+            b.refusing.value = ["replaced/look": status]
             let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
-            // Past the file, which nothing here opens: never the answer itself.
-            do { _ = try await b.phone.sync.walk(b.family.groupId, target) } catch { #expect(!(error is DriveAPIError), "\(error)") }
+            #expect(try await b.phone.sync.walk(b.family.groupId, target) == .walked())
+            #expect(b.shelf.asked("replaced/look").count == 1 && b.server.lock.withLock { b.server.rotations.freezes } == [[b.deep.id]])
             #expect(b.server.node(b.deep.id)?.keyEnvelope == dead && b.server.node(b.family.docs.id)?.keyEpoch == 100)
-            // What it was asked for of the file after that: the look.
-            #expect(b.shelf.asked("look").count >= 2)
+            // What is kept stays for a pass that may compare it.
+            #expect(!b.shelf.isEmpty)
         }
         @Test(arguments: [(400, "invalid"), (403, "held"), (403, nil), (404, nil), (501, nil)] as [(Int, String?)])
         func anyOtherAnswerStopsTheWalkAndTheNextOnePutsItBack(status: Int, code: String?) async throws {
@@ -387,11 +427,11 @@ extension OnFakeDrive {
             defer { b.phone.done() }
             _ = try deadKeyDue(b)
             b.refusingCode.value = code
-            b.refusing.value = ["look": status]
+            b.refusing.value = ["replaced/look": status]
             await #expect(throws: (any Error).self) {
                 try await b.phone.sync.walk(b.family.groupId, FamilyWalkTests.dueWalk(b.phone, b.family))
             }
-            #expect(b.shelf.asked("look").count == 1 && b.server.lock.withLock { b.server.rotations.freezes.isEmpty })
+            #expect(b.shelf.asked("replaced/look").count == 1 && b.server.lock.withLock { b.server.rotations.freezes.isEmpty })
             b.refusing.value = [:]
             let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
             #expect(try await b.phone.sync.walk(b.family.groupId, target) == .walked())
