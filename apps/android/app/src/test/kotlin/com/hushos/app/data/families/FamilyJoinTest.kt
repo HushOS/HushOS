@@ -197,7 +197,7 @@ class FamilyJoinTest {
             "Lindqvist family", Invitation.Inviter("x", "Sam", "sam@example.org"), "2026-11-05T10:00:00.000Z")
         val notice = InvitationNotice.of(invitation, null, "me@example.org")
         assertFalse(notice.canAccept)
-        assertTrue((notice.note as InvitationNotice.Note.InFamily).words.startsWith("You’re in Ortega family. To join Lindqvist family, leave yours first"))
+        assertTrue((notice.note as InvitationNotice.Note.InFamily).words.startsWith("You’re in Ortega family. Leave it first to join Lindqvist family."))
         val bare = InvitationNotice.of(invitation.copy(inFamily = null), GroupsApiError(409, "in-family", "In a family"), null)
         assertFalse(bare.canAccept)
         val api = GroupsApi(Shared.Session(server.origin, server.token, server.userId, ""))

@@ -754,7 +754,7 @@ class SaveRunTest {
             remains = SaveCleanup.KEPT_IN_TRASH), SaveCleanup.KEPT_IN_TRASH)
         for (said in listOf(PdfPages.afterStop(ImagesPdfRefused("Too large."), kept), ImageConvert.stoppedWith(ImageConvertRefused("Too large."), kept))) {
             assertTrue(said.message.orEmpty().startsWith("Too large."))
-            assertTrue(said.message.orEmpty().contains("is in the Trash"))
+            assertTrue(said.message.orEmpty().contains(SaveRuns.CHANGED_IN_TRASH))
         }
     }
 

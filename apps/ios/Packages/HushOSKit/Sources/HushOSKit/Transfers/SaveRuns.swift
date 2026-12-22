@@ -640,7 +640,7 @@ public final class MintedVersion: @unchecked Sendable {
 public enum SaveRuns {
     public static let noRoom = "There isn’t enough room for this. Nothing was saved."
     /* A 402 in someone else's shared folder: the room is its owner's, so there is nothing here to free. */
-    public static let sharedFull = "There isn’t enough room in this shared folder for this."
+    public static let sharedFull = "There isn’t enough room in this shared folder."
     public static let noRoomShared = "\(sharedFull) Nothing was saved."
     public static let cancelled = "Cancelled. Nothing was saved."
     public static let failed = "This couldn’t be saved, so nothing was kept."
@@ -706,7 +706,7 @@ public enum SaveRuns {
         let opening: String
         switch reason {
         case .cancelled: opening = "Cancelled."
-        case .noRoom: opening = shared ? "There isn’t enough room in this shared folder for this." : "There isn’t enough room for this."
+        case .noRoom: opening = shared ? sharedFull : "There isn’t enough room for this."
         case .signedOut: opening = "You signed out before this was saved."
         case .failed: opening = sentence(failure ?? "This couldn’t be saved.")
         }

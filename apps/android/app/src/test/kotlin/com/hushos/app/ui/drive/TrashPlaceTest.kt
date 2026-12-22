@@ -207,7 +207,7 @@ class TrashPlaceTest {
         assertEquals(1 to 1, plan.stays to plan.others)
         assertFalse(TrashWords.empties(plan, family))
         assertTrue(TrashWords.stays(plan)!!.endsWith("Only a family manager can delete what others added or changed."))
-        assertEquals("It goes for everyone in the family. It can’t be restored after this. 1 item others added or changed stays.",
+        assertEquals("It’s deleted for everyone in the family. This can’t be undone. 1 item others added or changed stays.",
             TrashWords.deletePicked(listOf(loose, theirs), family))
         assertFalse(TrashWords.emptied(plan, setOf("loose")) == "Trash emptied")
         // Refused all the same (someone saved over it since the list was read): who can, never "ask whoever shared it".

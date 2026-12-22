@@ -927,7 +927,7 @@ class FamilyManageTest {
         )
         assertEquals(25, cases.size)
         for ((got, expected) in cases) assertEquals(expected, got)
-        assertTrue("none is the generic retry", cases.none { it.first == retry })
+        assertEquals("only the server being down is the generic retry", 1, cases.count { it.first == retry })
         // End to end: the newcomer's files don't fit, said on Let them in, and nothing is kept to send again.
         val phone = phone()
         this.family.admitAnswers.add { _ -> 409 to JSONObject().put("code", "pool-full").put("message", "Their files don't fit.") }

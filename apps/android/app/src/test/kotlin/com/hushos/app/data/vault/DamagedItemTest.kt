@@ -815,7 +815,7 @@ class DamagedItemTest {
         val file = File(app.cacheDir, "big.txt").also { it.writeText("big") }
         val theirs = assertThrows(SharedFolderFull::class.java) { vault.upload(file, "big.txt", "text/plain", folder, null) }
         val said = Problems.say(theirs, "")
-        assertEquals("There isn’t enough room in this shared folder for this.", said)
+        assertEquals("There isn’t enough room in this shared folder.", said)
         assertEquals(said, TransferQueue.reasonWords(said))
         assertFalse(TransferQueue.isNoRoom(said))
         val own = assertThrows(ApiError::class.java) { vault.upload(file, "big.txt", "text/plain", server.root, null) }

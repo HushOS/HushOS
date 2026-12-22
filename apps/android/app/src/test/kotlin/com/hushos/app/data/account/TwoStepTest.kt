@@ -769,7 +769,7 @@ class TwoStepTest {
         val signing = StepPhrase(user, 1uL, made.envelope.wrappingSalt)
         val refused = assertThrows(com.hushos.core.CoreException::class.java) { StepDraft(StepMethod.PHRASE, phrase = words.joinToString(" ")).answer(challenge(phrase = signing), StepMethod.PHRASE) }
         // Said beside the field, in the core's own sentence and nothing of its type.
-        assertEquals(StepOutcome.Again("That phrase didn’t work. Check each word and try again.", true, all), StepOutcome.after(refused, all))
+        assertEquals(StepOutcome.Again("That is not a valid recovery phrase. Check each word and try again.", true, all), StepOutcome.after(refused, all))
         val unsigned = assertThrows(AuthFailure::class.java) { StepDraft(StepMethod.PHRASE, phrase = made.phrase).answer(challenge(phrase = null), StepMethod.PHRASE) }
         assertEquals(StepWords.CANNOT_ANSWER, unsigned.message)
     }

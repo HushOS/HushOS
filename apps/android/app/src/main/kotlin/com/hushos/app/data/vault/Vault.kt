@@ -3859,7 +3859,7 @@ class ResultLanded(val nodeId: String, cause: Throwable) : Exception("Saved. It 
 data class MoveOf(val workspaceId: String, val nodeId: String, val versionId: String, val changeSeq: Int? = null)
 
 /* An upload refused for room in a folder someone shared with this person, in the words file tools use there. */
-class SharedFolderFull : Refused("Not enough room", "There isn’t enough room in this shared folder for this.")
+class SharedFolderFull : Refused("Not enough room", com.hushos.app.data.transfers.SaveRuns.SHARED_FULL)
 
 /* What a move that didn't happen is titled, and why it didn't when it would cross into or out of someone's share. */
 const val MOVE_REFUSED_TITLE = "Nothing was moved"

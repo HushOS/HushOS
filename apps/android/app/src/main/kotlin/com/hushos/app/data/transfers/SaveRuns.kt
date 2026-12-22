@@ -470,7 +470,8 @@ sealed class VersionSaved {
 
 object SaveRuns {
     const val NO_ROOM = "There isn’t enough room for this. Nothing was saved."
-    const val NO_ROOM_SHARED = "There isn’t enough room in this shared folder. Nothing was saved."
+    const val SHARED_FULL = "There isn’t enough room in this shared folder."
+    const val NO_ROOM_SHARED = "$SHARED_FULL Nothing was saved."
     const val CANCELLED = "Cancelled. Nothing was saved."
     const val FAILED = "This couldn’t be saved, so nothing was kept."
     const val UNRECORDED = "This device couldn’t keep a record of this save."
@@ -534,7 +535,7 @@ object SaveRuns {
         }
         val opening = when (reason) {
             SaveRunStopped.Reason.CANCELLED -> "Cancelled."
-            SaveRunStopped.Reason.NO_ROOM -> if (shared) "There isn’t enough room in this shared folder for this." else "There isn’t enough room for this."
+            SaveRunStopped.Reason.NO_ROOM -> if (shared) SHARED_FULL else "There isn’t enough room for this."
             SaveRunStopped.Reason.SIGNED_OUT -> "You signed out before this was saved."
             SaveRunStopped.Reason.FAILED -> sentence(failure ?: "This couldn’t be saved.")
         }
