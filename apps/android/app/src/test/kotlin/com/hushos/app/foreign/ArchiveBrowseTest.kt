@@ -93,7 +93,9 @@ class ArchiveBrowseTest {
         browse.opened = shown.entries.first { it.path == "docs/readme.txt" }
         // The proof (noteFamilyWorkspaces) closes it: the list and the item shown leave the screen, the family's words stay.
         sessions.closeWorkspaces(null, listOf(workspace))
-        withTimeout(10_000) { while (browse.tree != null) kotlinx.coroutines.delay(20) }
+        // The words come last; on this scope's threads the rest can be seen gone before them (in the app, one step of the main thread).
+        withTimeout(10_000) { while (browse.failure == null) kotlinx.coroutines.delay(20) }
+        assertNull(browse.tree)
         assertNull(browse.archive)
         assertNull(browse.opened)
         assertEquals("Open the family again, then try again.", browse.failure)
