@@ -1,0 +1,19 @@
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_6f3c93ab888223 157-161,163,182,190,193-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aef4d9438f1d37f37992ab036f573e2c19a85428",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
