@@ -143,10 +143,12 @@ export function Brand({
     to = '/',
     className,
     compact = false,
+    onClick,
 }: {
     to?: LinkProps['to'];
     className?: string;
     compact?: boolean;
+    onClick?: () => void;
 }) {
     const [copied, setCopied] = useState<Copied | null>(null);
     useEffect(() => {
@@ -197,6 +199,7 @@ export function Brand({
                 render={
                     <Link
                         to={to}
+                        onClick={onClick}
                         className={cn('flex items-center rounded-md text-foreground', className)}
                     />
                 }
