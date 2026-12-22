@@ -37,6 +37,19 @@ const ROWS = 5;
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 
+/*
+ * Who shared it, once their signature checked: null for a share that didn't open, and for a family's
+ * whose maker's record doesn't hold. The server alone says who those are from, and the Shared page
+ * says why they wait.
+ */
+function sharedBy(share: ShareMount) {
+    if (share.error || share.fromFamily?.verified === false) return null;
+    return {
+        name: share.fromFamily?.sharer ?? share.granter.name,
+        seed: share.family?.sharedBy?.id ?? share.granter.id,
+    };
+}
+
 type Row = { at: string } & ({ share: ShareMount } | { node: DriveNode });
 
 export function FromOthers({ now }: { now: number }) {
@@ -135,7 +148,7 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
         const { node } = share;
         // Not opened yet (someone to check, an account that changed): the Shared page says why.
         const opened = !share.error;
-        const person = share.fromFamily?.sharer ?? share.granter.name;
+        const person = sharedBy(share);
         const word = node.kind === 'folder' ? 'Shared folder' : 'Shared file';
         const name = !opened ? (
             <Link to="/app/shared" className={NAME}>
@@ -166,8 +179,10 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
                 node={node}
                 name={name}
                 mark={mark}
-                person={{ name: person, seed: share.family?.sharedBy?.id ?? share.granter.id }}
-                words={`${firstName(person)} shared this with you`}
+                person={person}
+                words={
+                    person ? `${firstName(person.name)} shared this with you` : 'Shared with you'
+                }
                 when={capital(formatAgo(share.createdAt, now))}
                 entries={opened ? forShares.entriesFor(node) : null}
             />

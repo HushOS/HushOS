@@ -1,0 +1,155 @@
+import type { DriveNode, ShareMount } from '@hushos/drive/client';
+import type { NodeIntegrity } from '@hushos/drive/trust';
+import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-query';
+import { act, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { beforeEach, expect, test, vi } from 'vitest';
+
+/*
+ * Home's From others says who shared or added a thing. The server says who each is from, so a name
+ * may only be said where that person's signature checked: otherwise a server, or someone in the
+ * family, could put another person's name on what they made.
+ */
+const ME = 'a0000000-0000-4000-8000-000000000001';
+const JONAS = 'a0000000-0000-4000-8000-000000000002';
+const world = vi.hoisted(() => ({ shares: [] as unknown[], added: [] as unknown[] }));
+
+vi.mock('@/lib/drive/drive', () => ({
+    // As the catalogues do it: what the page accepts as someone else's.
+    addedByOthers: (byOther: (node: unknown) => boolean) => world.added.filter(byOther),
+    driveKeys: { shared: ['shared'] },
+    familySpaceOf: () => ({ groupId: 'family', family: 'Lindqvist family', folder: 'Household' }),
+    formatAgo: () => 'today',
+    sharedQueryOptions: queryOptions({
+        queryKey: ['shared'],
+        queryFn: async () => world.shares,
+    }),
+    useCataloguesVersion: () => 0,
+}));
+vi.mock('@/lib/families/families-shell', () => ({
+    familyQueryOptions: () =>
+        queryOptions({
+            queryKey: ['family'],
+            queryFn: async () => ({ members: [{ userId: JONAS, name: 'Jonas Berg' }] }),
+        }),
+}));
+vi.mock('@/components/drive/sharing/unverified-mark', () => ({
+    UnverifiedMark: () => null,
+    useSignerNames: () => ({ userId: ME, checked: { [JONAS]: 'Jonas Berg' } }),
+}));
+vi.mock('@/components/drive/drive-shell', () => ({
+    useDrive: () => ({ userId: ME, rootId: 'root' }),
+}));
+vi.mock('@tanstack/react-router', () => ({
+    Link: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+    useNavigate: () => () => {},
+}));
+vi.mock('@/components/drive/list-actions', () => ({
+    useListActions: () => ({ open: false, dialogs: null, entriesFor: () => [] }),
+}));
+vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
+vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
+vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
+vi.mock('@/components/account/notifications-ask', () => ({ NotificationsAsk: () => null }));
+vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
+vi.mock('@/lib/drive/everywhere', () => ({ nodeTarget: () => null }));
+
+const { FromOthers } = await import('./from-others');
+
+const AT = '2026-12-22T00:00:00.000Z';
+const file = (name: string, more: object = {}) =>
+    ({ id: name, workspaceId: 'w', kind: 'file', name, createdAt: AT, ...more }) as DriveNode;
+const added = (integrity: Partial<NodeIntegrity> | 'pending' | null) =>
+    file('Boat.jpg', {
+        metadataSigner: { id: JONAS },
+        integrity:
+            integrity && integrity !== 'pending' ? { version: null, ...integrity } : integrity,
+    });
+const share = (more: Partial<ShareMount>) =>
+    ({
+        id: 'share',
+        node: file('Minutes.txt'),
+        role: 'viewer',
+        createdAt: AT,
+        granter: { id: JONAS, name: 'Jonas Berg', email: 'jonas@example.com' },
+        family: null,
+        fromFamily: null,
+        error: null,
+        ...more,
+    }) as ShareMount;
+/* Something shown on every page, so an empty From others is one that was drawn and judged. */
+const KNOWN = share({
+    id: 'known',
+    node: file('Plans.md'),
+    granter: { id: 'maya', name: 'Maya' } as never,
+});
+
+async function show() {
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <FromOthers now={Date.parse(AT)} />
+        </QueryClientProvider>,
+    );
+    await act(async () => {});
+    // Maya's own row, whose signature checked, is there with her name.
+    expect(await screen.findByTitle('Maya shared this with you')).toBeInTheDocument();
+}
+/* No name, no initials, no words of his anywhere on the page. */
+const saysJonas = () => /jonas|\bJB\b/i.test(document.body.innerHTML);
+
+beforeEach(() => Object.assign(world, { shares: [KNOWN], added: [] }));
+
+test.each([
+    ['unsigned', { metadata: 'unsigned' }],
+    ['signed by someone unknown', { metadata: 'unknown-signer' }],
+    ['a signature that fails', { metadata: 'invalid' }],
+    ['keys since replaced', { metadata: 'retired-key' }],
+    ['sealed again by someone else', { metadata: 'resealed' }],
+    ['not checked yet', 'pending'],
+    ['never checked', null],
+    [
+        'locked again, and not bound to what its writer signed',
+        {
+            metadata: 'verified',
+            rekeyed: {
+                metadata: { writer: { id: JONAS }, by: null, integrity: 'verified', bound: null },
+                version: null,
+            },
+        },
+    ],
+] as [string, Partial<NodeIntegrity> | 'pending' | null][])(
+    'a family file that is %s names nobody',
+    async (_what, integrity) => {
+        world.added = [added(integrity)];
+        await show();
+        expect(saysJonas()).toBe(false);
+    },
+);
+
+test.each([
+    ['couldn’t be opened', { error: 'This share could not be opened.' }],
+    [
+        'is a family’s whose maker’s record doesn’t hold',
+        {
+            family: {
+                name: 'Lindqvist family',
+                sharedBy: { id: JONAS, name: 'Jonas Berg' },
+            } as never,
+            fromFamily: { family: 'Lindqvist family', sharer: 'Jonas Berg', verified: false },
+        },
+    ],
+] as [string, Partial<ShareMount>][])('a share that %s names nobody', async (_what, more) => {
+    world.shares = [KNOWN, share(more)];
+    await show();
+    // It is still listed: only who it is from is left out.
+    expect(screen.getByTitle('Shared with you')).toBeInTheDocument();
+    expect(saysJonas()).toBe(false);
+});
+
+test('whose signature checked is named, for a share and for a family file', async () => {
+    world.shares = [KNOWN, share({})];
+    world.added = [added({ metadata: 'verified' })];
+    await show();
+    expect(screen.getByTitle('Jonas shared this with you')).toBeInTheDocument();
+    expect(screen.getByTitle('Jonas added it to Household')).toBeInTheDocument();
+});
