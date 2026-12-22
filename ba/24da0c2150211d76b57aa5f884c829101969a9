@@ -1,0 +1,21 @@
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_434a5a5482c251 618-654,677-678,680-681
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_0f1070b8b63e6d 6632-6636,6638
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba24da0c2150211d76b57aa5f884c829101969a9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
