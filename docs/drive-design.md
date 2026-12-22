@@ -1624,7 +1624,7 @@ One this change gave a key already has its envelope from before put back first, 
 
 #### What people see
 
-- **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys. A look the server limits (429) waits and is asked again.
+- **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, under its name, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys. A look the server limits (429) waits and is asked again.
     - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look.
     - The mark comes with the owner's listing and change feed only. A share, a link and their feeds never have it.
 - **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens HushOS on an updated app.”
