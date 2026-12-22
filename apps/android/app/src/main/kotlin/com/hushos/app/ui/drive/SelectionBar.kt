@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hushos.app.ui.Alpine
@@ -82,7 +83,7 @@ fun SelectionTopBar(
 ) {
     val alpine = Alpine.colors
     val title = "$count selected"
-    val titleStyle = MaterialTheme.typography.titleLarge
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     var more by remember { mutableStateOf(false) }
@@ -96,7 +97,7 @@ fun SelectionTopBar(
         // Its menu closes as a folded action starts, so More's slot is where that action shows it is under way.
         val foldedBusy = folded.firstOrNull { it.busy }
         TopAppBar(
-            title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(title, style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { Labelled("Clear selection") { IconButton(enabled = clearEnabled, onClick = onClear) { Icon(Icons.Outlined.Close, "Clear selection") } } },
             actions = {
                 for (action in shown) Labelled(action.label) {

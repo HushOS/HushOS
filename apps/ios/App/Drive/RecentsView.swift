@@ -3,7 +3,7 @@ import QuickLook
 import SwiftUI
 
 /*
- * Home: the title with Add (into the top folder), what is on this phone, then
+ * Home: the title with Add (into the top folder), what is on this phone (once something is), then
  * Recent with, once a tag exists, the tags row. A folder in Recent opens on top
  * of Home. Search (which finds things by kind: "photos") and Account have their own tabs.
  */
@@ -15,6 +15,7 @@ struct TagKey: Hashable {
 
 struct HomeView: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     /* The tabs have finished appearing (MainView): a notice's tap that opened the app pushes its page only then. */
     let appeared: Bool
     @State private var loaded = false
@@ -56,9 +57,19 @@ struct HomeView: View {
         return "Recent"
     }
 
-    private var kept: [Offline.Entry] {
+    /* What is kept here, read from the phone's record once for a drawing (`body`) and passed on: a kept folder may hold thousands. */
+    private struct Kept {
+        let files: Set<String>
+        let count: Int
+        let folders: Int
+        var isEmpty: Bool { count == 0 && folders == 0 }
+        var label: String { count == 0 ? OnThisPhoneView.folders(folders) : OnThisPhoneView.files(count) }
+    }
+
+    private var keptNow: Kept {
         _ = store.offlineVersion
-        return Offline.entries()
+        let files = Offline.entries()
+        return Kept(files: Set(files.map(\.id)), count: files.count, folders: Offline.keptFolders().count)
     }
 
     /* The tag Recent is narrowed to, as its list holds it now. */
@@ -73,12 +84,13 @@ struct HomeView: View {
     }
 
     /* A brand-new account: nothing recent, nothing in the top folder, no tags (a family's included), nothing kept. */
-    private var firstRun: Bool {
-        guard loaded, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, Offline.keptFolders().isEmpty, let root = store.rootId else { return false }
+    private func firstRun(_ kept: Kept) -> Bool {
+        guard loaded, store.recentsRead, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, let root = store.rootId else { return false }
         return store.folders[root]?.isEmpty == true && store.unreadable[root] == nil
     }
 
     var body: some View {
+        let kept = keptNow
         NavigationStack {
             List {
                 // Another device is asking this one to confirm it's you: said first, with the way to answer.
@@ -87,16 +99,12 @@ struct HomeView: View {
                         ApprovalRow(text: StepWords.approvalWaiting) { ApprovalInbox.shared.answer(asked) }
                     }
                 }
-                if firstRun {
+                if firstRun(kept) {
                     Section {
-                        EmptyStateView(title: "Nothing here yet", message: "Files you add or change show up here.") {
-                            VStack(spacing: Alpine.Space.s2) {
-                                Button { showingImporter = true } label: { Label("Upload files", systemImage: "doc.badge.plus").frame(maxWidth: .infinity) }
-                                    .buttonStyle(PrimaryCapsuleStyle())
-                                Button { showingPhotos = true } label: { Label("Upload photos", systemImage: "photo").frame(maxWidth: .infinity) }
-                                    .buttonStyle(SecondaryCapsuleStyle())
-                            }
-                            .frame(maxWidth: 280)
+                        EmptyStateView(title: "Nothing here yet") {
+                            Button { showingImporter = true } label: { Label("Upload files", systemImage: "doc.badge.plus").frame(maxWidth: .infinity) }
+                                .buttonStyle(PrimaryCapsuleStyle())
+                                .frame(maxWidth: 280)
                         }
                         .bareRow(top: Alpine.Space.s8)
                     } header: {
@@ -105,18 +113,25 @@ struct HomeView: View {
                         if store.offline { top }
                     }
                 } else {
-                    Section {
-                        NavigationLink { OnThisPhoneView() } label: { onThisPhone }.itemRow()
-                    } header: {
-                        // Only with something in it: an empty header would push the first card down past the
-                        // list's own first-section margin, which Files, Shared and Account start at.
-                        if store.offline { top }
+                    if !kept.isEmpty {
+                        Section {
+                            NavigationLink { OnThisPhoneView() } label: { onThisPhone(kept) }.itemRow()
+                        } header: {
+                            // Only with something in it: an empty header would push the first card down past the
+                            // list's own first-section margin, which Files, Shared and Account start at.
+                            if store.offline { top }
+                        }
                     }
                     Section {
-                        ForEach(rows) { item in row(item) }
+                        ForEach(rows) { item in row(item, kept: kept) }
                         if loaded && rows.isEmpty { emptyRecent.bareRow(top: Alpine.Space.s4) }
                     } header: {
-                        recentHeader
+                        VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+                            if store.offline && kept.isEmpty { OfflineCapsule() }
+                            recentHeader
+                        }
+                        .textCase(nil)
+                        .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
                     }
                 }
             }
@@ -156,15 +171,7 @@ struct HomeView: View {
             .onChange(of: tagFilter.map { store.registry(in: $0.workspace).standing($0.tagId) == nil }) { _, gone in
                 if gone == true { tagFilter = nil; tagged = [] }
             }
-            .task(id: store.sessionKey) {
-                let root = await store.loadRoot()
-                // Recent from this phone's copy first, before the top folder's listing and the server.
-                await store.showRecentsFromDevice()
-                if let root, store.folders[root] == nil { await store.refresh(folder: root) }
-                await store.refreshRecents()
-                await store.refreshTags()
-                loaded = true
-            }
+            .task(id: store.sessionKey) { await load() }
             // Each family folder's own list, as the families' checks open their folders: the tags row grows as they arrive.
             .task(id: store.tagPlaces.compactMap(\.workspace)) {
                 for place in store.tagPlaces where place.workspace != nil { await store.refreshTags(in: place.workspace) }
@@ -207,70 +214,96 @@ struct HomeView: View {
                 .accessibilityAddTraits(.isHeader)
             if !placesWithTags.isEmpty { tagsRow }
         }
-        .textCase(nil)
-        .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
     }
 
+    /* One row that scrolls to the screen's edges, Manage its last chip. */
     private var tagsRow: some View {
-        HStack(spacing: Alpine.Space.s2) {
-            Text("Tags").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    let places = placesWithTags
-                    // Each place's tags together; named by place once there is more than one (same names stay apart).
-                    ForEach(places) { place in
-                        if places.count > 1 {
-                            Text(place.title).font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                                .padding(.leading, place == places.first ? 0 : Alpine.Space.s2)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                let places = placesWithTags
+                // Each place's tags together; named by place once there is more than one (same names stay apart).
+                ForEach(places) { place in
+                    if places.count > 1 {
+                        Text(place.title).font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                            .padding(.leading, place == places.first ? 0 : Alpine.Space.s2)
+                    }
+                    ForEach(store.registry(in: place.workspace).tags) { tag in
+                        let key = TagKey(workspace: place.workspace, tagId: tag.id)
+                        Button {
+                            tagFilter = tagFilter == key ? nil : key
+                            tagged = []
+                            if let tagFilter { lookUp(tagFilter) }
+                        } label: {
+                            TagPill(tag: tag, selected: tagFilter == key)
                         }
-                        ForEach(store.registry(in: place.workspace).tags) { tag in
-                            let key = TagKey(workspace: place.workspace, tagId: tag.id)
-                            Button {
-                                tagFilter = tagFilter == key ? nil : key
-                                tagged = []
-                                if let tagFilter { lookUp(tagFilter) }
-                            } label: {
-                                TagPill(tag: tag, selected: tagFilter == key)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(places.count > 1 ? "\(tag.name), \(place.title)" : tag.name)
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(places.count > 1 ? "\(tag.name), \(place.title)" : tag.name)
                     }
                 }
-                .padding(.vertical, 1)
+                // In the action colour, so it never reads as a tag.
+                Button { managingTags = true } label: {
+                    Text("Manage").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.primary)
+                        .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 28)
+                        .background(Alpine.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Alpine.rule, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Manage tags")
             }
-            .chipRowClip()
-            Button("Manage") { managingTags = true }.font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
-                .buttonStyle(.borderless)
+            .padding(.vertical, 1)
         }
+        .chipRowClip()
         .padding(.horizontal, Alpine.Space.s1)
     }
 
-    /* Always there: how many files are on this phone, how much room they take, and why that matters. */
-    private var onThisPhone: some View {
+    /* Once something is kept here: how many files. What they add up to is on its page (`OnThisPhoneView.total`). */
+    private func onThisPhone(_ kept: Kept) -> some View {
         HStack(spacing: Alpine.Space.s3) {
-            Image(systemName: "iphone").font(.body.weight(.medium)).foregroundStyle(Alpine.onTint)
+            Image(systemName: "iphone").font(.system(size: 17, weight: .medium)).foregroundStyle(Alpine.onTint)
                 .frame(width: Theme.mark, height: Theme.mark).background(Alpine.tint, in: Circle())
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            // The count goes under the name at the largest text sizes, where the two no longer fit beside each other.
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
+            layout {
                 Text("On this phone").font(Theme.Text.body).foregroundStyle(Alpine.ink)
-                Text(OnThisPhoneView.summary(kept, folders: Offline.keptFolders().count)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Alpine.Space.s2) }
+                Text(kept.label)
+                    .font(Theme.Text.body).foregroundStyle(Alpine.inkMuted)
             }
         }
         .frame(minHeight: Theme.row)
     }
 
+    private func load() async {
+        let root = await store.loadRoot()
+        // Recent from this phone's copy first, before the top folder's listing and the server.
+        await store.showRecentsFromDevice()
+        if let root, store.folders[root] == nil { await store.refresh(folder: root) }
+        await store.refreshRecents()
+        await store.refreshTags()
+        // Left before it was done: the next look asks again, and nothing is said of this one.
+        if !Task.isCancelled { loaded = true }
+    }
+
+    /* Nothing is called empty that wasn't read, as when the server refuses the drive. */
     @ViewBuilder private var emptyRecent: some View {
-        if let tag = filteredTag {
-            EmptyStateView(title: "Nothing tagged \(tag.name)", message: "Nothing carries this tag yet.")
+        if let tag = filteredTag, store.recentsRead || taggedNothing(tag) {
+            EmptyStateView(title: "Nothing tagged \(tag.name)")
+        } else if store.recentsRead {
+            EmptyStateView(title: "No recent files yet")
         } else {
-            EmptyStateView(title: "No recent files yet", message: "Files you add or change show up here.")
+            EmptyStateView(title: "Couldn’t load your files") {
+                Button("Try again") { loaded = false; Task { await load() } }.buttonStyle(PrimaryCapsuleStyle())
+            }
         }
     }
 
-    @ViewBuilder private func row(_ item: Opened) -> some View {
+    /* The tag's own list names no item: known without reading any. */
+    private func taggedNothing(_ tag: Tag) -> Bool { store.registry(in: tagFilter?.workspace).nodes(with: tag.id).isEmpty }
+
+    @ViewBuilder private func row(_ item: Opened, kept: Kept) -> some View {
         // Offline, a file that isn't on this phone won't open: it dims and says so.
-        let away = store.offline && !item.isFolder && !kept.contains { $0.id == item.id }
+        let away = store.offline && !item.isFolder && !kept.files.contains(item.id)
         if item.isFolder {
             NavigationLink(value: item) { NodeRow(item: item, recent: true) }
                 .nodeActions(item, action: $action, store: store)
@@ -375,7 +408,7 @@ struct TrashView: View {
             header(state).accessibilityElement(children: .contain).accessibilityRemoveTraits(.isHeader)
         } footer: {
             // Why some rows offer nothing and stay, or why some folders' Trash is missing.
-            if let stays = TrashWords.stays(plan) { Text(stays) }
+            if let stays = TrashWords.stays(plan) { Text(stays).foregroundStyle(Alpine.inkMuted) }
         } }
         .alpineGrouped()
         .listStyle(.insetGrouped)
@@ -625,11 +658,7 @@ struct TagManagerSheet: View {
             .sheet(item: $picking) { placed in
                 NavigationStack {
                     Form {
-                        Section {
-                            ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
-                        } footer: {
-                            if placed.place.workspace == nil { Text("Shown on the tag everywhere, only to you.") }
-                        }
+                        ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
                     }
                     .alpineGrouped()
                     .navigationTitle("Custom colour")
@@ -662,7 +691,7 @@ struct TagManagerSheet: View {
                 if let placed = removing {
                     let count = store.registry(in: placed.place.workspace).nodes(with: placed.tag.id).count
                     let list = placed.place.workspace == nil ? "your list" : "the family’s list"
-                    Text("It comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list). The items themselves aren’t touched.")
+                    Text("The tag comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list).")
                 }
             }
         }
@@ -683,15 +712,15 @@ struct TagManagerSheet: View {
                 }
                 .alpineRow()
             }
-            if tags.isEmpty { Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow() }
+            if tags.isEmpty, store.tagsRead(in: place.workspace) { Text("No tags yet").foregroundStyle(Alpine.inkMuted).alpineRow() }
             ForEach(tags) { tag in row(PlacedTag(place: place, tag: tag)) }
         } header: {
             if titled { Text(place.title) }
         } footer: {
             if place.workspace == nil {
-                Text("Tags are only for you: people you share with never see them. Tap a dot for its colour. Swipe a tag to rename or remove it.")
+                Text("Only you see your tags.").foregroundStyle(Alpine.inkMuted)
             } else if !place.writable {
-                Text("These tags can’t be changed on this phone right now.")
+                Text("These tags can’t be changed on this phone right now.").foregroundStyle(Alpine.inkMuted)
             }
         }
     }
@@ -784,16 +813,23 @@ struct OnThisPhoneView: View {
     @State private var closed: Set<Offline.KeptID> = []
     @Environment(\.dismiss) private var dismissView
 
-    /* "1 folder · 3 files · 1.2 GB · open without a connection", the size left out when an entry never recorded one. */
-    static func summary(_ entries: [Offline.Entry], folders: Int = 0) -> String {
-        guard !entries.isEmpty || folders > 0 else { return "Nothing yet · files kept here open without a connection" }
+    static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
+    static func folders(_ count: Int) -> String { count == 1 ? "1 folder" : "\(count) folders" }
+
+    /* "1 folder · 3 files · 1.2 GB" (Android's words): everything kept here, the files kept with a folder too, the size left out when an entry never recorded one. */
+    private var total: String {
+        _ = store.offlineVersion
+        let all = Offline.entries(), sizes = all.compactMap(\.size)
         var parts: [String] = []
-        if folders > 0 { parts.append(folders == 1 ? "1 folder" : "\(folders) folders") }
-        // Every kept file, those kept with a folder too: "1 folder · 2 files · 28.8 MB" (Android's words).
-        if !entries.isEmpty || folders == 0 { parts.append(entries.count == 1 ? "1 file" : "\(entries.count) files") }
-        let sizes = entries.compactMap(\.size)
-        if sizes.count == entries.count, !entries.isEmpty { parts.append(formatBytes(Int64(sizes.reduce(0, +)))) }
-        return (parts + ["open without a connection"]).joined(separator: " · ")
+        if !keptFolders.isEmpty { parts.append(Self.folders(keptFolders.count)) }
+        if !all.isEmpty { parts.append(Self.files(all.count)) }
+        if sizes.count == all.count, !all.isEmpty { parts.append(formatBytes(Int64(sizes.reduce(0, +)))) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var note: some View {
+        Text(total)
+            .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
     }
 
     /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. */
@@ -828,7 +864,7 @@ struct OnThisPhoneView: View {
         List {
             if entries.isEmpty && keptFolders.isEmpty {
                 EmptyStateView(title: "Nothing on this phone yet",
-                               message: "Choose Keep on this phone on any file or folder to open it without a connection.")
+                               message: "Choose Keep on this phone in a file’s menu.")
                     .bareRow(top: Alpine.Space.s20)
             } else {
                 if !keptFolders.isEmpty {
@@ -861,6 +897,8 @@ struct OnThisPhoneView: View {
                         }
                     } header: {
                         SectionTitle("Folders")
+                    } footer: {
+                        if entries.isEmpty { note }
                     }
                 }
                 if !entries.isEmpty {
@@ -889,8 +927,7 @@ struct OnThisPhoneView: View {
                 } header: {
                     if !keptFolders.isEmpty { SectionTitle("Files") }
                 } footer: {
-                    Text("These open without a connection. When one changes somewhere else, the copy here updates. Touch and hold to remove one.")
-                        .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    note
                 }
                 }
             }
@@ -1056,14 +1093,14 @@ private struct RestoreProblemBanner: View {
         return "\(problem.failed.count) items couldn’t be restored" + why
     }
 
-    /* "“Budget 2025.xlsx” went back to Files, because its folder “Drafts” is still in the Trash." */
+    /* "“Budget 2025.xlsx” went back to Files: its folder is still in the Trash." */
     private var movedLine: String? {
         guard let first = problem.moved.first else { return nil }
         if problem.moved.count == 1 {
-            return "“\(first.item.name)” went back to \(first.top), because its folder" + (first.folder.map { " “\($0)”" } ?? "") + " is still in the Trash."
+            return "“\(first.item.name)” went back to \(first.top): its folder is still in the Trash."
         }
         let top = Set(problem.moved.map(\.top)).count == 1 ? first.top : "their family folders"
-        return "\(problem.moved.count) items went back to \(top), because their folders are still in the Trash."
+        return "\(problem.moved.count) items went back to \(top): their folders are still in the Trash."
     }
 }
 

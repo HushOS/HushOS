@@ -31,7 +31,7 @@ struct FolderColourSheet: View {
                     ColorPicker("Custom colour", selection: Binding(get: { custom }, set: { custom = $0; choice = TagColour.hex($0) }), supportsOpacity: false)
                         .alpineRow()
                 } footer: {
-                    Text(folders.count == 1 ? "People who can open this folder see the colour too." : "People who can open these folders see the colour too.")
+                    Text(folders.count == 1 ? "People who can open this folder see the colour too." : "People who can open these folders see the colour too.").foregroundStyle(Alpine.inkMuted)
                 }
             }
             .alpineGrouped()

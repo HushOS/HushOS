@@ -166,7 +166,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         if (flow.step != DriveViewModel.SignupStep.PHRASE) { Noticed(model, state) { SignupScreen(model, state) }; return }
         if (state.gate == Gate.SIGNED_IN) {
             BackHandler {}
-            Noticed(model, state) { PhraseScreen(model, fresh = true, firstKit = true) { model.leaveSignup(); model.openRequest("files::") } }
+            Noticed(model, state) { PhraseScreen(model, fresh = true, firstKit = true) { model.leaveSignup(); model.openRequest("home") } }
             return
         }
     }
@@ -197,8 +197,8 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         title = { Text(if (state.removed) "Removed from your account" else "You’ve been signed out") },
         text = {
             Text(
-                if (state.removed) "This ${if (com.hushos.app.data.account.Auth.isTablet(LocalContext.current)) "tablet" else "phone"} was removed from your account. Sign in again to use it."
-                else "Your session ended, perhaps because your password was changed on another device. Sign in again to carry on.",
+                if (state.removed) "This ${if (com.hushos.app.data.account.Auth.isTablet(LocalContext.current)) "tablet" else "phone"} was removed from your account. Sign in again."
+                else "You were signed out. Sign in to carry on.",
             )
         },
         confirmButton = { TextButton(onClick = model::clearSignedOut) { Text("Sign in") } },
@@ -284,7 +284,6 @@ private fun Main(model: DriveViewModel, state: DriveState) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     // Which page of Home is up ("home", "search", "phone", "folder:<id>"), kept here so a notice can open one.
     var home by rememberSaveable { mutableStateOf("home") }
-    // Here rather than in the panel, which leaves the screen while the add menu is open.
     var transfersOpen by rememberSaveable { mutableStateOf(false) }
     // Not enough room for an upload: the three ways out, from the transfers sheet's Make room.
     var makingRoom by rememberSaveable { mutableStateOf(false) }
@@ -633,16 +632,16 @@ fun BackgroundAsk(access: com.hushos.app.data.transfers.BackgroundAccess, notNow
     val open = { intent: android.content.Intent -> runCatching { context.startActivity(intent) } }
     Column(Modifier.padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
         Text("Let HushOS finish transfers in the background", style = MaterialTheme.typography.titleLarge)
-        if (!access.notifications) BackgroundRow("A notification shows how far a transfer has got, so you can leave the app.", "Allow notifications") {
+        if (!access.notifications) BackgroundRow(null, "Allow notifications") {
             // The system prompt once; after that, only Settings can turn it on.
             if (com.hushos.app.data.transfers.Background.asksForNotifications && !prefs.getBoolean("notifications", false)) {
                 prefs.edit().putBoolean("notifications", true).apply(); ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             } else open(com.hushos.app.data.transfers.Background.notificationSettings(context))
         }
-        if (!access.battery) BackgroundRow("Battery optimisation can pause uploads when you leave the app. In the list, choose HushOS and turn it off.", "Open settings") {
+        if (!access.battery) BackgroundRow("In the list, turn battery optimisation off for HushOS.", "Open settings") {
             open(com.hushos.app.data.transfers.Background.batterySettings())
         }
-        if (!access.data) BackgroundRow("Data Saver is stopping HushOS from using data in the background.", "Open settings") {
+        if (!access.data) BackgroundRow("Data Saver blocks transfers in the background.", "Open settings") {
             open(com.hushos.app.data.transfers.Background.dataSettings(context))
         }
         TextButton(onClick = notNow, modifier = Modifier.align(Alignment.End)) { Text("Not now") }
@@ -650,9 +649,9 @@ fun BackgroundAsk(access: com.hushos.app.data.transfers.BackgroundAccess, notNow
 }
 
 @Composable
-private fun BackgroundRow(text: String, action: String, onClick: () -> Unit) {
+private fun BackgroundRow(text: String?, action: String, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
+        text?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted) }
         OutlinedButton(onClick = onClick) { Text(action) }
     }
 }
@@ -846,7 +845,7 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
             Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
             val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
-            Text("$lapsed$what, and $free is free. Trash and earlier versions count until they’re removed.", style = MaterialTheme.typography.bodyMedium,
+            Text("$lapsed$what, and $free is free. Trash and earlier versions count too.", style = MaterialTheme.typography.bodyMedium,
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
             if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) {
                 busy = "trash"
@@ -856,7 +855,7 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
                 busy = "versions"
                 scope.launch { model.discardEarlierVersions(); model.refreshAccount().join(); busy = null; retry() }
             }
-            if (trash == 0L && versions == 0L && state.storage != null) Text("Nothing in your trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.",
+            if (trash == 0L && versions == 0L && state.storage != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
             TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
         }

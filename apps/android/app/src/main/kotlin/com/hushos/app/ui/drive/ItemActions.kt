@@ -227,7 +227,7 @@ fun SheetRow(label: String, icon: ImageVector, danger: Boolean = false, enabled:
 }
 
 @Composable
-private fun SheetDivider() = HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = Alpine.colors.divider)
+internal fun SheetDivider() = HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = Alpine.colors.divider)
 
 /*
  * The item sheet, from a row's ⋮ or a long press on a tile: the same items, in the same order and words, as
@@ -275,7 +275,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith); model.notify("Removed “${keptWith.name}” from this phone. It’s still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); model.notify("Off this phone, still in HushOS."); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -284,11 +284,11 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
                     item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        model.setKeptDownloaded(item, false); model.notify("Removed “${item.name}” from this phone. It’s still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
                     }
                     mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                         // The file stays in HushOS, so this acts at once and says so.
-                        model.setKeptDownloaded(item, false); model.notify("Removed from this phone. It’s still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
                     }
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }
@@ -499,7 +499,7 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
         val family = destination?.takeIf { across }?.let { model.families.familyNameOf(it) }
         when {
             family != null -> "Everyone in $family will be able to open ${if (items.size == 1) "it" else "them"} there."
-            received != null -> "${received.share.granterName.ifEmpty { received.share.granterEmail }} and the people they share it with will be able to open it there."
+            received != null -> "${received.share.granterName.ifEmpty { received.share.granterEmail }} and people they share it with can open it there."
             target != null && access != null -> sharedAbove(model, access, target, self = true)?.second
                 ?.takeIf { who -> items.none { access[it.id]?.shared == true } }
                 ?.let { who -> names(who.people.map { it.first } + if (who.links > 0) listOf("anyone with the link") else emptyList()).replaceFirstChar { it.uppercase() } + " will be able to open it there." }
@@ -554,7 +554,7 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
                 if (refused) Text(com.hushos.app.data.vault.SHARE_MOVE_REFUSED, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 else if (note != null && !already) Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 // What a move to another drive leaves behind, said before it starts (the web's Move dialog).
-                if (across && !refused) Text("Only the current version of each file moves.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+                if (across && !refused) Text("Only the current version of each file moves. Earlier versions are deleted.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Button(
                     enabled = folderId != null && !already && !refused && taken,
@@ -641,7 +641,7 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
         title = { Text("Preparing a copy…") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
-                Text(if (items.size == 1) "Whoever you send it to can open it without HushOS." else "Whoever you send them to can open them without HushOS.")
+                Text(if (items.size == 1) "Whoever gets it can open it without HushOS." else "Whoever gets them can open them without HushOS.")
                 Meter(fraction)
             }
         },
@@ -698,7 +698,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
             list.filter { it.current }.forEach { v -> VersionRow(item, when_(v), listOfNotNull(sizes[v.id]?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }) }
             val earlier = list.filter { !it.current }
             Subheader(if (earlier.size > 1) "Earlier versions" else "Earlier version")
-            if (earlier.isEmpty()) Text("No earlier version. When you replace this file, the old one waits here for 30 days.",
+            if (earlier.isEmpty()) Text("Older versions stay here for 30 days.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3))
             for (v in earlier) {
                 val left = v.supersededAt?.let { runCatching { 30 - ChronoUnit.DAYS.between(Instant.parse(it), Instant.now()) }.getOrNull() }?.coerceAtLeast(0)
@@ -721,7 +721,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                                 scope.launch {
                                     val ok = model.restoreVersionNow(v, current)
                                     restoring = null
-                                    if (ok) { model.notify("Earlier version restored. The one it replaced is now the earlier version."); reload++ }
+                                    if (ok) { model.notify("Earlier version restored."); reload++ }
                                 }
                             })
                             DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, onClick = { menu = null; sending = v })
@@ -730,7 +730,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                     }
                 }
             }
-            if (earlier.isNotEmpty()) Text("When you replace a file, the version it replaced stays here for 30 days.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+            if (earlier.isNotEmpty()) Text("Older versions stay here for 30 days.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4))
         }
     }
@@ -835,6 +835,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             item.size?.let { Fact("Size", formatBytes(it)) }
             whenText(item.modifiedMillis)?.let { Fact("Changed", it) }
             created?.let { Fact("Added", it) }
+            // What Recent goes by (a rename, a move), said only when neither date above is it.
+            whenText(item.recentMillis ?: item.changedMillis)?.takeIf { it != whenText(item.modifiedMillis) && it != created }?.let { Fact("Changed in HushOS", it) }
             folder?.let { Fact("Folder", it, primary = true) }
             familyVerdict?.changedBy?.let { (label, words) -> Fact(label, words) }
             familyVerdict?.writtenBy?.let { Fact("Written by", it) }
@@ -992,7 +994,7 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     value = query, onValueChange = { query = it }, placeholder = "Find or add a tag",
                     leadingIcon = { Icon(Icons.Outlined.Search, null, tint = alpine.inkMuted) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
-                    modifier = Modifier.weight(1f),
+                    fill = alpine.fill, modifier = Modifier.weight(1f),
                 )
                 FilledTonalButton(enabled = typed.isNotEmpty() && read != null, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
             }
@@ -1022,7 +1024,7 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     Text("${registry.nodesWith(tag.id).size}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 }
             }
-            if (family == null) Text("Only you see your tags. People you share with don’t.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+            if (family == null) Text("Only you see your tags.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3))
             Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { managing = true }) { Text("Manage tags") }

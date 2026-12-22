@@ -180,6 +180,9 @@ public struct TagLists: Sendable {
     /* `workspace`: a family folder's; nil for My files. */
     public subscript(_ workspace: String?) -> TagRegistry { lists[workspace?.lowercased()]?.registry ?? .empty }
 
+    /* Whether a list was read for that place, an empty one included. */
+    public func holds(_ workspace: String?) -> Bool { lists[workspace?.lowercased()] != nil }
+
     public mutating func show(_ registry: TagRegistry, version: Int, in workspace: String?) {
         let key = workspace?.lowercased()
         if let held = lists[key], held.version > version { return }

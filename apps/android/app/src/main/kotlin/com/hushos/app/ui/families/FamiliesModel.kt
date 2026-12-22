@@ -1641,7 +1641,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun showRecents(loaded: com.hushos.app.data.vault.Recents, from: Vault) {
         if (model.currentVault !== from) return
         val own = from.ownWorkspaceId
-        model.updateState { it.copy(latest = stillShown(loaded.latest, own), recents = stillShown(loaded.rows, own)) }
+        model.updateState { it.copy(latest = stillShown(loaded.latest, own), recents = stillShown(loaded.rows, own), recentsRead = true) }
         judge(loaded.rows)
     }
 

@@ -135,6 +135,7 @@ struct UnverifiedMark: View {
     let provenance: Provenance
     /* A whole row's worth (Info), rather than the compact mark on a line. */
     var row = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var explaining = false
     /* Where the check this mark starts is shown: a parent that stays when the mark goes (ContactHost). */
     @Environment(\.contactHost) private var host
@@ -178,8 +179,10 @@ struct UnverifiedMark: View {
             }
             .font(Theme.Text.footnote.weight(.semibold))
             .foregroundStyle(provenance.colour)
-            .lineLimit(1)
-            .fixedSize()
+            // At the largest text the words may take two lines: kept on one they pushed the row off its card.
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
             .frame(minHeight: 30)
             .contentShape(Rectangle())
         }

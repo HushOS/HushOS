@@ -94,7 +94,7 @@ struct PhotoDetailsView: View {
                 }
                 if let to = info.destination { place("Destination", to.latitudeE6, to.longitudeE6, offMap: info.offMap).alpineRow() }
             } footer: {
-                if let empty { Text(empty) }
+                if let empty { Text(empty).foregroundStyle(Alpine.inkMuted) }
             }
         }
         .listStyle(.insetGrouped)

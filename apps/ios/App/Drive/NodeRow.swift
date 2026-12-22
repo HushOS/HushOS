@@ -22,24 +22,34 @@ struct NodeRow: View {
     var access = true
     /* The note says something went wrong ("Couldn’t be restored"): it is drawn in the danger colour. */
     var noteIsProblem = false
-    /* In Recent: the date is when it changed in HushOS, which Recent is ordered by (a folder's newest change within), not the file's own. */
+    /*
+     * In Recent, where files from every folder meet: the line leads with where it is, in search's words, and leaves the
+     * size and the time of day to Info. The date is when it changed in HushOS, which Recent is ordered by (a folder's newest
+     * change within), not the file's own.
+     */
     var recent = false
     /* A share from a family folder: whether its maker's record checked out here. It takes the writer mark's place (false: Unverified). */
     var familyVerified: Bool? = nil
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
+        let provenance = familyVerified == nil ? store.provenance(of: item) : nil
         HStack(spacing: Alpine.Space.s3) {
             if let selected { SelectCheck(on: selected) }
             FileMark(item: item)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
-                HStack(spacing: 6) {
-                    subtitleView.font(Theme.Text.footnote)
-                    let tags = store.tagRegistry(of: item).tags(of: item.id)
-                    if !tags.isEmpty {
-                        HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
-                            .accessibilityLabel("Tags: " + tags.map(\.name).joined(separator: ", "))
+                // A long name gets a second line at the largest text sizes before it is cut, as on Android.
+                Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                if let provenance, markInLine(provenance) {
+                    // Behind the line, or under it when it doesn't fit, never taking the name's room. Its touch area is taller than its words.
+                    let mark = UnverifiedMark(provenance: provenance).padding(.vertical, typeSize.isAccessibilitySize ? 0 : -6)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { line; mark }
+                        VStack(alignment: .leading, spacing: 1) { line; mark }
                     }
+                } else {
+                    line
                 }
             }
             Spacer(minLength: 0)
@@ -49,7 +59,7 @@ struct NodeRow: View {
                     Text("\(LineIcon.text("exclamationmark.shield", colour: Alpine.warning, label: "")) \(Text("Unverified").fontWeight(.semibold))")
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.warning)
                 }
-            } else if let provenance = store.provenance(of: item) {
+            } else if let provenance, !markInLine(provenance) {
                 UnverifiedMark(provenance: provenance)
             }
             if working {
@@ -59,6 +69,8 @@ struct NodeRow: View {
                 ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small)
             }
         }
+        // Room above and below a line that wraps (a long place), as on Android; a row of two lines stays 56pt.
+        .padding(.vertical, 6)
         .frame(minHeight: Theme.row)
         .onAppear { if access { store.rowsOnScreen.insert(item.ref) } }
         .onDisappear { store.rowsOnScreen.remove(item.ref) }
@@ -67,6 +79,21 @@ struct NodeRow: View {
         .accessibilityAddTraits(selected == true ? .isSelected : [])
         // Asked again when the row shows another version (a replaced picture comes back new) or under a new session.
         .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+    }
+
+    /* A check that couldn't run (offline, every row's), and any mark at the largest text, goes with the line: at the row's end it took the name's room. */
+    private func markInLine(_ provenance: Provenance) -> Bool { provenance.retryable || typeSize.isAccessibilitySize }
+
+    /* The line under the name, then its tags' dots. */
+    private var line: some View {
+        HStack(spacing: 6) {
+            subtitleView.font(Theme.Text.footnote)
+            let tags = store.tagRegistry(of: item).tags(of: item.id)
+            if !tags.isEmpty {
+                HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
+                    .accessibilityLabel("Tags: " + tags.map(\.name).joined(separator: ", "))
+            }
+        }
     }
 
     /*
@@ -96,15 +123,16 @@ struct NodeRow: View {
         return joined
     }
 
-    /* The lead (where it is, or who can open it) and the rest (kept mark, date, size). */
+    /* The lead (where it is, or who can open it) and the rest (on Home who can open it, then the kept mark, date and size). */
     private var subtitleParts: (Text?, Text?) {
         let muted = Alpine.inkMuted
         var lead: Text?
         var parts: [Text] = []
-        if let location {
-            lead = Text(location).foregroundStyle(muted)
-        } else if access, let line = store.accessLine(for: item) {
-            lead = AccessText.line(line.link ?? line.text, link: line.link != nil)
+        let place = location ?? (recent ? store.location(of: item) : nil)
+        if let place { lead = Text(place).foregroundStyle(muted) }
+        if location == nil, access, let line = store.accessLine(for: item) {
+            let who = AccessText.line(line.link ?? line.text, link: line.link != nil)
+            if place == nil { lead = who } else { parts.append(who) }
         }
         // Put right here after someone's move or rename: said first, in the words' own colour, until it is looked at.
         if access, let restored = store.restoredLine(for: item) {
@@ -116,7 +144,7 @@ struct NodeRow: View {
             when = Text("Couldn’t be kept").foregroundStyle(Alpine.danger).fontWeight(.semibold)
         } else if let note, noteIsProblem {
             when = Text(note).foregroundStyle(Alpine.danger).fontWeight(.semibold)
-        } else if let label = note ?? changedLabel(recent ? item.recentAt ?? item.changed : item.modified) {
+        } else if let label = note ?? (recent ? changedLabel(item.recentAt ?? item.changed, time: false) : changedLabel(item.modified)) {
             when = Text(label).foregroundStyle(muted)
         }
         // Kept on this phone (a file, a folder, or a file kept with its folder): the phone mark leads the date, as on Android.
@@ -126,7 +154,7 @@ struct NodeRow: View {
             parts.append(when)
         }
         // A file's size after its date; a note (a kept size, "Trashed …") already says what matters.
-        if note == nil, location == nil, let size = item.size { parts.append(Text(formatBytes(Int64(size))).foregroundStyle(muted)) }
+        if note == nil, location == nil, !recent, let size = item.size { parts.append(Text(formatBytes(Int64(size))).foregroundStyle(muted)) }
         return (lead, parts.isEmpty ? nil : Self.join(parts))
     }
 
@@ -413,7 +441,8 @@ struct TagPill: View {
             Text(tag.name).font(.footnote.weight(.semibold))
         }
         .foregroundStyle(selected ? Alpine.onTint : Alpine.ink)
-        .padding(.horizontal, 10).frame(height: 28)
+        // Taller only as its text grows.
+        .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 28)
         .background(selected ? Alpine.tint : Alpine.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(selected ? Alpine.primary : Alpine.rule, lineWidth: 1))
         .accessibilityAddTraits(selected ? .isSelected : [])
