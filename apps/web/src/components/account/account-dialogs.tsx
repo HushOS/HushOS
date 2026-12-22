@@ -3,18 +3,11 @@ import type { SessionUser } from '@hushos/auth/protocol';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { DialogField } from '@/components/account/settings';
+import { Shell } from '@/components/account/dialog-shell';
 import { StepUpFields } from '@/components/auth/two-step-answer';
 import { Button } from '@/components/ui/button';
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-} from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
 import { succeedIdentity } from '@/lib/trust/contacts';
@@ -33,49 +26,6 @@ import { useStepUp } from '@/lib/auth/two-step';
  * proves it with OPAQUE and it never leaves this device. An account with two-step
  * sign-in on is asked for its second step in the same dialog, before anything changes.
  */
-
-function Shell({
-    open,
-    onOpenChange,
-    pending,
-    title,
-    description,
-    children,
-    footer,
-    onSubmit,
-}: {
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    pending: boolean;
-    title: string;
-    description?: ReactNode;
-    children: ReactNode;
-    footer: ReactNode;
-    onSubmit: () => void;
-}) {
-    return (
-        <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
-            <DialogContent className="sm:max-w-[480px]">
-                <form
-                    noValidate
-                    aria-busy={pending}
-                    className="contents"
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        onSubmit();
-                    }}
-                >
-                    <DialogHeader>
-                        <DialogTitle>{title}</DialogTitle>
-                        {description && <DialogDescription>{description}</DialogDescription>}
-                    </DialogHeader>
-                    {children}
-                    <DialogFooter>{footer}</DialogFooter>
-                </form>
-            </DialogContent>
-        </Dialog>
-    );
-}
 
 export function ChangePasswordDialog({
     user,

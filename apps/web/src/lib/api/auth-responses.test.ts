@@ -1228,6 +1228,7 @@ const expectedSchemas: Record<string, { 200: AnySchema }> = {
     'POST /api/auth/security/finish': { 200: successResponse },
     'GET /api/auth/storage': { 200: storageResponse },
     'GET /api/auth/recovery-key': { 200: recoveryBackupResponse },
+    'POST /api/auth/recovery-key': { 200: recoveryBackupResponse },
     'POST /api/auth/recovery-key/confirm': { 200: successResponse },
     'GET /api/auth/identity': { 200: identityResponse },
     'POST /api/auth/identity/upgrade': { 200: identityResponse },

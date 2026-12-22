@@ -716,6 +716,16 @@ export const authApi = new Elysia()
     .get('/auth/recovery-key', { response: { 200: recoveryBackupResponse } }, ({ sessionToken }) =>
         auth.getRecoveryBackup(sessionToken),
     )
+    // The same, with the password proved again (its start is /auth/devices/reauth): how the web asks
+    // for a phrase it didn't just make.
+    .post(
+        '/auth/recovery-key',
+        { body: deviceRemovalSchema, response: { 200: recoveryBackupResponse } },
+        ({ request, sessionToken, body }) => {
+            guardAuthMutation(request);
+            return auth.openRecoveryBackup(sessionToken, body);
+        },
+    )
     .post(
         '/auth/recovery-key/confirm',
         {

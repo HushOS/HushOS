@@ -3,6 +3,7 @@ import {
     hydrated,
     isHydrated,
     newPage,
+    openPhrase,
     PASSWORD,
     registerAccount,
     signupCode,
@@ -122,7 +123,7 @@ test('reset: the email typed, and the recovery kit chosen, before the script cam
     test.setTimeout(240_000);
     const first = await newPage(browser);
     const { email } = await registerAccount(first);
-    await first.goto('/app/recovery-key', { waitUntil: 'networkidle' });
+    await openPhrase(first);
     const [download] = await Promise.all([
         first.waitForEvent('download'),
         first.getByRole('button', { name: 'Download kit' }).click(),

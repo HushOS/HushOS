@@ -25,7 +25,8 @@ export function UnlockDevice({
     className,
 }: {
     user: { email: string };
-    onUnlocked?: () => void | Promise<void>;
+    /* `password`: what was just typed, for a page that would ask for it again at once. */
+    onUnlocked?: (password: string) => void | Promise<void>;
     /* In a dialog: Cancel beside Unlock. */
     onCancel?: () => void;
     className?: string;
@@ -60,7 +61,7 @@ export function UnlockDevice({
                 cue('success');
                 // Kept, and busy, while what unlocking opens takes over; emptied after,
                 // in case this form stays on screen.
-                await onUnlocked?.();
+                await onUnlocked?.(value.password);
                 form.reset();
             } catch (error) {
                 if (error instanceof TwoStepRequired) {
@@ -90,7 +91,7 @@ export function UnlockDevice({
                             owner={owner}
                             size={onCancel ? 'default' : 'lg'}
                             onSignedIn={async () => {
-                                await onUnlocked?.();
+                                await onUnlocked?.(form.state.values.password);
                                 setStep(null);
                                 form.reset();
                             }}

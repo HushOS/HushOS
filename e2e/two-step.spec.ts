@@ -5,6 +5,7 @@ import {
     hydrated,
     mailSubjects,
     newPage,
+    openPhrase,
     PASSWORD,
     registerAccount,
     saveKit,
@@ -357,9 +358,14 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     browser,
 }) => {
     test.setTimeout(420_000);
-    const { page, email } = await account(browser);
+    const { page, email, phrase } = await account(browser);
     const { app, codes } = await turnOn(page);
     await dialog(page).getByRole('button', { name: 'Done' }).click();
+
+    // Looking at the recovery phrase asks for the password alone, not for a step.
+    await openPhrase(page);
+    expect(await wordsOn(page)).toBe(phrase);
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
 
     // A new set: the password and the step, then ten codes that are none of the old ones.
     await rowMenu(page, 'backup codes', 'New codes');

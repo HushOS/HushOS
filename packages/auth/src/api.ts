@@ -31,6 +31,8 @@ export type LoginChallenge = {
     profileVersion: number;
 };
 /* The finished password exchange a device removal carries. */
+/* The recovery key, which opens into the 24 words in the worker, and whether they were saved. */
+export type RecoveryBackup = { userId: string; recovery: RecoveryEnvelope; confirmed: boolean };
 export type DeviceRemovalProof = { attemptToken: string; finishLoginRequest: string };
 export type RegistrationChallenge = {
     registrationResponse: string;
@@ -475,7 +477,9 @@ export interface AuthApi {
             credentialVersion: number;
         } & CryptoResults['recoverFinish'],
     ): Promise<unknown>;
-    recoveryBackup(): Promise<{ userId: string; recovery: RecoveryEnvelope; confirmed: boolean }>;
+    recoveryBackup(): Promise<RecoveryBackup>;
+    /* The same, with the password proved again (`devicesReauth` starts it). 403 for a wrong one. */
+    openRecoveryBackup(proof: DeviceRemovalProof): Promise<RecoveryBackup>;
     confirmRecoveryBackup(recoveryVersion: number): Promise<unknown>;
     storage(): Promise<{ storage: StorageAllowance | null }>;
     securityStart(input: {

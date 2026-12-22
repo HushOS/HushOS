@@ -18,6 +18,7 @@ import type {
     KeyRegistration,
     KeyRequestOptions,
     LoginSession,
+    RecoveryBackup,
     StepChallenge,
     StepInput,
     StepPurpose,
@@ -405,6 +406,17 @@ export function createAuthClient(
      */
     let heldOpens: string | null = null;
     const heldFirst = () => heldOpens !== null && heldOpens === store.getState().unlockedUserId;
+    /*
+     * The account whose recovery phrase was made in this tab and isn't saved yet: at sign-up, by a
+     * reset, or by a rotation. Its words are shown without asking for the password that was just
+     * typed. Until they are saved or this tab locks, and a reload forgets it: after that they are
+     * asked for like any others. Never told from the page's address, which anyone can type.
+     */
+    let phraseMade: string | null = null;
+    const madePhrase = (userId: string) => {
+        // Locked again before this ran: not theirs to see any more.
+        if (store.getState().unlockedUserId === userId) phraseMade = userId;
+    };
     const { store, canPersist } = createAuthStore();
     let restoring: Promise<void> | undefined;
     let busy = false;
@@ -455,6 +467,7 @@ export function createAuthClient(
             }
         epoch += 1;
         heldOpens = null;
+        phraseMade = null;
         pendingStep = undefined;
         askedWith = undefined;
         const active = transport;
@@ -1350,16 +1363,36 @@ export function createAuthClient(
                     identities?.clear().catch(() => {}),
                 ]);
             }),
-        recoveryBackup: async (user: SessionUser) => {
+        /* Whether this account's words were made here a moment ago and are still to be saved. */
+        phraseJustMade: (user: SessionUser) =>
+            phraseMade === user.id && store.getState().unlockedUserId === user.id,
+        /*
+         * The recovery phrase, to be shown: with the account's password, proved with the server each
+         * time, or without one for words just made (`phraseJustMade`). Whoever sits at an unlocked
+         * browser would otherwise read the words that open the account anywhere.
+         */
+        recoveryBackup: async (user: SessionUser, password?: string) => {
             if (store.getState().unlockedUserId !== user.id)
                 throw new Error('Unlock your account to view your recovery key.');
-            await initializeAccount(user);
-            const backup = await api.recoveryBackup();
-            const { phrase } = await rpc('backup', backup);
-            return { ...backup, phrase };
+            const asked = epoch;
+            const read = async (served: () => Promise<RecoveryBackup>) => {
+                await initializeAccount(user);
+                const backup = await served();
+                if (asked !== epoch) throw lockedSince();
+                const { phrase } = await rpc('backup', backup);
+                return { ...backup, phrase };
+            };
+            if (password === undefined) {
+                if (phraseMade !== user.id) throw new Error('Enter your password.');
+                return read(() => api.recoveryBackup());
+            }
+            return withPassword(password, (proof) => read(() => api.openRecoveryBackup(proof)));
         },
-        confirmRecoveryBackup: (recoveryVersion: number) =>
-            api.confirmRecoveryBackup(recoveryVersion),
+        confirmRecoveryBackup: async (recoveryVersion: number) => {
+            const done = await api.confirmRecoveryBackup(recoveryVersion);
+            phraseMade = null;
+            return done;
+        },
         storage: () => api.storage(),
         identity: () => api.identity(),
         identityHistory: () => api.identityHistory(),
@@ -1441,8 +1474,10 @@ export function createAuthClient(
                             },
                         },
                     );
-                    if (landed)
+                    if (landed) {
+                        madePhrase(user.id);
                         return { user, phrase: fresh, applied: true as const, storage: null };
+                    }
                     // Signed in, to an account that is not what this reset made: perhaps the
                     // password was the one it already had. The session was only the question.
                     lock();
@@ -1598,8 +1633,10 @@ export function createAuthClient(
                 // Signed in on what this change made (or the server said it was made): the app
                 // shows the new phrase itself. In every other case a rotation's words go to
                 // the page: with `uncertain`, beside the old ones until a sign-in settles it.
-                if (signedIn && landed)
+                if (signedIn && landed) {
+                    if (fresh) madePhrase(user.id);
                     return { signedIn: true, uncertain: false, storage: null, phrase: null };
+                }
                 return { signedIn, uncertain: !landed, storage, phrase: fresh };
             }),
         session: () => readSession(),
@@ -1920,7 +1957,9 @@ export function createAuthClient(
                 await api.registerFinish({ enrollmentId, name, ...finish });
                 try {
                     // A new account has no device here to prove: no need to read the store.
-                    return await login(email, password, { asNewDevice: true });
+                    const user = await login(email, password, { asNewDevice: true });
+                    madePhrase(user.id);
+                    return user;
                 } catch {
                     throw new Error('Your account was created. Please sign in to unlock it.');
                 }
