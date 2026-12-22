@@ -489,7 +489,7 @@ export type FamilySharing = {
      * shares that count as seen.
      */
     writeMark(workspaceId: string, mark: FamilySharesMark, seen?: true): void;
-    onCarried?(report: FamilyCarried): void;
+    onCarried?(report: FamilyCarried, change: FamilyKeyChange): void;
     /*
      * Shares and links the server ended but this device could not yet take off the folder's
      * list, by item and recipient, per folder, kept where the mark is until a later write takes
@@ -518,6 +518,11 @@ export type FamilyCarried = {
     fromRemoved: number;
     listUnchecked?: true;
 };
+/*
+ * Which key change a report is of: its folder, whether all of the folder got new keys or one item
+ * in it, and the epoch it went to, the same for a walk that stopped and was taken up again.
+ */
+export type FamilyKeyChange = { workspaceId: string; whole: boolean; epoch: number };
 export const FAMILY_SHARES_DOCUMENT = 'family-shares';
 /* A list is repaired, or read again, this often before this device goes on without it. */
 const LIST_TRIES = 3;
@@ -5673,7 +5678,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Never more from removed people than were carried, whatever a partial batch counted twice.
         carriedReport.fromRemoved = Math.min(carriedReport.fromRemoved, carriedReport.carried);
         if (carriedReport.carried || carriedReport.ended)
-            options.familyShares?.onCarried?.(carriedReport);
+            options.familyShares?.onCarried?.(carriedReport, {
+                workspaceId: ws,
+                whole: kind === 'folder' && rootParentId === null,
+                epoch: targetEpoch,
+            });
         if (pages.end()) throw new RotationUnopenedError(pages.unopened());
         return { rotated: done };
     }

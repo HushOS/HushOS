@@ -259,20 +259,57 @@ describe('what a key change tells the manager who ran it', () => {
     test('waits for whoever opens the page after it, until the next one or the sign-out', () => {
         const report = { carried: 1, fromRemoved: 1, ended: 0 };
         const shares = familySharing(USER, 'g1');
+        const change = { workspaceId: WS, whole: true, epoch: 2 };
         // Nobody listens: the manager is on People, and the shares are on another tab.
-        shares.onCarried!(report);
+        shares.onCarried!(report, change);
         expect(lastCarried('g1')).toEqual(report);
         expect(lastCarried('g2')).toBeNull();
-        shares.onCarried!({ ...report, carried: 0, fromRemoved: 0, ended: 2 });
+        shares.onCarried!({ carried: 0, fromRemoved: 0, ended: 2 }, { ...change, epoch: 3 });
         expect(lastCarried('g1')).toMatchObject({ carried: 0, ended: 2 });
         deviceSession.signedOut();
         signedInAgain();
         expect(lastCarried('g1')).toBeNull();
         const now = { ...report, carried: 4 };
-        familySharing(USER, 'g1').onCarried!(now);
+        familySharing(USER, 'g1').onCarried!(now, change);
         // A key change that was running when the account signed out ends after it.
-        shares.onCarried!(report);
+        shares.onCarried!(report, change);
         expect(lastCarried('g1')).toEqual(now);
+    });
+
+    test('every folder a removal re-keys counts: shares one of them ended aren’t covered by what another kept', () => {
+        const folder = (workspaceId: string, epoch: number, whole = true) => ({
+            workspaceId,
+            whole,
+            epoch,
+        });
+        const report = (carried: number, ended: number, fromRemoved = 0) => ({
+            carried,
+            ended,
+            fromRemoved,
+        });
+        // Each folder's client reports for itself, one after the other.
+        familySharing(USER, 'g3').onCarried!(
+            { ...report(1, 2), listUnchecked: true },
+            folder('w1', 5),
+        );
+        familySharing(USER, 'g3').onCarried!(report(3, 0, 1), folder('w2', 8));
+        const both = lastCarried('g3')!;
+        expect(both).toEqual({ ...report(4, 2, 1), listUnchecked: true });
+        expect(carriedWords(both)).toContain('2 shares ended.');
+        // The same object until something is reported, or the page showing it renders for ever.
+        expect(lastCarried('g3')).toBe(both);
+
+        const shares = familySharing(USER, 'g3');
+        // A walk that stopped and went on reports the rest of the same change.
+        shares.onCarried!(report(2, 1), folder('w2', 8));
+        expect(lastCarried('g3')).toMatchObject(report(6, 3, 1));
+        // One item's new keys: its share was counted with its folder's; the one that ended wasn't.
+        shares.onCarried!(report(1, 1), folder('w1', 9, false));
+        expect(lastCarried('g3')).toMatchObject(report(6, 4, 1));
+        // The folder's next change says what is kept now, and what ended before still did.
+        shares.onCarried!(report(4, 0), folder('w2', 11));
+        expect(lastCarried('g3')).toMatchObject(report(5, 4, 0));
+        expect(lastCarried('g2')).toBeNull();
     });
 
     test('says the list could not be checked only when that is why shares ended', () => {

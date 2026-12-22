@@ -53,7 +53,7 @@ export function narrows(from: SharingPolicy, to: SharingPolicy) {
 }
 
 /*
- * What the last key change on this device did with the family's shares, for the manager who ran it:
+ * What this tab's key changes did with the family's shares, for the manager who ran them:
  * on Sharing, and on People, where removing someone starts one.
  */
 export function CarriedShares({ groupId }: { groupId: string }) {

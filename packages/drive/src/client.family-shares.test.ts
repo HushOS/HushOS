@@ -368,6 +368,7 @@ describe('a family folder’s walk and its list', () => {
         const sent: Record<string, unknown>[] = [];
         const puts: { version: number; envelope: string; keyVersion?: number }[] = [];
         const reports: FamilyCarried[] = [];
+        const changes: unknown[] = [];
         let worked = false;
         const rpc = (async (operation: string, input: Record<string, unknown>) => {
             switch (operation) {
@@ -458,10 +459,13 @@ describe('a family folder’s walk and its list', () => {
                 rosters: async () => [],
                 readMark: () => ({ seen: [[1, 1, 'old', []]] }),
                 writeMark: (_ws, mark) => marks.push(mark),
-                onCarried: (report) => reports.push(report),
+                onCarried: (report, change) => {
+                    reports.push(report);
+                    changes.push(change);
+                },
             },
         });
-        return { client, marks, sent, puts, reports };
+        return { client, marks, sent, puts, reports, changes };
     }
     const node = { id: 'n1', workspaceId: WS, keyEpoch: 1, kind: 'file', parentId: null };
     const read = { seen: [[2, 3, 'read', []]] };
@@ -510,6 +514,8 @@ describe('a family folder’s walk and its list', () => {
         });
         await h.client.rotate(node as never);
         expect(h.reports).toEqual([{ carried: 0, ended: 1, fromRemoved: 0 }]);
+        // One file's new keys, not its folder's: what the rest of the folder kept still stands.
+        expect(h.changes).toEqual([{ workspaceId: WS, whole: false, epoch: 9 }]);
     });
 });
 

@@ -1,6 +1,12 @@
 import type { FamilySharesMark } from '@hushos/crypto';
 import { MAX_FAMILY_SHARES, rowsInReach } from '@hushos/crypto/family-shares';
-import type { FamilyCarried, FamilyLive, FamilyPair, FamilySharing } from '@hushos/drive/client';
+import type {
+    FamilyCarried,
+    FamilyKeyChange,
+    FamilyLive,
+    FamilyPair,
+    FamilySharing,
+} from '@hushos/drive/client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
 import { deviceSession } from '@/lib/account/device-session';
 import { groupsApi } from '@/lib/groups/api';
@@ -265,15 +271,62 @@ export function writePending(
 }
 
 /*
- * What this tab's last key change did with a family's shares, for the manager who ran it. Kept until
- * the next one or the sign-out: someone is removed on one tab of the family's page and the shares are
- * listed on another, so whoever shows it may not be on the page when it comes.
+ * What this tab's key changes did with a family's shares, for the manager who ran them. Kept until
+ * the sign-out: someone is removed on one tab of the family's page and the shares are listed on
+ * another, so whoever shows it may not be on the page when it comes. A removal gives every folder
+ * new keys, and each reports for itself, so the folders are told apart: what was kept is as each
+ * folder's latest change left it, and what ended adds up, never replaced by a later report.
  */
-const carried = new Map<string, { session: SharesSession; report: FamilyCarried }>();
+type FolderCarried = { report: FamilyCarried; epoch: number | null };
+type HeldCarried = {
+    session: SharesSession;
+    folders: Map<string, FolderCarried>;
+    total: FamilyCarried;
+};
+const carried = new Map<string, HeldCarried>();
 const carriedListeners = new Set<() => void>();
+/* The same object until the next report: useSyncExternalStore reads it on every render. */
 export function lastCarried(groupId: string) {
     const held = carried.get(groupId);
-    return held && stillOn(held.session) ? held.report : null;
+    return held && stillOn(held.session) ? held.total : null;
+}
+const added = (a: FamilyCarried, b: FamilyCarried): FamilyCarried => ({
+    carried: a.carried + b.carried,
+    ended: a.ended + b.ended,
+    fromRemoved: a.fromRemoved + b.fromRemoved,
+    ...(a.listUnchecked || b.listUnchecked ? { listUnchecked: true as const } : {}),
+});
+/* A folder's report joined with what it reported before. */
+function joined(
+    before: FolderCarried | undefined,
+    report: FamilyCarried,
+    { whole, epoch }: FamilyKeyChange,
+): FolderCarried {
+    const at = whole ? epoch : null;
+    if (!before) return { report, epoch: at };
+    const ended = { ...before.report, carried: 0, fromRemoved: 0 };
+    // The rest of a change that stopped part way.
+    if (whole && before.epoch === epoch) return { report: added(before.report, report), epoch };
+    // A new one of the whole folder: what it kept is all there is to keep.
+    if (whole) return { report: added(ended, report), epoch };
+    // One item's: its shares are already among those the folder kept, unless they ended now.
+    return {
+        report: added(before.report, { ...report, carried: 0, fromRemoved: 0 }),
+        epoch: before.epoch,
+    };
+}
+function keepCarried(
+    groupId: string,
+    session: SharesSession,
+    report: FamilyCarried,
+    change: FamilyKeyChange,
+) {
+    const held = carried.get(groupId);
+    const folders = new Map(held && stillOn(held.session) ? held.folders : []);
+    folders.set(change.workspaceId, joined(folders.get(change.workspaceId), report, change));
+    const total = [...folders.values()].map((folder) => folder.report).reduce(added);
+    carried.set(groupId, { session, folders, total });
+    for (const listener of carriedListeners) listener();
 }
 export function onFamilyCarried(listener: () => void) {
     carriedListeners.add(listener);
@@ -323,10 +376,8 @@ export function familySharing(
         writeMark: (workspaceId, mark, seen) => writeMark(userId, workspaceId, mark, seen, session),
         readPending: (workspaceId) => readPending(userId, workspaceId),
         writePending: (workspaceId, pairs) => writePending(userId, workspaceId, pairs, session),
-        onCarried: (report) => {
-            if (!stillOn(session)) return;
-            carried.set(groupId, { session, report });
-            for (const listener of carriedListeners) listener();
+        onCarried: (report, change) => {
+            if (stillOn(session)) keepCarried(groupId, session, report, change);
         },
         live: (workspaceId) => liveShares(groupId, workspaceId),
         onRepaired: (workspaceId, ending) => {
