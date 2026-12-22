@@ -81,7 +81,7 @@ This is the new part, and it is what makes rule 3 (shares outlive the sharer) sa
 
 - **Managers:** a "Shared outside the family" list in family settings, with each item, who shared it, to whom or by link, and an End button.
 - **Members:** see and end their own shares.
-- **Who can open:** the column and Info on an item list the family plus everyone it is shared with.
+- **Who can open:** the column ("Shared with" on the web) and Info on an item list the family plus everyone it is shared with.
 - **Recipients (owner, 2026-12-02):** someone outside the family sees a share from a family folder as "<sharer> in <family>", whoever sealed it last, and their device checks the share's record against the sharer's identity it trusts (a pin, or one pinned on first sight): signed by them, for this item, this recipient and their keys. "Unverified" shows only when that check fails. The recipient learns the family's name and the sharer's, nothing more.
 
 ### 6. What changes where

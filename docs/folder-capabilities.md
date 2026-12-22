@@ -26,7 +26,7 @@ Every client shows My files, a family folder and something shared with you throu
 | Tags (2)                                                                             | yes  | writable              | no                                           |
 | Share with people, links                                                             | yes  | allowed (3)           | no                                           |
 | Remove location and camera details, as Share and New link go to a photo (5)          | yes  | allowed, writable (5) | no                                           |
-| Who can open (Info and the list's column)                                            | yes  | yes (3)               | no                                           |
+| Who can open (Info and the list's column, "Shared with" on the web)                  | yes  | yes (3)               | no                                           |
 | Save a copy to My files                                                              | no   | no                    | yes                                          |
 | Report                                                                               | no   | no                    | yes                                          |
 | Restore, delete forever (from the Trash)                                             | yes  | writable              | no (4)                                       |

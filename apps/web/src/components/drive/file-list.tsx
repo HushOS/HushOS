@@ -393,11 +393,12 @@ export function MarqueeBox({ marquee }: { marquee: Marquee | null }) {
 
 /*
  * The name cell of a list row: the thumbnail, the name with the Unverified
- * shield right after it, and the item's tags on a line of their own under the
- * name. The name always keeps the width; nothing sits beside it but the
- * shield, so a long name, a mark and tags never crowd each other or spill into
- * the next column, on a phone or a desk. Rows stay one height: with tags the
- * two lines share the space one line and the padding had.
+ * shield right after it, and the item's tags: beside the name in a list wide
+ * enough (`tagsClass`, from LIST_COLUMN or useListColumns), where they give up
+ * their room before the name does, and otherwise on a line of their own under
+ * it, so a long name, a mark and tags never crowd each other or spill into the
+ * next column. Rows stay one height: two lines share the space one line and
+ * the padding had. A restored item's line is always the second one.
  *
  * The padding with the thumbnail and the name are two targets side by side
  * that both select; only the name's text opens. The thumbnail's is out of the
@@ -409,6 +410,7 @@ export function RowName({
     thumbnail,
     name,
     tags,
+    tagsClass = LIST_COLUMN.tags,
     onSelect,
 }: {
     node: Pick<DriveNode, 'id' | 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'> &
@@ -416,6 +418,7 @@ export function RowName({
     thumbnail: ReactNode;
     name: ReactNode;
     tags?: ReactNode;
+    tagsClass?: string;
     onSelect: (event: MouseEvent) => void;
 }) {
     const { restored, id: restoredId } = useRestoredLine(node);
@@ -432,8 +435,13 @@ export function RowName({
             >
                 {thumbnail}
             </button>
-            <span className="flex min-w-0 flex-col justify-center gap-0.5 py-1">
-                <span className="flex min-w-0 items-center gap-0.5">
+            <span
+                className={cn(
+                    'flex min-w-0 flex-col justify-center gap-0.5 py-1',
+                    !restored && tagsClass,
+                )}
+            >
+                <span className="flex max-w-full min-w-0 items-center gap-0.5">
                     <button
                         type="button"
                         data-row-name
@@ -776,10 +784,9 @@ export function SortButton({
 }
 
 /*
- * A centred empty, error or waiting state: a short title, one line, actions. A list's
- * empty state has no mark above it. A page that is nothing but its empty state (Family,
- * for someone in none) may carry one plain icon, the place's own: a glyph, never a tile
- * (DESIGN.md), as the phones' empty screens do.
+ * An empty, error or waiting page, one design for all of them (DESIGN.md): centred in the room
+ * its page has, a plain icon (the place's own from the sidebar, a glyph and never a tile), a
+ * short title, one line at most, then the actions, the first of them the page's one blue button.
  */
 export function EmptyState({
     icon: Icon,
@@ -797,11 +804,16 @@ export function EmptyState({
     return (
         <div
             className={cn(
-                'flex flex-col items-center gap-2 px-6 py-16 text-center sm:py-24',
+                'flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center',
                 className,
             )}
         >
-            {Icon && <Icon aria-hidden="true" className="mb-2 size-8 text-muted-foreground" />}
+            {Icon && (
+                <Icon
+                    aria-hidden="true"
+                    className="mb-2 size-9 stroke-[1.75] text-muted-foreground"
+                />
+            )}
             <h2 className="text-xl font-bold tracking-[-0.01em] text-balance">{title}</h2>
             {body && (
                 <p className="max-w-[25.2em] text-[15px] leading-snug text-muted-foreground">
@@ -853,10 +865,11 @@ export function RowMenuButton(props: ComponentProps<typeof Button>) {
  * Which of a file list's columns show, by the list's own width (`@container/list` on the
  * column it sits in) rather than the window's: the Info panel takes 332px beside it, so at
  * 1024px the list is about 440px wide. The name column keeps at least 320px (about 230px of
- * name beside its mark). As room runs out Size goes first, then Changed; Who can open, the
+ * name beside its mark). As room runs out Size goes first, then Changed; Shared with, the
  * list's main signal, goes last, at a fixed 176px (`w-44`), leaving the name and its menu as
- * on a phone. Lists without Who can open (family and shared folders, a tag's list) keep
- * Changed and Size longer. Info says all three for the item it shows.
+ * on a phone. Lists without Shared with (family and shared folders, a tag's list) keep
+ * Changed and Size longer. Info says all three for the item it shows. `tags`: a row's tags go
+ * beside its name where the name column has at least 416px with every column shown.
  */
 export const LIST_COLUMN = {
     access: 'hidden @min-[35rem]/list:table-cell',
@@ -864,6 +877,7 @@ export const LIST_COLUMN = {
     size: 'hidden @min-[52rem]/list:table-cell',
     changedAlone: 'hidden @min-[34rem]/list:table-cell',
     sizeAlone: 'hidden @min-[41rem]/list:table-cell',
+    tags: '@min-[58rem]/list:flex-row @min-[58rem]/list:items-center @min-[58rem]/list:justify-start @min-[58rem]/list:gap-2.5',
 } as const;
 
 /*
@@ -872,11 +886,28 @@ export const LIST_COLUMN = {
  * container (`@container`) around rows with inline SVG marks that are drawn again as the list
  * scrolls throws the scroll back, to where it was or to the top (Safari's engine 27.2, and
  * Playwright's WebKit): a list that redraws on every scroll can't sit in one. The other lists
- * never redraw on scroll and keep LIST_COLUMN. `alone`: no Who can open column (a family or
+ * never redraw on scroll and keep LIST_COLUMN. `alone`: no Shared with column (a family or
  * shared folder), so Changed and Size keep their room longer. Each value is a class for the
  * column's header and cells.
  */
 export function useListColumns(element: HTMLElement | null, alone: boolean) {
+    const rem = useWidthInRem(element);
+    // Until the list is measured, every column: the first frame of a desk-sized list.
+    const from = (min: number) => (rem === null || rem >= min ? '' : 'hidden');
+    return {
+        access: from(35),
+        changed: from(alone ? 34 : 45),
+        size: from(alone ? 41 : 52),
+        /* RowName's `tagsClass`, the same way. */
+        tags:
+            rem === null || rem >= (alone ? 47 : 58)
+                ? 'flex-row items-center justify-start gap-2.5'
+                : '',
+    };
+}
+
+/* An element's width in whole rem, measured before the frame is drawn; null until it is. */
+export function useWidthInRem(element: HTMLElement | null) {
     const [rem, setRem] = useState<number | null>(null);
     const measure = useCallback(() => {
         const width = element?.getBoundingClientRect().width ?? 0;
@@ -900,13 +931,7 @@ export function useListColumns(element: HTMLElement | null, alone: boolean) {
         // oxlint-disable-next-line react/set-state-in-effect -- the width is the DOM's, read after layout
         if (shown) measure();
     }, [shown, measure]);
-    // Until the list is measured, every column: the first frame of a desk-sized list.
-    const from = (min: number) => (rem === null || rem >= min ? '' : 'hidden');
-    return {
-        access: from(35),
-        changed: from(alone ? 34 : 45),
-        size: from(alone ? 41 : 52),
-    };
+    return rem;
 }
 
 /*

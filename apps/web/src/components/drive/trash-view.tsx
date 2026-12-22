@@ -526,17 +526,18 @@ export function TrashView({
             {trash.isPending && <SkeletonRows />}
             {trash.isError && (
                 <EmptyState
+                    icon={Trash2Icon}
                     title="The Trash couldn’t be opened"
                     body={`${trashError(trash.error)} Nothing in it has been deleted.`}
                 >
-                    <Button variant="outline" onClick={() => void trash.refetch()}>
+                    <Button onClick={() => void trash.refetch()}>
                         <RotateCcwIcon />
                         Try again
                     </Button>
                 </EmptyState>
             )}
             {trash.data && rows.length === 0 && !trash.data.unopened && (
-                <EmptyState title="Trash is empty" body={place.words.empty} />
+                <EmptyState icon={Trash2Icon} title="Trash is empty" body={place.words.empty} />
             )}
             {rows.length > 0 && (
                 <table

@@ -44,6 +44,7 @@ import {
 } from '@/components/drive/file-list';
 import { folderTint } from '@/components/marks/folder-mark';
 import { FileMark } from '@/components/drive/file-mark';
+import { NodeFace } from '@/components/drive/node-face';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { InfoDialog } from '@/components/drive/dialogs/info-dialog';
 import { MoveDialog } from '@/components/drive/dialogs/move-dialog';
@@ -69,7 +70,7 @@ import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
 import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { isTyping, keyLabel } from '@/components/drive/shortcuts';
-import { AddMenu } from '@/components/drive/add-menu';
+import { AddFirst, AddMenu, DROP_HINT } from '@/components/drive/add-menu';
 import {
     UploadInputs,
     useDropZone,
@@ -116,7 +117,6 @@ import {
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
-import { previewKind } from '@/lib/viewers/previews';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
@@ -124,7 +124,6 @@ import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
 import { trashSelection } from '@/lib/drive/trash-selection';
 import { restoredSeen } from '@/lib/drive/restored';
-import { useThumbnail } from '@/lib/viewers/thumbnails';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import {
     draggable,
@@ -144,8 +143,10 @@ import {
     ChevronRightIcon,
     CopyIcon,
     FileUpIcon,
+    FolderOpenIcon,
     FolderPlusIcon,
     FolderUpIcon,
+    FolderXIcon,
     LayoutGridIcon,
     ListChecksIcon,
     ListIcon,
@@ -208,26 +209,6 @@ function folderLink(here: Here, folderId: string) {
 }
 
 const VIEW_KEY = 'hushos.drive.view';
-
-/* A tile's face: a photo or a video frame fills it; everything else is its mark, centred. */
-function NodeFace({ node }: { node: DriveNode }) {
-    const url = useThumbnail(node);
-    const kind = previewKind(node);
-    if (url && (kind === 'image' || kind === 'video'))
-        return (
-            <>
-                <img src={url} alt="" draggable={false} className="size-full object-cover" />
-                {kind === 'video' && (
-                    <span className="absolute flex size-10 items-center justify-center rounded-full bg-black/45">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="white">
-                            <path d="M8 5.5v13l11-6.5z" />
-                        </svg>
-                    </span>
-                )}
-            </>
-        );
-    return <FileMark node={node} size="large" />;
-}
 
 /*
  * The name itself is a link, so a modifier-click opens the folder or the
@@ -368,6 +349,7 @@ const ListRow = memo(function ListRow({
     accessColumn,
     changedColumn,
     sizeColumn,
+    tagsClass,
     menu,
 }: ItemProps & {
     mobile: boolean;
@@ -380,10 +362,12 @@ const ListRow = memo(function ListRow({
     inherited: boolean;
     /* Who opens an item nothing is shared from (AccessCell `alone`): the family, in its folder. */
     accessAlone?: string | null;
-    /* The Who can open column's class (useListColumns), or null without one (shared folders). */
+    /* The Shared with column's class (useListColumns), or null without one (shared folders). */
     accessColumn: string | null;
     changedColumn: string;
     sizeColumn: string;
+    /* Where the tags go (useListColumns). */
+    tagsClass: string;
     menu: NodeMenuHandle;
 }) {
     const tagIds = registry ? tagsOf(registry, node.id) : [];
@@ -446,6 +430,7 @@ const ListRow = memo(function ListRow({
                             />
                         )
                     }
+                    tagsClass={tagsClass}
                 />
             </td>
             {accessColumn !== null && (
@@ -887,7 +872,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     useHotkey('T', () => can.tags && setTagging(selection), { enabled: idle });
     useHotkey('Backspace', () => can.change && void trash(selection), { enabled });
     useHotkey('Delete', () => can.change && void trash(selection), { enabled });
-    /* This folder itself: what may be added to it, and whether Who can open is shown. */
+    /* This folder itself: what may be added to it, and whether Shared with is shown. */
     const folderNode = crumbs.at(-1);
     const thisFolder = folderCapabilities(
         folderNode
@@ -896,10 +881,10 @@ export function FolderView({ folderId }: { folderId: string }) {
               ? { kind: 'family', ...scope.family }
               : { kind: 'mine' },
     );
-    // Without a Who can open column (a family or shared folder), Changed and Size keep their room longer.
+    // Without a Shared with column (a family or shared folder), Changed and Size keep their room longer.
     // The column the list sits in, whose width decides its columns (useListColumns).
     const [listBox, setListBox] = useState<HTMLDivElement | null>(null);
-    // Who can open (folderCapabilities `whoCanOpen`): in My files from this person's own sharing;
+    // Shared with (folderCapabilities `whoCanOpen`): in My files from this person's own sharing;
     // in a family folder from the folder's shares and links, which every member sees, as in Info.
     const showAccess = thisFolder.whoCanOpen;
     const ownAccess = showAccess && !area;
@@ -1536,35 +1521,30 @@ export function FolderView({ folderId }: { folderId: string }) {
                         />
                     )}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1">
                     <SortMenu
                         order={order}
                         onOrder={setOrder}
                         open={sortMenuOpen}
                         onOpenChange={setSortMenuOpen}
                     />
-                    <fieldset className="m-0 flex min-w-0 items-center rounded-md border border-input bg-panel p-0.5">
-                        <legend className="sr-only">View</legend>
-                        {(
-                            [
-                                ['list', 'Show as list', ListIcon],
-                                ['grid', 'Show as grid', LayoutGridIcon],
-                            ] as const
-                        ).map(([value, label, Icon]) => (
-                            <button
-                                key={value}
-                                type="button"
-                                aria-label={label}
-                                aria-pressed={view === value}
-                                title={label}
-                                onClick={() => setView(value)}
-                                className="flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-                            >
-                                <Icon className="size-4" aria-hidden="true" />
-                            </button>
-                        ))}
-                    </fieldset>
-                    {folder && canAdd && (
+                    {/* The other way to see the folder: one button, named by what it does. */}
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={view === 'list' ? 'Show as grid' : 'Show as list'}
+                        title={view === 'list' ? 'Show as grid' : 'Show as list'}
+                        onClick={() => setView(view === 'list' ? 'grid' : 'list')}
+                        className="text-muted-foreground hover:text-foreground"
+                    >
+                        {view === 'list' ? (
+                            <LayoutGridIcon aria-hidden="true" />
+                        ) : (
+                            <ListIcon aria-hidden="true" />
+                        )}
+                    </Button>
+                    {/* An empty folder's own buttons add to it. */}
+                    {folder && canAdd && drawn.length > 0 && (
                         <AddMenu
                             picker={picker}
                             onNewFolder={canMakeFolder ? () => setCreating(true) : null}
@@ -1619,10 +1599,11 @@ export function FolderView({ folderId }: { folderId: string }) {
                         {listing.isPending && <SkeletonRows />}
                         {listing.isError && (
                             <EmptyState
+                                icon={FolderXIcon}
                                 title="This folder couldn’t be opened"
                                 body={driveError(listing.error)}
                             >
-                                <Button variant="outline" onClick={() => void listing.refetch()}>
+                                <Button onClick={() => void listing.refetch()}>
                                     <RotateCcwIcon />
                                     Try again
                                 </Button>
@@ -1630,33 +1611,16 @@ export function FolderView({ folderId }: { folderId: string }) {
                         )}
                         {listing.data && drawn.length === 0 && (
                             <EmptyState
+                                icon={FolderOpenIcon}
                                 title="Nothing here yet"
-                                body={
-                                    !canAdd
-                                        ? 'When something is added to this folder, it shows up here.'
-                                        : 'Drop or paste files anywhere on this page, or use Add.'
-                                }
+                                // A finger can't drop files.
+                                body={canAdd && !coarse && DROP_HINT}
                             >
                                 {canAdd && (
-                                    <>
-                                        {/* Outline: the header's Add is the page's one blue button. */}
-                                        <Button
-                                            variant="outline"
-                                            onClick={() => picker.current?.pickFiles()}
-                                        >
-                                            <FileUpIcon />
-                                            Upload files
-                                        </Button>
-                                        {canMakeFolder && (
-                                            <Button
-                                                variant="outline"
-                                                onClick={() => setCreating(true)}
-                                            >
-                                                <FolderPlusIcon />
-                                                New folder
-                                            </Button>
-                                        )}
-                                    </>
+                                    <AddFirst
+                                        picker={picker}
+                                        onNewFolder={canMakeFolder ? () => setCreating(true) : null}
+                                    />
                                 )}
                             </EmptyState>
                         )}
@@ -1735,7 +1699,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                     'w-44 text-left text-xs font-semibold text-muted-foreground',
                                                 )}
                                             >
-                                                Who can open
+                                                Shared with
                                             </th>
                                         )}
                                         <th
@@ -1791,6 +1755,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                                 accessColumn={showAccess ? columns.access : null}
                                                 changedColumn={changedColumn}
                                                 sizeColumn={sizeColumn}
+                                                tagsClass={columns.tags}
                                                 menu={moreMenu}
                                             />
                                         );
@@ -2112,6 +2077,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                               <AccessCell
                                   access={access.get(node.id)}
                                   inherited={inheritedFrom !== null}
+                                  alone="Only you"
                               />
                           )
                 }
@@ -2478,7 +2444,8 @@ function SortMenu({
     return (
         <DropdownMenu open={open} onOpenChange={onOpenChange}>
             <DropdownMenuTrigger
-                render={<Button variant="outline" size="icon" aria-label="Sort" title="Sort" />}
+                render={<Button variant="ghost" size="icon" aria-label="Sort" title="Sort" />}
+                className="text-muted-foreground hover:text-foreground"
             >
                 <ArrowDownUpIcon aria-hidden="true" />
             </DropdownMenuTrigger>

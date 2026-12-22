@@ -969,9 +969,10 @@ test.describe.serial('removal, leaving and key changes', () => {
             timeout: 90_000,
         });
         // A new folder would be wrapped under Trips' old key: not offered while it waits.
-        await ana.page.getByRole('button', { name: 'Add', exact: true }).click();
-        await expect(ana.page.getByRole('menuitem', { name: /new folder/i })).toBeDisabled();
-        await ana.page.keyboard.press('Escape');
+        // Trips is empty, so its own buttons add to it, in Add's place.
+        await expect(ana.page.getByRole('button', { name: 'Upload files' })).toBeVisible();
+        await expect(ana.page.getByRole('button', { name: 'New folder' })).toHaveCount(0);
+        await expect(ana.page.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
         await ana.page
             .locator('input[type=file]')
             .first()
