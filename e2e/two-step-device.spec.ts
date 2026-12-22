@@ -18,8 +18,8 @@ test.beforeEach(() => {});
 
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const section = (p: Page) => p.getByRole('region', { name: 'Two-step sign-in' });
-const activity = (p: Page) => section(p).getByRole('list', { name: 'Recent security activity' });
-const stepHeading = (p: Page) => p.getByRole('heading', { name: 'One more step' });
+const activity = (p: Page) => p.getByRole('list', { name: 'Recent security activity' });
+const stepHeading = (p: Page) => p.getByRole('heading', { name: 'Approve on another device' });
 /* The asking side: what it shows of its request, by state. */
 const ask = (scope: Page | Locator, state: string) => scope.locator(`[data-device-ask=${state}]`);
 /* The answering side: the requests waiting, as rows of Your devices, and the dialog that answers. */
@@ -28,16 +28,15 @@ const answer = (p: Page) => p.locator('[data-approval-answer]');
 const toast = (p: Page, words: string) =>
     p.locator('[data-slot=toast]').getByText(words, { exact: true });
 const WRONG = 'Wrong answer to the second step, with another device';
-/*
- * The lines of Recent activity that say a step failed with another device. The list shows its
- * five newest lines until it is asked for all of them, so it is asked first: a failure is
- * logged for good, not for as long as it is among the last five.
- */
-async function failedSteps(page: Page) {
+/* The account's whole log, on its own page: a line there is there for good. */
+async function openActivity(page: Page) {
     await openAccount(page);
-    await expect(activity(page)).toBeVisible();
-    const all = section(page).getByRole('button', { name: /^Show all \d+$/ });
-    if (await all.isVisible()) await all.click();
+    await page.getByRole('link', { name: 'See all recent activity' }).click();
+    await expect(activity(page)).toBeVisible({ timeout: 60_000 });
+}
+/* The lines of it that say a step failed with another device. */
+async function failedSteps(page: Page) {
+    await openActivity(page);
     return activity(page).getByText(WRONG, { exact: true });
 }
 const REFUSED = 'Your other device didn’t approve this.';
@@ -131,22 +130,30 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
 
     // Turning it on from A. The method is offered because another device is signed in.
     await expect(section(a).locator('[data-two-step=off]')).toBeVisible();
-    await section(a).getByRole('button', { name: 'Turn on Approve on another device' }).click();
+    await section(a).getByRole('button', { name: 'Turn on two-step sign-in' }).click();
     const setup = dialog(a);
-    await expect(setup.getByRole('heading', { name: 'Turn on two-step sign-in?' })).toBeVisible();
+    await setup.getByRole('button', { name: 'Approve on another device' }).click();
+    const first = setup.getByRole('heading', { name: 'Approve on another device' });
+    await expect(first).toBeVisible();
     // The person chooses which device approves. Its name is its own word for itself, so even
     // the only one there is not chosen for them, and nothing is asked until they choose.
-    const choices = setup.getByRole('group', { name: 'Device that will approve' });
+    const choices = setup.getByRole('radiogroup', { name: 'Device that will approve' });
     await expect(choices.getByRole('radio')).toHaveCount(1);
     await expect(choices.getByRole('radio')).not.toBeChecked();
-    const approver = (await choices.locator('label').innerText()).trim();
+    const approver = await choices
+        .getByRole('radio')
+        .evaluate((radio) =>
+            document.getElementById(radio.getAttribute('aria-labelledby')!)!.innerText.trim(),
+        );
     expect(approver).not.toBe('');
-    // The other devices are offered for removal, as whenever the step is turned on.
-    await expect(setup.getByRole('checkbox', { name: /Remove my other devices/ })).toBeChecked();
+    await expect(choices.getByRole('radio')).toHaveAccessibleName(approver);
+    // The one other device is the one that will approve, and stays: none is left to offer to sign
+    // out. With more, the offer is there, ticked (account-two-step.test.tsx).
+    await expect(setup.getByRole('checkbox', { name: /^Remove my/ })).toHaveCount(0);
     await setup.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await setup.getByRole('button', { name: 'Continue' }).click();
     await expect(setup.getByText('Choose the device that will approve.')).toBeVisible();
-    await expect(setup.getByRole('heading', { name: 'Turn on two-step sign-in?' })).toBeVisible();
+    await expect(first).toBeVisible();
     await choices.getByRole('radio').check();
     await setup.getByRole('button', { name: 'Continue' }).click();
     await expect(setup.getByRole('heading', { name: `Approve on ${approver}` })).toBeVisible({
@@ -179,7 +186,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     };
     const field = setup.getByLabel(`Code on ${approver}`);
     await expect(field).toHaveCount(0);
-    const first = await approveOn(b);
+    const drawn = await approveOn(b);
     await expect(field).toBeVisible({ timeout: 30_000 });
     await expect(setup.locator('[data-device-code]')).toHaveCount(0);
     await expect(setup.getByRole('img', { name: 'QR code for your other device' })).toHaveCount(0);
@@ -187,7 +194,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     // the server can tell: one try, this request is over, and it is a failed step.
     const turnOnButton = setup.getByRole('button', { name: 'Turn on', exact: true });
     await expect(turnOnButton).toBeDisabled();
-    await field.fill(another(first));
+    await field.fill(another(drawn));
     await turnOnButton.click();
     await expect(
         setup.getByText('That code didn’t match, so nothing was turned on.'),
@@ -215,6 +222,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     await expect(setup).toHaveCount(0);
     await expect(section(a).locator('[data-two-step=on]')).toBeVisible({ timeout: 60_000 });
     await expect(section(a).locator('[data-two-step-device=on]')).toBeVisible();
+    await openActivity(a);
     await expect(activity(a)).toContainText('Two-step sign-in turned on');
     await expect
         .poll(async () => (await mailSubjects(email)).join('\n'), { timeout: 30_000 })
@@ -237,14 +245,14 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     // The other ways are behind Use another way, and coming back shows the same request: it is
     // not made again, so A still has the one to answer.
     await b.getByRole('button', { name: 'Use another way' }).click();
-    await expect(b.getByRole('button', { name: /^Use (your|a) / })).toHaveText([
-        'Use a backup code',
-        'Use your recovery phrase',
-    ]);
-    await b.getByRole('button', { name: 'Use a backup code' }).click();
-    await expect(b.getByLabel('Backup code')).toBeVisible();
+    const ways = b.getByRole('list', { name: 'Other ways' }).getByRole('button');
+    await expect(ways).toHaveCount(2);
+    await expect(ways.nth(0)).toHaveAccessibleName('Backup code');
+    await expect(ways.nth(1)).toHaveAccessibleName('Recovery phrase');
+    await ways.nth(0).click();
+    await expect(b.getByRole('textbox', { name: 'Backup code' })).toBeVisible();
     await b.getByRole('button', { name: 'Use another way' }).click();
-    await b.getByRole('button', { name: 'Use another device' }).click();
+    await b.getByRole('button', { name: 'Another device', exact: true }).click();
     await expect(ask(b, 'waiting')).toContainText(
         'Choose Answer in HushOS on another device, or scan this with your phone.',
     );
@@ -289,7 +297,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     await typeCode(a, third);
     await expect(toast(a, 'Approved')).toBeVisible({ timeout: 60_000 });
     await expect(b).toHaveURL(/\/app/, { timeout: 60_000 });
-    await openAccount(a);
+    await openActivity(a);
     await expect(activity(a)).toContainText('Signed in with your password and another device');
     await expect(await failedSteps(a)).toHaveCount(3);
     await openDevices(a);
@@ -298,7 +306,8 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
 
     // A change, on devices newer than seven days: another device is not a way to confirm it.
     // The form says its usual way is out in one line, and opens on the next.
-    await section(a).getByRole('button', { name: 'Turn off Approve on another device' }).click();
+    await section(a).getByRole('button', { name: 'More for Approve on another device' }).click();
+    await a.getByRole('menuitem', { name: 'Turn off' }).click();
     const off = dialog(a);
     await expect(off.getByRole('heading', { name: 'Turn off two-step sign-in?' })).toBeVisible();
     await off.getByLabel('Password', { exact: true }).fill(PASSWORD);
@@ -310,12 +319,12 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     await expect(step.locator('[data-step-method=backup]')).toBeVisible();
     await expect(step.locator('[data-device-ask]')).toHaveCount(0);
     await step.getByRole('button', { name: 'Use another way' }).click();
-    await expect(step.getByRole('button', { name: /^Use (your|a|another) / })).toHaveText([
-        'Use your recovery phrase',
-    ]);
+    const left = step.getByRole('list', { name: 'Other ways' }).getByRole('button');
+    await expect(left).toHaveCount(1);
+    await expect(left).toHaveAccessibleName('Recovery phrase');
     // A backup code still answers it, and nothing was asked of B. Back puts the list away.
     await step.getByRole('button', { name: 'Back' }).click();
-    await step.getByLabel('Backup code').fill(codes[0]!);
+    await step.getByRole('textbox', { name: 'Backup code' }).fill(codes[0]!);
     await off.getByRole('button', { name: 'Turn off' }).click();
     await expect(section(a).locator('[data-two-step=off]')).toBeVisible({ timeout: 60_000 });
     await expect(await failedSteps(a)).toHaveCount(3);

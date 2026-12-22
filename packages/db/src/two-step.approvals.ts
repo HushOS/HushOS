@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { revokeOthersIn } from './auth';
 import { db } from './client';
 import {
     accountDevices,
@@ -1106,7 +1107,7 @@ export async function startDeviceFactor(input: {
 
 export type ConfirmDeviceFactorResult =
     /* `turnedOn`: this was the account's first method, so the step is now on and the codes were stored. */
-    | { status: 'ok'; turnedOn: boolean; approverDeviceId: string }
+    | { status: 'ok'; turnedOn: boolean; approverDeviceId: string; devicesRemoved: number }
     /* `pending`: no device has approved yet. */
     | { status: 'session' | 'missing' | 'pending' | 'codes-required' }
     /* The code typed on the device turning it on is not the request's: ended, and a failed step. */
@@ -1126,7 +1127,8 @@ export type ConfirmDeviceFactorResult =
  *   the request and is a failed step, so each request is one guess at one code in 204,800;
  * - the account's first method turns the step on, as an app's does: it needs `backupCodes`,
  *   becomes the default, and both sessions are stamped as having passed the step, the one that
- *   turned it on and the one that approved, so each counts as another device from then on.
+ *   turned it on and the one that approved, so each counts as another device from then on. With
+ *   `removeOthers` the account's other devices are removed with it, all but those two.
  * The token and the request are used up with it.
  */
 export async function confirmDeviceFactor(input: {
@@ -1139,6 +1141,7 @@ export async function confirmDeviceFactor(input: {
     /* What the person typed, as a code is written ("47 river"): the caller normalised it. */
     code: string;
     backupCodes?: { keyId: Buffer; hashes: Buffer[] };
+    removeOthers?: boolean;
 }): Promise<ConfirmDeviceFactorResult> {
     return db.transaction(async (tx): Promise<ConfirmDeviceFactorResult> => {
         if (!(await lockAccount(tx, input.userId)) || !(await sessionIsCurrent(tx, input)))
@@ -1203,6 +1206,12 @@ export async function confirmDeviceFactor(input: {
         const turnedOn = confirmed.length === 0;
         const codes = input.backupCodes;
         if (turnedOn && !codes) return { status: 'codes-required' };
+        // With the change or not at all, so nothing is left to do once the codes are on screen.
+        const others =
+            turnedOn && input.removeOthers
+                ? await revokeOthersIn(tx, { ...input, keepDeviceId: approverDeviceId })
+                : { status: 'ok' as const, removed: 0 };
+        if (others.status !== 'ok') return { status: 'session' };
         const now = new Date();
         await tx
             .update(twoStepFactors)
@@ -1277,7 +1286,7 @@ export async function confirmDeviceFactor(input: {
                         eq(accountDevices.userId, input.userId),
                     ),
                 );
-        return { status: 'ok', turnedOn, approverDeviceId };
+        return { status: 'ok', turnedOn, approverDeviceId, devicesRemoved: others.removed };
     });
 }
 

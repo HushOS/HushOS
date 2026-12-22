@@ -19,7 +19,11 @@ export const Route = createFileRoute('/_authenticated/app/settings')({
     component: Settings,
 });
 
-const PHRASE = '/app/settings/security/recovery-phrase';
+/* The pages under Sign-in and security, by their names on a phone. */
+const UNDER_SECURITY: Record<string, string> = {
+    '/app/settings/security/recovery-phrase': 'Recovery phrase',
+    '/app/settings/security/activity': 'Recent activity',
+};
 
 function Settings() {
     const { user } = Route.useRouteContext();
@@ -30,7 +34,8 @@ function Settings() {
     const sections = useSettingsSections(user.id);
     const section = sections.find((each) => path === each.to || path.startsWith(`${each.to}/`));
     // A phone's title is the page on screen; wider, the page is Settings and the list says which.
-    const phoneTitle = path === PHRASE ? 'Recovery phrase' : section?.label;
+    const under = UNDER_SECURITY[path];
+    const phoneTitle = under ?? section?.label;
     return (
         <SettingsPage className="pb-10">
             <PageHeader
@@ -43,7 +48,7 @@ function Settings() {
                     title={phoneTitle}
                     className="md:hidden"
                     back={
-                        path === PHRASE ? (
+                        under ? (
                             <SettingsUp
                                 to="/app/settings/security"
                                 label="Back to Sign-in and security"

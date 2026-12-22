@@ -32,8 +32,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
+import { dayWords } from '@/lib/account/day-words';
 import { latestInHour } from '@/lib/account/rounded-hour';
-import { formatDay } from '@/lib/drive/drive';
 import { authError } from '@/lib/platform/form';
 import { cue } from '@/lib/platform/sounds';
 
@@ -80,15 +80,7 @@ const approvals: Record<DeviceApproval, string> = {
  * The day only: the server rounds last-seen down to the hour, because every session on the
  * account reads this list, and a time of day would say when the owner is up.
  */
-function seenOn(iso: string) {
-    const now = new Date();
-    const day = latestInHour(iso, now);
-    const date = new Date(day);
-    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    if (date.toDateString() === now.toDateString()) return 'today';
-    if (date.toDateString() === yesterday.toDateString()) return 'yesterday';
-    return formatDay(day);
-}
+const seenOn = (iso: string) => dayWords(latestInHour(iso));
 
 function activity(device: AccountDevice) {
     const when = seenOn(device.lastSeenAt);

@@ -1,6 +1,7 @@
 import type { DeviceAsk as Asked, DeviceAskState } from '@hushos/auth/client';
 import { useEffect, useRef, useState } from 'react';
 import { QrCode } from '@/components/marks/qr-code';
+import { useStepHere } from '@/components/auth/steps';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError } from '@/lib/platform/form';
@@ -63,9 +64,11 @@ export function DeviceAsk({
     const [problem, setProblem] = useState('');
     // The request this component last made: a reply for an earlier one is dropped.
     const run = useRef(0);
+    // On its way out, another way was chosen: an approval heard now is no longer the answer.
+    const here = useStepHere();
     const told = useRef(onApproved);
     useEffect(() => {
-        told.current = onApproved;
+        told.current = here ? onApproved : () => {};
     });
 
     /*
@@ -116,7 +119,8 @@ export function DeviceAsk({
     const waiting =
         state?.state === 'waiting' || state?.state === 'code' || state?.state === 'opened';
     useEffect(() => {
-        if (!asked || !waiting) return;
+        // On its way out it stops looking: the screen that replaced it holds the same request.
+        if (!asked || !waiting || !here) return;
         const mine = run.current;
         let busy = false;
         const look = async () => {
@@ -142,7 +146,7 @@ export function DeviceAsk({
         void look();
         const timer = setInterval(() => void look(), POLL_MS);
         return () => clearInterval(timer);
-    }, [asked, waiting, run]);
+    }, [asked, waiting, here, run]);
 
     // Turning the method on: the approval is half of it, and the form asks for the code now.
     if (approved && approver) return null;

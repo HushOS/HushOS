@@ -266,6 +266,28 @@ describe('adding a key', () => {
         expect(await keysOf(user.id)).toHaveLength(1);
     });
 
+    test('a session that cannot remove the other devices turns nothing on, removes nobody, and keeps its registration', async () => {
+        const { user } = await registered();
+        const session = await passwordSignIn(user.id);
+        const other = await passwordSignIn(user.id);
+        const { tokenHash } = await register(user.id, session);
+        // As a container of the previous release writes one during a rollout.
+        await db
+            .update(sessions)
+            .set({ deviceId: null })
+            .where(eq(sessions.tokenHash, session.token));
+        expect(
+            await add(user.id, session, tokenHash, 'k', {
+                backupCodes: codeSet('k'),
+                removeOthers: true,
+            }),
+        ).toEqual({ status: 'session' });
+        expect(await twoStep.hasTwoStep(user.id)).toBe(false);
+        expect(await registrationsOf(user.id)).toBe(1);
+        const left = await db.select().from(sessions).where(eq(sessions.tokenHash, other.token));
+        expect(left).toHaveLength(1);
+    });
+
     test('a registration is good only for the session and the account it was made for, and for five minutes', async () => {
         const maya = await registered();
         const sam = await registered();
