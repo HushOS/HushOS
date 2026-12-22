@@ -483,7 +483,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 if (folder != null) NodeRow(model, state, folder, note = note, onClick = { browsing = folder }, onLongClick = { removingFolder = kept }, onMore = { selected = folder })
                 else Row(
                     // A kept folder this session cannot open in the tree yet: its name and what it holds; its files open as kept.
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { holding = kept.key.text }, onLongClick = { removingFolder = kept }).padding(horizontal = AlpineSpace.S4),
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { holding = kept.key.text }, onLongClick = { removingFolder = kept }).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Folder, null, tint = alpine.inkMuted) }
@@ -501,7 +501,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove ?: { selected = item }, onMore = { selected = item })
                 else Row(
                     // A kept file this session cannot name in the tree yet: its name and size, nothing more.
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = remove).padding(horizontal = AlpineSpace.S4),
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = remove).padding(start = AlpineSpace.S4, end = if (remove != null) AlpineSpace.S1 else AlpineSpace.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.inkMuted) }
