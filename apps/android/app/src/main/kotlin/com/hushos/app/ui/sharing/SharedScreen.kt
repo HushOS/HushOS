@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,9 +21,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.History
@@ -38,6 +36,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MoreVert
@@ -46,7 +45,6 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,11 +71,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.trust.GranterTrust
+import com.hushos.app.data.drive.LinkView
+import com.hushos.app.data.trust.Outgoing
+import com.hushos.app.data.trust.OwnedShare
+import com.hushos.app.data.trust.opensStill
+import com.hushos.app.data.trust.outgoingItems
+import com.hushos.app.data.trust.sharedWith
+import com.hushos.app.data.trust.shortName
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.SharedByMe
 import com.hushos.app.data.vault.Vault
@@ -86,14 +95,12 @@ import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
-import com.hushos.app.ui.FieldHeight
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.OpeningScreen
-import com.hushos.app.ui.PillField
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.SkeletonRows
-import com.hushos.app.ui.Subheader
+import com.hushos.app.ui.subtitleGlyph
 import com.hushos.app.ui.drive.BrowseScreen
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -107,22 +114,22 @@ import com.hushos.app.ui.drive.SheetRow
 import com.hushos.app.ui.drive.mimeOf
 import com.hushos.app.ui.drive.FolderPlace
 import com.hushos.app.ui.drive.thumbnailKey
-import com.hushos.app.ui.drive.whenText
 import com.hushos.app.ui.openWith
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
-import java.time.Instant
 
 private fun first(name: String, email: String) = name.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() } ?: email.substringBefore('@')
 
-/* What this account shared out, grouped as the Shared tab shows it: per item for people, per link for links. */
-private data class Outgoing(val item: Opened?, val name: String, val shares: List<SharedByMe>, val link: SharedByMe?)
+/* What Stop sharing or Turn off link was asked for: some of an item's people, or one of its links. */
+/* What is about to stop. `linked`: a link opens the item too, and goes on doing so for the people taken off it. */
+private data class Stopping(val item: Opened, val name: String, val shares: List<OwnedShare>, val link: LinkView?, val linked: Boolean)
 
 /*
  * Shared, in two halves. With me: what others handed this account, each row
  * saying who and what you can do, with Open, Save a copy and Report in its ⋮
- * sheet, and a field to open a HushOS link. By me: what this account handed out,
- * to people and by link, where Stop sharing and Turn off link ask once.
+ * sheet. By me: what this account handed out, one row an item, saying everyone who
+ * can open it; Stop sharing and Turn off link ask once. A HushOS link someone sent
+ * opens from the page's ⋮.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -133,8 +140,8 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     // The shared folder open, saved by id so it comes back after a rotation or a restart.
     var openedId by rememberSaveable { mutableStateOf<String?>(null) }
     val opened = openedId?.let { id -> state.shares?.firstNotNullOfOrNull { it.root?.takeIf { root -> root.id == id } } ?: model.item(id) }
-    // A pasted link carries its key: memory only, never the saved-state bundle the system writes to disk.
-    var linkText by retain { mutableStateOf("") }
+    var pageMenu by remember { mutableStateOf(false) }
+    var openingLink by rememberSaveable { mutableStateOf(false) }
     // Saveable, as on Account: a rotation keeps People (and Your twelve words above it) open.
     var people by rememberSaveable { mutableStateOf(false) }
     var byMe by rememberSaveable { mutableStateOf(false) }
@@ -146,7 +153,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     var waitingOpen by remember { mutableStateOf<String?>(null) }
     var reporting by retain { mutableStateOf<Vault.ShareMount?>(null) }
     var outgoing by retain { mutableStateOf<Outgoing?>(null) }
-    var stopping by retain { mutableStateOf<Outgoing?>(null) }
+    var stopping by retain { mutableStateOf<Stopping?>(null) }
     var sharing by retain { mutableStateOf<Opened?>(null) }
     var sending by retain { mutableStateOf<Opened?>(null) }
     // A received item's Rename, Colour, Versions or Info, opened from its sheet.
@@ -180,7 +187,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     }
     LaunchedEffect(Unit) { model.refreshShares() }
     // The top folder reads as Files, as everywhere else in the app.
-    fun nameOf(item: Opened?) = when { item == null -> "Item outside this workspace"; item.id == state.rootId -> "Files"; else -> item.name }
+    fun nameOf(item: Opened?) = when { item == null -> "Item outside this drive"; item.id == state.rootId -> "Files"; else -> item.name }
     fun open(item: Opened) {
         if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
     }
@@ -190,6 +197,12 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                 Icon(Icons.Outlined.Group, null, modifier = Modifier.size(20.dp)); Spacer(Modifier.size(AlpineSpace.S2))
                 // Short on screen; its full name for TalkBack, the place's name everywhere else.
                 Text("Contacts")
+            }
+            Box {
+                IconButton(onClick = { pageMenu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                DropdownMenu(expanded = pageMenu, onDismissRequest = { pageMenu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+                    DropdownMenuItem(text = { Text("Open a link") }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = { pageMenu = false; openingLink = true })
+                }
             }
         }
     }) { padding ->
@@ -206,22 +219,6 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
             ) {
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (!byMe) {
-                        item(key = "open-link") {
-                            // The app's field and a tonal button of the field's height, centred on one row.
-                            Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-                                PillField(
-                                    value = linkText, onValueChange = { linkText = it }, placeholder = "Paste a HushOS link",
-                                    leadingIcon = { Icon(Icons.Outlined.ContentPaste, null, tint = Alpine.colors.ink) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = androidx.compose.ui.text.input.ImeAction.Go),
-                                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { if (linkText.contains("/s/")) model.showLink(linkText.trim()) }),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                FilledTonalButton(
-                                    enabled = linkText.contains("/s/"), onClick = { model.showLink(linkText.trim()) },
-                                    modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight),
-                                ) { Text("Open") }
-                            }
-                        }
                         val shares = state.shares
                         when {
                             shares == null && state.sharesFailed -> item(key = "error") {
@@ -231,7 +228,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                             }
                             shares == null -> item(key = "loading") { SkeletonRows(4) }
                             shares.isEmpty() -> item(key = "empty") {
-                                EmptyState("Nothing shared with you yet", "When someone shares a folder or file with you, it shows up here.", modifier = Modifier.padding(top = 64.dp))
+                                EmptyState("Nothing shared with you yet", modifier = Modifier.padding(top = 64.dp))
                             }
                         }
                         items(shares.orEmpty(), key = { it.share.id }) { mount ->
@@ -256,9 +253,6 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         }
                     } else {
                         val rows = mine
-                        val withPeople = rows.orEmpty().filter { it.share != null }.groupBy { it.node.id }
-                            .map { (_, list) -> Outgoing(list.first().item, nameOf(list.first().item), list, null) }
-                        val links = rows.orEmpty().filter { it.link != null }.map { Outgoing(it.item, nameOf(it.item), emptyList(), it) }
                         when {
                             rows == null && mineFailed -> item(key = "error") {
                                 EmptyState("Couldn’t load what’s shared", "Check your connection and try again.", modifier = Modifier.padding(top = 64.dp)) {
@@ -266,18 +260,9 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                                 }
                             }
                             rows == null -> item(key = "loading") { SkeletonRows(4) }
-                            rows.isEmpty() -> item(key = "empty") {
-                                EmptyState("You haven’t shared anything yet", "Choose Share on any folder or file to let someone open it.", modifier = Modifier.padding(top = 64.dp))
-                            }
-                            else -> {
-                                item(key = "people") { Subheader("With people") }
-                                if (withPeople.isEmpty()) item(key = "no-people") { Text("Nobody yet", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) }
-                                items(withPeople, key = { "p:" + it.shares.first().node.id }) { row ->
-                                    OutgoingRow(model, state, row, onOpen = { row.item?.let { sharing = it } }, onMore = { outgoing = row })
-                                }
-                                item(key = "links") { Subheader("Links") }
-                                if (links.isEmpty()) item(key = "no-links") { Text("No links on", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) }
-                                items(links, key = { "l:" + it.link!!.id }) { row -> OutgoingRow(model, state, row, onOpen = { row.item?.let { sharing = it } }, onMore = { outgoing = row }) }
+                            rows.isEmpty() -> item(key = "empty") { EmptyState("You haven’t shared anything yet", modifier = Modifier.padding(top = 64.dp)) }
+                            else -> items(outgoingItems(rows), key = { it.id }) { row ->
+                                OutgoingRow(model, state, row, nameOf(row.item), onOpen = { row.item?.let { sharing = it } }, onMore = { outgoing = row })
                             }
                         }
                     }
@@ -308,7 +293,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         val key = model.keepKey(root)
                         val kept = if (root.isFolder) state.keptFolders.any(key::names) else state.offline.any(key::names)
                         if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            received = null; model.setKeptDownloaded(root, false); model.notify("Removed “${root.name}” from this phone. It’s still in HushOS.")
+                            received = null; model.setKeptDownloaded(root, false); model.notify("Off this phone, still in HushOS.")
                         } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
                     }
                     if (can.item.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
@@ -335,47 +320,56 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         }
     }
     outgoing?.let { row ->
-        val link = row.link
+        val item = row.item ?: return@let
+        val name = nameOf(item)
+        fun ask(shares: List<OwnedShare>, link: LinkView? = null) { outgoing = null; stopping = Stopping(item, name, shares, link, linked = row.links.any { opensStill(it) }) }
         Sheet(onDismissRequest = { outgoing = null }) {
-            Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
-                row.item?.let { ItemHeader(model, state, it, subtitle = whoOf(row), open = link != null) }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
+                // Everyone, not the row's first two: this is where the whole of it is read.
+                ItemHeader(model, state, item, subtitle = sharedWith(row.shares, row.links, most = Int.MAX_VALUE, day = ::longDate), open = row.links.any { opensStill(it) })
                 HorizontalDivider(color = alpine.divider)
-                if (link?.link != null && row.item != null) SheetRow("Copy link", Icons.Outlined.Link) {
+                for (link in row.links) SheetRow(if (row.links.size == 1) "Copy link" else "Copy link · ${linkIs(link)}", Icons.Outlined.Link) {
                     outgoing = null
                     scope.launch {
-                        val url = model.linkUrl(link.link, row.item)
+                        val url = model.linkUrl(link, item)
                         if (url != null) {
                             SensitiveClipboard.copy(context, "HushOS link", url)
-                            model.notify("Link copied. Anyone with it can view “${row.name}”.")
-                        } else model.notify("This link was made before links could be shown again. Turn it off and make a new one.")
+                            model.notify("Link copied. Anyone with it can view “$name”.")
+                        } else model.notify("This link can’t be shown again. Turn it off and make a new one.")
                     }
                 }
-                if (row.item != null) SheetRow("Who can open", Icons.Outlined.Group) { outgoing = null; sharing = row.item }
+                SheetRow("Who can open", Icons.Outlined.Group) { outgoing = null; sharing = item }
+                if (!item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { outgoing = null; sending = item }
                 HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4), color = alpine.divider)
-                if (row.item != null) SheetRow(if (link != null) "Turn off link" else "Stop sharing", if (link != null) Icons.Outlined.LinkOff else Icons.Outlined.PersonRemove, danger = true) {
-                    outgoing = null; stopping = row
-                }
+                for (share in row.shares) SheetRow("Stop sharing with ${shortName(share, row.shares)}", Icons.Outlined.PersonRemove, danger = true) { ask(listOf(share)) }
+                if (row.shares.size > 1) SheetRow("Stop sharing with these people", Icons.Outlined.PersonRemove, danger = true) { ask(row.shares) }
+                for (link in row.links) SheetRow(if (row.links.size == 1) "Turn off link" else "Turn off link · ${linkIs(link)}", Icons.Outlined.LinkOff, danger = true) { ask(emptyList(), link) }
             }
         }
     }
     stopping?.let { row ->
-        val item = row.item ?: return@let
-        val who = whoNames(row)
+        val item = row.item
+        val who = names(row.shares.map { it.granteeName.ifEmpty { it.granteeEmail } })
         AlertDialog(
             onDismissRequest = { stopping = null },
             title = { Text(if (row.link != null) "Turn off this link?" else "Stop sharing “${row.name}”?") },
-            text = { Text(if (row.link != null) "Anyone who has it can’t open “${row.name}” any more." else "$who can’t open it in HushOS any more, but copies they downloaded stay with them.") },
+            text = { Text(when {
+                row.link != null -> "It stops working for everyone who has it."
+                row.linked -> "Anyone with the link can still open it, $who too. Turn off the link to stop that."
+                else -> "$who can’t open it any more. Copies they downloaded stay with them."
+            }) },
             confirmButton = { TextButton(onClick = {
                 stopping = null
                 scope.launch {
                     val current = model.item(item.id) ?: item
-                    val stop = if (row.link != null) model.revokeLink(row.link.link!!, current) else model.revokeShares(row.shares.mapNotNull { it.share }, current)
+                    val stop = if (row.link != null) model.revokeLink(row.link, current) else model.revokeShares(row.shares, current)
                     val ok = stop == StopWords.Stop.DONE
                     // A refusal was said in its own words already (the alert); the notice is for one that couldn't be sent.
                     if (ok || (stop == StopWords.Stop.FAILED && model.state.value.error == null)) model.notify(when {
                         !ok && row.link != null -> "Couldn’t turn the link off. Check your connection and try again."
                         !ok -> "Couldn’t stop sharing. Check your connection and try again."
                         row.link != null -> "Link turned off"
+                        row.linked -> "Sharing stopped. The link still works."
                         else -> "$who can’t open “${row.name}” any more"
                     })
                     // By me reads its list again when the answer changed (accessLoads).
@@ -386,21 +380,40 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         )
     }
     if (people) PeopleSheet(model, state) { people = false }
+    if (openingLink) OpenLinkSheet(open = { openingLink = false; model.showLink(it) }) { openingLink = false }
     sending?.let { item -> SendCopy(model, state, listOf(item)) { sending = null } }
     sharing?.let { item -> ShareSheet(model, state, item) { sharing = null; model.refreshAccess() } }
 }
 
-private fun whoNames(row: Outgoing): String = names(row.shares.mapNotNull { it.share }.map { it.granteeName.ifEmpty { it.granteeEmail } })
+/* Which link, where an item has several: "opened 3 times · ends 12 October". */
+private fun linkIs(link: LinkView): String = describeLink(link).replaceFirstChar { it.lowercase() }
 
-/* "Sam, Priya and Erik · can edit · since 14 Aug", or "Anyone with the link · opened 3 times". */
-private fun whoOf(row: Outgoing): String {
-    row.link?.link?.let { return "Anyone with the link · " + describeLink(it).replaceFirstChar { c -> c.lowercase() } }
-    val shares = row.shares.mapNotNull { it.share }
-    val roles = shares.map { it.role }.distinct()
-    val role = when (roles.singleOrNull()) { "editor" -> "can edit"; "viewer" -> "can view"; else -> "some can edit" }
-    val since = shares.mapNotNull { runCatching { Instant.parse(it.createdAt).toEpochMilli() }.getOrNull() }.minOrNull()?.let { whenText(it) }
-    return listOfNotNull(names(shares.map { first(it.granteeName, it.granteeEmail) }), role, since?.let { "since " + it.replaceFirstChar { c -> c.lowercase() } }).joinToString(" · ")
+/* Open a link someone sent: typed or pasted, then its page. The link carries its key, so it stays in memory only, never in the saved-state bundle the system writes to disk. */
+@Composable
+private fun OpenLinkSheet(open: (String) -> Unit, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    var text by retain { mutableStateOf("") }
+    val go = { if (text.contains("/s/")) open(text.trim()) }
+    Sheet(onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
+            Text("Open a link", style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(
+                value = text, onValueChange = { text = it }, singleLine = true, label = { Text("HushOS link") },
+                trailingIcon = { TextButton(onClick = { pasted(context)?.let { text = it } }, modifier = Modifier.padding(end = AlpineSpace.S1)) { Text("Paste") } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { go() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = dismiss) { Text("Cancel") }
+                Button(enabled = text.contains("/s/"), onClick = go) { Text("Open") }
+            }
+        }
+    }
 }
+
+/* What is on the clipboard as text, read only when Paste is pressed. */
+private fun pasted(context: android.content.Context): String? =
+    runCatching { context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim() }.getOrNull()?.ifEmpty { null }
 
 /* Something someone shared with this account: its mark, its name, who and what you can do. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -458,7 +471,12 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
                     Text(label, style = MaterialTheme.typography.labelSmall, color = alpine.warning, maxLines = 1,
                         modifier = Modifier.background(alpine.warningSoft, androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
                 } else UnverifiedMark(model, state, root)
-                Text("${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
+                // Marked when it is on this phone, as Files marks its own (ItemLine).
+                val line = androidx.compose.ui.text.buildAnnotatedString {
+                    if (model.keptMark(root, state)) { appendInlineContent("phone", "Kept on this phone, "); append("\u00A0") }
+                    append("${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}")
+                }
+                Text(line, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, inlineContent = mapOf("phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted)))
             }
         }
         if (state.opening[root.id] != null) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.padding(horizontal = 13.dp).size(22.dp), strokeWidth = 2.5.dp)
@@ -466,10 +484,10 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
     }
 }
 
-/* Something this account shared: who has it, or the link and how it's been used. */
+/* Something this account shared: everyone who can open it, the link icon before it while a link is on. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing, onOpen: () -> Unit, onMore: () -> Unit) {
+private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing, name: String, onOpen: () -> Unit, onMore: () -> Unit) {
     val alpine = Alpine.colors
     val item = row.item
     item?.let { LaunchedEffect(thumbnailKey(it)) { model.thumbnail(it) } }
@@ -481,9 +499,11 @@ private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { if (item != null) Mark(item, bitmap) else Icon(Icons.Outlined.Link, null, tint = alpine.inkMuted) }
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp)) {
-            Text(row.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AccessText(whoOf(row), linked = row.link != null)
+            val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
+            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
+            // Never cut short at the largest text sizes: this is who can see it.
+            AccessText(sharedWith(row.shares, row.links, day = ::longDate), linked = row.links.any { opensStill(it) }, maxLines = if (large) Int.MAX_VALUE else 2)
         }
-        if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for ${row.name}", tint = alpine.inkMuted) }
+        if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
     }
 }

@@ -1,0 +1,415 @@
+import { CryptoError } from '../primitives/errors';
+import { copyOf } from '../primitives/keys';
+import {
+    digestText,
+    sameWriter,
+    verifyBatch,
+    writerParts,
+    type BatchProof,
+    type Writer,
+} from '../primitives/signature-batch';
+import {
+    count,
+    digest,
+    metadataStatements,
+    openOriginAs,
+    statement,
+    text,
+    verifyStatement,
+    versionStatements,
+    type Integrity,
+    type MetadataStatement,
+    type VersionStatement,
+} from '../primitives/signatures';
+import { SIZES } from '../primitives/sizes';
+import { SIGNED_CONTENT_SUITE, signedVersionContext } from './content-v4';
+import {
+    contentKeyContext,
+    METADATA_ENVELOPE_MAX_BYTES,
+    metadataContext,
+    versionEnvelopeBytes,
+} from './drive';
+
+/*
+ * Version 2 of what a writer signs over a file's or a folder's record
+ * (docs/identity-v3-design.md 4, "What is signed"), one form for all of them:
+ *
+ *   [domain, 2, form, writer, workspaceId, nodeId, ...the record's own fields, ...the origin's]
+ *
+ *   metadata  "hushos/drive/sig/metadata"  kind, metadataVersion, sha256(metadataEnvelope)
+ *   version   "hushos/drive/sig/version"   versionId, objectId, contentSuite, sha256(contentKeyEnvelope), bytes
+ *   origin    only with "rekeyed": writer, sha256(envelope), sha256(signature), keyEpoch, sha256(wrappedKey), held
+ *
+ * Version 2 says hybrid: Ed25519 over the statement, and ML-DSA-87 over the
+ * batch it is in (primitives/signature-batch.ts). Neither half alone is a
+ * signature. Version 1 (primitives/signatures.ts) is Ed25519 alone.
+ */
+
+/*
+ * written: it is mine. saved: I took it in from a link. resealed: I locked it
+ * again and don't vouch for who wrote it. rekeyed: I locked it again, and here
+ * is who did.
+ */
+export type RecordForm = 'written' | 'saved' | 'resealed' | 'rekeyed';
+/* What a version says of its stored bytes: their root (content-root.ts), or that they were stored before roots were. */
+export type StoredBytes = { root: string } | 'unread';
+
+export type SignedRecord =
+    | { record: 'metadata'; statement: MetadataStatement; envelope: Uint8Array }
+    | {
+          record: 'version';
+          statement: VersionStatement;
+          envelope: Uint8Array;
+          bytes: StoredBytes;
+      };
+
+/* The writer's record a key change kept, as the device that made the change names it. */
+export type KeptOrigin = {
+    writer: Writer;
+    envelope: Uint8Array;
+    signature: Uint8Array;
+    /* The node key's epoch after the change, under which the origin's opening key is wrapped. */
+    keyEpoch: number;
+    keyEnvelope: Uint8Array;
+    /* Whether that device found the writer's signature good, by its own pins or the member list. */
+    held: boolean;
+};
+
+export type SignedAs =
+    | { form: Exclude<RecordForm, 'rekeyed'>; writer: Writer }
+    | { form: 'rekeyed'; writer: Writer; origin: KeptOrigin };
+
+/* Suite 4 always names its root, and no older suite has one. */
+function bytesParts(suite: number, bytes: StoredBytes) {
+    const signed = count(suite, 'content suite') === SIGNED_CONTENT_SUITE;
+    if (suite > SIGNED_CONTENT_SUITE)
+        throw new CryptoError('This file was stored in a way this app does not support.');
+    if (signed !== (bytes !== 'unread')) throw new CryptoError('Invalid file record.');
+    return bytes === 'unread' ? ['unread'] : ['sha256', digestText(bytes.root)];
+}
+
+async function recordParts(signed: SignedRecord) {
+    const sealed = await digest(signed.envelope);
+    if (signed.record === 'metadata') {
+        const { kind, metadataVersion } = signed.statement;
+        if (kind !== 'folder' && kind !== 'file') throw new CryptoError('Invalid node kind.');
+        return [kind, count(metadataVersion, 'metadata version'), sealed];
+    }
+    const { versionId, objectId, contentSuite } = signed.statement;
+    return [
+        text(versionId, 'version id'),
+        text(objectId, 'object id'),
+        contentSuite,
+        sealed,
+        bytesParts(contentSuite, signed.bytes),
+    ];
+}
+
+async function originParts(origin: KeptOrigin) {
+    if (origin.signature.length !== SIZES.ed25519.signature)
+        throw new CryptoError('Invalid signature.');
+    return [
+        writerParts(origin.writer),
+        await digest(origin.envelope),
+        await digest(origin.signature),
+        count(origin.keyEpoch, 'key epoch'),
+        await digest(origin.keyEnvelope),
+        origin.held,
+    ];
+}
+
+/* What both halves are over: Ed25519 signs these bytes, and they are a leaf of the writer's batch. */
+export async function recordStatement(signed: SignedRecord, as: SignedAs) {
+    if (!['written', 'saved', 'resealed', 'rekeyed'].includes(as.form))
+        throw new CryptoError('Invalid signature form.');
+    return statement([
+        signed.record === 'metadata' ? 'hushos/drive/sig/metadata' : 'hushos/drive/sig/version',
+        2,
+        as.form,
+        writerParts(as.writer),
+        text(signed.statement.workspaceId, 'workspace id'),
+        text(signed.statement.nodeId, 'node id'),
+        ...(await recordParts(signed)),
+        ...(as.form === 'rekeyed' ? await originParts(as.origin) : []),
+    ]);
+}
+
+/* One pair of a writer's public keys, under the key version (or the generation) it was made for. */
+export type WriterKeys = {
+    writer: Writer;
+    signingPublicKey: Uint8Array;
+    mlDsaPublicKey: Uint8Array;
+};
+/*
+ * The keys a reader trusts for one writer: the present ones and those they
+ * replaced. `seen`: nobody compared words, as for TrustedSigner.
+ */
+export type TrustedWriter = {
+    current: WriterKeys;
+    retired: readonly WriterKeys[];
+    seen?: boolean;
+};
+
+/*
+ * The one pair that may have signed as `writer`, and whether it was replaced.
+ * The statement names the version, so no other pair is ever tried.
+ */
+function keysOf(writer: Writer, trusted: TrustedWriter | null) {
+    if (!trusted) return null;
+    if (sameWriter(writer, trusted.current.writer))
+        return { keys: trusted.current, retired: false };
+    const old = trusted.retired.find((keys) => sameWriter(writer, keys.writer));
+    return old ? { keys: old, retired: true } : null;
+}
+
+/*
+ * What a record of version 2 reads as: the words of Integrity, and two more.
+ * - rekeyed: whoever locked the record again signed that, with keys the reader
+ *   knows. It says nothing of who wrote it: keptIntegrity does;
+ * - newer-app: it is in a form that came after this app. Nobody is blamed, and
+ *   HushOS has to be updated. The word for a writer of an unknown kind too
+ *   (readWriter's null).
+ */
+export type SignedVerdict = Integrity | 'rekeyed' | 'newer-app';
+
+/* A file in a suite that came after this app: it can't build the statement, so it can't say that a signature is wrong. */
+const isNewer = (signed: SignedRecord) =>
+    signed.record === 'version' &&
+    Number.isSafeInteger(signed.statement.contentSuite) &&
+    signed.statement.contentSuite > SIGNED_CONTENT_SUITE;
+
+/* What a check ends in when it throws: a record that can't be built is wrong, anything else couldn't be checked. */
+const failed = (error: unknown) => (error instanceof CryptoError ? 'bad-signature' : 'unchecked');
+
+/* The lattice half, asked for or not. `null`: the server gave none, which can't be told from it having withheld one. */
+type Asked = { proof: BatchProof | null } | 'not asked';
+
+/* Whose word the statement is, and in which form, as far as it was asked. It never says `rekeyed`. */
+async function signerVerdict(
+    signed: SignedRecord,
+    as: SignedAs,
+    signature: Uint8Array | null,
+    asked: Asked,
+    trusted: TrustedWriter | null,
+): Promise<Exclude<SignedVerdict, 'rekeyed'>> {
+    if (isNewer(signed)) return 'newer-app';
+    if (!signature) return 'unsigned';
+    const pair = keysOf(as.writer, trusted);
+    if (!pair) return 'unknown-signer';
+    try {
+        const message = await recordStatement(signed, as);
+        if (!(await verifyStatement(message, signature, pair.keys.signingPublicKey)))
+            return 'bad-signature';
+        if (asked !== 'not asked') {
+            if (!asked.proof) return 'unchecked';
+            if (!(await verifyBatch(message, asked.proof, as.writer, pair.keys.mlDsaPublicKey)))
+                return 'bad-signature';
+        }
+    } catch (error) {
+        return failed(error);
+    }
+    if (pair.retired) return 'retired-key';
+    if (as.form === 'saved') return 'saved-from-link';
+    if (as.form === 'resealed') return 'resealed';
+    return trusted!.seen ? 'seen' : 'verified';
+}
+
+/* A good signature on a record locked again is its signer's word for the locking alone. */
+const HOLDS: readonly SignedVerdict[] = ['verified', 'seen', 'retired-key'];
+const ofRecord = (as: SignedAs, verdict: SignedVerdict): SignedVerdict =>
+    as.form === 'rekeyed' && HOLDS.includes(verdict) ? 'rekeyed' : verdict;
+
+/*
+ * What the Ed25519 half says, which is what a row shows as it is listed. A
+ * writer whose keys at that version the reader doesn't hold, or who can't be
+ * named, is an unknown signer.
+ */
+export async function recordIntegrity(
+    signed: SignedRecord,
+    as: SignedAs,
+    signature: Uint8Array | null,
+    trusted: TrustedWriter | null,
+): Promise<SignedVerdict> {
+    return ofRecord(as, await signerVerdict(signed, as, signature, 'not asked', trusted));
+}
+
+/*
+ * What both halves say, for a row on screen and before a file is opened. Each
+ * is checked here, so nothing said about the record before counts. `proof`
+ * null: the server gave none, and the record is unchecked.
+ */
+export async function wholeIntegrity(
+    signed: SignedRecord,
+    as: SignedAs,
+    signature: Uint8Array | null,
+    proof: BatchProof | null,
+    trusted: TrustedWriter | null,
+): Promise<SignedVerdict> {
+    return ofRecord(as, await signerVerdict(signed, as, signature, { proof }, trusted));
+}
+
+/* How a kept record's writer signed it: null for a version 1 signature, which says no more than what primitives/signatures.ts makes of it. */
+export type KeptForm = Exclude<RecordForm, 'rekeyed'> | null;
+
+/* A record a key change locked again, as it is served: the present record and what its signer said, with the writer's kept beside it. */
+export type RekeyedRow = {
+    signed: SignedRecord;
+    writer: Writer;
+    signature: Uint8Array | null;
+    origin: KeptOrigin;
+    form: KeptForm;
+    /*
+     * The lattice halves, for a row on screen and before a file is opened:
+     * null where the server gave none. A version 1 signature has none to give.
+     * `not asked` for a row that is only listed.
+     */
+    proofs: { rekeyer: BatchProof | null; origin: BatchProof | null } | 'not asked';
+};
+
+/*
+ * What a reader shows for a record a key change locked again, in the three
+ * answers of RekeyedVerdict (primitives/signatures.ts), by its rules:
+ * - origin: who wrote it. The kept record's own verdict if it holds the same
+ *   bytes as the present one, bad-signature if it holds others, and unchecked
+ *   if that couldn't be found out;
+ * - rekeyer: whoever locked it again, for the details alone;
+ * - bound: whether both hold the same bytes, read with the node's key.
+ * The three are joined here and nowhere else. `nodeKey` null: the reader
+ * doesn't hold it. `trust` null: what the reader trusts did not load. Either
+ * missing is unchecked.
+ */
+export type OriginVerdicts = {
+    origin: Exclude<SignedVerdict, 'rekeyed'>;
+    rekeyer: Exclude<SignedVerdict, 'rekeyed'>;
+    bound: boolean | null;
+};
+export async function keptIntegrity(
+    row: RekeyedRow,
+    nodeKey: Uint8Array | null,
+    trust: { rekeyer: TrustedWriter | null; origin: TrustedWriter | null } | null,
+): Promise<OriginVerdicts> {
+    const { writer, signature, form, proofs } = row;
+    // It is opened first and checked after an await, so both go by the same copy of it.
+    const signed: SignedRecord = { ...row.signed, envelope: copyOf(row.signed.envelope) };
+    const origin: KeptOrigin = {
+        ...row.origin,
+        envelope: copyOf(row.origin.envelope),
+        keyEnvelope: copyOf(row.origin.keyEnvelope),
+    };
+    if (isNewer(signed)) return { origin: 'newer-app', rekeyer: 'newer-app', bound: null };
+    if (!nodeKey || !trust) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };
+    const asked = (whose: 'rekeyer' | 'origin'): Asked =>
+        proofs === 'not asked' ? proofs : { proof: proofs[whose] };
+    const as: SignedAs = { form: 'rekeyed', writer, origin };
+    const rekeyer = await signerVerdict(signed, as, signature, asked('rekeyer'), trust.rekeyer);
+    // Only a present key's word blames somebody for a kept record that doesn't open.
+    const bound = await originBound(
+        signed,
+        origin,
+        nodeKey,
+        rekeyer === 'verified' || rekeyer === 'seen',
+    );
+    if (bound === null) return { origin: 'unchecked', rekeyer, bound };
+    if (!bound) return { origin: 'bad-signature', rekeyer, bound };
+    const kept: SignedRecord = { ...signed, envelope: origin.envelope };
+    return {
+        origin: form
+            ? await signerVerdict(
+                  kept,
+                  { form, writer: origin.writer },
+                  origin.signature,
+                  asked('origin'),
+                  trust.origin,
+              )
+            : await versionOneVerdict(kept, origin, trust.origin),
+        rekeyer,
+        bound,
+    };
+}
+
+/*
+ * Whether the kept record holds the same bytes as the present one, read with
+ * the node's key: true, false, or null where that couldn't be found out.
+ * `attested`: the device that made the change signed for it, and that holds.
+ */
+async function originBound(
+    signed: SignedRecord,
+    origin: KeptOrigin,
+    nodeKey: Uint8Array,
+    attested: boolean,
+): Promise<boolean | null> {
+    const { workspaceId, nodeId } = signed.statement;
+    try {
+        const at =
+            signed.record === 'metadata'
+                ? {
+                      aad: metadataContext(signed.statement),
+                      fits: (envelope: Uint8Array) =>
+                          envelope.length <= METADATA_ENVELOPE_MAX_BYTES,
+                      record: {
+                          kind: 'metadata' as const,
+                          metadataVersion: signed.statement.metadataVersion,
+                      },
+                  }
+                : versionPosition(signed.statement);
+        const opened = await openOriginAs(nodeKey, signed.envelope, origin, {
+            workspaceId,
+            nodeId,
+            keyEpoch: origin.keyEpoch,
+            ...at,
+        });
+        if ('key' in opened) {
+            opened.key.fill(0);
+            return true;
+        }
+        if (opened.unbound === 'differ') return false;
+        return opened.unbound === 'origin' && attested ? false : null;
+    } catch {
+        return null;
+    }
+}
+function versionPosition(version: VersionStatement) {
+    const signed = version.contentSuite === SIGNED_CONTENT_SUITE;
+    const bytes = signed ? SIZES.versionEnvelopeV4 : versionEnvelopeBytes(version.contentSuite);
+    return {
+        aad: signed
+            ? signedVersionContext(version)
+            : contentKeyContext({ ...version, suite: version.contentSuite }),
+        fits: (envelope: Uint8Array) => envelope.length === bytes,
+        record: { kind: 'version' as const, versionId: version.versionId },
+    };
+}
+
+/*
+ * The kept record's verdict by a version 1 signature, tried as each of its
+ * three forms under the one pair of keys the statement of the key change
+ * names. It says nothing of a file's bytes, so it is none for a file in suite 4.
+ */
+async function versionOneVerdict(
+    kept: SignedRecord,
+    origin: KeptOrigin,
+    trusted: TrustedWriter | null,
+): Promise<Integrity> {
+    const pair = keysOf(origin.writer, trusted);
+    if (!pair) return 'unknown-signer';
+    if (kept.record === 'version' && kept.statement.contentSuite === SIGNED_CONTENT_SUITE)
+        return 'bad-signature';
+    try {
+        const forms =
+            kept.record === 'metadata'
+                ? await metadataStatements(kept.statement, kept.envelope)
+                : await versionStatements(kept.statement, kept.envelope);
+        const by = (message: Uint8Array) =>
+            verifyStatement(message, origin.signature, pair.keys.signingPublicKey);
+        const written = await by(forms.ordinary);
+        const saved = !written && (await by(forms.saved));
+        const resealed = !written && !saved && (await by(forms.resealed));
+        if (!written && !saved && !resealed) return 'bad-signature';
+        if (pair.retired) return 'retired-key';
+        if (saved) return 'saved-from-link';
+        if (resealed) return 'resealed';
+        return trusted!.seen ? 'seen' : 'verified';
+    } catch (error) {
+        return failed(error);
+    }
+}

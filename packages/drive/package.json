@@ -6,6 +6,8 @@
     "type": "module",
     "exports": {
         "./server": "./src/server.ts",
+        "./add-links": "./src/add-links.ts",
+        "./sent-files": "./src/sent-files.ts",
         "./storage": "./src/storage.ts",
         "./protocol": "./src/protocol.ts",
         "./api": "./src/api.ts",
@@ -18,6 +20,7 @@
         "./connection": "./src/connection.ts",
         "./journal": "./src/journal.ts",
         "./mirror": "./src/mirror.ts",
+        "./openers": "./src/openers.ts",
         "./catalogue": "./src/catalogue.ts",
         "./tags": "./src/tags.ts",
         "./backup": "./src/backup.ts",

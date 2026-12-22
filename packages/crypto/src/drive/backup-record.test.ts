@@ -454,6 +454,8 @@ test('a change that names nobody, or nothing, is a mistake of the app’s', () =
         yes(SAM, { ...asked, record: 'record' }),
         { do: 'take-back', space: place.space, folder: 'Summer', who: SAM },
         { do: 'drop-device', id: 'phone' },
+        { do: 'moved', from: place, to: { ...place, folder: 'Summer' } },
+        { do: 'moved', from: { ...place, space: '' }, to: place },
         { do: 'device', name: 'a', to: [{ ...place, space: '' }] },
         { do: 'told', family: uuid(1), add: ['Nora'], gone: [] },
     ];

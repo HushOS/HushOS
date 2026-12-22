@@ -70,6 +70,8 @@ type WorkerMessage = {
     invalid?: boolean;
     /* The password itself is wrong, found in the worker (`wrongPassword`). */
     wrongPassword?: boolean;
+    /* A family's member list as the server served it is refused (`refusedChain`). */
+    refusedChain?: boolean;
     progress?: unknown;
     /* The worker began the request: its turn came. */
     started?: boolean;
@@ -162,6 +164,7 @@ function workerChannel(createWorker: () => Worker): CryptoTransport {
                     event.data.kept ? { kept: true } : {},
                     event.data.invalid ? { invalid: true } : {},
                     event.data.wrongPassword ? { wrongPassword: true } : {},
+                    event.data.refusedChain ? { refusedChain: true } : {},
                 ),
             );
         else task.resolve(event.data.result);

@@ -10,7 +10,7 @@ use crate::groups::groups::tests::{
     GROUP,
 };
 use crate::groups::groups::{
-    area_grant_open, area_key_commitment, area_root_commitment, MemberStatus, RosterArea,
+    area_grant_open, area_key_commitment, area_root_commitment, group_public_key, MemberStatus, RosterArea,
 };
 use crate::groups::join::code_at;
 use crate::groups::rotation_records::RotatingNode;
@@ -1946,6 +1946,20 @@ fn removing_a_manager_replaces_the_family_key_and_seals_it_only_to_those_who_kee
     let seals = body["seals"].as_array().unwrap();
     assert_eq!(seals.len(), 1);
     assert_eq!(seals[0]["holderUserId"], json!(f.p[0].user_id));
+}
+
+/* A manager on version 2, in a family whose key another manager already made larger (docs/identity-v3-design.md 3). */
+#[test]
+fn a_manager_on_version_2_replaces_a_larger_family_key_by_another_larger_one() {
+    let larger = History { format: 2, larger_from: Some(1), ..History::new() };
+    let f = family_in(larger, &[GroupRole::Members], &[]);
+    let ledger = f.ledger(true, true);
+    let body = body_of(&staged(f.remove(&ledger, 3, rotations())).unwrap());
+    let after = after_body(&f, &body);
+    assert_eq!(after.group_key_version, 2);
+    assert_eq!(decode("k", &after.group_key.ml_dsa_public_key, None).unwrap().len(), 2592);
+    let seed = open_seal(&f, &after, &body["seals"][0], 1).unwrap();
+    assert_ne!(seed, f.h.seeds[0]);
 }
 
 #[test]

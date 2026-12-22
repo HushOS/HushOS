@@ -1,5 +1,5 @@
 {
-    "about": "merge_pin and pin_ahead (packages/crypto/src/trust/pins.ts mergePin, pinAhead): each case's stated result, which both twins must give (tests/common/device_records.rs, src/account/device-record-testkit.ts); `ahead` is pin_ahead(current, merged); `refused` is an opened area of another family than `groupId`.",
+    "about": "merge_pin and pin_ahead (packages/crypto/src/trust/pins.ts mergePin, pinAhead): each case's stated result, which both twins must give (tests/common/device_records.rs, src/account/device-record-testkit.ts); `ahead` is pin_ahead(current, merged); `history` is the accepted chain's digests; `refused` is an opened area of another family than `groupId`, or a history `next` is not the head of.",
     "cases": [
         {
             "name": "no-current-pin",
@@ -14,6 +14,11 @@
                 "rosterVersion": 3,
                 "rosterDigest": "roster3",
                 "areas": {}
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3"],
+                "groupKeyDigests": ["key1"]
             },
             "opened": [
                 {
@@ -67,6 +72,11 @@
                     "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
                 }
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
             "opened": [
                 {
                     "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
@@ -119,6 +129,11 @@
                     "80558a81-8dfc-8914-8447-0417b55e2ec5": 2
                 }
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [],
             "expected": {
                 "merged": {
@@ -159,6 +174,11 @@
                 "rosterDigest": "roster4",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [
                 {
                     "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
@@ -191,6 +211,11 @@
                 "rosterDigest": "roster5",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [],
             "expected": "behind"
         },
@@ -216,6 +241,11 @@
                 "rosterVersion": 6,
                 "rosterDigest": "roster6",
                 "areas": {}
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5", "roster6"],
+                "groupKeyDigests": ["key1"]
             },
             "opened": [],
             "expected": "conflict"
@@ -243,6 +273,11 @@
                 "rosterDigest": "roster5",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
             "opened": [],
             "expected": "conflict"
         },
@@ -268,6 +303,11 @@
                 "rosterVersion": 5,
                 "rosterDigest": "another",
                 "areas": {}
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "another"],
+                "groupKeyDigests": ["key1"]
             },
             "opened": [],
             "expected": "conflict"
@@ -295,6 +335,11 @@
                 "rosterDigest": "roster6",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5", "roster6"],
+                "groupKeyDigests": ["key1", "another"]
+            },
             "opened": [],
             "expected": "conflict"
         },
@@ -320,6 +365,11 @@
                 "rosterVersion": 6,
                 "rosterDigest": "roster6",
                 "areas": {}
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5", "roster6"],
+                "groupKeyDigests": ["key1"]
             },
             "opened": [],
             "expected": "conflict"
@@ -347,6 +397,11 @@
                 "rosterDigest": "roster6",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5", "roster6"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [],
             "expected": "conflict"
         },
@@ -373,6 +428,11 @@
                 "rosterDigest": "another",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "another"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [],
             "expected": "conflict"
         },
@@ -398,6 +458,11 @@
                 "rosterVersion": 3,
                 "rosterDigest": "roster3",
                 "areas": {}
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3"],
+                "groupKeyDigests": ["key1"]
             },
             "opened": [],
             "expected": {
@@ -441,6 +506,11 @@
                     "80558a81-8dfc-8914-8447-0417b55e2ec5": 3
                 }
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [],
             "expected": {
                 "merged": {
@@ -482,6 +552,11 @@
                 "rosterVersion": 3,
                 "rosterDigest": "roster3",
                 "areas": {}
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3"],
+                "groupKeyDigests": ["key1"]
             },
             "opened": [
                 {
@@ -534,6 +609,11 @@
                 "rosterDigest": "roster3",
                 "areas": {}
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3"],
+                "groupKeyDigests": ["key1"]
+            },
             "opened": [],
             "expected": {
                 "merged": {
@@ -578,6 +658,11 @@
                     "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
                 }
             },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
             "opened": [
                 {
                     "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
@@ -588,6 +673,307 @@
                     "groupId": "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b",
                     "workspaceId": "b0558a81-8dfc-4914-8447-0417b55e2ec5",
                     "version": 9
+                }
+            ],
+            "expected": "refused"
+        },
+        {
+            "name": "earlier-roster-of-another-history",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "key1",
+                "rosterVersion": 3,
+                "rosterDigest": "another",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
+                }
+            ],
+            "expected": "conflict"
+        },
+        {
+            "name": "earlier-group-key-of-another-history",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "another",
+                "rosterVersion": 3,
+                "rosterDigest": "roster3",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
+                }
+            ],
+            "expected": "conflict"
+        },
+        {
+            "name": "history-short-of-the-pin",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "key1",
+                "rosterVersion": 3,
+                "rosterDigest": "roster3",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
+                }
+            ],
+            "expected": "refused"
+        },
+        {
+            "name": "history-past-the-pin",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "key1",
+                "rosterVersion": 3,
+                "rosterDigest": "roster3",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5", "roster6"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
+                }
+            ],
+            "expected": "refused"
+        },
+        {
+            "name": "history-of-another-roster",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "key1",
+                "rosterVersion": 3,
+                "rosterDigest": "roster3",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "another"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
+                }
+            ],
+            "expected": "refused"
+        },
+        {
+            "name": "history-of-another-group-key",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "key1",
+                "rosterVersion": 3,
+                "rosterDigest": "roster3",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "another"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
+                }
+            ],
+            "expected": "refused"
+        },
+        {
+            "name": "history-under-another-family",
+            "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+            "current": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+                "keyVersion": 1,
+                "groupKeyDigest": "key1",
+                "rosterVersion": 3,
+                "rosterDigest": "roster3",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 2,
+                    "a0558a81-8dfc-4914-8447-0417b55e2ec5": 1
+                }
+            },
+            "next": {
+                "firstEd25519PublicKey": "Zmlyc3Q",
+                "firstMlDsaPublicKeyDigest": "ZGlnZXN0",
+                "checkedAt": "2026-06-01T00:00:00.000Z",
+                "keyVersion": 2,
+                "groupKeyDigest": "key2",
+                "rosterVersion": 5,
+                "rosterDigest": "roster5",
+                "areas": {
+                    "80558a81-8dfc-8914-8447-0417b55e2ec5": 1,
+                    "b0558a81-8dfc-4914-8447-0417b55e2ec5": 3
+                }
+            },
+            "history": {
+                "groupId": "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b",
+                "rosterDigests": ["roster1", "roster2", "roster3", "roster4", "roster5"],
+                "groupKeyDigests": ["key1", "key2"]
+            },
+            "opened": [
+                {
+                    "groupId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a",
+                    "workspaceId": "a0558a81-8dfc-4914-8447-0417b55e2ec5",
+                    "version": 4
                 }
             ],
             "expected": "refused"

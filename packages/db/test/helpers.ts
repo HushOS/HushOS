@@ -9,11 +9,15 @@ import {
 } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
+import { SIZES } from '@hushos/crypto/sizes';
+import type { AddLinkSeal, CreateAddLink } from '../src/add-links';
 import { db } from '../src/client';
 import type { CreateLink, CreateShare } from '../src/drive';
+import type { BeginSentFile } from '../src/sent-files';
 import {
     accountKeys,
     accountIdentities,
+    driveAddLinks,
     driveLinks,
     driveShares,
     groupMemberships,
@@ -481,4 +485,73 @@ export async function behindRow<T>(
         await observer.query('rollback').catch(() => {});
         await observer.end();
     }
+}
+
+/* A link that lets people add files, as its maker's device sends it: sizes right, contents random. */
+export function addLinkInput(
+    on: { workspaceId: string; nodeId: string; makerUserId: string },
+    over: Partial<CreateAddLink> = {},
+): CreateAddLink {
+    return {
+        ...on,
+        id: randomUUID(),
+        tokenHash: randomBytes(32),
+        ...addLinkSeal(),
+        spaceLimit: 5n << 30n,
+        expiresAt: new Date(Date.now() + 30 * 86_400_000),
+        ...over,
+    };
+}
+export function addLinkSeal(): AddLinkSeal {
+    return {
+        salt: randomBytes(16),
+        box: randomBytes(SIZES.addFiles.box),
+        title: randomBytes(SIZES.addFiles.title),
+        makerRecord: randomBytes(SIZES.addFiles.makerRecord),
+        passHash: randomBytes(32),
+        hasPassword: true,
+    };
+}
+/* A file as a visitor sends it, its sealed parts random bytes of the right length. */
+export function sentFileInput(
+    link: Pick<CreateAddLink, 'id' | 'workspaceId' | 'tokenHash'>,
+    over: Partial<BeginSentFile> & { size?: bigint; visitId?: string; generation?: number } = {},
+): BeginSentFile {
+    const { size = 1_048_576n, visitId = randomUUID(), generation = 1, ...rest } = over;
+    const objectId = randomUUID();
+    return {
+        visit: { linkId: link.id, tokenHash: link.tokenHash, generation, visitId },
+        id: randomUUID(),
+        keyEnvelope: randomBytes(SIZES.addFiles.dropKey),
+        body: randomBytes(340),
+        object: {
+            id: objectId,
+            objectKey: `ws/${link.workspaceId}/${objectId}`,
+            contentSuite: 3,
+            chunkSize: 8_388_608,
+            chunkCount: 1,
+            contentNonce: randomBytes(16),
+            ciphertextSize: size,
+        },
+        multipartId: `multipart-${objectId}`,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        ...rest,
+    };
+}
+/*
+ * The columns in which one still holds something: none once it has ended, but which it was, where,
+ * whose and when. Read from the row, so a column added later that an ended link keeps shows here.
+ */
+export async function heldByAddLink(id: string) {
+    const [row] = await db.select().from(driveAddLinks).where(eq(driveAddLinks.id, id));
+    if (!row) throw new Error('No such link.');
+    const { revokedAt } = row;
+    const says: Record<string, unknown> = {
+        ...row,
+        generation: row.generation - 1,
+        createdAt: row.createdAt.getTime() - (revokedAt?.getTime() ?? 0),
+    };
+    for (const kept of ['id', 'workspaceId', 'nodeId', 'makerUserId', 'revokedAt'])
+        delete says[kept];
+    return Object.keys(says).filter((name) => says[name]);
 }

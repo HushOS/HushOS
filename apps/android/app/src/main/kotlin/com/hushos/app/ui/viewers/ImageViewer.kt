@@ -71,6 +71,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.LocalInfo
+import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.ItemActions
@@ -103,6 +104,8 @@ data class Viewing(
     val start: Int,
     val fromKept: Set<String> = emptySet(),
     val kept: Map<String, KeptCopy> = emptyMap(),
+    /* A kept copy older than the file is now, shown while the server can't be reached. */
+    val older: Boolean = false,
     val token: Long = tokens.incrementAndGet(),
 ) {
     companion object {
@@ -385,6 +388,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                 },
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (viewing.older) OfflineCapsule(older = true)
                     // The version on screen's verdict (docs/integrity-design.md, "Reading"): Unverified or Couldn't check,
                     // a family's mark, Saved from a link, as the editor and the rows show it. Paging changes it with the file.
                     if (current.node.currentVersion != null) key(ViewerPages.key(current)) { ViewerMarks(model, state, current) }

@@ -301,6 +301,10 @@ pub enum StepRefusal {
     ApprovalTaken,
     /// `approval-refused`: the approving device's signature did not verify. The request ended.
     ApprovalRefused,
+    /// `last-method`: the person was told the step stays on, and the method they are removing is
+    /// the only one left. Nothing was removed and the answer was not used up: the same change can
+    /// be sent again once they were told that it turns the step off.
+    LastMethod,
     /// A 429 without a code: the address's own limit, not the step's. Nothing about the
     /// step was looked at, and it is still there when the limit lets a request through.
     Busy,
@@ -492,6 +496,7 @@ fn refusal_of(status: u16, body: &str) -> StepReply {
         (Some("approval-over"), _) => StepRefusal::ApprovalOver,
         (Some("approval-taken"), _) => StepRefusal::ApprovalTaken,
         (Some("approval-refused"), _) => StepRefusal::ApprovalRefused,
+        (Some("last-method"), _) => StepRefusal::LastMethod,
         (Some("two-step"), _) => StepRefusal::Required,
         (Some("setup-required"), _) => StepRefusal::SetupRequired,
         (Some("update-required"), _) => StepRefusal::UpdateRequired,

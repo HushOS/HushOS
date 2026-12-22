@@ -270,6 +270,10 @@ The rules that tie areas to membership:
 - Each entry's `sinceVersion` is the version it last changed at.
 - That is all. The keys an entry names, and its `keyVersion`, are a holder's claim and nothing more.
 - Acceptance does not constrain key versions. They may go up, down or back to an earlier set of keys.
+    - That is on purpose, also for a member who has upgraded to larger keys. False keys can be planted at a higher version, and the list can only be put right by naming the real ones at their lower version. A rule that a version never falls would make such an entry final.
+    - The server does refuse an entry older than the one before it (`rollback`, `checkRoster`). So it takes a lying server to put a member back on older keys, together with a manager who does it or who presses Continue on what that server shows them.
+    - Nobody else notices. The member's own client reports the entry as not theirs, or as an identity they have replaced. No text may say that others would see it.
+    - The rule wouldn't stop that server either. Continue takes keys the server made up just as well, with a version as high as it likes.
 - Succession chains are followed from an entry's keys without its `keyVersion` as a floor. So a member's real keys written at an inflated version leave their later identities followable.
 - Key versions do matter elsewhere:
     - a seal or grant names its recipient's key version, and the sealer and opener require it to equal the entry's exactly;
@@ -820,6 +824,7 @@ groups: { [groupId]: { firstEd25519PublicKey, firstMlDsaPublicKeyDigest, checked
 
 - Acceptance returns the guard to keep (`groupAccept`'s `guard`, Rust `ServedAcceptance::Accepted`'s and `JoinAcceptance::Accepted`'s).
 - That guard is the held one merged with the accepted pin and the folders opened on the device (`mergePin`).
+- Every merge, into the settings pin or the guard, takes the accepted chain's digests (`PinHistory`). A stored mark that is earlier must be on that chain. Another device or tab may have stored it after the acceptance read its marks, so it was never checked. If it isn't on the chain it is a conflict: nothing is written over it, and acceptance runs again with it as a mark.
 - It is returned only when that records anything new (`pinAhead`). None is returned when it is behind or conflicts, so it never goes down.
 - The app writes it before the device record, without waiting for the settings save. So a crash leaves it at or above the record and never below.
 

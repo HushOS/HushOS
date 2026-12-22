@@ -203,7 +203,7 @@ struct NodeMenu: View {
                     Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
                     Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
                 }
-                if can.keepOffline { keepItems }
+                if can.keepOffline { KeepItems(item: item, store: store) }
             }
             if can.saveCopy { Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
             // A new file beside it: only where this person may add one.
@@ -257,47 +257,6 @@ struct NodeMenu: View {
                 if !inFolder { store.notify("Copied “\(item.name)”. Open a folder to paste.") }
             }
         }
-    }
-
-    /* A file's copy on this phone: kept with a kept folder (only the folder takes it off), or kept on its own. */
-    @ViewBuilder private var keepItems: some View {
-        if let folder = store.keptWith(item) {
-            // Kept with its folder: only the folder can take it off the phone, and the menu says so.
-            if let failure = store.keepFailure(item) {
-                // The rest of the folder is kept; this one says why and can go again now.
-                Button("Couldn’t be kept: \(failure.reason)", systemImage: "exclamationmark.circle") {}.disabled(true)
-                Button("Retry", systemImage: "arrow.clockwise") { Task { await store.retryKeep(item) } }
-            } else if store.isKept(item) {
-                Button("Kept with “\(folder.name)”", systemImage: "iphone") {}.disabled(true)
-            } else {
-                Button("Keeping with “\(folder.name)”…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
-            }
-            Button("Remove “\(folder.name)” from this phone", systemImage: "iphone.slash") {
-                store.removeKeptFolder(folder.keptID, name: folder.name)
-            }
-        } else {
-            switch store.keptState(store.keptID(item)) {
-            case .none:
-                Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.setKeptDownloaded(item, true) } }
-            case .fetching(let queued):
-                Button(keepingLabel(queued), systemImage: "arrow.down.circle.dotted") {}.disabled(true)
-                if let queued {
-                    Button("Stop downloading", systemImage: "xmark.circle") { Task { await BackgroundTransfers.shared.cancel(queued) } }
-                }
-            case .kept:
-                Button("Remove from this phone", systemImage: "iphone.slash") {
-                    Task {
-                        await store.setKeptDownloaded(item, false)
-                    }
-                }
-            }
-        }
-    }
-
-    /* "Downloading… 40%" while a kept copy comes down; the queue knows how far. */
-    private func keepingLabel(_ queued: UUID?) -> String {
-        guard let queued, let record = BackgroundTransfers.shared.records.first(where: { $0.id == queued }) else { return "Downloading…" }
-        return "Downloading… \(Int(BackgroundTransfers.shared.fraction(of: record) * 100))%"
     }
 }
 
@@ -364,6 +323,52 @@ enum TextPrompt {
         var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top
+    }
+}
+
+/* A file's copy on this phone, in its menu and in a shared file's: kept with a kept folder (only the folder takes it off), or on its own. */
+struct KeepItems: View {
+    let item: Opened
+    let store: DriveStore
+
+    var body: some View {
+        if let folder = store.keptWith(item) {
+            // Kept with its folder: only the folder can take it off the phone, and the menu says so.
+            if let failure = store.keepFailure(item) {
+                // The rest of the folder is kept; this one says why and can go again now.
+                Button("Couldn’t be kept: \(failure.reason)", systemImage: "exclamationmark.circle") {}.disabled(true)
+                Button("Retry", systemImage: "arrow.clockwise") { Task { await store.retryKeep(item) } }
+            } else if store.isKept(item) {
+                Button("Kept with “\(folder.name)”", systemImage: "iphone") {}.disabled(true)
+            } else {
+                Button("Keeping with “\(folder.name)”…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
+            }
+            Button("Remove “\(folder.name)” from this phone", systemImage: "iphone.slash") {
+                store.removeKeptFolder(folder.keptID, name: folder.name)
+            }
+        } else {
+            switch store.keptState(store.keptID(item)) {
+            case .none:
+                Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.setKeptDownloaded(item, true) } }
+            case .fetching(let queued):
+                Button(keepingLabel(queued), systemImage: "arrow.down.circle.dotted") {}.disabled(true)
+                if let queued {
+                    Button("Stop downloading", systemImage: "xmark.circle") { Task { await BackgroundTransfers.shared.cancel(queued) } }
+                }
+            case .kept:
+                Button("Remove from this phone", systemImage: "iphone.slash") {
+                    Task {
+                        await store.setKeptDownloaded(item, false)
+                    }
+                }
+            }
+        }
+    }
+
+    /* "Downloading… 40%" while a kept copy comes down; the queue knows how far. */
+    private func keepingLabel(_ queued: UUID?) -> String {
+        guard let queued, let record = BackgroundTransfers.shared.records.first(where: { $0.id == queued }) else { return "Downloading…" }
+        return "Downloading… \(Int(BackgroundTransfers.shared.fraction(of: record) * 100))%"
     }
 }
 

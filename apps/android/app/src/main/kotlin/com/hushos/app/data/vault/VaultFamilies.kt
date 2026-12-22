@@ -35,6 +35,7 @@ import com.hushos.app.data.trust.effectivePins
 import com.hushos.core.FamilyGuard
 import com.hushos.core.FamilyChecked
 import com.hushos.core.GroupPin
+import com.hushos.core.PinHistory
 import com.hushos.core.IdentityEnvelope
 import com.hushos.core.OwnIdentities
 import com.hushos.core.ServedKeys
@@ -712,7 +713,7 @@ internal fun Vault.familyGuardKept(debt: GuardDebt) {
 }
 
 /* The guard `debt`'s core handed back couldn't be stored: it stays owed, the barrier up, until a stored guard covers it. */
-internal fun Vault.familyGuardLeft(debt: GuardDebt, pin: GroupPin) { debt.left = pin }
+internal fun Vault.familyGuardLeft(debt: GuardDebt, pin: GroupPin, history: PinHistory) { debt.left = pin to history }
 
 /* This vault's core let go of the family: what it left owed is owed no more (nothing is written under its chains). */
 internal fun Vault.familyGuardsForgotten(groupId: String) {
@@ -724,10 +725,10 @@ private fun Vault.dischargeCoveredGuards(groupId: String) {
     val debts = familyGuardDebts[groupId] ?: return
     if (debts.none { it.left != null }) return
     val stored = runCatching { familyGuard.family(groupId) }.getOrNull() ?: return
-    debts.removeIf { debt -> debt.left?.let { guardCovers(groupId, stored, it) } == true }
+    debts.removeIf { debt -> debt.left?.let { (pin, history) -> guardCovers(groupId, stored, pin, history) } == true }
 }
 
-private fun guardCovers(groupId: String, stored: GroupPin, owed: GroupPin): Boolean = when (val merge = com.hushos.core.mergePin(groupId, stored, owed, emptyList())) {
+private fun guardCovers(groupId: String, stored: GroupPin, owed: GroupPin, history: PinHistory): Boolean = when (val merge = com.hushos.core.mergePin(groupId, stored, owed, history, emptyList())) {
     is com.hushos.core.PinMerge.Behind -> true
     is com.hushos.core.PinMerge.Merged -> !com.hushos.core.pinAhead(stored, merge.pin)
     is com.hushos.core.PinMerge.Conflict -> false
@@ -747,9 +748,9 @@ internal fun Vault.heldFamilyGuard(groupId: String): FamilyGuard = try {
  * A guard an acceptance (or a wipe) handed back, stored (merged, never lower) before anything else of it is. Throws
  * GuardUnsaved when it isn't on disk, FamilyGuardConflict for another history.
  */
-internal fun Vault.keepFamilyGuard(groupId: String, pin: GroupPin): GroupPin {
+internal fun Vault.keepFamilyGuard(groupId: String, pin: GroupPin, history: PinHistory): GroupPin {
     val kept = try {
-        familyGuard.keep(groupId, pin)
+        familyGuard.keep(groupId, pin, history)
     } catch (error: FamilyGuardConflict) {
         throw error
     } catch (_: Exception) {

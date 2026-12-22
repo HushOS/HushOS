@@ -20,6 +20,7 @@ import {
     GROUP,
     USER,
     harness,
+    historyOf,
     noAnswer,
     pinAt,
     refusal,
@@ -346,7 +347,12 @@ describe('wiping', () => {
     test('not-member while the worker still holds the family keeps the call and says it waits, never that it was wiped', async () => {
         const h = harness();
         h.server.script.push(refusal(404, 'not-member'));
-        h.results.groupForget = () => ({ forgotten: false, guard: pinAt(7), unreadable: false });
+        h.results.groupForget = () => ({
+            forgotten: false,
+            guard: pinAt(7),
+            history: historyOf(pinAt(7)),
+            unreadable: false,
+        });
         expect((await sendChainCall(h.ctx, entry())).status).toBe('pending');
         expect(await h.store.outbox(USER, GROUP)).toHaveLength(1);
     });

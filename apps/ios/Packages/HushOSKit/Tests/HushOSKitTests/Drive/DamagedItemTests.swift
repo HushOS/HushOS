@@ -474,6 +474,44 @@ extension OnFakeDrive {
         }
     }
 
+    /*
+     * Files kept on their own from someone who still shares something. Fails if a copy outlives its own share, if no answer
+     * or a refusal of the whole drive takes one, or if a file the server just listed, one of this drive's or a kept folder's
+     * is judged here.
+     */
+    @Test(arguments: [(404, true), (404, false), (500, true)]) func aFileKeptFromAShareEndsWithItsOwnShare(status: Int, served: Bool) async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let sam = UUID().uuidString.lowercased()
+        nonisolated(unsafe) let workspace = try Self.served(server)
+        let share = SharedWithMeView(id: "share-1", workspaceId: sam, role: "viewer", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil,
+                                     createdAt: "", granter: .init(id: "sam", name: "Sam", email: "sam@example.com", encryptionPublicKey: ""), node: try #require(server.nodes[server.a]))
+        nonisolated(unsafe) let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(share))
+        let (listed, inside, withFolder, mine) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        var asked: [String] = []
+        server.intercept = { _, parts, _ in
+            switch parts.last {
+            case "workspace": return served ? (200, workspace) : (404, ["code": "not-found", "message": "x"])
+            case "shares": return (200, ["shares": [row]])
+            case "versions":
+                asked.append(parts[parts.count - 2])
+                return (status, ["code": status == 404 ? "not-found" : "busy", "message": "x"])
+            default: return nil
+            }
+        }
+        try await keeping(vault, []) {
+            func entry(_ id: String, _ drive: String, folder: String? = nil) -> Offline.Entry {
+                var made = Offline.Entry(id: id, name: "\(id).txt", versionId: "v", size: nil, mime: nil, keptAt: "2026-12-22T00:00:00Z", workspaceId: drive)
+                made.folderId = folder
+                return made
+            }
+            Offline.write([entry(listed, sam), entry(inside, sam), entry(withFolder, sam, folder: "k"), entry(mine, server.workspace)])
+            let ended = await vault.endedShareFiles(roots: [listed], shared: [sam])
+            #expect(ended == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
+            #expect(Set(asked) == [inside])
+        }
+    }
+
     // MARK: Files
 
     /*

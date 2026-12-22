@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers';
 import { decryptKey, encryptKey } from './aead';
 import { CryptoError } from './errors';
+import { copyOf } from './keys';
 import { hybridKeyWithSalt } from './hybrid';
 import { kemDecapsulate, kemEncapsulate } from './pq';
 import { kem1024Decapsulate, kem1024Encapsulate } from './pq-v3';
@@ -168,26 +169,73 @@ export async function sealV3(
 
 /*
  * The payload, of exactly `payloadBytes`, and only once both halves of the
- * signature hold under `sealer`, keys the reader already trusts. Nothing is
+ * signature hold under one of `sealers`, keys the reader already trusts for the
+ * person who sealed it (a member's earlier keys among them). Nothing is
  * decapsulated before.
  */
 export async function openV3(
-    envelope: Uint8Array,
+    served: Uint8Array,
     payloadBytes: number,
-    sealer: HybridPublicKey,
+    sealers: readonly HybridPublicKey[],
     opener: SealOpener,
     kind: SealKindV3,
 ) {
+    const envelope = copyOf(served);
     await sodium.ready;
     const pair = PAIRS.find((at) => sealLength(at, payloadBytes) === envelope.length);
     if (!pair) throw new CryptoError(kind.invalid);
-    const kem = KEMS[pair.kem];
     const signer = SIGNERS[pair.signer];
     const fields = kind.fields(pair.signer, pair.kem);
     const signed = envelope.length - signer.length;
     const message = statement([...fields, await digest(envelope.subarray(0, signed))]);
-    if (!(await signer.verify(message, envelope.subarray(signed), sealer)))
-        throw new CryptoError(kind.unsigned);
+    let holds = false;
+    for (const sealer of sealers)
+        // Keys of the other set are another identity's, or an earlier one's: they can't have signed this.
+        if (
+            sealer.mlDsaPublicKey.length === signer.keys.publicKey &&
+            (await signer.verify(message, envelope.subarray(signed), sealer))
+        ) {
+            holds = true;
+            break;
+        }
+    if (!holds) throw new CryptoError(kind.unsigned);
+    return openSealedV3(envelope, pair, opener, kind);
+}
+
+/*
+ * As openV3, with nobody's signature asked: openHybridKnown of ./sealing, for these envelopes. Only for a
+ * payload the caller can tell is the right one by itself. Anything else that opens is wiped and refused.
+ */
+export async function openV3Known(
+    envelope: Uint8Array,
+    payloadBytes: number,
+    opener: SealOpener,
+    kind: SealKindV3,
+    known: { isRight: (payload: Uint8Array) => Promise<boolean>; wrong: string },
+) {
+    await sodium.ready;
+    const pair = PAIRS.find((at) => sealLength(at, payloadBytes) === envelope.length);
+    if (!pair) throw new CryptoError(kind.invalid);
+    const payload = await openSealedV3(envelope, pair, opener, kind);
+    let right = false;
+    try {
+        right = await known.isRight(payload);
+    } finally {
+        if (!right) payload.fill(0);
+    }
+    if (!right) throw new CryptoError(known.wrong);
+    return payload;
+}
+
+/* The payload of an envelope of that pair's length: its signature is its callers' to answer for. */
+async function openSealedV3(
+    envelope: Uint8Array,
+    pair: (typeof PAIRS)[number],
+    opener: SealOpener,
+    kind: SealKindV3,
+) {
+    const kem = KEMS[pair.kem];
+    const signed = envelope.length - SIGNERS[pair.signer].length;
     const ephemeralPublicKey = envelope.subarray(0, X25519);
     const ciphertext = envelope.subarray(X25519, X25519 + kem.sizes.ciphertext);
     const nonce = envelope.subarray(
@@ -213,7 +261,7 @@ export async function openV3(
             envelope.subarray(X25519 + kem.sizes.ciphertext + NONCE, signed),
             key,
             nonce,
-            statement(fields),
+            statement(kind.fields(pair.signer, pair.kem)),
         )) as Uint8Array<ArrayBuffer>;
     } finally {
         dh?.fill(0);

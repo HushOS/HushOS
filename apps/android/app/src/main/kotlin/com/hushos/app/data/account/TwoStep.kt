@@ -213,6 +213,8 @@ data class TwoStepFlow(
     val notRemoved: Boolean = false,
     /* The change is made and has nothing more to show: what to say as the page closes. */
     val finished: String? = null,
+    /* The server said that the method being removed is the only one now, the others having gone somewhere else: this turns the step off. */
+    val onlyMethod: Boolean = false,
     /* Counts each time the settings must be read again (a lost reply: nothing says what the account now is). */
     val reread: Int = 0,
 ) {
@@ -334,9 +336,14 @@ data class TwoStepFlow(
     /*
      * A change that failed (`said`: the form's words, null when the step's own fields say it). The step's own refusal
      * changed nothing; any other failure may hide a change that went through (a lost reply, a dropped connection, a
-     * gateway's 502), so the settings are read again.
+     * gateway's 502), so the settings are read again. So they are for a method that turned out to be the only one:
+     * nothing was removed, but what they show is out of date.
      */
-    fun failed(failure: Throwable, said: String?) = copy(pending = false, error = said, reread = if (failure is StepRefused) reread else reread + 1)
+    fun failed(failure: Throwable, said: String?): TwoStepFlow {
+        val refused = failure as? StepRefused
+        val only = refused?.refusal == StepRefusal.LAST_METHOD
+        return copy(pending = false, error = said, onlyMethod = onlyMethod || only, reread = if (refused != null && !only) reread else reread + 1)
+    }
 
     companion object {
         /*
@@ -570,7 +577,7 @@ sealed class StepOutcome {
                     // So is a request that named no device to approve (only turning the method on asks for one): the server's words.
                     // `device-code` is the confirmation's alone (`DeviceSetupModel`); met here it is a request that ended, as these are.
                     StepRefusal.DEVICE_MISMATCH, StepRefusal.DEVICE_CHOICE, StepRefusal.DEVICE_CODE, StepRefusal.APPROVAL_OVER, StepRefusal.APPROVAL_TAKEN, StepRefusal.APPROVAL_REFUSED -> Again(message, false, methods)
-                    StepRefusal.EXPIRED, StepRefusal.REQUIRED, StepRefusal.SETUP_REQUIRED, StepRefusal.UPDATE_REQUIRED, StepRefusal.OTHER ->
+                    StepRefusal.EXPIRED, StepRefusal.REQUIRED, StepRefusal.SETUP_REQUIRED, StepRefusal.UPDATE_REQUIRED, StepRefusal.LAST_METHOD, StepRefusal.OTHER ->
                         Over(message.ifBlank { StepWords.OVER })
                 }
             }
@@ -755,7 +762,8 @@ data class StepUp(
             // The request to the other device ended; the step itself still stands, and can be asked again.
             StepRefusal.DEVICE_MISMATCH, StepRefusal.DEVICE_CHOICE, StepRefusal.DEVICE_CODE, StepRefusal.APPROVAL_OVER, StepRefusal.APPROVAL_TAKEN, StepRefusal.APPROVAL_REFUSED ->
                 Next.AGAIN to copy(error = message, tried = false, draft = draft.copy(approved = null))
-            StepRefusal.SETUP_REQUIRED, StepRefusal.UPDATE_REQUIRED, StepRefusal.BUSY, StepRefusal.OTHER -> Next.NOT_STEP to this
+            // `last-method`: nothing was removed and the answer was not used up, so it stays for the press that agrees.
+            StepRefusal.SETUP_REQUIRED, StepRefusal.UPDATE_REQUIRED, StepRefusal.LAST_METHOD, StepRefusal.BUSY, StepRefusal.OTHER -> Next.NOT_STEP to this
         }
     }
 }
@@ -1096,9 +1104,14 @@ object TwoStep {
         }
     }
 
-    /* Removes a method: the password and the step. Returns whether the step is still on; removing the last turns it off and deletes the codes. */
-    fun removeMethod(at: Shared.Session, id: String, password: String, twoStep: StepAnswer?): Boolean = Auth.passwordTurn {
-        removed(Auth.callAt(at, "/api/auth/two-step/methods/$id", change(at, password, twoStep), "DELETE", whole = true, lost = StepWords.LOST_TURNED_OFF))
+    /*
+     * Removes a method: the password and the step. Returns whether the step is still on; removing the last turns
+     * it off and deletes the codes. `stepStays`: the person was told that the step stays on without this method.
+     * The server refuses (`last-method`) when it would not, and nothing is removed; one from before it drops the field.
+     */
+    fun removeMethod(at: Shared.Session, id: String, password: String, twoStep: StepAnswer?, stepStays: Boolean): Boolean = Auth.passwordTurn {
+        val body = change(at, password, twoStep).apply { if (stepStays) put("stepStays", true) }
+        removed(Auth.callAt(at, "/api/auth/two-step/methods/$id", body, "DELETE", whole = true, lost = StepWords.LOST_TURNED_OFF))
             ?: throw LostReply(StepWords.LOST_TURNED_OFF)
     }
 

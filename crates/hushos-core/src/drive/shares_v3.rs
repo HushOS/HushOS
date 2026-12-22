@@ -109,7 +109,7 @@ pub fn share_open_v5(
     grantee: IdentityKeys,
     ctx: ShareContextV5,
 ) -> CoreResult<Vec<u8>> {
-    open_v3(&envelope, KEY_BYTES, &granter, &grantee, &share_kind(&ctx, granter_key_version)?)
+    open_v3(&envelope, KEY_BYTES, &[granter], &grantee, &share_kind(&ctx, granter_key_version)?)
 }
 
 #[cfg(test)]

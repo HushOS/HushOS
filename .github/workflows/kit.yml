@@ -153,6 +153,18 @@ jobs:
                   key: macos-release
             - name: Build the Rust crates for macOS
               run: apps/ios/scripts/build-core.sh macos
+            # A step of its own, tried three times: one stalled download from GitHub failed the suite before
+            # a test had run, and opened an issue. The Mac app takes them from the same cache.
+            - name: Fetch the Swift packages
+              working-directory: apps/ios/Packages/HushOSKit
+              run: |
+                  for try in 1 2 3; do
+                      swift package resolve && exit 0
+                      echo "Try $try failed."
+                      sleep 10
+                  done
+                  echo "::error title=HushOSKit not tested::The Swift packages couldn't be fetched in three tries."
+                  exit 1
             - name: Test HushOSKit
               working-directory: apps/ios/Packages/HushOSKit
               # Three at once (apps/ios/AGENTS.md, Testing): the system's photo decoder holds the thread of

@@ -282,7 +282,7 @@ extension FamilySync {
                     await vault.holdAsFamilyWorkspaces(Array(chain.areaKeys().keys), of: groupId)
                     if let guardPin {
                         do {
-                            try await vault.keepFamilyGuard(groupId, guardPin)
+                            try await vault.keepFamilyGuard(groupId, guardPin, of: chain.pinHistory())
                         } catch {
                             await vault.endGuardTurn(groupId, kept: false)
                             throw error

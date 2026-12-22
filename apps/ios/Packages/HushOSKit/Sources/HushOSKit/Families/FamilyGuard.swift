@@ -136,12 +136,12 @@ struct FamilyGuardStore: Sendable {
      * `FamilyGuardConflict`, nothing written.
      */
     @discardableResult
-    func keep(_ groupId: String, _ pin: GroupPin) throws -> GroupPin {
+    func keep(_ groupId: String, _ pin: GroupPin, of history: PinHistory) throws -> GroupPin {
         let id = groupId.lowercased()
         var after: GroupPin?
         try change { record in
             let held = record.families[id].flatMap { $0.pin(id) }
-            switch try mergePin(groupId: id, current: held, next: pin, opened: []) {
+            switch try mergePin(groupId: id, current: held, next: pin, history: history, opened: []) {
             case .conflict:
                 throw FamilyGuardConflict()
             case .behind:
@@ -232,10 +232,10 @@ extension Vault {
      * lock past the wait, `FamilyGuardConflict` for another history.
      */
     @discardableResult
-    func keepFamilyGuard(_ groupId: String, _ pin: GroupPin) async throws -> GroupPin {
+    func keepFamilyGuard(_ groupId: String, _ pin: GroupPin, of history: PinHistory) async throws -> GroupPin {
         let kept: GroupPin
         do {
-            kept = try await familyGuardStore(create: true).keep(groupId, pin)
+            kept = try await familyGuardStore(create: true).keep(groupId, pin, of: history)
         } catch let error as FamilyGuardConflict {
             throw error
         } catch GuardError.raced {

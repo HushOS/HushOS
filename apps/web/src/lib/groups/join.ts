@@ -207,7 +207,7 @@ async function acceptJoin(
         if (!result.record) throw new Error('The family could not be checked. Try again.');
         // The guard before the record (docs/optional-verification.md 2.8): a crash between the
         // two leaves the guard above the record, never below it.
-        await keepGuard(ctx, groupId, result.guard, began);
+        await keepGuard(ctx, groupId, result.guard, result.history, began);
         sameSession(ctx, began);
         await ctx.store.putChain({
             userId: ctx.userId,

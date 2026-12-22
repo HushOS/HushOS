@@ -13,6 +13,7 @@ import {
     groupKeySealStatement,
     groupSuccessionStatement,
     groupWords,
+    memberRecipient,
     memberSigner,
     openAreaGrant,
     openGroupKey,
@@ -82,6 +83,7 @@ import {
 } from '../primitives/canonical';
 import { encode } from '../primitives/keys';
 import { mlDsaSign } from '../primitives/pq';
+import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
 import { sealHybrid } from '../primitives/sealing';
 import {
     IDENTITY_SIGNATURE_CONTEXT,
@@ -387,13 +389,15 @@ describe('group signatures', () => {
 
     test('the group key is the seed’s: Ed25519 from its first half, ML-DSA from its second', async () => {
         const seed = pattern(64, 3);
-        const key = await groupKeyPair(seed);
+        const key = await groupKeyPair(seed, 'ml-dsa-65');
         const changed = seed.slice();
         changed[40]! ^= 1;
-        const other = await groupKeyPair(changed);
+        const other = await groupKeyPair(changed, 'ml-dsa-65');
         expect(other.publicKey.ed25519PublicKey).toBe(key.publicKey.ed25519PublicKey);
         expect(other.publicKey.mlDsaPublicKey).not.toBe(key.publicKey.mlDsaPublicKey);
-        await expect(groupKeyPair(seed.subarray(1))).rejects.toThrow('Invalid group key.');
+        await expect(groupKeyPair(seed.subarray(1), 'ml-dsa-65')).rejects.toThrow(
+            'Invalid group key.',
+        );
     });
 });
 
@@ -1155,6 +1159,64 @@ describe('seals and grants', () => {
         await expect(open({}, ctx, otherKey)).rejects.toThrow(
             'not the one the group’s member list names',
         );
+    });
+
+    test('a member’s keys are the ones that were checked, whatever the caller’s buffer holds by then', async () => {
+        const f = await family();
+        const { organizer, adult, outsider } = f;
+        const chain = await accepted(f, [(p) => [p.organizer.entry(OWNER), p.adult.entry([])]]);
+        const signer = await reusedWhileHashing(
+            organizer.mlDsaPublicKey,
+            outsider.mlDsaPublicKey,
+            (buffer) => memberSigner(chain, organizer.userId, buffer),
+        );
+        expect(encode(signer.mlDsaPublicKey)).toBe(encode(organizer.mlDsaPublicKey));
+        const entry = chain.roster.members.find((member) => member.userId === adult.userId)!;
+        const recipient = await reusedWhileHashing(
+            adult.kemPublicKey,
+            outsider.kemPublicKey,
+            (buffer) => memberRecipient(entry, buffer),
+        );
+        expect(encode(recipient.kemPublicKey)).toBe(encode(adult.kemPublicKey));
+        // The outsider signs in the organizer's name, with the organizer's Ed25519 key and their own ML-DSA key.
+        const seed = pattern(64, 91);
+        const ctx: GroupKeySealContext = {
+            groupId: GROUP,
+            groupKeyVersion: 1,
+            holderUserId: adult.userId,
+            holderKeyVersion: 1,
+            sealerUserId: organizer.userId,
+            ...atRoster(chain),
+        };
+        const forged = await sealHybrid(
+            seed,
+            {
+                encryptionPublicKey: recipient.encryptionPublicKey,
+                kemPublicKey: recipient.kemPublicKey,
+            },
+            {
+                signingKey: organizer.signer.signingKey,
+                mlDsaSecretKey: outsider.signer.mlDsaSecretKey,
+            },
+            {
+                info: 'hushos/group/key-seal/v1',
+                associatedData: groupKeySealContext(ctx),
+                statement: (sealed) => groupKeySealStatement(ctx, sealed),
+                invalid: 'invalid',
+                unsigned: 'unsigned',
+                noun: 'seal',
+            },
+        );
+        await expect(
+            reusedWhileHashing(organizer.mlDsaPublicKey, outsider.mlDsaPublicKey, (buffer) =>
+                openGroupKey(forged, ctx, {
+                    chain,
+                    sealerMlDsaPublicKey: buffer,
+                    reader: { userId: adult.userId, keyVersion: 1 },
+                    holder: adult.secrets,
+                }),
+            ),
+        ).rejects.toThrow('not sealed by a member who holds it');
     });
 
     test('a member signature checked through the roster needs the ML-DSA key the entry names', async () => {

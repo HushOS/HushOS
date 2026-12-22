@@ -669,7 +669,7 @@ extension Vault {
             index.entries[share.node.id, default: .init()].roles[share.grantee.id] = share.role
         }
         for link in reply.links { index.entries[link.node.id, default: .init()].links += 1 }
-        index.listed = SharingRefresh.listing(shares: reply.shares.map { ($0.id, $0.role) }, links: reply.links.map(\.id))
+        index.listed = SharingRefresh.listing(shares: reply.shares.map { ($0.id, $0.role) }, links: reply.links.map { SharingRefresh.link($0.id, hasPassword: $0.hasPassword, expiresAt: $0.expiresAt) })
         return index
     }
 }

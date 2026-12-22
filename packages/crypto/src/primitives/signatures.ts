@@ -13,7 +13,7 @@ import {
     type OriginKeyContext,
 } from '../drive/drive';
 import { CryptoError } from './errors';
-import { decode, encode } from './keys';
+import { copyOf, decode, encode } from './keys';
 import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES, mlDsaSign, mlDsaVerify } from './pq';
 import { SIZES } from './sizes';
 
@@ -679,6 +679,19 @@ export type RekeyedTrust = { origin: TrustedSigner | null; rekeyer: TrustedSigne
  */
 export type RekeyedVerdict = { origin: Integrity; rekeyer: Integrity; bound: boolean | null };
 
+/* It is opened first and signatures are checked after awaits, so both go by the same copy of it. */
+function copied<T extends RekeyedRecord>(served: T): T {
+    return {
+        ...served,
+        envelope: copyOf(served.envelope),
+        origin: {
+            ...served.origin,
+            envelope: copyOf(served.origin.envelope),
+            keyEnvelope: copyOf(served.origin.keyEnvelope),
+        },
+    };
+}
+
 /* Why an origin is not bound to the current envelope, from the reader's side. */
 type Unbound = 'current' | 'origin' | 'differ';
 
@@ -694,16 +707,8 @@ async function openOrigin(
     nodeKey: Uint8Array,
     record: RekeyedRecord,
     keyEpoch = record.keyEpoch,
-): Promise<{ key: Uint8Array } | { unbound: Unbound }> {
-    const { statement: s, origin } = record;
-    const refused = async <T>(run: () => T | Promise<T>): Promise<T | undefined> => {
-        try {
-            return await run();
-        } catch (error) {
-            if (error instanceof CryptoError) return undefined;
-            throw error;
-        }
-    };
+): Promise<OpenedOrigin> {
+    const { statement: s } = record;
     let aad: Uint8Array | undefined;
     let fits: (envelope: Uint8Array) => boolean;
     let position: OriginKeyContext['record'];
@@ -733,18 +738,48 @@ async function openOrigin(
         fits = (envelope) => envelope.length === length;
         position = { kind: 'version', versionId: v.versionId };
     }
-    if (!aad || nodeKey.length !== 32 || !fits(record.envelope)) return { unbound: 'current' };
-    const current = await refused(() => openEnvelopeBytes(record.envelope, nodeKey, aad));
+    if (!aad) return { unbound: 'current' };
+    return openOriginAs(nodeKey, record.envelope, record.origin, {
+        workspaceId: s.workspaceId,
+        nodeId: s.nodeId,
+        keyEpoch,
+        record: position,
+        aad,
+        fits,
+    });
+}
+
+/* Undefined for a refusal; anything else a check throws is passed on. */
+async function refused<T>(run: () => T | Promise<T>): Promise<T | undefined> {
+    try {
+        return await run();
+    } catch (error) {
+        if (error instanceof CryptoError) return undefined;
+        throw error;
+    }
+}
+
+export type OpenedOrigin = { key: Uint8Array } | { unbound: Unbound };
+/* openOrigin, for a record whose associated data and lengths the caller knows. */
+export async function openOriginAs(
+    nodeKey: Uint8Array,
+    envelope: Uint8Array,
+    origin: Pick<ServedOrigin, 'envelope' | 'keyEnvelope'>,
+    at: Omit<OriginKeyContext, 'originEnvelope'> & {
+        aad: Uint8Array;
+        fits: (envelope: Uint8Array) => boolean;
+    },
+): Promise<OpenedOrigin> {
+    const { aad, fits, ...position } = at;
+    if (nodeKey.length !== 32 || !fits(envelope)) return { unbound: 'current' };
+    const current = await refused(() => openEnvelopeBytes(envelope, nodeKey, aad));
     if (!current) return { unbound: 'current' };
     try {
         if (!fits(origin.envelope) || origin.keyEnvelope.length !== KEY_ENVELOPE_BYTES)
             return { unbound: 'origin' };
         const key = await refused(() =>
             openOriginKey(origin.keyEnvelope, nodeKey, {
-                workspaceId: s.workspaceId,
-                nodeId: s.nodeId,
-                keyEpoch,
-                record: position,
+                ...position,
                 originEnvelope: origin.envelope,
             }),
         );
@@ -783,9 +818,10 @@ export type RekeyedChecks = {
     rekeyer: (trusted: TrustedSigner | null) => Promise<Integrity>;
 };
 export async function rekeyedChecks(
-    record: RekeyedRecord,
+    served: RekeyedRecord,
     nodeKey: Uint8Array,
 ): Promise<RekeyedChecks> {
+    const record = copied(served);
     const { origin } = record;
     const forms =
         record.record === 'metadata'
@@ -917,13 +953,14 @@ export async function rekeyedIntegrityOf(
  * wrong row, and must stop rather than re-seal blind.
  */
 export async function carryOrigin(
-    record: RekeyedRecord,
+    served: RekeyedRecord,
     oldKey: Uint8Array,
     newKey: Uint8Array,
     targetEpoch: number,
 ): Promise<Uint8Array | null> {
     if (!(newKey instanceof Uint8Array) || newKey.length !== 32)
         throw new CryptoError('Invalid node key.');
+    const record = copied(served);
     const { statement: s, origin } = record;
     const next: OriginKeyContext = {
         workspaceId: s.workspaceId,

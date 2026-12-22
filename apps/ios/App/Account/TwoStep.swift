@@ -1127,19 +1127,23 @@ struct RemoveMethodSheet: View {
     @State private var tried = false
     @State private var pending = false
     @State private var error = ""
+    /* The server said it is the only method now: the others were removed somewhere else since this opened. */
+    @State private var onlyMethod = false
 
+    /* What this removal does: turns the step off. Said, and only then sent without `stepStays`. */
+    private var turnsOff: Bool { last || onlyMethod }
     private var app: Bool { method.kind == "totp" }
     /* Approve on another device: turned off, never "removed", whether or not it is the last method. */
     private var device: Bool { method.kind == "device" }
 
     private var title: String {
-        if last { return "Turn off two-step sign-in?" }
+        if turnsOff { return "Turn off two-step sign-in?" }
         if device { return "Turn off \(StepKind.device.words)?" }
         return app ? "Remove your authenticator app?" : "Remove this passkey or security key?"
     }
 
     private var intro: String {
-        if last { return "Your password alone will sign you in. Your backup codes stop working." }
+        if turnsOff { return "Your password alone will sign you in. Your backup codes stop working." }
         // The title says it all.
         if device { return "" }
         if app { return "Its codes will stop working for sign-in." }
@@ -1147,7 +1151,7 @@ struct RemoveMethodSheet: View {
     }
 
     private var action: String {
-        if last || device { return pending ? "Turning off" : "Turn off" }
+        if turnsOff || device { return pending ? "Turning off" : "Turn off" }
         return pending ? "Removing" : "Remove"
     }
 
@@ -1188,7 +1192,7 @@ struct RemoveMethodSheet: View {
             do {
                 // A passkey or security key is asked here, on this press; closed, nothing is sent and nothing was removed.
                 let twoStep = try await step.answer(sending)
-                let on = try await TwoStep.removeMethod(method.id, password: password, twoStep: twoStep)
+                let on = try await TwoStep.removeMethod(method.id, password: password, twoStep: twoStep, stepStays: !turnsOff)
                 // What is said follows the server's answer: the step is off only when it says so.
                 done(TwoStep.removedWords(kind: method.kind, on: on))
                 dismiss()
@@ -1199,6 +1203,8 @@ struct RemoveMethodSheet: View {
                 // Any failure may hide a removal that went through (a lost reply, a dropped connection, a gateway's 502): the
                 // settings behind are read again, so they never keep saying On on a guess.
                 done("")
+                // Nothing was removed: the sheet says what it does now, and waits for another press.
+                if case StepError.refused(.lastMethod, _) = error { onlyMethod = true }
                 if let words = await step.failed(error) { self.error = words }
             }
             pending = false

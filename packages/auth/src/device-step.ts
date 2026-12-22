@@ -164,7 +164,7 @@ export async function askAnotherDevice(
         return status;
     }
     async function look(): Promise<DeviceAskState> {
-        const status = await standing();
+        let status = await standing();
         if (status.state === 'ended') return endedAs(status);
         if (status.state === 'waiting') return { state: 'waiting' };
         // The approving device's value is fixed now, and this device has not seen it
@@ -190,12 +190,13 @@ export async function askAnotherDevice(
                     nonce,
                 });
             } catch (cause) {
-                // The request moved on after this look: the other device pressed Deny, or a newer
-                // request replaced it. How it ended is the answer, not that the reveal came late.
+                // The request moved on after this look: the other device pressed Deny, a newer
+                // request replaced it, or an earlier reveal whose answer was lost landed first.
+                // Where it stands now is the answer, not that this reveal came late.
                 if ((cause as { status?: unknown } | null)?.status !== 409) throw cause;
-                const now = await standing();
-                if (now.state !== 'ended') throw cause;
-                return endedAs(now);
+                status = await standing();
+                if (status.state === 'ended') return endedAs(status);
+                if (status.state !== 'revealed' && status.state !== 'approved') throw cause;
             }
             revealed = true;
         }

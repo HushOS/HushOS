@@ -68,10 +68,10 @@ class FamilySessionState internal constructor(val userId: String) {
 
 /*
  * One acceptance's guard debt: raised before its core commits, by `owner` (the vault whose core it is). `left` is the pin
- * its core handed back and couldn't be stored: set, the debt outlives the acceptance until a stored guard covers it.
+ * its core handed back and couldn't be stored, with its chain's history: set, the debt outlives the acceptance until a stored guard covers it.
  */
 class GuardDebt internal constructor(val groupId: String, val owner: Any) {
-    @Volatile var left: com.hushos.core.GroupPin? = null
+    @Volatile var left: Pair<com.hushos.core.GroupPin, com.hushos.core.PinHistory>? = null
         internal set
 }
 

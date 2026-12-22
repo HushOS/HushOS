@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import type { GroupSettings } from './context';
 import { asFirstUse, familyChecked, withFamilyChecks } from './family-checks';
 import { settlePin } from './pins';
-import { GROUP, harness, pinAt } from './test-harness';
+import { GROUP, harness, historyOf, pinAt } from './test-harness';
 
 /*
  * Which families this person vouched for (docs/optional-verification.md 7.2):
@@ -105,6 +105,8 @@ describe('the family checks migration', () => {
 });
 
 describe('the first first-use pin', () => {
+    const first = { pin: pinAt(2), history: historyOf(pinAt(2)) };
+
     test('is never saved without the marker, in the same save, and only the pins already there are `before`', async () => {
         const h = harness({
             settings: {
@@ -115,9 +117,9 @@ describe('the first first-use pin', () => {
         await settlePin(
             h.ctx,
             GROUP,
-            { pin: pinAt(2), checked: null },
+            { ...first, checked: null },
             {
-                reaccept: async () => ({ pin: pinAt(2) }),
+                reaccept: async () => first,
             },
         );
         expect(h.settingsLog.writes).toHaveLength(1);
@@ -152,9 +154,9 @@ describe('the first first-use pin', () => {
         await settlePin(
             h.ctx,
             GROUP,
-            { pin: pinAt(2), checked: null },
+            { ...first, checked: null },
             {
-                reaccept: async () => ({ pin: pinAt(2) }),
+                reaccept: async () => first,
             },
         );
         const saved = h.settings.doc;

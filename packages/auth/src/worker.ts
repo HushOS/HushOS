@@ -40,6 +40,8 @@ self.onmessage = async (event: MessageEvent<Message>) => {
         const invalid = error instanceof SavedAccessError;
         // The password itself is wrong (`wrongPassword`): the client may have another to try.
         const wrongPassword = (error as { wrongPassword?: unknown } | null)?.wrongPassword === true;
+        // What the server served of a family is refused (`refusedChain`), not any other failure.
+        const refusedChain = (error as { refusedChain?: unknown } | null)?.refusedChain === true;
         if (!kept && !ordinaryFailure(String(event.data.operation))) session.reset();
         self.postMessage({
             id,
@@ -50,6 +52,7 @@ self.onmessage = async (event: MessageEvent<Message>) => {
             ...(kept ? { kept } : {}),
             ...(invalid ? { invalid } : {}),
             ...(wrongPassword ? { wrongPassword } : {}),
+            ...(refusedChain ? { refusedChain } : {}),
         });
     }
 };

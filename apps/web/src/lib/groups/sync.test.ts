@@ -11,7 +11,17 @@ import {
     wipeGroup,
     writeRefusal,
 } from './sync';
-import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
+import {
+    AREA,
+    AREA_2,
+    GROUP,
+    USER,
+    harness,
+    historyOf,
+    noAnswer,
+    pinAt,
+    refusal,
+} from './test-harness';
 
 /*
  * A family's sync (the 1c plan, section 2 "Sync", and section 5): a served
@@ -291,16 +301,21 @@ describe('syncing a family', () => {
             return forget(userId, groupId);
         };
         const keep = h.ctx.guard.keep.bind(h.ctx.guard);
-        h.ctx.guard.keep = async (groupId, pin) => {
+        h.ctx.guard.keep = async (groupId, pin, history) => {
             order.push(`stored ${pin.rosterVersion}`);
-            return keep(groupId, pin);
+            return keep(groupId, pin, history);
         };
         // The worker holds roster 7 this session and the guard is at nothing: it hands 7 back.
         let asked = 0;
         h.results.groupForget = () =>
             ++asked === 1
-                ? { forgotten: false, guard: pinAt(7), unreadable: false }
-                : { forgotten: true, guard: null, unreadable: false };
+                ? {
+                      forgotten: false,
+                      guard: pinAt(7),
+                      history: historyOf(pinAt(7)),
+                      unreadable: false,
+                  }
+                : { forgotten: true, guard: null, history: null, unreadable: false };
         await wipeGroup(h.ctx, GROUP);
         expect(order).toEqual(['stored 7', 'deleted']);
         // Asked again with what is stored now, which covers the session's floor.
@@ -320,6 +335,7 @@ describe('syncing a family', () => {
             h.results.groupForget = () => ({
                 forgotten: false,
                 guard: pinAt(7),
+                history: historyOf(pinAt(7)),
                 unreadable: kind === 'unreadable',
             });
             const wiped = wipeGroup(h.ctx, GROUP);
@@ -550,7 +566,7 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         // Opened here before, and on no record now: its mirror is still on the disk.
         const pin = pinAt(5, { areas: { [AREA_2]: 1 } });
         h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pin } };
-        await h.ctx.guard.keep(GROUP, pin);
+        await h.ctx.guard.keep(GROUP, pin, historyOf(pin));
         await h.store.putJoin({ userId: USER, groupId: GROUP, envelope: 'join' });
         const order: string[] = [];
         h.ctx.rotations!.wiped = (groupId) => void order.push(`closed ${groupId}`);
@@ -592,6 +608,7 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
             h.results.groupForget = () => ({
                 forgotten: false,
                 guard: pinAt(7),
+                history: historyOf(pinAt(7)),
                 unreadable: false,
             });
             expect((await syncAll(h.ctx, listed as never)).get(GROUP)?.status).toBe('failed');

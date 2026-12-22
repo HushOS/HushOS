@@ -204,6 +204,7 @@ async function invitedFamily() {
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: bob.identity, history: [] }),
             forgetFolders: async () => {},
+            forgetCopies: async () => {},
             rotations: null,
         };
         return {
@@ -338,7 +339,7 @@ function watched(inner: FamilyGuard, options: { fail?: number; hold?: boolean } 
     });
     const guard: FamilyGuard = {
         read: (groupId) => inner.read(groupId),
-        keep: async (groupId, pin) => {
+        keep: async (groupId, pin, history) => {
             kept.push(structuredClone(pin));
             if (fail > 0) {
                 fail--;
@@ -348,7 +349,7 @@ function watched(inner: FamilyGuard, options: { fail?: number; hold?: boolean } 
                 reached();
                 await held;
             }
-            return inner.keep(groupId, pin);
+            return inner.keep(groupId, pin, history);
         },
     };
     return { guard, kept, release, waiting, failMore: (n: number) => (fail = n) };
@@ -368,9 +369,9 @@ describe('joining a family on first use', () => {
         };
         const bob = await f.bobDevice(store, (inner) => ({
             read: (groupId) => inner.read(groupId),
-            keep: async (groupId, pin) => {
+            keep: async (groupId, pin, history) => {
                 order.push('guard');
-                return inner.keep(groupId, pin);
+                return inner.keep(groupId, pin, history);
             },
         }));
         expect(await joinStatus(bob.ctx, f.groupId)).toEqual({ status: 'waiting' });
@@ -672,9 +673,9 @@ describe('joining a family on first use', () => {
         let store: ReturnType<typeof blocked> | null = null;
         const bob = await f.bobDevice(createMemoryGroupStore(), (inner) => ({
             read: (groupId) => inner.read(groupId),
-            keep: async (groupId, pin) => {
+            keep: async (groupId, pin, history) => {
                 await store?.answer();
-                return inner.keep(groupId, pin);
+                return inner.keep(groupId, pin, history);
             },
         }));
         await joinStatus(bob.ctx, f.groupId);

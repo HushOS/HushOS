@@ -1,6 +1,6 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 is built (#705) and nothing else. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first part of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
@@ -109,6 +109,8 @@ If the folder is in the Trash, the link opens for nobody and what waits stays wa
 **Key changes don't touch it.** Nothing the visitor holds opens the folder, so stopping the link needs no key change: the server refuses, the device takes in what waits, and the seed is deleted.
 
 **What the sender sees.** The title, "Add files", a field for their name, and progress for what they sent in this visit. Nothing on the page says whose link it is, unless the maker wrote it in the title. After a reload, nothing. They can't withdraw a file: the server couldn't tell its sender from anyone else with the link.
+
+Somebody who reaches a limit for an hour reads when they can go on, "You can send more in 40 minutes.", and the files they chose stay chosen.
 
 ## 4. "Can edit": the writing key
 
@@ -264,7 +266,7 @@ What it doesn't cover: a link that began as a view link had its secret under the
 | Space for what it brought | 1, 5, 20 or 100 GB, a custom amount, or no limit. 5 GB to start with, 1 GB on Free. Counts what is stored now, Trash, waiting files and earlier versions included |
 | Items it brought          | 1,000                                                                                                                                                             |
 | Open uploads              | 20 per link, 5 per visit                                                                                                                                          |
-| Uploads started, saves    | 60 an hour per visit, 600 per link                                                                                                                                |
+| Uploads started, saves    | 300 an hour per visit, 600 per link                                                                                                                               |
 | End date                  | Required. 30 days to start with, a year at most                                                                                                                   |
 
 **No limit** (decided, 22 December 2026) still means the owner's own storage, and the choice says so: "It can use your storage until that is nearly full", or "the family’s storage". A custom amount is anything from 100 MB to all of the space there is. Either can be changed later. An amount below what the link has already brought stops it from taking more, and removes nothing.
@@ -552,6 +554,33 @@ Each fails on something a person, an operator or an attacker would notice.
 
 2. **Add files, keys:** the box, the secret, the pass, the maker's record, the title, the drop and the sender's name, in TypeScript and Rust, with fixtures (section 17). It needs the pieces of report suite 3 from the identity work (ML-KEM-1024, `agreeX25519`, `sealBodyKey`), which turn nothing on.
 3. **Add files, server:** the link's kind, tickets, waiting files, space, the reserve and its notices, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
+
+    In four PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), and the notices, reports and what operators do (3d).
+
+    **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until step 4. While it is off its routes aren't there.
+    - The table is `drive_add_links`. A trigger empties a row in the statement that ends it, whatever ends it: box, title, salt, the token's and the pass's hashes, the maker's record, the space, the end date and the counts. What stays is which link it was, where, whose, and when it ended.
+    - Files sent before it ended are an exception since 3b, below.
+    - An end date refuses at once, on the server's clock and in the query itself. The row is emptied later: the worker looks once a minute for links past theirs. While the worker is down such a link is refused all the same, but its row keeps what it held until the worker is back. One past its date can't be given a new one.
+    - A folder in the Trash keeps its links, which open for nobody until it is put back. They end when it is deleted for good. When an operator removes a folder, its links end, and those on everything in it. The answer for a folder in the Trash is that of a stopped link but takes a little longer, since the server has looked up to the top by then. Only somebody who holds the real address can measure that. Accepted.
+    - Only live links count towards what a folder can have, 100. An amount of space has a least, 100 MB, and no most: one above the storage there is changes nothing, since the reserve comes first.
+    - A visitor's page asks twice: for the box, by the token, then for a ticket, with the pass. Both count towards today's limits, 300 a minute for an address and 120 for a link. Taking the ticket is 3b.
+    - While its maker's account is suspended, a link refuses with the answer a stopped one gives, and so does a visit already open. It isn't ended: it opens again when the suspension is lifted. View links stay as they are, open.
+
+    **3b, what is sent**, as built, behind the same switch.
+    - The table is `drive_sent_files`: which link and visit, the object, the drop's two sealed parts, and `open`, `completing` or `waiting`. One that is refused, called off or let go leaves no row. Its bytes are an object of the drive like any other: reserved while they come, used once they wait.
+    - **A link that ended keeps the maker's record and its generation while files wait**, since nothing else opens them, and gives everything else up at once. A trigger counts what waits. When the last one goes, the record goes in the same statement. An upload that never became whole keeps nothing.
+    - **What waits stays** when a link is stopped, passes its date, or a family's setting stops allowing it: its maker is still there to take it in. **It goes, its space with it,** when the maker leaves the family or is removed, and when the folder is deleted for good, by itself or with the one above it, or removed by an operator. In the Trash it stays.
+    - The ticket names a link and the request a token, and both must be the same link. Then the link is asked again, in the transaction that acts: live, on the ticket's generation, its maker not suspended and still allowed to add to the folder, the folder there and outside the Trash. All of it once more when an upload ends, after the store has put it together.
+    - **A visit longer than half an hour** shows the pass again, with its last ticket, and gets a new one for the same visit. So its uploads go on.
+    - An upload has 24 hours, as any. Once a minute the worker lets go of those past that and of those of a link that ended, and finishes one whose request was cut off at the store, after an hour.
+    - Whoever sends is told of one kind of "no room", whether it is the link's space, its 1,000 files or the drive's.
+    - Requests count for the address, 300 a minute with those for view links, and for the visit, 120. Never for the link as a whole, so that one visitor can't use up everybody's. A ticket that isn't one counts for the address alone.
+    - Files begun are counted by the hour, 300 for a visit and 600 for the link, and only those that did begin. A refusal says when the hour is over, in words and in seconds. Tries that begin nothing are counted for the address instead, 120 a minute.
+    - **What is counted for a visit binds nobody who has the pass**: another visit is one request. It keeps one page from using up the link by accident. What protects the owner is the link's own: 20 uploads at once, 600 files an hour, 1,000 files and its space, besides the tenth no link takes. So somebody with the address can fill a link and shut it for the others, for as long as an upload may stay open. The maker's answer is a new password or a new link.
+    - Deleting an account leaves its families first, as leaving does, and that lets go of what its links brought there. In its own drive everything goes.
+    - Space counts what is here now: files that wait and uploads on their way. The files taken in, their earlier versions and the Trash join it with 3c.
+
+    **3c, taking in**, has to show the maker what waits by who made the link, not by whether it is live: files that outlived theirs, stopped by hand, by its date or by a family's setting, are still theirs to take in.
 
     What is there to start from since this note was written:
     - **#788** (uploads in batches) has the shape taking in needs: up to 50 files a request, each in its own transaction and safe to repeat. Sent files still need their own table. They are left out of the 72 hours after which a refused upload is dropped, since the sender is gone and can't send again. The store drops unfinished uploads after 3 days, which is longer than a visit.

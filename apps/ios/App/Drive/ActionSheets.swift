@@ -808,6 +808,12 @@ struct ItemTagsSheet: View {
     private var workspace: String? { store.tagWorkspace(of: item) }
     private var registry: TagRegistry { store.registry(in: workspace) }
 
+    /* The Tags page's words for a list that couldn't be read. */
+    private var unread: String {
+        guard let workspace, let place = store.tagPlaces.first(where: { $0.workspace?.lowercased() == workspace }) else { return "Your tags couldn’t be opened" }
+        return "The tags in \(place.title) couldn’t be opened"
+    }
+
     private var shown: [Tag] {
         let needle = query.trimmingCharacters(in: .whitespaces)
         return registry.tags.filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
@@ -834,7 +840,7 @@ struct ItemTagsSheet: View {
                 Section {
                     if loaded && shown.isEmpty {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                            Text("No tags yet").foregroundStyle(Alpine.inkMuted).alpineRow()
+                            Text(store.tagsRead(in: workspace) ? "No tags yet" : unread).foregroundStyle(Alpine.inkMuted).alpineRow()
                         } else {
                             Button { create() } label: {
                                 Label("Add “\(query.trimmingCharacters(in: .whitespaces))”", systemImage: "plus").foregroundStyle(Alpine.primary)
@@ -893,10 +899,20 @@ struct ItemTagsSheet: View {
                     .disabled(read == nil)
                 }
             }
-            .sheet(isPresented: $managing) { TagManagerSheet().environment(store) }
+            .sheet(isPresented: $managing) {
+                NavigationStack {
+                    TagsView(browse: false).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { managing = false } } }
+                }
+                .environment(store)
+            }
         }
-        .task {
-            guard await store.refreshTags(in: workspace) else { return }
+        // Again when Manage tags closes, if nothing was read yet: Try again there may have brought the list.
+        .task(id: managing) {
+            guard !managing, read == nil else { return }
+            guard await store.refreshTags(in: workspace) else {
+                if !Task.isCancelled { loaded = true }
+                return
+            }
             let carried = Set(registry.tags(of: item.id).map(\.id))
             read = carried
             selected = carried

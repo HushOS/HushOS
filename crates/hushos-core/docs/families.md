@@ -22,13 +22,17 @@ Design: docs/groups-design.md and docs/groups-mobile-plan.md.
 
 ## Group keys and statements (`groups.rs`)
 
-- The group key is a 64-byte seed: Ed25519, then the ML-DSA-65 ξ.
-- `group_public_key`, `group_sign`, `group_verify`. Context `hushos/group/v1`.
+- The group key is a 64-byte seed: Ed25519, then the ML-DSA ξ.
+- `group_public_key`, `group_sign`, `group_verify`. Context `hushos/group/v1`, ML-DSA-65.
+- A key of ML-DSA-87 signs under `hushos/group/v2` (`GroupKeySet`). The seed doesn't say which it is: take the set from the published key (`GroupKeySet::of`), never from the member's own identity.
+    - The exported signing functions make ML-DSA-65 only. The ledger's calls follow the family's key.
+    - A new key is ML-DSA-87 once its maker is on identity version 3, or the key it replaces is. It is never replaced by a smaller one.
 - `group_fingerprint`.
 - Roster statements: `roster_statement`/`roster_parse`/`roster_sign`.
-- Succession statements: `group_succession_*`.
+- Succession statements: `group_succession_*`. Version 2, for a new key of ML-DSA-87, names both sets.
 - Members sign through a roster.
     - `roster_member_signer` uses the served ML-DSA key only when its digest is the entry's.
+    - The key's length then says which identity version signed (`verify_identity`). The statement never does.
 - `MAX_ROSTER_MEMBERS` is 10,000.
 
 ## Group seals
@@ -48,6 +52,7 @@ Design: docs/groups-design.md and docs/groups-mobile-plan.md.
     - Grants only a listed key.
     - Refuses a retired area.
 - `group_key_open` checks the reader is the holder. It takes the creator's key 1 seal only while the creator is active.
+- With the sealer or the recipient on identity version 3 the seal is version 2 (`seal_v3`), told apart by the envelope's length. Two people on version 2 keep version 1.
 - The openers take an optional `SignerHistory { served, links }` for the sealer or granter.
     - They then also accept the keys on the signer's verified path, from their first `key_history` set up to and including their entry's keys, never past them (`groups::signers_through`).
     - A seal from before a fold-in opens.
@@ -236,6 +241,10 @@ The model: every device verifies the roster chain from version 1, or continues f
 
 ## Succession paths (`succession_path.rs`)
 
+- It walks links of all three kinds (`IdentityLink`): version 2's successions, the upgrade to version 3, and the replacements after it.
+    - An upgrade or a replacement is signed by both identities, so it is its own consent.
+    - A replacement starts at exactly the key version it names. Two upgrades to the same keys are no fork.
+    - The exported functions still take version 2's links only. `MemberHistory`, `fold_in_entry` and `writer_trust` take them all, for the apps' upgrade.
 - `succession_path` is crate-private, the twin of `packages/crypto/src/groups/succession-path.ts`.
 - It is the group core's own walk along a member's links.
     - Each link is verified once (memoized per call site) by its successor consent (`succession_consent_verify`).
@@ -262,6 +271,7 @@ The model: every device verifies the roster chain from version 1, or continues f
 - `VerifiedPin.trusted_via` has no binding default. It is set by `trust_as_group_does`.
     - `roster_entry_new` refuses it.
     - iOS `ContactPin.trustedVia` and Android `ContactPin.trustedVia` exist. A words check clears it; a followed pin keeps it.
+- An upgrade keeps the Ed25519 key, so the writer's present key is never among the retired ones.
 - Keys are retired only along the links `succession_path` verified, never a link served beside them.
     - Unpinned: from the entry's keys and the member's first `key_history` set (the words-checked one), never a later set.
     - Pinned: from the pin. Plus the keys before the pin on the path from the entry's or first keys, when the pin is at a later identity (`retired_before`).
@@ -520,14 +530,14 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
     - `Unreadable` refuses with `GUARD_UNREADABLE`.
 - The core decides how it advances.
     - `ServedAcceptance::Accepted` and `JoinAcceptance::Accepted` carry `guard: Option<GroupPin>`.
-    - `guard_after` (twin of the web's `guardAfter`): `merge_pin(group, guard, pin, opened areas)` when `Merged` and `pin_ahead`, else none. So it never goes down.
+    - `guard_after` (twin of the web's `guardAfter`): `merge_pin(group, guard, pin, history, opened areas)` when `Merged` and `pin_ahead`, else none. So it never goes down.
 - The app's rules for the guard:
     - Write it before the record. No pending record, no wait for the settings save.
     - Store it apart from the chain record.
     - Never delete it on a `not-member` wipe.
     - The store merges and never goes down (`merge_pin`, under the account's lock).
     - Nothing is written under an acceptance until its guard is stored.
-- Wipe a family only through `AreaLedger::forget_group(group, guard, checked_at) -> GroupForget { forgotten, guard, unreadable }`.
+- Wipe a family only through `AreaLedger::forget_group(group, guard, checked_at) -> GroupForget { forgotten, guard, history, unreadable }`.
     - It drops nothing while the held guard does not cover the session's floor. It hands back the guard to store: the held one moved on to the floor with the folders opened here (`guard_after`'s rule, `GuardAfter::Store`). Call it again after the store.
     - An unreadable guard holds it up only over a floor.
     - It forgets only over a held guard equal to the floor at its versions (`GuardAfter::Covered`).
@@ -537,8 +547,10 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
 
 ### Merging pins
 
-- `merge_pin(group_id, current, next, opened: Vec<Arc<OpenedArea>>) -> CoreResult<PinMerge>`: `Merged`, `Behind`, `Conflict`.
+- `merge_pin(group_id, current, next, history: Arc<PinHistory>, opened: Vec<Arc<OpenedArea>>) -> CoreResult<PinMerge>`: `Merged`, `Behind`, `Conflict`.
     - An opened area of another family is refused.
+    - `history` is the accepted chain's digests: every roster's and every group key's, version 1 first. `AcceptedRosters::pin_history()` makes it, and `GroupForget` carries the floor's. One `next` is not the head of is refused.
+    - An earlier `current` the chain does not pass through is a `Conflict`. An acceptance checks only the marks it was given, and another device or process can store one after that. A pin holds digests at its own versions only, so without the history an earlier rival would be written over and nobody warned.
 - `pin_ahead`.
 - Check times compare by UTF-16 code units.
 - `OpenedArea { group_id, workspace_id, version }` is a `uniffi::Object` only `open_area` makes (`AreaOpened::pin_area`).
@@ -555,7 +567,7 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
     - The last two: version 1 settings set nothing, and an unreadable record is the answer before settings are open.
     - Each twin runs the other's records and served chains to the same full outcome, refusal messages and whether it fetched from version 1 included.
 - The app's own records (`stores`).
-- `mergePins` from `fixtures/merge-pin-cases.json` (15 cases).
+- `mergePins` from `fixtures/merge-pin-cases.json` (24 cases).
 - `raceMessages`.
 - Fuzz: kind `device_record` in `pins`.
     - Any JSON sealed as the chain record, served `through` roster 1 to 3, with a `held` chain committed first.

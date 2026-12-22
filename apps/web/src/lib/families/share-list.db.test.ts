@@ -236,6 +236,7 @@ async function deviceOf(who: Person, pins: Person[]) {
         now: () => new Date(),
         identities: async () => ({ identity: who.identity, history: [] }),
         forgetFolders: async () => {},
+        forgetCopies: async () => {},
         rotations,
     };
     async function open(id: string) {

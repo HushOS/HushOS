@@ -47,7 +47,7 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             NodeKind::Folder => "folder",
             NodeKind::File => "file",
@@ -159,7 +159,7 @@ const VERSION_REKEYED_DOMAIN: &str = "hushos/drive/sig/version-rekeyed";
 const SAVED_FROM_LINK: &str = "link";
 
 /* An id as a record statement carries it: lowercased, never empty (the web refuses an empty one). */
-fn id(value: &str, what: &str) -> CoreResult<String> {
+pub(crate) fn id(value: &str, what: &str) -> CoreResult<String> {
     if value.is_empty() {
         return Err(input(format!("Invalid {what}.")));
     }
@@ -167,7 +167,7 @@ fn id(value: &str, what: &str) -> CoreResult<String> {
 }
 
 /* A count as a record statement carries it: 1..2^53-1, the web's safe integers. */
-fn safe_positive(value: u64, what: &str) -> CoreResult<u64> {
+pub(crate) fn safe_positive(value: u64, what: &str) -> CoreResult<u64> {
     if !(1..=MAX_SAFE_INTEGER).contains(&value) {
         return Err(input(format!("Invalid {what}.")));
     }
@@ -309,9 +309,9 @@ pub(crate) fn verify(signing_public_key: &[u8], message: &[u8], signature: &[u8]
 /* A record's three statements, in the order a reader tries them. */
 #[derive(Clone)]
 pub(crate) struct Messages {
-    ordinary: Vec<u8>,
-    saved: Vec<u8>,
-    resealed: Vec<u8>,
+    pub(crate) ordinary: Vec<u8>,
+    pub(crate) saved: Vec<u8>,
+    pub(crate) resealed: Vec<u8>,
 }
 
 /*
@@ -355,7 +355,7 @@ fn integrity(
     Integrity::BadSignature
 }
 
-fn metadata_messages(statement: &MetadataStatement, envelope: &[u8]) -> CoreResult<Messages> {
+pub(crate) fn metadata_messages(statement: &MetadataStatement, envelope: &[u8]) -> CoreResult<Messages> {
     Ok(Messages {
         ordinary: metadata_message(statement, envelope)?,
         saved: metadata_saved_message(statement, envelope)?,
@@ -363,7 +363,7 @@ fn metadata_messages(statement: &MetadataStatement, envelope: &[u8]) -> CoreResu
     })
 }
 
-fn version_messages(statement: &VersionStatement, envelope: &[u8]) -> CoreResult<Messages> {
+pub(crate) fn version_messages(statement: &VersionStatement, envelope: &[u8]) -> CoreResult<Messages> {
     Ok(Messages {
         ordinary: version_message(statement, envelope)?,
         saved: version_saved_message(statement, envelope)?,
@@ -1067,13 +1067,13 @@ pub(crate) enum Unbound {
  * served fields: the envelope's associated data, the wrap's (at `key_epoch`),
  * and whether each envelope has the length its record allows.
  */
-struct Sealed<'a> {
-    aad: CoreResult<Vec<u8>>,
-    key_ctx: OriginKeyContext,
-    envelope: &'a [u8],
-    envelope_fits: bool,
-    origin: &'a ServedOrigin,
-    origin_fits: bool,
+pub(crate) struct Sealed<'a> {
+    pub(crate) aad: CoreResult<Vec<u8>>,
+    pub(crate) key_ctx: OriginKeyContext,
+    pub(crate) envelope: &'a [u8],
+    pub(crate) envelope_fits: bool,
+    pub(crate) origin: &'a ServedOrigin,
+    pub(crate) origin_fits: bool,
 }
 
 impl<'a> Sealed<'a> {
@@ -1133,7 +1133,7 @@ impl<'a> Sealed<'a> {
      * The current envelope is opened first, so a server that garbles anything
      * of the origin's never makes the reader's own key look wrong.
      */
-    fn open(&self, node_key: &[u8]) -> Result<Zeroizing<Vec<u8>>, Unbound> {
+    pub(crate) fn open(&self, node_key: &[u8]) -> Result<Zeroizing<Vec<u8>>, Unbound> {
         let aad = self.aad.as_ref().map_err(|_| Unbound::Current)?;
         if node_key.len() != KEY_BYTES || !self.envelope_fits {
             return Err(Unbound::Current);

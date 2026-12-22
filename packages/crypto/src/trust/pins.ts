@@ -297,6 +297,21 @@ export function checkGroupPin(groupId: string, value: unknown): GroupPin {
 export type OpenedArea = { groupId: string; workspaceId: string; version: number };
 
 /*
+ * The accepted chain a pin is of: the digest of every roster and of every
+ * group key it verified, version 1 first (group-trust.ts, pinHistoryOf). A
+ * pin holds digests at its own versions only, so whether an earlier one is of
+ * the same family's history is the chain's to say.
+ */
+export type PinHistory = {
+    readonly groupId: string;
+    readonly rosterDigests: readonly string[];
+    readonly groupKeyDigests: readonly string[];
+};
+
+/* What a merge says of a history its pin is not the head of. */
+export const NOT_THIS_CHAIN = 'This pin is not of the accepted member list.';
+
+/*
  * `next`, with the opened areas folded in, as it may be saved over `current`
  * (docs/groups-design.md 2.7; apps/web/src/lib/groups/pins.ts settles it):
  * - null when `current` is ahead of it (a later roster or group key), so it
@@ -304,19 +319,33 @@ export type OpenedArea = { groupId: string; workspaceId: string; version: number
  * - 'conflict' when the two name other first keys, or other rosters or group
  *   keys at one version, or cross (one ahead on its roster version and behind
  *   on its group key version, which no one history holds: roster and key
- *   versions only ever advance together along a chain): never saved over, and
- *   acceptance (run again with the settings pin as a mark) says what it is.
- * An opened area of another family than `groupId` is refused. Pure: the Rust
- * core's `merge_pin` is its twin.
+ *   versions only ever advance together along a chain), or when `current` is
+ *   earlier and `history` holds another roster or group key at its versions
+ *   (stored by another device or tab since the acceptance read its marks, so
+ *   never checked against this chain): never saved over, and acceptance (run
+ *   again with that pin as a mark) says what it is.
+ * `history` is the chain `next` is the head of; another family's, or one that
+ * ends elsewhere, is refused, as is an opened area of another family than
+ * `groupId`. Pure: the Rust core's `merge_pin` is its twin.
  */
 export function mergePin(
     groupId: string,
     current: GroupPin | null,
     next: GroupPin,
+    history: PinHistory,
     opened: readonly OpenedArea[] = [],
 ): GroupPin | null | 'conflict' {
     if (opened.some((area) => area.groupId !== groupId))
         throw new CryptoError('This folder is not one of this family’s.');
+    const { rosterDigests, groupKeyDigests } = history;
+    if (
+        history.groupId !== groupId ||
+        rosterDigests.length !== next.rosterVersion ||
+        rosterDigests.at(-1) !== next.rosterDigest ||
+        groupKeyDigests.length !== next.keyVersion ||
+        groupKeyDigests.at(-1) !== next.groupKeyDigest
+    )
+        throw new CryptoError(NOT_THIS_CHAIN);
     if (current) {
         if (
             current.firstEd25519PublicKey !== next.firstEd25519PublicKey ||
@@ -338,6 +367,12 @@ export function mergePin(
         )
             return 'conflict';
         if (rosterAhead || keyAhead) return null;
+        // Not ahead on either, so `next`'s chain holds a roster and a group key at both versions.
+        if (
+            rosterDigests[current.rosterVersion - 1] !== current.rosterDigest ||
+            groupKeyDigests[current.keyVersion - 1] !== current.groupKeyDigest
+        )
+            return 'conflict';
     }
     const areas: Record<string, number> = { ...current?.areas };
     for (const [workspaceId, version] of Object.entries(next.areas))
@@ -373,9 +408,10 @@ export function guardAfter(
     groupId: string,
     guard: GroupPin | null,
     pin: GroupPin,
+    history: PinHistory,
     opened: readonly OpenedArea[] = [],
 ): GroupPin | null | 'ahead' | 'conflict' {
-    const merged = mergePin(groupId, guard, pin, opened);
+    const merged = mergePin(groupId, guard, pin, history, opened);
     if (merged === 'conflict') return merged;
     if (merged === null) return 'ahead';
     return pinAhead(guard, merged) ? merged : null;

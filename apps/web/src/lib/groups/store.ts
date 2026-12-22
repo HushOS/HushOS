@@ -26,6 +26,10 @@ import { deleteDatabase } from '@/lib/account/device-data';
  * - `holds`: a newcomer's join escalation (the held positions and the
  *   family's wrong pair), sealed by the worker, from when a join compared
  *   words here. Nothing writes or reads one now; a wipe takes what is left.
+ * - `states`: where the account stands with the family as this device last heard
+ *   (`FamilyState`), kept so a restart doesn't forget it. Sealed by the worker like the
+ *   rest, so nothing but the unlocked account says a family may show; beside it only the
+ *   ids of its folders, whose copies a wipe deletes while the account is locked too.
  *
  * Group ids sit in the keys, so the database says which families this device
  * holds; the account's own server knows that anyway, and sign-out deletes it.
@@ -45,10 +49,40 @@ export type ChainRow = {
 export type OutboxRow = { id: string; userId: string; groupId: string; envelope: string };
 export type JoinRow = { userId: string; groupId: string; envelope: string };
 export type HoldsRow = { userId: string; groupId: string; envelope: string };
+/*
+ * Where this account stands with a family, as this device last heard, and the folders it has proven
+ * the family's (docs/family-fast-open-design.md 3.1). Nothing of a family may be shown from the
+ * device alone unless this says `member` and `ok` with no leave on its way, so each change that ends
+ * that is written before what follows from it.
+ */
+export type FamilyState = {
+    /* `removed`: this account left or was removed, and what is kept of the family is being deleted. */
+    membership: 'member' | 'removed';
+    /* `suspended`: the server sent another history than this device checked. Until one is accepted again. */
+    trust: 'ok' | 'suspended';
+    /* A leave was sent, or was about to be, and no answer settled it. */
+    leaving: boolean;
+    /*
+     * Its folders whose key opened here under this family, never one a member list or the server
+     * only named. `retired`: deleted from the family, its copy here still to go; the entry goes last.
+     */
+    folders: Record<string, 'open' | 'retired'>;
+};
+/*
+ * The state as it is kept. `folders` are ids in the clear, for deletions only: wrong ones only
+ * delete the wrong copies. An envelope that doesn't open, or none (written while the account was
+ * locked, when it could only be closed), says nothing of the family may show.
+ */
+export type StateRow = {
+    userId: string;
+    groupId: string;
+    folders: string[];
+    envelope: string | null;
+};
 
 export interface GroupStore {
     /*
-     * The families this account has a record or a pending join of here, whatever the server lists.
+     * The families this account has a record, a state or a pending join of here, whatever the server lists.
      * Never one with only outbox entries: a creation that has not landed is in no list yet, and
      * the server's not-member says nothing of it.
      */
@@ -73,10 +107,23 @@ export interface GroupStore {
     holds(userId: string, groupId: string): Promise<HoldsRow | null>;
     putHolds(row: HoldsRow): Promise<void>;
     deleteHolds(userId: string, groupId: string): Promise<void>;
-    /* Everything kept of one group: its record, outbox, pending join and join escalation. */
+    state(userId: string, groupId: string): Promise<StateRow | null>;
+    /*
+     * What `change` makes of the state as it stands (null leaves it as it is), made again from the
+     * one another tab wrote meanwhile. Bound to the session it was called in: once that is signed
+     * out of, in any tab, it is written nowhere, whoever has signed in since.
+     */
+    putState(
+        userId: string,
+        groupId: string,
+        change: (row: StateRow | null) => Promise<Omit<StateRow, 'userId' | 'groupId'> | null>,
+    ): Promise<void>;
+    /* Everything kept of one group: its record, outbox, pending join, join escalation and state. */
     forgetGroup(userId: string, groupId: string): Promise<void>;
 }
 
+const sameState = (a: StateRow | null, b: StateRow | null) =>
+    a === null || b === null ? a === b : a.envelope === b.envelope;
 const keyOf = (userId: string, groupId: string) => `${userId}:${groupId}`;
 const groupsIn = (userId: string, rows: { userId: string; groupId: string }[]) => [
     ...new Set(rows.filter((row) => row.userId === userId).map((row) => row.groupId)),
@@ -87,10 +134,11 @@ interface Schema extends DBSchema {
     outbox: { key: string; value: OutboxRow & { group: string }; indexes: { group: string } };
     joins: { key: string; value: JoinRow & { key: string } };
     holds: { key: string; value: HoldsRow & { key: string } };
+    states: { key: string; value: StateRow & { key: string } };
 }
 
-/* Version 2 added `holds`; a version 1 database keeps its stores and gains it. */
-const DATABASE_VERSION = 2;
+/* Version 2 added `holds`, version 3 `states`; an older database keeps its stores and gains them. */
+const DATABASE_VERSION = 3;
 function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
     if (oldVersion < 1) {
         db.createObjectStore('chains', { keyPath: 'key' });
@@ -98,6 +146,13 @@ function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
         db.createObjectStore('joins', { keyPath: 'key' });
     }
     if (oldVersion < 2) db.createObjectStore('holds', { keyPath: 'key' });
+    if (oldVersion < 3) db.createObjectStore('states', { keyPath: 'key' });
+}
+
+function stateIn(stored: (StateRow & { key: string }) | undefined): StateRow | null {
+    if (!stored) return null;
+    const { key: _key, ...row } = stored;
+    return row;
 }
 
 export function createIndexedDbGroupStore(
@@ -107,10 +162,11 @@ export function createIndexedDbGroupStore(
     const open = accountDatabase<Schema>(name, DATABASE_VERSION, createStores, session);
     return {
         async groups(userId) {
-            const tx = (await open()).transaction(['chains', 'joins']);
+            const tx = (await open()).transaction(['chains', 'joins', 'states']);
             const rows = await Promise.all([
                 tx.objectStore('chains').getAll(),
                 tx.objectStore('joins').getAll(),
+                tx.objectStore('states').getAll(),
             ]);
             await tx.done;
             return groupsIn(userId, rows.flat());
@@ -175,13 +231,36 @@ export function createIndexedDbGroupStore(
         async deleteHolds(userId, groupId) {
             await (await open()).delete('holds', keyOf(userId, groupId));
         },
+        async state(userId, groupId) {
+            return stateIn(await (await open()).get('states', keyOf(userId, groupId)));
+        },
+        async putState(userId, groupId, change) {
+            // Begun before anything is waited for: the session this change belongs to.
+            const write = open.writing();
+            const key = keyOf(userId, groupId);
+            for (;;) {
+                const row = await write(async (db) => stateIn(await db.get('states', key)));
+                const next = await change(row);
+                if (!next) return;
+                const written = await write(async (db) => {
+                    const tx = db.transaction('states', 'readwrite');
+                    const same = sameState(stateIn(await tx.store.get(key)), row);
+                    if (same) await tx.store.put({ ...next, userId, groupId, key });
+                    await tx.done;
+                    return same;
+                });
+                if (written) return;
+            }
+        },
         async forgetGroup(userId, groupId) {
             const db = await open();
-            const tx = db.transaction(['chains', 'outbox', 'joins', 'holds'], 'readwrite');
+            const stores = ['chains', 'outbox', 'joins', 'holds', 'states'] as const;
+            const tx = db.transaction(stores, 'readwrite');
             const key = keyOf(userId, groupId);
             await tx.objectStore('chains').delete(key);
             await tx.objectStore('joins').delete(key);
             await tx.objectStore('holds').delete(key);
+            await tx.objectStore('states').delete(key);
             const index = tx.objectStore('outbox').index('group');
             let cursor = await index.openKeyCursor(key);
             while (cursor) {
@@ -199,9 +278,11 @@ export function createMemoryGroupStore(): GroupStore {
     const outbox = new Map<string, OutboxRow>();
     const joins = new Map<string, JoinRow>();
     const holds = new Map<string, HoldsRow>();
+    const states = new Map<string, StateRow>();
     const copy = <T>(value: T) => structuredClone(value);
     return {
-        groups: async (userId) => groupsIn(userId, [...chains.values(), ...joins.values()]),
+        groups: async (userId) =>
+            groupsIn(userId, [...chains.values(), ...joins.values(), ...states.values()]),
         chain: async (userId, groupId) => copy(chains.get(keyOf(userId, groupId)) ?? null),
         putChain: async (row) => {
             const stored = chains.get(keyOf(row.userId, row.groupId));
@@ -225,7 +306,19 @@ export function createMemoryGroupStore(): GroupStore {
         holds: async (userId, groupId) => copy(holds.get(keyOf(userId, groupId)) ?? null),
         putHolds: async (row) => void holds.set(keyOf(row.userId, row.groupId), copy(row)),
         deleteHolds: async (userId, groupId) => void holds.delete(keyOf(userId, groupId)),
+        state: async (userId, groupId) => copy(states.get(keyOf(userId, groupId)) ?? null),
+        putState: async (userId, groupId, change) => {
+            const key = keyOf(userId, groupId);
+            for (;;) {
+                const row = copy(states.get(key) ?? null);
+                const next = await change(row);
+                if (!next) return;
+                if (!sameState(states.get(key) ?? null, row)) continue;
+                return void states.set(key, copy({ ...next, userId, groupId }));
+            }
+        },
         forgetGroup: async (userId, groupId) => {
+            states.delete(keyOf(userId, groupId));
             chains.delete(keyOf(userId, groupId));
             joins.delete(keyOf(userId, groupId));
             holds.delete(keyOf(userId, groupId));
@@ -260,6 +353,9 @@ export function createUnavailableGroupStore(): GroupStore {
         holds: async () => null,
         putHolds: refuse,
         deleteHolds: async () => {},
+        state: async () => null,
+        // Nothing is kept of a family here for it to speak of, and leaving one never waits on it.
+        putState: async () => {},
         forgetGroup: async () => {},
     };
 }
@@ -282,13 +378,14 @@ export async function deleteGroupDevice(known: () => Promise<string[]> = knownAr
     await Promise.all([...names].map((name) => deleteDatabase(name)));
 }
 
-/* Every family folder the device records name, read before the database goes. */
+/* Every family folder the device's records and states name, read before the database goes. */
 async function knownAreas() {
     const db = await openDB<Schema>(GROUPS_DATABASE, DATABASE_VERSION, {
         upgrade: (database, oldVersion) => createStores(database, oldVersion),
     });
     try {
-        return (await db.getAll('chains')).flatMap((row) => row.areas);
+        const [chains, states] = await Promise.all([db.getAll('chains'), db.getAll('states')]);
+        return [...chains.flatMap((row) => row.areas), ...states.flatMap((row) => row.folders)];
     } finally {
         db.close();
     }

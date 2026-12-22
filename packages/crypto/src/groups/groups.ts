@@ -13,27 +13,27 @@ import {
 import { requireAccepted } from '../trust/accepted';
 import { CryptoError } from '../primitives/errors';
 import { digestHex, fingerprintWords } from '../primitives/fingerprint';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import {
-    KEM_PUBLIC_KEY_BYTES,
-    ML_DSA_PUBLIC_KEY_BYTES,
-    ML_DSA_SIGNATURE_BYTES,
-    mlDsaKeypair,
-    mlDsaPublicKeyOf,
-    mlDsaSign,
-    mlDsaVerify,
-} from '../primitives/pq';
+    decodeMlDsaPublicKey,
+    identityMlDsaPublicKey,
+    isKemPublicKey,
+    isMlDsaPublicKey,
+    signIdentity,
+    verifyIdentitySignature,
+} from '../primitives/identity-signatures';
+import { mlDsaKeypair, mlDsaSign, mlDsaVerify } from '../primitives/pq';
+import { mlDsa87Keypair, mlDsa87Sign, mlDsa87Verify } from '../primitives/pq-v3';
 import {
     SIGNATURE_BYTES,
     digest,
-    signHybrid,
     signStatement,
-    verifyHybrid,
     verifyStatement,
     type HybridPublicKey,
     type HybridSigningKey,
 } from '../primitives/signatures';
 import {
+    hybridSealBytes,
     openHybrid,
     openHybridKnown,
     sealHybrid,
@@ -41,9 +41,18 @@ import {
     type GranteeSecrets,
     type HybridSealKind,
 } from '../primitives/sealing';
+import {
+    openV3,
+    openV3Known,
+    sealV3,
+    type SealKem,
+    type SealKindV3,
+    type SealSigner,
+} from '../primitives/sealing-v3';
 import { SIZES } from '../primitives/sizes';
 import type { AcceptedRosters } from './group-trust';
-import type { ServedKeys, SuccessionLink } from '../account/identity';
+import type { ServedKeys } from '../account/identity';
+import { linkEnds, type MemberLink } from '../account/identity-v3';
 import { successionPath } from './succession-path';
 import { checkId } from '../primitives/ids';
 import { RETIRED, areaKeyCommitment, areaRootCommitment, rowsAfter } from './area-keys';
@@ -54,13 +63,15 @@ import { policyParts, type RosterPolicy } from './policies';
  * its signatures, the group fingerprint, the roster and key succession
  * statements, and the two seals of milestone 1 (the group key to its holders,
  * an area's workspace key to a member; guardian seals come later). Every
- * statement is version 1 and hybrid from its first byte, in the canonical
- * encoding of canonical.ts; `hushos-core` (groups.rs) makes and accepts the
+ * statement is hybrid from its first byte, in the canonical encoding of
+ * canonical.ts: a roster is version 1 whatever keys sign it, and a seal or a
+ * key succession is version 2 once a larger key takes part in it
+ * (docs/identity-v3-design.md 3). `hushos-core` (groups.rs) makes and accepts the
  * same bytes, pinned by the shared group fixtures. What a reader accepts as a
  * chain of rosters, and what it shows for a record, is group-trust.ts.
  */
 
-/* 32 bytes of Ed25519 seed, then 32 of ML-DSA-65 key generation seed (ξ). */
+/* 32 bytes of Ed25519 seed, then 32 of ML-DSA key generation seed (ξ), which is as long for 87 as for 65. */
 export const GROUP_SEED_BYTES = SIZES.group[1].seed;
 /*
  * The FIPS 204 context of the group key's ML-DSA half. A person's identity
@@ -68,6 +79,39 @@ export const GROUP_SEED_BYTES = SIZES.group[1].seed;
  * for the other's.
  */
 export const GROUP_SIGNATURE_CONTEXT = 'hushos/group/v1';
+/* The same for a group key with ML-DSA-87. */
+export const GROUP_SIGNATURE_CONTEXT_V2 = 'hushos/group/v2';
+
+/*
+ * The parameter sets a group key may have. A seed says nothing of its own, so
+ * whoever expands one says which: a new key's maker, or the published key.
+ */
+export type GroupKeySet = 'ml-dsa-65' | 'ml-dsa-87';
+const GROUP_SETS = {
+    'ml-dsa-65': { keys: SIZES.mlDsa[65], context: GROUP_SIGNATURE_CONTEXT },
+    'ml-dsa-87': { keys: SIZES.mlDsa[87], context: GROUP_SIGNATURE_CONTEXT_V2 },
+} as const;
+const INVALID_GROUP_KEY = 'Invalid group key.';
+
+/* The set of a published key, by its length. */
+export function groupKeySet(key: GroupPublicKey): GroupKeySet {
+    const { length } = groupMlDsaKey(key.mlDsaPublicKey);
+    return length === GROUP_SETS['ml-dsa-87'].keys.publicKey ? 'ml-dsa-87' : 'ml-dsa-65';
+}
+/* A group key's ML-DSA half, of either set and of no other length. */
+export function groupMlDsaKey(value: unknown) {
+    if (typeof value !== 'string') throw new CryptoError(INVALID_GROUP_KEY);
+    try {
+        return decodeMlDsaPublicKey(value);
+    } catch {
+        throw new CryptoError(INVALID_GROUP_KEY);
+    }
+}
+/* The same as a statement carries it. */
+function groupMlDsaField(value: unknown) {
+    groupMlDsaKey(value);
+    return value as string;
+}
 
 /* The group key's public halves, base64url as statements and the server carry them. */
 export type GroupPublicKey = { ed25519PublicKey: string; mlDsaPublicKey: string };
@@ -85,12 +129,12 @@ export function newGroupSeed() {
     return crypto.getRandomValues(new Uint8Array(GROUP_SEED_BYTES));
 }
 
-/* The group key pair a 64-byte seed expands to. */
-export async function groupKeyPair(seed: Uint8Array): Promise<GroupKeyPair> {
-    if (seed.length !== GROUP_SEED_BYTES) throw new CryptoError('Invalid group key.');
+/* The group key pair of `set` that a 64-byte seed expands to. */
+export async function groupKeyPair(seed: Uint8Array, set: GroupKeySet): Promise<GroupKeyPair> {
+    if (seed.length !== GROUP_SEED_BYTES) throw new CryptoError(INVALID_GROUP_KEY);
     await sodium.ready;
     const classical = sodium.crypto_sign_seed_keypair(seed.subarray(0, 32));
-    const lattice = mlDsaKeypair(seed.subarray(32));
+    const lattice = (set === 'ml-dsa-87' ? mlDsa87Keypair : mlDsaKeypair)(seed.subarray(32));
     return {
         publicKey: {
             ed25519PublicKey: encode(classical.publicKey),
@@ -101,11 +145,14 @@ export async function groupKeyPair(seed: Uint8Array): Promise<GroupKeyPair> {
     };
 }
 
-/* Ed25519 and ML-DSA-65 (context `hushos/group/v1`) over the same statement. */
+/* Ed25519 and the key's own ML-DSA, under its set's context, over the same statement. */
 export async function signGroup(message: Uint8Array, key: GroupKeyPair): Promise<GroupSignature> {
+    const larger = key.mlDsaSecretKey.length === GROUP_SETS['ml-dsa-87'].keys.secretKey;
     return {
         ed25519: await signStatement(message, key.signingKey),
-        mlDsa: mlDsaSign(message, key.mlDsaSecretKey, GROUP_SIGNATURE_CONTEXT),
+        mlDsa: larger
+            ? mlDsa87Sign(message, key.mlDsaSecretKey, GROUP_SIGNATURE_CONTEXT_V2)
+            : mlDsaSign(message, key.mlDsaSecretKey, GROUP_SIGNATURE_CONTEXT),
     };
 }
 
@@ -119,22 +166,25 @@ export async function verifyGroup(
     signature: GroupSignature,
     key: GroupPublicKey,
 ) {
-    if (
-        signature.ed25519.length !== SIGNATURE_BYTES ||
-        signature.mlDsa.length !== ML_DSA_SIGNATURE_BYTES
-    )
-        return false;
     let ed25519: Uint8Array;
     let mlDsa: Uint8Array;
+    let set: GroupKeySet;
     try {
         ed25519 = decode(key.ed25519PublicKey, 32);
-        mlDsa = decode(key.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES);
+        mlDsa = groupMlDsaKey(key.mlDsaPublicKey);
+        set = groupKeySet(key);
     } catch {
         return false;
     }
+    if (
+        signature.ed25519.length !== SIGNATURE_BYTES ||
+        signature.mlDsa.length !== GROUP_SETS[set].keys.signature
+    )
+        return false;
+    const verify = set === 'ml-dsa-87' ? mlDsa87Verify : mlDsaVerify;
     return (
         (await verifyStatement(message, signature.ed25519, ed25519)) &&
-        mlDsaVerify(signature.mlDsa, message, mlDsa, GROUP_SIGNATURE_CONTEXT)
+        verify(signature.mlDsa, message, mlDsa, GROUP_SETS[set].context)
     );
 }
 
@@ -143,14 +193,15 @@ export function sameGroupKey(a: GroupPublicKey, b: GroupPublicKey) {
 }
 
 /*
- * SHA-256(ed25519PublicKey (32) || mlDsaPublicKey (1952)), base64url: what a
+ * SHA-256(ed25519PublicKey (32) || mlDsaPublicKey), base64url: what a
  * group pin keeps of the group key at its key version, so a device joining at
  * the pin is never handed another key there.
  */
 export async function groupKeyDigest(key: GroupPublicKey) {
-    const bytes = new Uint8Array(32 + ML_DSA_PUBLIC_KEY_BYTES);
+    const mlDsa = groupMlDsaKey(key.mlDsaPublicKey);
+    const bytes = new Uint8Array(32 + mlDsa.length);
     bytes.set(decode(bytesOf(key.ed25519PublicKey, 32, 'group key')));
-    bytes.set(decode(bytesOf(key.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES, 'group key')), 32);
+    bytes.set(mlDsa, 32);
     return digest(bytes);
 }
 
@@ -158,22 +209,22 @@ export async function groupKeyDigest(key: GroupPublicKey) {
  * What a newcomer and the admitting admin compare (2.3):
  *
  *   SHA-256("hushos/group/fingerprint/v1" || groupId (36 ASCII bytes) ||
- *           ed25519PublicKey (32) || mlDsaPublicKey (1952))
+ *           ed25519PublicKey (32) || mlDsaPublicKey (1952, or 2592 for ML-DSA-87))
  *
  * shown, like a person's, as ten groups of four hex digits and read as words
- * (groupWords). Every field has a fixed length, and the prefix differs from
- * every identity fingerprint's. The words are always the version 1 key's.
+ * (groupWords). Every field but the last has a fixed length, so the total says
+ * which set it is, and the prefix differs from every identity fingerprint's. The words are always the version 1 key's.
  */
 export async function groupFingerprint(groupId: string, key: GroupPublicKey) {
     uuid(groupId, 'group id');
     const ed25519 = bytesOf(key.ed25519PublicKey, 32, 'group key');
-    const mlDsa = bytesOf(key.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES, 'group key');
+    const mlDsa = groupMlDsaKey(key.mlDsaPublicKey);
     const prefix = new TextEncoder().encode('hushos/group/fingerprint/v1');
-    const input = new Uint8Array(prefix.length + 36 + 32 + ML_DSA_PUBLIC_KEY_BYTES);
+    const input = new Uint8Array(prefix.length + 36 + 32 + mlDsa.length);
     input.set(prefix);
     input.set(new TextEncoder().encode(groupId), prefix.length);
     input.set(decode(ed25519), prefix.length + 36);
-    input.set(decode(mlDsa), prefix.length + 36 + 32);
+    input.set(mlDsa, prefix.length + 36 + 32);
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
     const hex = Array.from(hash.subarray(0, 20), (byte) => byte.toString(16).padStart(2, '0')).join(
         '',
@@ -513,18 +564,16 @@ export function activeWith(entry: RosterMember | undefined, role?: GroupRole) {
 const NOT_LISTED = 'This person’s keys are not the ones on the group’s member list.';
 
 /* A member's hybrid signature keys through a roster: the entry's Ed25519 key, and the served ML-DSA key only if the entry names it. */
-async function signerOnRoster(roster: Roster, userId: string, servedMlDsaPublicKey: Uint8Array) {
+async function signerOnRoster(roster: Roster, userId: string, served: Uint8Array) {
+    const mlDsaPublicKey = copyOf(served);
     const entry = rosterEntry(roster, userId);
     if (!entry) throw new CryptoError('This person is not on the group’s member list.');
     if (
-        servedMlDsaPublicKey.length !== ML_DSA_PUBLIC_KEY_BYTES ||
-        (await digest(servedMlDsaPublicKey)) !== entry.mlDsaPublicKeyDigest
+        !isMlDsaPublicKey(mlDsaPublicKey) ||
+        (await digest(mlDsaPublicKey)) !== entry.mlDsaPublicKeyDigest
     )
         throw new CryptoError(NOT_LISTED);
-    return {
-        signingPublicKey: decode(entry.signingPublicKey, 32),
-        mlDsaPublicKey: servedMlDsaPublicKey,
-    };
+    return { signingPublicKey: decode(entry.signingPublicKey, 32), mlDsaPublicKey };
 }
 
 /*
@@ -543,7 +592,7 @@ export async function memberSigner(
 }
 
 /* A member's served identity and every succession link they signed, as the server serves them. */
-export type SignerHistory = { served: ServedKeys; links: SuccessionLink[] };
+export type SignerHistory = { served: ServedKeys; links: MemberLink[] };
 
 /*
  * Every key a seal's or grant's signer may have signed it with, checked
@@ -562,21 +611,19 @@ export type SignerHistory = { served: ServedKeys; links: SuccessionLink[] };
 async function signersThrough(
     chain: AcceptedRosters,
     userId: string,
-    servedMlDsaPublicKey: Uint8Array | null,
+    served: Uint8Array | null,
     history: SignerHistory | null,
 ) {
     const entry = rosterEntry(chain.roster, userId);
     if (!entry) throw new CryptoError('This person is not on the group’s member list.');
     const signers: HybridPublicKey[] = [];
+    const mlDsaPublicKey = served && copyOf(served);
     if (
-        servedMlDsaPublicKey &&
-        servedMlDsaPublicKey.length === ML_DSA_PUBLIC_KEY_BYTES &&
-        (await digest(servedMlDsaPublicKey)) === entry.mlDsaPublicKeyDigest
+        mlDsaPublicKey &&
+        isMlDsaPublicKey(mlDsaPublicKey) &&
+        (await digest(mlDsaPublicKey)) === entry.mlDsaPublicKeyDigest
     )
-        signers.push({
-            signingPublicKey: decode(entry.signingPublicKey, 32),
-            mlDsaPublicKey: servedMlDsaPublicKey,
-        });
+        signers.push({ signingPublicKey: decode(entry.signingPublicKey, 32), mlDsaPublicKey });
     if (history) {
         const own = signers.length;
         const first = chain.keyHistory[userId]?.[0] ?? entry;
@@ -604,20 +651,19 @@ async function signersThrough(
         const isEntry = async (keys: { enc: string; signing: string; mlDsa: string }) =>
             keys.enc === entry.encryptionPublicKey &&
             keys.signing === entry.signingPublicKey &&
-            (await digest(decode(keys.mlDsa, ML_DSA_PUBLIC_KEY_BYTES))) ===
-                entry.mlDsaPublicKeyDigest;
+            (await digest(decodeMlDsaPublicKey(keys.mlDsa))) === entry.mlDsaPublicKeyDigest;
         let reached = false;
         if (found.status === 'path') {
-            for (const link of found.links) {
+            for (const { old } of found.links.map(linkEnds)) {
                 signers.push({
-                    signingPublicKey: decode(link.oldSigningPublicKey, 32),
-                    mlDsaPublicKey: decode(link.oldMlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
+                    signingPublicKey: decode(old.signingPublicKey, 32),
+                    mlDsaPublicKey: decodeMlDsaPublicKey(old.mlDsaPublicKey),
                 });
                 // Up to the entry's own keys, never past them.
                 reached = await isEntry({
-                    enc: link.oldEncryptionPublicKey,
-                    signing: link.oldSigningPublicKey,
-                    mlDsa: link.oldMlDsaPublicKey,
+                    enc: old.encryptionPublicKey,
+                    signing: old.signingPublicKey,
+                    mlDsa: old.mlDsaPublicKey,
                 });
                 if (reached) break;
             }
@@ -653,7 +699,7 @@ async function sealerHolds(chain: AcceptedRosters, userId: string, sealer: Hybri
     const ed25519 = encode(derived);
     let mlDsa: Uint8Array;
     try {
-        mlDsa = mlDsaPublicKeyOf(sealer.mlDsaSecretKey);
+        mlDsa = identityMlDsaPublicKey(sealer.mlDsaSecretKey);
     } catch {
         throw refused();
     }
@@ -676,7 +722,7 @@ export async function verifyMemberSignature(
 ) {
     requireAccepted(chain);
     try {
-        return await verifyHybrid(
+        return await verifyIdentitySignature(
             message,
             signature,
             await signerOnRoster(chain.roster, userId, servedMlDsaPublicKey),
@@ -689,12 +735,10 @@ export async function verifyMemberSignature(
 /* What a seal is sealed to: the entry's X25519 key, and the served ML-KEM key only if the entry names it. */
 export async function memberRecipient(
     entry: RosterMember,
-    kemPublicKey: Uint8Array,
-): Promise<GranteeKeys> {
-    if (
-        kemPublicKey.length !== KEM_PUBLIC_KEY_BYTES ||
-        (await digest(kemPublicKey)) !== entry.kemPublicKeyDigest
-    )
+    served: Uint8Array,
+): Promise<GranteeKeys & { kemPublicKey: Uint8Array }> {
+    const kemPublicKey = copyOf(served);
+    if (!isKemPublicKey(kemPublicKey) || (await digest(kemPublicKey)) !== entry.kemPublicKeyDigest)
         throw new CryptoError(NOT_LISTED);
     return { encryptionPublicKey: decode(entry.encryptionPublicKey, 32), kemPublicKey };
 }
@@ -725,7 +769,7 @@ export async function signRoster(
     return {
         statement,
         signature: await signGroup(statement, groupKey),
-        signerSignature: await signHybrid(statement, signer),
+        signerSignature: await signIdentity(statement, signer),
     };
 }
 
@@ -752,21 +796,39 @@ const SUCCESSION_DOMAIN = 'hushos/group/key-succession';
  *  oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,
  *  lastRosterVersion,lastRosterDigest,signerUserId]
  * `newVersion` is always `oldVersion` + 1.
+ *
+ * Version 2 is for a new key with ML-DSA-87, and names both sets after
+ * `newVersion`:
+ * ["hushos/group/key-succession",2,groupId,oldVersion,newVersion,oldSet,newSet,
+ *  oldEd25519PublicKey,…]
+ * From 65 to 65 it stays version 1, and nothing leads back from 87 to 65.
  */
 export function groupSuccessionStatement(succession: GroupKeySuccession) {
     const oldVersion = integer(succession.oldVersion, 'group key version');
     if (integer(succession.newVersion, 'group key version') !== oldVersion + 1)
         throw new CryptoError('Invalid group key version.');
+    const oldSet = groupKeySet({
+        ed25519PublicKey: succession.oldEd25519PublicKey,
+        mlDsaPublicKey: succession.oldMlDsaPublicKey,
+    });
+    const newSet = groupKeySet({
+        ed25519PublicKey: succession.newEd25519PublicKey,
+        mlDsaPublicKey: succession.newMlDsaPublicKey,
+    });
+    if (oldSet === 'ml-dsa-87' && newSet === 'ml-dsa-65')
+        throw new CryptoError('A group key is never replaced by a smaller one.');
+    const larger = newSet === 'ml-dsa-87';
     return encodeStatement([
         SUCCESSION_DOMAIN,
-        1,
+        larger ? 2 : 1,
         uuid(succession.groupId, 'group id'),
         oldVersion,
         succession.newVersion,
+        ...(larger ? [oldSet, newSet] : []),
         bytesOf(succession.oldEd25519PublicKey, 32, 'group key'),
-        bytesOf(succession.oldMlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES, 'group key'),
+        groupMlDsaField(succession.oldMlDsaPublicKey),
         bytesOf(succession.newEd25519PublicKey, 32, 'group key'),
-        bytesOf(succession.newMlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES, 'group key'),
+        groupMlDsaField(succession.newMlDsaPublicKey),
         integer(succession.lastRosterVersion, 'roster version'),
         digestOf(succession.lastRosterDigest, 'roster digest'),
         uuid(succession.signerUserId, 'user id'),
@@ -776,8 +838,11 @@ export function groupSuccessionStatement(succession: GroupKeySuccession) {
 /* The succession a statement's bytes hold, refused unless the bytes are its canonical encoding. */
 export function parseGroupSuccession(statement: Uint8Array): GroupKeySuccession {
     const parts = parseStatement(statement, 'group key succession');
-    if (parts.length !== 12 || parts[0] !== SUCCESSION_DOMAIN || parts[1] !== 1)
+    const version = parts[1];
+    if (parts[0] !== SUCCESSION_DOMAIN || parts.length !== (version === 2 ? 14 : 12))
         throw new CryptoError('Invalid group key succession.');
+    // The sets a version 2 statement names are held to the keys by the encoding below, as its version is.
+    if (version === 2) parts.splice(5, 2);
     const succession = {
         groupId: parts[2],
         oldVersion: parts[3],
@@ -814,7 +879,7 @@ export async function signGroupSuccession(
     return {
         statement,
         signature: await signGroup(statement, oldKey),
-        signerSignature: await signHybrid(statement, signer),
+        signerSignature: await signIdentity(statement, signer),
     };
 }
 
@@ -824,9 +889,18 @@ export async function signGroupSuccession(
  * Each seal is the share suite 4 construction under its own HKDF `info`, with
  * associated data equal to its statement without the final digest, so a seal
  * of one kind, version or context opens as nothing as another.
+ *
+ * With a sealer or a recipient on identity version 3 it is version 2 of the
+ * same: suite 5's construction (sealing-v3.ts), the statement naming both
+ * parameter sets after its version. The sealer's keys decide the
+ * signature and the recipient's the KEM, both as the roster has them; the
+ * envelope's length says which pair it is. Two people on version 2 stay on
+ * version 1.
  */
 const KEY_SEAL_INFO = 'hushos/group/key-seal/v1';
 const AREA_GRANT_INFO = 'hushos/group/area-grant/v1';
+const KEY_SEAL_INFO_V2 = 'hushos/group/key-seal/v2';
+const AREA_GRANT_INFO_V2 = 'hushos/group/area-grant/v2';
 
 export const GROUP_KEY_SEAL_BYTES = SIZES.group[1].keySeal;
 export const AREA_GRANT_BYTES = SIZES.group[1].areaGrant;
@@ -857,10 +931,11 @@ export type AreaGrantContext = {
     rosterDigest: string;
 };
 
-function keySealParts(ctx: GroupKeySealContext) {
+function keySealParts(ctx: GroupKeySealContext, version = 1, sets: string[] = []) {
     return [
         'hushos/group/key-seal',
-        1,
+        version,
+        ...sets,
         uuid(ctx.groupId, 'group id'),
         integer(ctx.groupKeyVersion, 'group key version'),
         uuid(ctx.holderUserId, 'user id'),
@@ -870,10 +945,11 @@ function keySealParts(ctx: GroupKeySealContext) {
         digestOf(ctx.rosterDigest, 'roster digest'),
     ];
 }
-function areaGrantParts(ctx: AreaGrantContext) {
+function areaGrantParts(ctx: AreaGrantContext, version = 1, sets: string[] = []) {
     return [
         'hushos/group/area-grant',
-        1,
+        version,
+        ...sets,
         uuid(ctx.groupId, 'group id'),
         uuid(ctx.workspaceId, 'workspace id'),
         integer(ctx.workspaceKeyVersion, 'workspace key version'),
@@ -902,25 +978,95 @@ export function areaGrantContext(ctx: AreaGrantContext) {
     return encodeStatement(areaGrantParts(ctx));
 }
 
-function keySealKind(ctx: GroupKeySealContext): HybridSealKind {
-    return {
-        info: KEY_SEAL_INFO,
-        associatedData: groupKeySealContext(ctx),
-        statement: (sealed) => groupKeySealStatement(ctx, sealed),
-        noun: 'group key',
+/*
+ * ["hushos/group/key-seal",2,signer,kem,groupId,groupKeyVersion,holderUserId,holderKeyVersion,sealerUserId,rosterVersion,rosterDigest,sha256(sealed)]
+ * ["hushos/group/area-grant",2,signer,kem,groupId,workspaceId,workspaceKeyVersion,granteeUserId,granteeKeyVersion,granterUserId,rosterVersion,rosterDigest,sha256(sealed)]
+ */
+type GroupSealKind = { v1: HybridSealKind; v2: SealKindV3 };
+function keySealKind(ctx: GroupKeySealContext): GroupSealKind {
+    const words = {
         invalid: 'Invalid group key seal.',
         unsigned: 'This group key was not sealed by a member who holds it.',
     };
-}
-function areaGrantKind(ctx: AreaGrantContext): HybridSealKind {
     return {
-        info: AREA_GRANT_INFO,
-        associatedData: areaGrantContext(ctx),
-        statement: (sealed) => areaGrantStatement(ctx, sealed),
-        noun: 'grant',
+        v1: {
+            info: KEY_SEAL_INFO,
+            associatedData: groupKeySealContext(ctx),
+            statement: (sealed) => groupKeySealStatement(ctx, sealed),
+            noun: 'group key',
+            ...words,
+        },
+        v2: {
+            info: KEY_SEAL_INFO_V2,
+            fields: (signer: SealSigner, kem: SealKem) => keySealParts(ctx, 2, [signer, kem]),
+            ...words,
+        },
+    };
+}
+function areaGrantKind(ctx: AreaGrantContext): GroupSealKind {
+    const words = {
         invalid: 'Invalid area grant.',
         unsigned: 'This grant is not signed by the member who made it.',
     };
+    return {
+        v1: {
+            info: AREA_GRANT_INFO,
+            associatedData: areaGrantContext(ctx),
+            statement: (sealed) => areaGrantStatement(ctx, sealed),
+            noun: 'grant',
+            ...words,
+        },
+        v2: {
+            info: AREA_GRANT_INFO_V2,
+            fields: (signer: SealSigner, kem: SealKem) => areaGrantParts(ctx, 2, [signer, kem]),
+            ...words,
+        },
+    };
+}
+
+/* Seals under the version the two people's keys ask for: 1 when both are on identity version 2. */
+async function sealInGroup(
+    payload: Uint8Array,
+    recipient: { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array },
+    sealer: HybridSigningKey,
+    kind: GroupSealKind,
+) {
+    const smaller =
+        recipient.kemPublicKey.length === SIZES.mlKem[768].publicKey &&
+        sealer.mlDsaSecretKey.length === SIZES.mlDsa[65].secretKey;
+    return smaller
+        ? sealHybrid(payload, recipient, sealer, kind.v1)
+        : sealV3(payload, recipient, sealer, kind.v2);
+}
+
+/* Opens either version, by the envelope's length. */
+async function openInGroup(
+    envelope: Uint8Array,
+    payloadBytes: number,
+    sealers: readonly HybridPublicKey[],
+    recipient: GranteeSecrets,
+    kind: GroupSealKind,
+) {
+    if (envelope.length === hybridSealBytes(payloadBytes))
+        return openHybrid(envelope, payloadBytes, sealers, recipient, kind.v1);
+    const { privateKey, kemSecretKey } = recipient;
+    if (!kemSecretKey) throw new CryptoError(kind.v2.invalid);
+    return openV3(envelope, payloadBytes, sealers, { privateKey, kemSecretKey }, kind.v2);
+}
+
+/* The same for a payload the caller can tell by itself (openHybridKnown), whoever sealed it. */
+async function openInGroupKnown(
+    envelope: Uint8Array,
+    payloadBytes: number,
+    recipient: GranteeSecrets,
+    kind: GroupSealKind,
+    known: Parameters<typeof openHybridKnown>[4],
+) {
+    if (envelope.length === hybridSealBytes(payloadBytes))
+        return openHybridKnown(envelope, payloadBytes, recipient, kind.v1, known);
+    const { privateKey, kemSecretKey } = recipient;
+    if (!kemSecretKey) throw new CryptoError(kind.v2.invalid);
+    return openV3Known(envelope, payloadBytes, { privateKey, kemSecretKey }, kind.v2, known);
 }
 
 function sameGroup(chain: AcceptedRosters, groupId: string) {
@@ -993,7 +1139,7 @@ export async function sealGroupKey(
     if (!activeWith(holder, 'members') || holder!.keyVersion !== ctx.holderKeyVersion)
         throw new CryptoError('The group key is sealed only to members who hold it.');
     const recipient = await memberRecipient(holder!, options.holderKemPublicKey);
-    return sealHybrid(seed, recipient, options.sealer, keySealKind(ctx));
+    return sealInGroup(seed, recipient, options.sealer, keySealKind(ctx));
 }
 
 /*
@@ -1032,7 +1178,7 @@ export async function openGroupKey(
         ctx.groupKeyVersion === 1 && activeWith(sealer) && chain.creatorUserId === ctx.sealerUserId;
     if (!activeWith(sealer, 'members') && !creator)
         throw new CryptoError('This group key was not sealed by a member who holds it.');
-    const seed = await openHybrid(
+    const seed = await openInGroup(
         envelope,
         GROUP_SEED_BYTES,
         await signersThrough(
@@ -1044,7 +1190,7 @@ export async function openGroupKey(
         options.holder,
         keySealKind(ctx),
     );
-    const derived = await groupKeyPair(seed);
+    const derived = await groupKeyPair(seed, groupKeySet(groupKey));
     derived.signingKey.fill(0);
     derived.mlDsaSecretKey.fill(0);
     if (!sameGroupKey(derived.publicKey, groupKey)) {
@@ -1090,7 +1236,7 @@ export async function sealAreaGrant(
     if (!activeWith(grantee) || grantee!.keyVersion !== ctx.granteeKeyVersion)
         throw new CryptoError('Areas are granted only to active members.');
     const recipient = await memberRecipient(grantee!, options.granteeKemPublicKey);
-    return sealHybrid(workspaceKey, recipient, options.granter, areaGrantKind(ctx));
+    return sealInGroup(workspaceKey, recipient, options.granter, areaGrantKind(ctx));
 }
 
 const NOT_LISTED_KEY = 'This area key is not the one the group’s member list names.';
@@ -1270,7 +1416,7 @@ export async function openAreaGrant(
         throw new CryptoError('This grant is not from an active member of the group.');
     const listed = listedArea(chain, ctx.workspaceId, ctx.workspaceKeyVersion);
     if (!listed) throw new CryptoError('This area key version is not on the group’s member list.');
-    const workspaceKey = await openHybrid(
+    const workspaceKey = await openInGroup(
         envelope,
         32,
         await signersThrough(
@@ -1327,7 +1473,7 @@ export async function openEarlierAreaGrant(
     if (!listed) throw new CryptoError('This area key version is not on the group’s member list.');
     if (ctx.workspaceKeyVersion === areaWriteVersion(chain, ctx.workspaceId))
         throw new CryptoError('This is the area’s present key, not an earlier one.');
-    return openHybridKnown(envelope, 32, options.grantee, areaGrantKind(ctx), {
+    return openInGroupKnown(envelope, 32, options.grantee, areaGrantKind(ctx), {
         isRight: async (key) => (await areaKeyCommitment(key)) === listed,
         wrong: NOT_LISTED_KEY,
     });

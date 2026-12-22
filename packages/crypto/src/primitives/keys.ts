@@ -24,6 +24,12 @@ export function decode(value: string, length?: number) {
         throw new CryptoError('Invalid key encoding.');
     return bytes;
 }
+/*
+ * The caller's bytes as this function keeps them. A check that is awaited has to be about the very bytes
+ * that are used after it, and a caller may fill its buffer again meanwhile. Never `slice` for this: on
+ * Node's and Bun's Buffer that is a view of the same memory.
+ */
+export const copyOf = (bytes: Uint8Array) => new Uint8Array(bytes);
 export async function wrappingKey(value: string, salt: Uint8Array<ArrayBuffer>) {
     const decoded = decode(value);
     try {

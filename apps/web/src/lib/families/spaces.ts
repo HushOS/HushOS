@@ -271,9 +271,9 @@ const indexing = new Map<string, Promise<void>>();
 /* How many passes each family has queued or running. */
 const opening = new Map<string, number>();
 /*
- * Families whose latest sync did not accept them (a fork, not checked on this account, waiting,
- * wiped): nothing of their folders shows in search or Recent until one does. A sync that failed
- * to reach the server changes nothing.
+ * Families whose latest sync did not accept them (a fork or another refusal of what was served, not
+ * checked on this account, waiting, wiped): nothing of their folders shows in search or Recent
+ * until one does. A sync that failed to reach the server changes nothing.
  */
 const refused = new Set<string>();
 
@@ -403,8 +403,9 @@ function followAreas() {
  */
 onFamilySynced((groupId, result) => {
     // No answer: what is shown stays, and the families' Trash takes no write until one comes.
-    if (result.status === 'failed') familyChecked(groupId, 'unanswered');
-    if (groupId === null || result.status === 'failed') return familyFoldersChanged();
+    const unanswered = result.status === 'failed' && !result.refused;
+    if (unanswered) familyChecked(groupId, 'unanswered');
+    if (groupId === null || unanswered) return familyFoldersChanged();
     familyChecked(groupId, result.status === 'accepted' ? 'accepted' : 'refused');
     if (result.status === 'wiped') pruneAreas(groupId, []);
     // Search and Recent follow the latest answer at once; a pass queued before it opens nothing.

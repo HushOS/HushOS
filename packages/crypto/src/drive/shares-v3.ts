@@ -63,5 +63,5 @@ export async function openShareKeyV5(
     grantee: SealOpener,
     ctx: ShareContextV5,
 ) {
-    return openV3(envelope, 32, granter, grantee, shareKind(ctx, granter));
+    return openV3(envelope, 32, [granter], grantee, shareKind(ctx, granter));
 }
