@@ -57,6 +57,20 @@ export const BODY_CAPS: readonly Cap[] = [
         bytes: 2 * MiB,
         signedInFirst: true,
     },
+    // 50 files of a backup: about 6.6 KB each at the most, 330 KB in all; new keys for 50, the same.
+    {
+        method: 'POST',
+        path: /^\/drive\/uploads\/(begin|attach)-batch$/,
+        bytes: 512 * KiB,
+        signedInFirst: true,
+    },
+    // 10,000 parts' ETags over 50 files, as for one, and 50 name records of 5.7 KB.
+    {
+        method: 'POST',
+        path: /^\/drive\/uploads\/complete-batch$/,
+        bytes: 2 * MiB,
+        signedInFirst: true,
+    },
     // A sealed workspace document may be up to 1 MiB of plaintext: 1.33 MiB in Base64url.
     {
         method: 'PUT',

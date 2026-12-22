@@ -1,4 +1,5 @@
 import '@/lib/server-only';
+import type { UploadRefusedView } from '@hushos/drive/api';
 import type * as drive from '@hushos/drive/server';
 import { t } from 'elysia';
 
@@ -717,6 +718,44 @@ export const completedUploadResponse = t.Object({
     status: t.Literal('completed'),
     published: t.Boolean(),
     node: t.Nullable(node),
+});
+
+/* One file of a batch that didn't go through, and what its client goes by (UploadRefusedView). */
+const uploadRefused = t.Object({
+    ...refusedFields,
+    code: t.Unsafe<UploadRefusedView['code']>(t.String()),
+    data: t.Optional(
+        t.Object({
+            audience: t.Optional(t.Array(t.String())),
+            keptUntil: t.Optional(t.String()),
+            conflicted: t.Optional(t.Boolean()),
+            currentVersionId: t.Optional(t.Nullable(t.String())),
+            freeBytes: t.Optional(t.String()),
+        }),
+    ),
+});
+/* POST /drive/uploads/begin-batch: each file's outcome, in order. */
+export const begunUploadsResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('begun'), upload, ...partUrlsFields }),
+            uploadRefused,
+        ]),
+    ),
+});
+/* POST /drive/uploads/complete-batch and /attach-batch: the same. */
+export const landedUploadsResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({
+                id: t.String(),
+                status: t.Literal('completed'),
+                published: t.Boolean(),
+                node: t.Nullable(node),
+            }),
+            uploadRefused,
+        ]),
+    ),
 });
 
 /* POST /drive/uploads/:id/abort. */
