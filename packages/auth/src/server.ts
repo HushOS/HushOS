@@ -253,10 +253,10 @@ export async function requestRegistrationEmail(
      * apps claim (app-links.server.ts). A web sign-up's link stays in the browser even on a phone
      * with an app installed that can't finish it there.
      *
-     * `code`: asked for by a page that can take the code in the same tab. The email then has one
-     * beside the link, and the answer a handle for that tab (signup-code.ts). Without it, as the
-     * phone apps and older pages ask, the email has the link alone, and always will: they have
-     * nowhere to type a code.
+     * `code`: asked for by a page or an app that can take the code where it asked. The email then
+     * has one beside the link, and the answer a handle to use it with (signup-code.ts). Without it,
+     * as older pages and every phone app up to 1.15.1 ask, the email has the link alone, and always
+     * will: they have nowhere to type a code.
      */
     { app = false, code: wantsCode = false }: { app?: boolean; code?: boolean } = {},
 ): Promise<{ message: string; handle?: string }> {
@@ -265,7 +265,7 @@ export async function requestRegistrationEmail(
     await limitEmail(purpose === 'recover' ? 'recover-email' : 'register', normalizedEmail);
     // Decided before anything is looked up, and answered alike whoever has an account.
     const signup =
-        purpose === 'register' && wantsCode && !app && (await codesOpen(normalizedEmail, address))
+        purpose === 'register' && wantsCode && (await codesOpen(normalizedEmail, address))
             ? makeSignupCode(normalizedEmail)
             : null;
     const sent = {
@@ -334,7 +334,7 @@ export async function verifyEmail(token: string) {
 }
 
 /*
- * The code from a sign-up's email, typed in the tab that asked for it (signup-code.ts). Nothing
+ * The code from a sign-up's email, typed in the tab or app that asked for it (signup-code.ts). Nothing
  * is counted until the handle proves an email was sent for it, so nobody spends a budget with
  * made-up ones. Every refusal reads the same for an address that has an account, for which no
  * code exists.

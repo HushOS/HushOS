@@ -301,7 +301,7 @@ export const accountEnrollments = pgTable(
         normalizedEmail: text('normalized_email').notNull(),
         verificationTokenHash: bytea('verification_token_hash').unique(),
         enrollmentTokenHash: bytea('enrollment_token_hash').unique(),
-        // The code beside the link, on a web sign-up only (docs/opaque-auth-design.md, "The
+        // The code beside the link, on a sign-up only (docs/opaque-auth-design.md, "The
         // sign-up code"): the asking tab's handle, and the code itself under a key the
         // database never holds. The handle stays once the code is used, to say it was.
         codeHandleHash: bytea('code_handle_hash').unique(),
