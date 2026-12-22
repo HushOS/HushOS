@@ -62,7 +62,7 @@ describe('transfer manager', () => {
         const h = harness({
             writable: async (workspaceId) => {
                 asked.push(workspaceId);
-                throw new Error('Your drive changed while this waited, so nothing was changed.');
+                throw new Error('Your drive changed, so nothing was done. Try again.');
             },
         });
         const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);

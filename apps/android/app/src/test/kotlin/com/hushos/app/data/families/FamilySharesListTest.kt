@@ -468,7 +468,7 @@ class FamilySharesListTest {
         assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("A", "B", "C", "D")))
         assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("Beach", null)))
         assertEquals("Some shares will end. $again", endingWords(null, listOf(null)))
-        assertEquals("A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.", WalkWaits(false).message)
+        assertEquals("A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here.", WalkWaits(false).message)
         assertEquals("HushOS tries again by itself.", WalkWaits(true).message)
     }
 }

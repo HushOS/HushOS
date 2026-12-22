@@ -769,8 +769,8 @@ export class RotationWaitsError extends Error {
     constructor(readonly here: boolean) {
         super(
             here
-                ? 'HushOS finishes it on this device the next time it checks the family.'
-                : 'A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.',
+                ? 'HushOS tries again by itself.'
+                : 'A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here.',
         );
     }
 }
@@ -797,9 +797,7 @@ export class GrantUnrecordedError<T = unknown> extends Error {
         readonly granted: T,
         readonly reason: unknown,
     ) {
-        super(
-            'It was shared, but HushOS couldn’t note it in your settings, so it could stop opening the next time its keys change. Share it again to keep it.',
-        );
+        super('Shared, but HushOS couldn’t note it. Share it again or it may stop opening.');
         this.name = 'GrantUnrecordedError';
     }
 }
@@ -1144,7 +1142,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const result = results.get(node) ?? {
                 error: stale.has(node)
                     ? NOT_OPEN_YET
-                    : 'Made by a newer version of HushOS. Update to open it.',
+                    : 'Made by a newer HushOS. Update to open it.',
             };
             // Not after a lock: the worker forgot every key then.
             if (!result.error && generation === startedIn)
@@ -1597,9 +1595,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             (target === drawn || retired.has(target)) &&
             workspace?.workspaceId !== target
         )
-            throw new Error(
-                'Your drive changed while this waited, so nothing was changed. Try again.',
-            );
+            throw new Error('Your drive changed, so nothing was done. Try again.');
     }
     /*
      * The drive an operation on this account's own drive is for, as it starts: what it asks of the
@@ -1623,7 +1619,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     const FEED_PAGE = 500;
     const OPEN_BATCH = 400;
     /* A catch-up that kept finding the mirror elsewhere than its pull. */
-    const MIRROR_MOVED = 'Another tab kept changing this browser’s copy of your drive. Try again.';
+    const MIRROR_MOVED = 'This is changing somewhere else. Try again.';
     const catalogue = new Catalogue();
     let catalogueWorkspace: string | null = null;
     let catalogueState: CatalogueState = { phase: 'idle', pulled: 0, opened: 0, error: null };
@@ -3117,9 +3113,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const document = servedDocument(await api.document(ws, TAGS_DOCUMENT));
         if (!document) return { value: emptyRegistry(), base: emptyRegistry(), version: 0 };
         if (document.envelopeSuite !== DRIVE_ENVELOPE_SUITE)
-            throw new Error(
-                'Your tags were saved by a newer version of HushOS. Update to see them.',
-            );
+            throw new Error('Your tags were saved by a newer HushOS. Update to see them.');
         const opened = await rpc('driveOpenDocument', {
             workspaceId: ws,
             kind: TAGS_DOCUMENT,
@@ -3172,7 +3166,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 };
             }
         }
-        throw new Error('The tag list keeps changing on another device. Try again.');
+        throw new Error('This is changing somewhere else. Try again.');
     }
     /* Sets the tags one node carries: a change to the registry alone; the node is not touched. */
     async function setTags(node: DriveNode, tagIds: string[]) {
@@ -4223,9 +4217,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
         if (!contact.kemPublicKey)
-            throw new Error(
-                'They haven’t got post-quantum keys yet, so nothing was shared. They get them the next time they sign in.',
-            );
+            throw new Error('Nothing was shared. They need to sign in to HushOS once more first.');
         const ws = node.workspaceId;
         const { shareEnvelope, record } = await rpc('driveSealShare', {
             workspaceId: ws,
@@ -4872,7 +4864,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 current = await familyList(ws, true, leftOff);
             }
         }
-        throw new Error('Your family’s list of shares keeps changing. Try again.');
+        throw new Error('This is changing somewhere else. Try again.');
     }
 
     /*
@@ -5047,9 +5039,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!options.linkApi) throw new Error('Links cannot be opened on this client.');
         const opened = await options.linkApi.open(token);
         if (opened.link.kdfVersion !== LINK_KDF_VERSION)
-            throw new Error(
-                'This link was made by an older version of HushOS. Ask for a new link.',
-            );
+            throw new Error('This link is too old. Ask for a new one.');
         remember([opened.node]);
         guestWorkspaceId = opened.link.workspaceId;
         linkWorkspaces.add(opened.link.workspaceId);
@@ -5083,8 +5073,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         },
     ) {
         const { operators } = await api.reportOperators();
-        if (!operators.length)
-            throw new Error('This instance has no operator yet, so it cannot take reports.');
+        if (!operators.length) throw new Error('Nobody here can take reports yet.');
         // Made in the reported item's workspace, which is the one the server derives it in.
         const { id, seed } = await newId('report', node.workspaceId);
         const { envelopes } = await rpc('driveSealReport', {
@@ -6394,7 +6383,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     } catch (cause) {
                         if (!replaced) throw cause;
                         throw new Error(
-                            `${replaced.name} replaced their sharing keys since sharing this. Ask ${replaced.name} to share it again.`,
+                            `${replaced.name}’s account changed. Ask them to share it again.`,
                             { cause },
                         );
                     }
