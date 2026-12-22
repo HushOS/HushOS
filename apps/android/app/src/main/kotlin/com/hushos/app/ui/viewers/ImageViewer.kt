@@ -350,7 +350,9 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         val want = ViewerPages.indexOf(pages, anchor, pager.currentPage)
         if (want != pager.currentPage) pager.scrollToPage(want)
     }
-    LaunchedEffect(pager.settledPage) { pages.getOrNull(pager.settledPage)?.let { anchor = ViewerPages.key(it) } }
+    LaunchedEffect(pager.settledPage) {
+        pages.getOrNull(pager.settledPage)?.let { val key = ViewerPages.key(it); anchor = key; model.viewerShows(viewing.token, key) }
+    }
     val current = pages[pager.currentPage.coerceIn(0, pages.lastIndex)]
     // Whether the page on screen is zoomed in: its finger pans the picture then, and the pages don't move.
     val zoomed = remember { mutableStateMapOf<String, Boolean>() }
@@ -382,7 +384,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     fun openInAnotherApp(item: Opened) = scope.launch { handOver(item) }
     // The file tapped goes to another app by itself when it turns out not to be text this phone reads, as it did before it
     // opened here; once, and never one only swiped to.
-    val tapped = viewing.pages.getOrNull(viewing.start)?.let(ViewerPages::key)
+    val tapped = retain(viewing.token) { viewing.pages.getOrNull(viewing.start)?.let(ViewerPages::key) }
     var handed by retain(viewing.token) { mutableStateOf(false) }
     fun send(item: Opened) {
         if (!handsOn(item)) return

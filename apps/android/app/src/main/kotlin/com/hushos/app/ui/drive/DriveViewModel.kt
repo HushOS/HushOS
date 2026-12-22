@@ -2021,10 +2021,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val open = state.value
         val archive = open.archive?.takeIf { ended(it.id, it.workspace) }
         val reading = open.reading?.takeIf { ended(it.node, it.workspace) }
-        val page = open.viewing?.pages?.firstOrNull { ended(it.id, it.node.workspaceId) }
+        // The viewer closes for the file on screen; other pages of the share only leave it.
+        val left = open.viewing?.pages.orEmpty().filter { ended(it.id, it.node.workspaceId) }.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
+        val showing = open.viewing?.let(::onScreen)
+        val page = open.viewing?.pages?.firstOrNull { com.hushos.app.ui.viewers.ViewerPages.key(it) == showing && showing in left }
         if (archive != null) closeArchive()
         if (reading != null) closeReading()
         if (page != null) closeViewer()
+        else if (left.isNotEmpty()) _state.update { s ->
+            val viewing = s.viewing?.takeIf { it.token == open.viewing?.token } ?: return@update s
+            val pages = viewing.pages.filterNot { com.hushos.app.ui.viewers.ViewerPages.key(it) in left }
+            s.copy(viewing = viewing.copy(pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, showing, viewing.start)))
+        }
         (archive?.name ?: reading?.name ?: page?.name)?.let { notifyUntilRead("“$it” is no longer shared with you.") }
         val gone = copies.filterNotTo(HashSet()) { within(now, it) }
         if (gone.isNotEmpty()) withContext(Dispatchers.IO) {
@@ -3830,6 +3838,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * folder), and what is kept of the version it shows would open as if it were the current one.
      */
     private fun newest(item: Opened): Opened = freshest(item, vault?.item(item.node.workspaceId, item.id))
+
+    /* The file the viewer came to rest on, by the viewer that shows it: a swipe never changes `viewing`. */
+    private var viewerAt: Pair<Long, String>? = null
+    fun viewerShows(token: Long, key: String) { viewerAt = token to key }
+    private fun onScreen(viewing: com.hushos.app.ui.viewers.Viewing): String? =
+        viewerAt?.takeIf { it.first == viewing.token }?.second ?: viewing.pages.getOrNull(viewing.start)?.let(com.hushos.app.ui.viewers.ViewerPages::key)
 
     fun closeViewer() {
         viewerMarks.clear()
