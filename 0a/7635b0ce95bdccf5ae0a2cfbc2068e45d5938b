@@ -1,0 +1,37 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_f93484b8214efb 342-343,347-348,369,371,375,505-515,519-528,532-540,641,707-710,712-713,718,720-722,724-725,732,748,751,756,763,766-767,770,772-775,779,781,788-793,823
+apps/web/src/components/account/settings.tsx
+  s_4677cab5ae2f49::t_6fd52159accbce 102-103,155,166-167,185-189
+apps/web/src/components/shared/copy-button.tsx
+  s_4677cab5ae2f49::t_3ff197c4b6620f 1-2,4-5,97-124,130-131,144
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_808eb18729a8e6 60-62,201
+apps/web/src/lib/billing/growth.ts
+  s_4677cab5ae2f49::t_94ca2381843a85 67,76,79-81,83
+apps/web/src/lib/billing/invite.test.ts
+  s_4677cab5ae2f49::t_403709518023e1 1-91
+apps/web/src/lib/billing/invite.ts
+  s_4677cab5ae2f49::t_bea828dfac01da 1-98
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_4677cab5ae2f49::t_3416e8938e1947 1,3-8,12,14-23,27,31-33,36,44,60-78,80-136,138-187,189-244,246-266,268,273-275,277-281,284-288,290-296,298-303,305,309-315,317-480,484,493
+apps/web/src/styles.css
+  s_4677cab5ae2f49::t_bf809bea8342b2 705-718
+e2e/referrals.spec.ts
+  s_4677cab5ae2f49::t_64d8608518b5ae 37-39,41-43,47-60,86-93,118-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0a7635b0ce95bdccf5ae0a2cfbc2068e45d5938b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
