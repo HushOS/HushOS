@@ -129,7 +129,7 @@ struct FileViewer: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            FileVerdict(item: current, version: version)
+            FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
             ZStack {
                 content.offset(x: dragX)
                 // Not over an archive's list: its rows and crumbs run to the edges, and a tap there must open them.
@@ -446,6 +446,12 @@ struct FileViewer: View {
         .padding(.horizontal, Alpine.Space.s4).padding(.bottom, Alpine.Space.s2)
     }
 
+    /* The share the file on screen came through, whose sharer the foot names. */
+    private var received: ShareMount? {
+        guard !store.isFamily(current), !store.isOwn(current) else { return nil }
+        return store.mounts.first { $0.share.workspaceId == current.node.workspaceId }
+    }
+
     /* Who can open it, on the foot's one line in ink; an open link adds the small link icon, as rows do. */
     private var access: Text {
         // A family item: everyone it reaches, as Info says it; never the family alone while that may not be all.
@@ -457,8 +463,7 @@ struct FileViewer: View {
             }
         }
         guard store.isOwn(current) else {
-            let mount = store.mounts.first { $0.share.workspaceId == current.node.workspaceId }
-            return Text(mount.map { "From \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you").foregroundStyle(Alpine.inkMuted)
+            return Text(received.map { "From \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you").foregroundStyle(Alpine.inkMuted)
         }
         if let line = store.accessLine(for: current) {
             return AccessText.line(line.link ?? line.text, link: line.link != nil, colour: Alpine.ink)

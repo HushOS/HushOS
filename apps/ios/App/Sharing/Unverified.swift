@@ -83,6 +83,8 @@ struct FileVerdict: View {
     var version: VersionListView?
     /* Whether the text on screen is the version's (the text editor's, TextEditing.headerProvenance). */
     var contentKnown = true
+    /* The person the viewer's foot already names ("From Sam"): their name isn't said here again. */
+    var namedBelow: String?
 
     var body: some View {
         line
@@ -103,6 +105,8 @@ struct FileVerdict: View {
                 Text(SavedCopy.unconfirmed)
             }
             .accessibilityElement(children: .combine))
+        } else if version == nil, let seen = store.seenBy(of: item), let namedBelow, seen.id.lowercased() == namedBelow.lowercased() {
+            quiet(Text(SeenWriter.notVerified)).accessibilityLabel("Added by \(seen.shown), \(SeenWriter.notVerified)")
         } else if version == nil, let seen = store.seenBy(of: item) {
             quiet(ViewThatFits(in: .horizontal) {
                 Text("Added by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
