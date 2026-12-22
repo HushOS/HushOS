@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_1ff946f073fbc0 164-169
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/FirstKitScreen.kt
+  s_4677cab5ae2f49::t_c1004cddaa8638 170
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/RecoverScreen.kt
+  s_4677cab5ae2f49::t_79a34a997f8a74 41,130-131,134-137,139-141,145-146
+  s_4677cab5ae2f49::t_625dedc922412e 109,132-133,138,143-144,147-149
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_f14b13ef215ec7 101,183,194,196,227
+  s_4677cab5ae2f49::t_ba0c54772302a1 65,73,79,184-191,226,229
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_c3ebf28fde02cd 637,639
+  s_4677cab5ae2f49::t_84188ad74b276c 622-623,630
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_ace35eb9c5fc58 910
+apps/ios/App/Account/FirstKit.swift
+  s_4677cab5ae2f49::t_5e4a01d94c2ee8 70-71,97
+apps/ios/App/Account/RecoveryView.swift
+  s_4677cab5ae2f49::t_eaafc60c87a9c9 22,39-40,68-69,72,89-90,159,162
+  s_4677cab5ae2f49::t_0b4bb84f91cc08 70-71,403-404
+  s_4677cab5ae2f49::t_5b6151451ab640 63-64
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_412e7c8574ec98 120
+  s_4677cab5ae2f49::t_1e9017329b989a 62-63,85,100-103,112-114,118-119,123-125,135,152,173,297,349,357
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_d7dcc87482a0e1 481,488
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_4677cab5ae2f49::t_dd3dca8fe4e4da 605-608,634,678-679
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TwoStepTest.kt
+  s_4677cab5ae2f49::t_dd5290e34beb1a 790-813,841-851
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_aec42496600eca 719-721,798-799
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Recovery.swift
+  s_4677cab5ae2f49::t_2562afd2dff432 209-210,212
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_8dcf66bd946522 499-503,523,568-572,1337-1341,1346
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_5a5f3fb5dcf94e 175-212,259-272
+apps/macos/App/StepView.swift
+  s_4677cab5ae2f49::t_a53055fe5d09c3 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8844f5db333910eea8b534cd35af5279a8ea569e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
