@@ -27,7 +27,8 @@ public enum TextReading {
             // One byte past the limit is enough to know: a larger file is never read whole to find out.
             guard let data = try? handle.read(upToCount: Int(TextEditing.limit) + 1) ?? Data(), UInt64(data.count) <= TextEditing.limit else { return nil }
             switch TextEditing.open(data) {
-            case .readOnly(_, let text): return text.map(Shown.words)
+            // A zero character is never text, whatever the name says (UTF-16 with its byte order mark is read as such before).
+            case .readOnly(_, let text): return text.flatMap { $0.utf8.contains(0) ? nil : .words($0) }
             case .editable(let text, let format):
                 guard let table = await TableEditing.opening(name: name, mime: mime, data: data, text: text) else { return .words(text) }
                 return table.doc.map { .table($0, format) }

@@ -41,7 +41,8 @@ object Reader {
 
     /* What the bytes show as; null when they aren't text this phone reads, or the table is past what the grid draws. */
     fun read(name: String, mime: String?, bytes: ByteArray): Shown? = when (val open = TextEditing.open(bytes)) {
-        is TextEditing.Open.ReadOnly -> open.text?.let { Shown.Words(pieces(it)) }
+        // A zero character is never text, whatever the name says (UTF-16 with its byte order mark is read as such before).
+        is TextEditing.Open.ReadOnly -> open.text?.takeUnless { '\u0000' in it }?.let { Shown.Words(pieces(it)) }
         is TextEditing.Open.Editable -> {
             val table = TableEditing.open(name, mime, bytes)
             when {
