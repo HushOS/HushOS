@@ -1,0 +1,35 @@
+crates/hushos-core/fixtures/add-files-cases.json
+  s_4677cab5ae2f49::t_24c6e203c0a5ca 3-48,56-151,154-221,235-240,244-249,253-258,271-276,280-285,289-294,298-303,307-312,316-321,325-786
+crates/hushos-core/src/drive/add_files.rs
+  s_4677cab5ae2f49::t_3092a71f960b5e 22,25-29,216,379-382,411-448,479-480,541-542,544,842,844-847,930-931
+crates/hushos-core/src/drive/drive.rs
+  s_4677cab5ae2f49::t_be9e3c92c28c9a 35-36
+crates/hushos-core/src/drive/short_text.rs
+  s_4677cab5ae2f49::t_3fcbe77835392d 29-65
+crates/hushos-core/src/primitives/bytes.rs
+  s_4677cab5ae2f49::t_94440c0fe72ff1 115-124
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_eeed105c025380 615,635,643-644
+packages/crypto/src/drive/add-files.test.ts
+  s_4677cab5ae2f49::t_ae4d732f92ab89 116-117,123-124,128,302,304-305,374-388,395
+packages/crypto/src/drive/add-files.ts
+  s_4677cab5ae2f49::t_63d155ab9b80cf 22,54-57,352,359-368,400-401,485-486,489
+packages/crypto/src/drive/short-text.ts
+  s_4677cab5ae2f49::t_eddf3f817bb5d7 17-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "efd647270d5b05f181444955184e5ebcbb80e5c2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
