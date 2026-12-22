@@ -335,7 +335,7 @@ class PickedNamesTest {
         repeat(3) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
         assertTrue("kept while it waits", photo.exists())
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TOP_FOLDER_MS))
-        assertEquals("Your files didn’t open, so nothing was added. Try again once they have.", model.state.value.notice?.text)
+        assertEquals("Your files didn’t open, so nothing was added. Try again.", model.state.value.notice?.text)
         assertTrue("its copy is gone", !photo.exists())
         model.loadRoot()
         eventually("the drive opens after all") { model.searchesEverything() }
@@ -358,7 +358,7 @@ class PickedNamesTest {
         Robolectric.buildContentProvider(PickedTrips::class.java).create("picked.trips")
         val upload = model.uploadFolder(DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips"), trips, "Trips") { _, _ -> }
         eventually("decided") { upload.isCompleted }
-        eventually("said") { notices == listOf("You’re offline, so that didn’t happen. Try again once you’re connected.") }
+        eventually("said") { notices == listOf("You’re offline. Try again once you’re connected.") }
         assertEquals(emptyList<String>(), queued())
     }
 

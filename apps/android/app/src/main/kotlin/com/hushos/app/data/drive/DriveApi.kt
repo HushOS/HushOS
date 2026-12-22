@@ -49,7 +49,7 @@ class HeldDeleteUnsupported : Exception("This server needs updating before it ca
  */
 class DriveRefused(status: Int, message: String, code: String? = null) : ApiError(status, message, code)
 
-class Unreachable : Exception("Could not reach HushOS. Check your connection.")
+class Unreachable : Exception("Couldn’t reach HushOS. Check your connection and try again.")
 
 /*
  * A range request in flight, which another thread may cut off without waiting on it. The JDK's
