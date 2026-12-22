@@ -102,8 +102,8 @@ fn stretch(password: Option<&str>, salt: &[u8]) -> CoreResult<Vec<u8>> {
     Ok(out)
 }
 
-/* The link key: BLAKE2b-256 over a label, the secret and the stretched password key. */
-fn link_key(secret: &[u8], from_password: &[u8]) -> CoreResult<Zeroizing<[u8; KEY_BYTES]>> {
+/// The link key: BLAKE2b-256 over a label, the secret and the stretched password key ([`link_password_key`]).
+pub fn link_key(secret: &[u8], from_password: &[u8]) -> CoreResult<Zeroizing<[u8; KEY_BYTES]>> {
     expect_len("link secret", secret, LINK_SECRET_BYTES).map_err(|_| input("Invalid link secret."))?;
     expect_len("link password key", from_password, KEY_BYTES)
         .map_err(|_| input("Invalid link password key."))?;

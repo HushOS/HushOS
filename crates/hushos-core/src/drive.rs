@@ -1,5 +1,6 @@
-//! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links, reports, folder colours, what a record says of its file, the files a phone keeps sealed, who may see what a phone backs up, what a clean-up made and kept keys.
+//! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links, links that take files, reports, folder colours, what a record says of its file, the files a phone keeps sealed, who may see what a phone backs up, what a clean-up made and kept keys.
 
+pub(crate) mod add_files;
 pub(crate) mod backup_record;
 pub(crate) mod batch;
 pub(crate) mod colour;
@@ -16,4 +17,5 @@ pub(crate) mod reports;
 pub(crate) mod reports_v3;
 pub(crate) mod shares;
 pub(crate) mod shares_v3;
+pub(crate) mod short_text;
 pub(crate) mod walk_looks;

@@ -119,6 +119,17 @@ export const SIZES = {
         '65-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_65)),
     },
     reportV3: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
+    /*
+     * A link that lets people add files (drive/add-files.ts): its public keys, and what is sealed of it and for it. A sent
+     * file's details have no one length.
+     */
+    addFiles: {
+        publicKeys: X25519 + ML_KEM_1024.publicKey,
+        box: sealed(KEY + X25519 + ML_KEM_1024.publicKey),
+        title: sealed(2 + 400),
+        makerRecord: sealed(4 * KEY),
+        dropKey: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
+    },
     /* A node's or a link's key under another key, and an origin's opening key. */
     keyEnvelope: sealed(KEY),
     /* A version's envelope by content suite: the content key, and from suite 2 on the file's size (8) and its thumbnail's (4). */

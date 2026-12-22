@@ -193,7 +193,8 @@ pub(crate) fn open_v3(
  * from it only that the sealer knew the fields. The payload is the key and the
  * SHA-256 of the fields, so an envelope is bound to its context by its content
  * too, and not by the associated data alone. A report is one
- * (`drive/reports_v3.rs`).
+ * (`drive/reports_v3.rs`), and a file sent through a link is another
+ * (`drive/add_files.rs`).
  */
 pub(crate) struct AnonymousKind<'a> {
     /* The HKDF `info`: a kind's own. */
@@ -202,7 +203,6 @@ pub(crate) struct AnonymousKind<'a> {
     pub(crate) fields: Vec<u8>,
     /* What a reader is told for another length, and for a seal made in another context. */
     pub(crate) invalid: &'a str,
-    #[cfg_attr(not(test), expect(dead_code, reason = "nothing in the core opens such a seal yet"))]
     pub(crate) other: &'a str,
 }
 
@@ -238,7 +238,6 @@ pub(crate) fn seal_anonymous_v3(
 }
 
 /* The key, for the holder of the X25519 private key and the ML-KEM-1024 seed it was sealed to. */
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing in the core opens such a seal yet"))]
 pub(crate) fn open_anonymous_v3(
     envelope: &[u8],
     private_key: &[u8],
