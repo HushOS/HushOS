@@ -87,6 +87,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/transfers/WriteBacks.kt`                             | Other apps' saves through the provider: one slot per file                                             |
 | `data/TransferQueue.kt`                                    | WorkManager transfer jobs, failed rows, sweeps                                                        |
 | `data/drive/Offline.kt`                                    | Keep downloaded: private storage, one folder per version                                              |
+| `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk; nothing calls it yet                                                   |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |
@@ -197,6 +198,10 @@ The same four tabs as iOS: Home, Files, Shared and Account.
     - The item sheet scrolls; Keep downloaded sits right under Rename, so it is reachable without scrolling.
     - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection. A file there has no removal of its own (`removedAlone`), since that would take the whole folder; the folder's is in the page's bar.
     - Family folders: [Kept files of family folders](docs/families.md#kept-files-of-family-folders).
+- `KeptStore` keeps files sealed (`kept/`, docs/phone-lock-design.md section 3). Changes run under `FamilyCopies.LOCK`. Nothing in the app calls it yet.
+    - Every question has three answers: there, none, can't tell. Only "none" lets a key or a list be begun, and "can't tell" deletes nothing.
+    - What is to go is written into the list (`going`) before its first file is deleted. A pair the list doesn't name is adopted at the next start, never deleted.
+    - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
 
 ### New folders and uploads on screen
 
