@@ -231,7 +231,7 @@ final class TransferLive {
             title = TransferSummary.headline(rows, offline: offline, batch: batch.count)
             // How far, never which: one file needs no line under "Uploading 1 file", several count.
             var detail = batch.count == 1 ? "" : TransferSummary.count(batch)
-            if running.count == 1, first.folder, !offline {
+            if running.count == 1, first.folder, !offline, first.outdated == nil {
                 // A kept folder: counted by its files, not named.
                 let files = BackgroundTransfers.shared.records.filter { first.queuedIds.contains($0.id) }
                 title = "Keeping a folder"

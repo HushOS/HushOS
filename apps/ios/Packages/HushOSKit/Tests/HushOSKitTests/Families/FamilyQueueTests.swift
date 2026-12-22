@@ -202,6 +202,41 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server stops serving this version of the app after the family was listed and before it is checked: sealing
+         * and the name's repair both say so, and nothing is given up. Fails if the family's check hides which refusal it
+         * was: the queue would fail the upload, or take a version whose name isn't signed yet for landed.
+         */
+        @Test func aFamilyCheckRefusedForTheAppsVersionSaysToUpdate() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let first = try await family.phone(server)
+            guard case .accepted = await first.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await first.vault.children(of: family.rootId)
+            let directory = try queued(Data("Rye bread.".utf8))
+            var landed = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "Recipes.txt", mime: "text/plain", replacingId: family.fileId, replacingVersionId: nil)
+            guard case .send = await queue(first).seal(&landed, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            try await send(&landed, from: directory, with: first.vault)
+            server.metadataAnswers = [(409, ["code": "stale", "message": "This item changed since you last saw it."])]
+            guard case .retry = await queue(first).finish(&landed, in: directory), landed.published != nil else { Issue.record("its name was signed"); return }
+            first.done()
+
+            // The app opened anew: the families listed, none checked yet.
+            let phone = try await family.phone(server, records: first.records)
+            defer { phone.done() }
+            _ = try await phone.sync.list()
+            server.outdated = true
+            let waiting = try queued(Data("minutes".utf8))
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "minutes.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            guard case .failed(let sealing) = await queue(phone).seal(&upload, in: waiting, thumbnail: nil, goesOver: { _ in }) else { Issue.record("sealed all the same"); return }
+            #expect(AppUpdate.needed(sealing))
+            #expect(FileManager.default.fileExists(atPath: FamilyUpload.content(in: waiting).path))
+            guard case .failed(let repairing) = await queue(phone).finish(&landed, in: directory) else { Issue.record("taken for landed, its name never signed"); return }
+            #expect(AppUpdate.needed(repairing))
+        }
+
+        /*
          * Another member saved a newer version of the file than the one the person chose to replace: nothing is sent,
          * whether or not the upload waited for a key change. Fails if it goes over their version.
          */

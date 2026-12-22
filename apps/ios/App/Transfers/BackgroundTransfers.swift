@@ -129,11 +129,13 @@ final class BackgroundTransfers {
     private var pumpAgain = false
     private var retryScheduled = false
     /*
-     * The server no longer serves this version of the app (AppUpdate): what to tell the person. Nothing runs or is asked for
-     * again while it is set, and every transfer keeps its files and how far it got. An update starts the app anew; the app
-     * coming on screen, or iOS giving it time, asks once more, in case the server serves it again.
+     * The server no longer serves this version of the app: nothing runs or is asked for again meanwhile (QueuePause). An
+     * update starts the app anew; the app coming on screen, or iOS giving it time, asks once more, in case the server
+     * serves it again.
      */
-    private(set) var outdated: String?
+    private var pause = QueuePause()
+    /* What to tell the person then. */
+    var outdated: String? { pause.words }
     private var networkToken: UUID?
     /* Family uploads being sealed (or waiting out a key change) in a task of their own, a few at a time. */
     private var sealing: [UUID: Task<Void, Never>] = [:]
@@ -349,6 +351,7 @@ final class BackgroundTransfers {
         connectShare()
         for task in await shareSession?.allTasks ?? [] { task.cancel() }
         vault = nil
+        pause.end()
         // What landed with no drive on screen names this account's files.
         landings.clear()
     }
@@ -374,6 +377,7 @@ final class BackgroundTransfers {
      * what has landed. Safe to call any time; one pass runs at a time.
      */
     func pump() async {
+        if outdated != nil { pause.end(unlessOf: AccountOwner.signedIn) }
         guard outdated == nil else { return }
         // One pass at a time; a call during a pass asks for another after it, so a finish reported mid-pass is not left waiting.
         guard !pumping else { pumpAgain = true; return }
@@ -447,7 +451,7 @@ final class BackgroundTransfers {
 
     /* On screen again, or given time by iOS: the server is asked again, whatever it said before. */
     func look() async {
-        outdated = nil
+        pause.end()
         await pump()
     }
 
@@ -698,7 +702,7 @@ final class BackgroundTransfers {
 
     /* Hands every piece not landed and not already with the session to it; `after` holds a retry back. */
     private func start(_ id: UUID, skipping running: Set<String>, after delay: TimeInterval = 0) {
-        guard let record = records.first(where: { $0.id == id }), runnable(record) else { return }
+        guard outdated == nil, let record = records.first(where: { $0.id == id }), runnable(record) else { return }
         let directory = folder(id)
         for piece in 0 ..< record.total {
             // An upload's parts name the server's upload too: a part of an upload since sealed again is told apart.
@@ -758,20 +762,21 @@ final class BackgroundTransfers {
         save()
     }
 
-    /* An expired address is signed again; anything else waits a growing while and goes again, up to a limit. */
+    /* An expired address is signed again; anything else waits a growing while and goes again, up to a limit (QueuePause). */
     private func retry(_ id: UUID, piece: Int, status: Int) {
-        if status == 403 {
+        guard let failures = record(id)?.failures else { return }
+        switch pause.part(status: status, failures: failures + 1) {
+        case .waits:
+            break
+        case .signAgain:
             update(id) { $0.expired.insert(piece) }
             Task { await pump() }
-            return
-        }
-        update(id) { $0.failures += 1 }
-        guard let record = records.first(where: { $0.id == id }) else { return }
-        if record.failures > 30 {
+        case .again(let delay):
+            update(id) { $0.failures += 1 }
+            start(id, skipping: [], after: delay)
+        case .givesUp:
             fail(id, DriveAPIError.server(status, TransferWords.repeated))
-            return
         }
-        start(id, skipping: [], after: Resumable.delay(attempt: min(record.failures, 7)))
     }
 
     fileprivate func sessionEventsDone(_ identifier: String?) {
@@ -927,10 +932,10 @@ final class BackgroundTransfers {
     }
 
     private func fail(_ id: UUID, _ error: Error) {
-        // This version is no longer served: it waits where it was for the updated app, as all of them do. A sealed upload has
-        // only its parts left, which a failure deletes, and they may be the only copy.
-        if AppUpdate.needed(error) {
-            outdated = ErrorWords.say(error)
+        // Cancelled meanwhile: only its folder may be left.
+        guard let failed = record(id) else { try? FileManager.default.removeItem(at: folder(id)); return }
+        // This version is no longer served: it waits where it was for the updated app, as all of them do.
+        if pause.failure(error, of: failed.owner, signedIn: AccountOwner.signedIn) == .waits {
             TransferLive.shared.refresh()
             return
         }
