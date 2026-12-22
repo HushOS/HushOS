@@ -1,0 +1,29 @@
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_776e399442100f 387
+packages/db/src/drive.rekeyed.test.ts
+  s_4677cab5ae2f49::t_af85c8bc7e4118 1472-1476,1495-1510,1513,1527-1536
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_016dc860ecf51c 1045,1053-1059,1061-1062
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_00d5d4d2943046 1055
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_9bc4766f74bb45 11,748-749,752,774,873-876,878-880,902-903
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_1e59478512ae66 2,372-373,389-393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63c42d26fbad6018d0854019c65169dcaa5592fc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
