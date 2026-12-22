@@ -1833,14 +1833,15 @@ export function createTransferManager(options: TransferManagerOptions) {
     /*
      * A document's later save in an editing session (`amends`) leaves the record as it is: the session's
      * first took the value there was out, no document's names a place, and one saved every few seconds
-     * would get a record each time. A picture's says a new one at each save, and a record the save before
-     * is still owed goes with this one.
+     * would get a record each time. A picture's or a video's says a new one at each save, and a record the
+     * save before is still owed goes with this one.
      */
     async function keepsRecord(u: Internal, file: UploadFile) {
         if (!u.replaces || !u.produced?.editSession?.amends) return false;
         if (options.owedPhotos?.has(u.replaces.id)) return false;
         const named = { name: u.item.name, type: file.type };
-        return (await options.readPhoto?.(named, null))?.kind !== 'picture';
+        const kind = (await options.readPhoto?.(named, null))?.kind;
+        return kind !== 'picture' && kind !== 'video';
     }
     /*
      * The record over a tool's new version that takes something out of a photo (`removes`), or the reason
@@ -2765,6 +2766,11 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.produced && replaces !== undefined && !versionUnchanged)
             throw new StaleVersionError(replaces.currentVersion?.id ?? null);
         if (versionUnchanged) {
+            // An attach brings no record: what this save took out would stay in it (recordOver).
+            if (u.removes && u.produced) {
+                if (u.owed) options.owedPhotos?.drop(u.owed);
+                throw new Error(RECORD_UNSURE);
+            }
             const { contentKeyEnvelope, versionSignature } = await seal(
                 u,
                 generation,

@@ -264,6 +264,14 @@ describe('attributes when a record is sealed again', () => {
         const unsaid = await family({});
         expect(await unsaid.client.sealPhotoRecord(unsaid.file, 'x')).toBeUndefined();
         expect(h.sealed).toHaveLength(1);
+        // Nor later, as a rename: the server keeps a hundred replaced names, then takes no more.
+        const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'x' };
+        const late = { ...owed, versionId: `${FILE}-v` };
+        expect(await client.payPhoto(late)).toBe('refused');
+        expect(h.renamed).toEqual([]);
+        manages = true;
+        expect(await client.payPhoto(late)).toBe('paid');
+        expect(h.renamed).toHaveLength(1);
     });
 
     describe('a photo’s value in the record', () => {
@@ -309,10 +317,19 @@ describe('attributes when a record is sealed again', () => {
     });
 
     test('a record still owed is sealed over the file as it is now, for that version alone, once', async () => {
-        const { client, sealed, renamed } = await opened();
+        const { client, sealed, renamed, api } = await opened();
+        const children = api.children.bind(api);
         const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'of its bytes' };
         expect(await client.payPhoto({ ...owed, versionId: 'replaced-since' })).toBe('other');
-        expect(await client.payPhoto({ ...owed, nodeId: 'moved', versionId: 'v' })).toBe('waits');
+        // Moved or deleted, or its folder gone with it: not something to look for again and again.
+        expect(await client.payPhoto({ ...owed, nodeId: 'moved', versionId: 'v' })).toBe('other');
+        api.children = () => Promise.reject(new DriveApiError('Not found.', 'not-found', 404));
+        api.sharedWithMe = async () => ({ shares: [] });
+        expect(await client.payPhoto({ ...owed, versionId: `${FILE}-v` })).toBe('other');
+        // No answer says nothing of it.
+        api.children = () => Promise.reject(new TypeError('Failed to fetch'));
+        await expect(client.payPhoto({ ...owed, versionId: `${FILE}-v` })).rejects.toThrow();
+        api.children = children;
         expect(renamed).toEqual([]);
         expect(await client.payPhoto({ ...owed, versionId: `${FILE}-v` })).toBe('paid');
         expect(sealed).toMatchObject([

@@ -3604,22 +3604,28 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
     }
     /*
+     * Whether this account's word on a file's photo goes into its record: it owns the drive, manages the
+     * family, or sealed the name there now. The server ignores anyone else's with a new version
+     * (nameToPublish in packages/db/src/drive.ts). It keeps each name they would replace, for the owner's
+     * device to look into, and a hundred at most: two people taking turns at one file would use them up,
+     * and then neither could rename it. Decided by who saves and who sealed the name, so that it says
+     * nothing of what the file is.
+     */
+    function saysPhoto(node: DriveNode) {
+        const holder = options.view
+            ? options.manages?.() === true
+            : node.workspaceId === ownWorkspaceId();
+        return holder || (currentUserId !== undefined && node.metadataSigner?.id === currentUserId);
+    }
+    /*
      * A replaced file's record with the `photo` value of the version that replaces it, everything else as
      * it is: goes in with that version (CompletedNameInput). None for a record that did not open, whose
      * name would be lost.
      *
-     * None either unless this account owns the drive, manages the family, or sealed the name there
-     * now: the server ignores anyone else's (nameToPublish in packages/db/src/drive.ts). It keeps
-     * each name they would replace, for the owner's device to look into, and a hundred at most: two
-     * people taking turns at one file would use them up, and then neither could rename it. Decided
-     * by who saves and who sealed the name, so that it says nothing of what the file is.
+     * None either where it isn't this person's to say (`saysPhoto`).
      */
     async function sealPhotoRecord(node: DriveNode, photo: string) {
-        const holder = options.view
-            ? options.manages?.() === true
-            : node.workspaceId === ownWorkspaceId();
-        const theirs = currentUserId !== undefined && node.metadataSigner?.id === currentUserId;
-        if (!(holder || theirs) || !node.metadata) return undefined;
+        if (!saysPhoto(node) || !node.metadata) return undefined;
         const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
         return sealRecord(node, { ...node.metadata, attributes }, true);
     }
@@ -4060,14 +4066,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     /*
      * The record a new version was owed (OwedPhoto in ./transfers.ts), sealed over the file as the server
-     * has it now. `other`: its current version is another one, so it owes nothing, or the one that is
-     * owed is still on its way.
+     * has it now. `other`: that version isn't there. The file has another one, or is no longer in its
+     * folder, so it owes nothing; or the one that is owed is still on its way. `refused`: the record isn't
+     * this person's to write (`saysPhoto`).
      */
-    async function payPhoto(owed: OwedPhoto): Promise<'paid' | 'other' | 'waits'> {
+    async function payPhoto(owed: OwedPhoto): Promise<'paid' | 'other' | 'refused' | 'waits'> {
         await ready(owed.workspaceId);
-        const now = await lookAgain({ ...owed, id: owed.nodeId, kind: 'file' });
-        if (!now) return 'waits';
-        if (now.currentVersion?.id !== owed.versionId) return 'other';
+        const now = await lookAgain({ ...owed, id: owed.nodeId, kind: 'file' }).catch(
+            (error: unknown) => {
+                // Its folder, or the share it came from, is gone.
+                if (error instanceof DriveApiError && error.status === 404) return undefined;
+                throw error;
+            },
+        );
+        if (now?.currentVersion?.id !== owed.versionId) return 'other';
+        if (!saysPhoto(now)) return 'refused';
         const { metadata } = now;
         if (!metadata) return 'waits';
         if (metadata.attributes?.[PHOTO_ATTRIBUTE] === owed.photo) return 'paid';

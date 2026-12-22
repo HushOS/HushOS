@@ -42,7 +42,11 @@ const source: PhotoDetails = {
 };
 /* Says a picture was taken where its first byte is 1, and that it names no place where it is 2. */
 const readPhoto: ReadPhoto = async (file, bytes) => {
-    const kind = file.type.startsWith('image/') ? 'picture' : 'other';
+    const kind = file.type.startsWith('image/')
+        ? 'picture'
+        : file.type.startsWith('video/')
+          ? 'video'
+          : 'other';
     const first = bytes?.[0]?.[0];
     if (first === 1) return { ...unknown, kind, taken, place };
     return { ...unknown, kind, ...(first === 2 && { place: { state: 'none' } as const }) };
@@ -443,7 +447,7 @@ describe('the record sent with a completion', () => {
         }
     });
 
-    test('goes with a picture’s later save in a session as with its first', async () => {
+    test('goes with a picture’s or a video’s later save in a session as with its first', async () => {
         const { asked, sealPhotoRecord } = sealer();
         const h = harness({ readPhoto, sealPhotoRecord });
         // Cropped first, the place still in it; then its details removed, before the editor closes.
@@ -462,6 +466,11 @@ describe('the record sent with a completion', () => {
         expect(places.at(-1)).toBe('none');
         expect(h.server.records).toHaveLength(2);
         expect(h.server.records[1]!.metadataEnvelope).toBe(asked.at(-1)!.photo);
+        const produced = { startedFrom: 'v1', editSession: { id: 's', amends: 'v1' } };
+        const file = memory(1, CHUNK, 'video/mp4');
+        h.manager.enqueue([{ file, parent: node('root', null), replaces: replaced(), produced }]);
+        await settle(3_000);
+        expect(h.server.records[2]).not.toBeNull();
     });
 
     test('isn’t there for a document’s later save, which comes every few seconds', async () => {
@@ -506,7 +515,10 @@ describe('the record sent with a completion', () => {
     function owing() {
         const kept: OwedPhoto[] = [];
         const owedPhotos: OwedPhotos = {
-            add: (owed) => void kept.push(owed),
+            add(owed) {
+                const before = kept.findIndex((each) => each.nodeId === owed.nodeId);
+                kept.splice(before < 0 ? kept.length : before, 1, owed);
+            },
             drop: (owed) => void kept.splice(kept.indexOf(owed), 1),
             has: (nodeId) => kept.some((owed) => owed.nodeId === nodeId),
         };
@@ -569,6 +581,36 @@ describe('the record sent with a completion', () => {
         await settle(5_000);
         expect(h.item(id).status).toBe('failed');
         expect(h.server.completed).toEqual([]);
+    });
+
+    test('nor under a new key it met on the way, where it would go without its record', async () => {
+        for (const [first, attached] of [
+            [2, 0],
+            [1, 1],
+        ] as const) {
+            const { kept, owedPhotos, takesOut, save } = owing();
+            const { sealPhotoRecord } = sealer();
+            // Its version the same, its key a new one.
+            const now = { ...replaced(), keyEpoch: 9, currentVersion: { id: 'v1' } } as DriveNode;
+            const h = harness({
+                readPhoto,
+                sealPhotoRecord,
+                takesOut,
+                owedPhotos,
+                openNodes: async () => ({ parent: node('root', null), replaces: now }),
+            });
+            vi.spyOn(h.api, 'completeUpload').mockImplementation(async (_ws, uploadId) => {
+                h.server.uploads.get(uploadId)!.status = 'conflicted';
+                const data = { conflicted: true, currentVersionId: 'v1' };
+                throw new DriveApiError('This file changed.', 'conflict', 409, data);
+            });
+            const id = save(h, first);
+            await settle(8_000);
+            expect(h.server.attached).toHaveLength(attached);
+            expect(h.item(id).status).toBe(attached ? 'done' : 'failed');
+            // Nothing landed, so nothing is owed; what did land is.
+            expect(kept).toHaveLength(attached);
+        }
     });
 
     test('any other save lands without it, and is owed the value sealed for its own version', async () => {

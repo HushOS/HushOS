@@ -9,7 +9,12 @@ import type {
 
 const drive = vi.hoisted(() => ({ payPhoto: vi.fn() }));
 const account = vi.hoisted(() => ({ userId: 'me' as string | null, open: true, moved: false }));
-vi.mock('@/lib/drive/drive', () => ({ clientFor: () => drive }));
+/* What the folder says to a change: undefined for one that is no family's, or whose family isn't open. */
+const family = vi.hoisted(() => ({ refuses: undefined as string | null | undefined }));
+vi.mock('@/lib/drive/drive', () => ({
+    clientFor: () => drive,
+    refuseChange: () => family.refuses,
+}));
 vi.mock('@/lib/auth/auth-view', () => ({ isLeaving: () => false }));
 vi.mock('@/lib/auth/auth-client', () => ({
     authClient: { store: { getState: () => ({ unlockedUserId: account.userId }) } },
@@ -40,6 +45,7 @@ beforeEach(async () => {
     localStorage.clear();
     Object.assign(account, { userId: 'me', open: true, moved: false });
     drive.payPhoto.mockReset().mockResolvedValue('waits');
+    family.refuses = undefined;
     vi.resetModules();
     ({ owedPhotos, payOwedPhotos } = await import('./owed-photos'));
 });
@@ -68,6 +74,39 @@ test('for a version not there yet waits for it to land, and goes once another to
     vi.advanceTimersByTime(10 * MINUTE);
     await payOwedPhotos();
     expect(owedPhotos.has('a')).toBe(false);
+});
+
+test('of a family’s folder is asked for only of that folder, open and accepted here', async () => {
+    family.refuses = null;
+    owedPhotos.add(owed('a'));
+    vi.advanceTimersByTime(60 * MINUTE);
+    // This account's own drive answers for a family not open yet: there, the file is gone.
+    drive.payPhoto.mockResolvedValue('other');
+    for (const refuses of [undefined, 'Still checking this family.']) {
+        family.refuses = refuses;
+        await look();
+    }
+    expect(drive.payPhoto).not.toHaveBeenCalled();
+    expect(owedPhotos.has('a')).toBe(true);
+    family.refuses = null;
+    drive.payPhoto.mockResolvedValue('paid');
+    await look();
+    expect(owedPhotos.has('a')).toBe(false);
+});
+
+test('is given up at once where the record isn’t this person’s to write, and after a month whatever the reason', async () => {
+    owedPhotos.add(owed('a'));
+    drive.payPhoto.mockResolvedValue('refused');
+    await look();
+    expect(owedPhotos.has('a')).toBe(false);
+    owedPhotos.add(owed('b'));
+    drive.payPhoto.mockResolvedValue('waits');
+    vi.advanceTimersByTime(29 * 24 * 60 * MINUTE);
+    await look();
+    expect(owedPhotos.has('b')).toBe(true);
+    vi.advanceTimersByTime(24 * 60 * MINUTE);
+    await look();
+    expect(owedPhotos.has('b')).toBe(false);
 });
 
 test('is given up where this person may no longer write, not where a manager paused them or nobody answered', async () => {

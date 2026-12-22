@@ -3,7 +3,7 @@ import type { OwedPhoto, OwedPhotos } from '@hushos/drive/transfers';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { isLeaving } from '@/lib/auth/auth-view';
-import { clientFor } from '@/lib/drive/drive';
+import { clientFor, refuseChange } from '@/lib/drive/drive';
 
 /*
  * The `photo` values new versions are owed (OwedPhoto): one that went up while it couldn't be told whose
@@ -19,8 +19,11 @@ const MOST = 100;
 const REST_MS = 60_000;
 /* A note is made before its version lands: another version found this soon may only be the one before. */
 const LANDS_WITHIN_MS = 10 * 60_000;
+/* What can't be paid for this long, whatever the reason, isn't looked up any more. */
+const GIVEN_UP_MS = 30 * 24 * 60 * 60_000;
 
-type Note = OwedPhoto & { at: number };
+/* `family`: of a family folder, which this account's own drive answers for until the family is open here. */
+type Note = OwedPhoto & { at: number; family: boolean };
 function account() {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId || !deviceSession.open()) throw new Error('Unlock your account first.');
@@ -51,7 +54,8 @@ deviceSession.onSignedOut(() => {
 export const owedPhotos: OwedPhotos = {
     add(owed) {
         const others = notes().filter(({ nodeId }) => nodeId !== owed.nodeId);
-        write([...others.slice(1 - MOST), { ...owed, at: Date.now() }]);
+        const family = refuseChange(owed.workspaceId) !== undefined;
+        write([...others.slice(1 - MOST), { ...owed, at: Date.now(), family }]);
         some = true;
     },
     drop(owed) {
@@ -83,12 +87,16 @@ export async function payOwedPhotos() {
         some = owed.length > 0;
         for (const note of owed) {
             if (!stands()) return;
+            // Asked of its own client only: this account's drive would say that the file is gone.
+            if (note.family && refuseChange(note.workspaceId) !== null) continue;
             const became = await Promise.resolve()
                 .then(() => clientFor(note.workspaceId).payPhoto(note))
-                .catch((error: unknown) => (refused(error) ? ('paid' as const) : 'waits'));
+                .catch((error: unknown) => (refused(error) ? ('refused' as const) : 'waits'));
             if (!stands()) return;
-            if (became === 'paid' || (became === 'other' && Date.now() - note.at > LANDS_WITHIN_MS))
-                owedPhotos.drop(note);
+            const limit = { paid: 0, refused: 0, other: LANDS_WITHIN_MS, waits: GIVEN_UP_MS }[
+                became
+            ];
+            if (Date.now() - note.at >= limit) owedPhotos.drop(note);
         }
     };
     try {
