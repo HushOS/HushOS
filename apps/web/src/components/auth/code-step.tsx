@@ -40,6 +40,8 @@ export function SignupCodeStep() {
 function EnterCode({ email, onLinkOnly }: { email: string; onLinkOnly: (why: string) => void }) {
     const router = useRouter();
     const field = useRef<CodeFieldHandle>(null);
+    // The code was right: said while the next page loads.
+    const [right, setRight] = useState(false);
     const [flow] = useState(() =>
         createCodeFlow({
             sent: () => {
@@ -49,11 +51,17 @@ function EnterCode({ email, onLinkOnly }: { email: string; onLinkOnly: (why: str
             verifySignupCode: authClient.verifySignupCode,
             sendAgain: (sent) => authClient.requestEmail(sent.email, 'register', sent.intent),
             onVerified: async (enrollmentId) => {
-                await router.navigate({
-                    to: '/register/complete',
-                    replace: true,
-                    state: { enrollmentId },
-                });
+                setRight(true);
+                try {
+                    await router.navigate({
+                        to: '/register/complete',
+                        replace: true,
+                        state: { enrollmentId },
+                    });
+                } catch (cause) {
+                    setRight(false);
+                    throw cause;
+                }
                 // The code did its job: neither the address nor the handle is kept any longer.
                 dropSent();
             },
@@ -109,6 +117,7 @@ function EnterCode({ email, onLinkOnly }: { email: string; onLinkOnly: (why: str
                     label="Code from the email"
                     value={code}
                     busy={doing === 'checking'}
+                    done={right}
                     error={wrong}
                     onChange={flow.type}
                     onComplete={() => void flow.check()}
