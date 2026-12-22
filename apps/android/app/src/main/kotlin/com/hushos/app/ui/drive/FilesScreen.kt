@@ -197,6 +197,9 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val isTop = current == null
     val floor = if (start != null) 1 else 0
     val folderName = current?.name ?: "Files"
+    onLeave?.let { leave ->
+        ClosesWithShare(model, state, current?.takeIf { it.node.workspaceId != model.currentVault?.ownWorkspaceId && !model.families.isFamilyItem(it) }, leave)
+    }
     // A family folder (FamiliesModel) shows its family's words and checks its family again while browsing; what it offers is
     // its capabilities' (`can`), as for any folder. A folder of a family this account was removed from has nothing to search.
     val family = folderId != null && model.families.isFamilyFolder(folderId)
@@ -673,6 +676,33 @@ private fun SortMenu(expanded: Boolean, dismiss: () -> Unit, view: String, sortK
         if (tags.isEmpty()) Text("No tags in this folder", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
         else FlowRow(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
             for (tag in tags) AlpineChip(tag.name, selected = tag.id == tagFilter, onClick = { onTag(tag.id) }, leading = { TagDot(tag.colour) })
+        }
+    }
+}
+
+/*
+ * A folder out of what somebody shares with this account closes when that share ends, as the viewer does: its names are no
+ * longer this person's to read. Only the server's list of shares says so, and only of the share that held the folder. An editor
+ * open over it is the app's own, and stays with its text.
+ */
+@Composable
+fun ClosesWithShare(model: DriveViewModel, state: DriveState, folder: Opened?, close: () -> Unit) {
+    DisposableEffect(folder?.id) { model.sharedFolder = folder; onDispose { if (model.sharedFolder === folder) model.sharedFolder = null } }
+    // The shared item that holds it.
+    var held by rememberSaveable(folder?.id) { mutableStateOf<String?>(null) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // Back on screen: what the last answer said of it may be old by now.
+    LaunchedEffect(folder?.id) { if (held != null) model.askSharesNow() }
+    LaunchedEffect(folder?.id, state.sharesSeen) {
+        val shares = state.shares
+        if (folder == null || shares == null) return@LaunchedEffect
+        val through = model.throughShare(folder)
+        if (through != null) held = through
+        else if (held != null && shares.none { it.share.node.id == held && it.share.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            // Without an answer the folder stays, and is asked about again at the next list.
+            if (!model.folderEnded(folder)) return@repeatOnLifecycle
+            model.sayShareEnded(folder.name)
+            close()
         }
     }
 }

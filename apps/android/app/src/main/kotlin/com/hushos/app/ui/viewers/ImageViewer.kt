@@ -543,6 +543,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         } catch (error: ViewerTooLarge) {
             PageShown.TooLarge(error.size)
         } catch (error: Throwable) {
+            model.askSharesNow()
             PageShown.Failed(model.viewerFailure(error))
         }
     }

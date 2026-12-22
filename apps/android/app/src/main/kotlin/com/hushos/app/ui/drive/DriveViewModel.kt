@@ -262,6 +262,8 @@ data class DriveState(
     val thumbnails: Map<String, ByteArray> = emptyMap(),
     val storage: StorageBreakdown? = null,
     val shares: List<Vault.ShareMount>? = null,
+    /* Another number with each answer of what is shared with this account. */
+    val sharesSeen: Int = 0,
     val offline: List<Offline.Entry> = emptyList(),
     /* Folders kept on this phone; their files are in `offline` with `via` set. */
     val keptFolders: List<Offline.Folder> = emptyList(),
@@ -2075,7 +2077,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (withShares && (shared.isNotEmpty() || files || copies.isNotEmpty() || open)) quietly { it.mountShares() }?.let { mounts ->
                 val before = state.value.shares
                 // Shared shows them too: a row left at an older version would open what is kept of that one as if it were current.
-                _state.update { it.copy(shares = mounts) }
+                showShares(mounts)
                 dropOpened(before.orEmpty(), mounts, copies, from) { dropUnshared(mounts, folders, entries, from) }
                 // Replaced by its owner: the shares just listed hold a file's new row, which this drive's feed never names.
                 if (files) refreshLoose(Offline.entries(context).filter(::keptFromShare))
@@ -2091,7 +2093,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun shareOnScreen(): Boolean {
         val open = state.value
         val shares = open.shares.orEmpty().mapTo(HashSet()) { it.share.workspaceId.lowercase() }
-        return (open.viewing?.pages.orEmpty().map { it.node.workspaceId } + open.archive?.workspace + open.reading?.workspace).any { it?.lowercase() in shares } ||
+        return (open.viewing?.pages.orEmpty().map { it.node.workspaceId } + open.archive?.workspace + open.reading?.workspace + sharedFolder?.node?.workspaceId).any { it?.lowercase() in shares } ||
             undecided.isNotEmpty() && openPlaces(showing = false).any(undecided::contains)
     }
 
@@ -2107,6 +2109,47 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             archive?.run { workspace?.let { ShareCopies.Place(it, id) } }, reading?.run { workspace?.let { ws -> node?.let { ShareCopies.Place(ws, it) } } },
         ) + pages.orEmpty().map(::sharePlace)
     }
+
+    /* The folder on screen out of what somebody shares with this account (BrowseScreen). */
+    var sharedFolder: Opened? = null
+
+    /*
+     * The shared item, of those the server last listed, that is `item` or holds it. Null is no word that it ended: a folder
+     * above it may not be held here just now (its keys are changing).
+     */
+    fun throughShare(item: Opened): String? {
+        val vault = vault
+        return state.value.shares.orEmpty().map { ShareCopies.Place(it.share.workspaceId, it.share.node.id) }.firstOrNull { within(setOf(it), sharePlace(item), vault) }?.nodeId
+    }
+
+    /* Counted past a sign-out, so that no answer of the next session has the number of one told of. */
+    private var sharesAnswered = 0
+    private fun showShares(shares: List<Vault.ShareMount>) {
+        val seen = ++sharesAnswered
+        _state.update { it.copy(shares = shares, sharesSeen = seen) }
+    }
+
+    /* The answer (sharesSeen) an ended share was told of: what else was open from it closes without a second notice. */
+    private var endedTold = 0
+
+    fun sayShareEnded(name: String) {
+        if (endedTold == state.value.sharesSeen) return
+        endedTold = state.value.sharesSeen
+        notifyUntilRead("“$name” is no longer shared with you.")
+    }
+
+    /*
+     * Whether a folder no listed share is known to hold has ended: it can be shared by itself and with a folder above it that
+     * isn't known here, so while anything else of that drive is shared, only the server's answer for it says so.
+     */
+    suspend fun folderEnded(folder: Opened): Boolean {
+        val drive = folder.node.workspaceId
+        if (state.value.shares.orEmpty().none { it.share.workspaceId.equals(drive, ignoreCase = true) }) return true
+        return quietly { it.sharedItemGone(drive, folder.id, folder = true) } == true
+    }
+
+    /* The server refused something out of a share, or a folder out of one comes back on screen: the shares are asked for now. */
+    fun askSharesNow() { if (shareOnScreen()) refreshKeptFolders(withShares = true) }
 
     /*
      * What was opened from a share that ended: its viewer closes, and its copies go from the cache. `copies`: those here
@@ -2171,7 +2214,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val pages = viewing.pages.filterNot { com.hushos.app.ui.viewers.ViewerPages.key(it) in left }
             s.copy(viewing = viewing.copy(pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, showing, viewing.start)))
         }
-        (archive?.name ?: reading?.name ?: page?.name)?.let { notifyUntilRead("“$it” is no longer shared with you.") }
+        (archive?.name ?: reading?.name ?: page?.name)?.let(::sayShareEnded)
     }
 
     /*
@@ -2200,6 +2243,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (gone.isEmpty() || vault !== from) return
         refreshOffline()
         closeRemovedReading()
+        endedTold = state.value.sharesSeen
         notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
     }
 
@@ -3110,7 +3154,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== from) return@launch
         mounts?.let { shares ->
             val before = state.value.shares
-            _state.update { it.copy(shares = shares) }
+            showShares(shares)
             dropOpened(before.orEmpty(), shares, copies, from) { dropUnshared(shares, keptFolders, kept, from) }
         }
         _state.update { it.copy(loading = it.loading - "shares", sharesFailed = failed && it.shares == null) }
@@ -6026,7 +6070,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return null
         }
         // A failure is said on a notice, not an alert: the row it came from is still there to try again.
-        if (!ok && !quiet && !state.value.unreachable) notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}")
+        if (!ok && !quiet && !state.value.unreachable) { notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}"); askSharesNow() }
         if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         return if (ok) FileProvider.getUriForFile(context, "${context.packageName}.shared", file) to item else null
     }

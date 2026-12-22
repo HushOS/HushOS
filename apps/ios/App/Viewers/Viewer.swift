@@ -235,7 +235,8 @@ struct FileViewer: View {
             if gone, editing == nil, imageEditing == nil { dismiss() }
         }
         .onChange(of: received == nil ? nil : current.ref, initial: true) { _, shared in store.sharedOnScreen = shared }
-        .onDisappear { store.sharedOnScreen = nil }
+        .onAppear { store.viewerOpen = true }
+        .onDisappear { store.sharedOnScreen = nil; store.viewerOpen = false }
         // Its share ended: the person's text in an open editor stays, as when the file was moved.
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
             let (seen, item) = (store.mountsSeen, current)
@@ -257,7 +258,7 @@ struct FileViewer: View {
                   let end = await store.shareEnded(shared.share, holding: item.ref), !Task.isCancelled else { return }
             // What was kept is told of as it is removed (DriveStore.dropUnshared), which its owner's Trash doesn't do; and an
             // editor that stays says so itself.
-            if !(shared.kept && end == .gone), !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
+            if !(shared.kept && end == .gone), !editorSaysEnded(item) { store.sayShareEnded(item.name) }
             shareEnded = true
             if editing == nil, imageEditing == nil { dismiss() }
         }
@@ -595,6 +596,8 @@ enum Opener {
                     guard store.current(session) else { return }
                     if let silence, openOlder(item, after: silence, in: session, store: store, show: show) { return }
                 }
+                if await store.endedWithShare(item, after: error) { return }
+                guard store.current(session) else { return }
                 refused(item, error, store: store)
             }
         }
