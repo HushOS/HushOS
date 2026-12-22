@@ -356,16 +356,23 @@ class KeptFamilyTest {
 
     /*
      * The folder changes as this phone's batch with its other key arrives, so the server refuses it: it is looked at again and
-     * given one. Fails if the folder is let go of, as no work of the change's names it.
+     * given one, whether or not there is other work left. Fails if the folder is let go of, as no work of the change's names it.
      */
     @Test
     fun aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain() {
         // Another folder the same was done to, whose file keeps the change going.
         val plans = server.folder(family.rootId, "Plans")
-        val later = server.file(plans, "Later.txt", "marker-later".toByteArray())
+        refusedOnce(listOf(sub, plans), listOf(server.file(plans, "Later.txt", "marker-later".toByteArray())), listOf("Trips", "Plans", "Later.txt"))
+    }
+
+    /* The same with nothing else left to do. Fails if the change ends before the folder has its key. */
+    @Test
+    fun aFolderWhoseOtherKeyIsRefusedLastOfAllIsGivenOneAgain() = refusedOnce(listOf(sub), emptyList(), listOf("Trips"))
+
+    private fun refusedOnce(dead: List<String>, others: List<String>, names: List<String>) {
         family.replaceKeys()
         server.epochsPast(server.node(family.rootId).keyEpoch)
-        for (folder in listOf(sub, plans)) {
+        for (folder in dead) {
             server.rekeyedElsewhere(family.rootId, folder, member = true)
             server.node(folder).keyEnvelope = base64urlEncode(randomBytes(72u))
             server.touch(folder)
@@ -382,8 +389,8 @@ class KeptFamilyTest {
         }
         assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
         assertTrue(refused)
-        assertTrue(listOf(sub, plans).all { server.node(it).keyEpoch > 100L })
-        assertEquals(listOf("Trips", "Plans", "Later.txt"), listOf(sub, plans, later).map { server.record(it).name })
+        assertTrue(dead.all { server.node(it).keyEpoch > 100L })
+        assertEquals(names, (dead + others).map { server.record(it).name })
     }
 
     /*

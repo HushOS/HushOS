@@ -377,24 +377,26 @@ extension OnFakeDrive {
 
         /*
          * The folder changes as this phone's batch with its other key arrives, so the server refuses it: it is looked at again and
-         * given one. Fails if the folder is let go of, as no work of the change's names it.
+         * given one, whether or not there is other work left (`alone`: there is none). Fails if
+         * the folder is let go of, as no work of the change's names it.
          */
-        @Test func aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain() async throws {
+        @Test(arguments: [false, true]) func aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain(alone: Bool) async throws {
             let b = try await bench()
             defer { b.phone.done() }
             let (server, family, docs, deep) = (b.server, b.family, b.family.docs.id, b.deep.id)
-            // Another folder the same was done to, whose file keeps the change going.
+            // Unless it is alone, another folder the same was done to, whose file keeps the change going.
             let plansKey = try randomBytes(length: 32)
             let plans = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.rootId, parentKey: family.rootKey,
                                                key: plansKey, kind: .folder, name: "Plans", writer: family.creator, parentKeyEpoch: family.docs.parentKeyEpoch)
             let later = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: plans.id, parentKey: plansKey,
                                                key: try randomBytes(length: 32), kind: .file, name: "Later.txt", writer: family.creator, parentKeyEpoch: plans.keyEpoch)
-            for node in [plans, later] { server.put(node) }
+            if !alone { for node in [plans, later] { server.put(node) } }
+            let dead = alone ? [docs] : [docs, plans.id]
             try server.replaceKeys()
-            for folder in [docs, plans.id] {
+            for folder in dead {
                 server.rekeyedElsewhere(family.rootId, folder, member: true)
-                let dead = base64urlEncode(bytes: try randomBytes(length: 72))
-                server.lock.withLock { server.change(folder) { $0["keyEnvelope"] = dead } }
+                let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+                server.lock.withLock { server.change(folder) { $0["keyEnvelope"] = noise } }
             }
             let refused = Flag()
             server.lock.withLock {
@@ -410,8 +412,8 @@ extension OnFakeDrive {
             }
             #expect(try await walk(b) == .walked())
             #expect(refused.value)
-            #expect([docs, plans.id].allSatisfy { (server.node($0)?.keyEpoch ?? 0) > 300 })
-            #expect([docs, plans.id, later.id].map(server.name) == ["Docs", "Plans", "Later.txt"])
+            #expect(dead.allSatisfy { (server.node($0)?.keyEpoch ?? 0) > 300 })
+            #expect((alone ? dead : dead + [later.id]).map(server.name) == (alone ? ["Docs"] : ["Docs", "Plans", "Later.txt"]))
         }
 
         /*

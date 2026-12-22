@@ -1657,7 +1657,7 @@ One item that doesn't open keeps its key change open for good: the next change i
     - **Sent by itself first,** before anything else in the work: what is further down is listed through that folder, and would find it shut.
     - **So does one made since the change began and then moved with noise,** at the target or above it with its key among the kept (families only). Wrapped again as it is, it would carry a key that may be known through a folder that lost its own; the server takes the batch where it holds a previous or a kept key of the item.
     - **The change still ends:** its work is what is below the target, by its own epoch or its folder's. The folder is above it, and its children are wrapped at its real epoch, above it too. The finish clears the previous envelopes as ever.
-    - **A batch refused** leaves the folder as it was, and no work names it: the walk keeps it in mind, and looks at it again.
+    - **A batch refused** leaves the folder as it was, and no work names it: the walk keeps it in mind, looks at it again, and gives it another key only if it changed since the last look. It goes before the work is asked for.
     - **Released apps** read the folder by the epoch its row names. They can't wrap its children, as they couldn't before, and go past them until a newer app has finished.
 
 `judgeKept` changes with this (rule 9 in `kept-cases.md`): where no name opens, the item gets new keys and the name is carried, instead of `newKeys` false or `stuck`, `name`. Where the present name is marked, every key is the same and no kept name opens, it is confirmed.

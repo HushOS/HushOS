@@ -5244,7 +5244,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * Fresh epochs for items at the target already whose envelope opens for nobody: `before` for one
          * a batch gave a dead key, which goes from its previous envelope; else its key is a kept one.
          */
-        const againAt = new Map<string, { epoch: number; before: boolean }>();
+        const againAt = new Map<string, { epoch: number; before: boolean; changeSeq: number }>();
+        /* Those the server took none for, each as the look had it: not given one again unless it changed. */
+        const notGiven = new Map<string, number>();
         /* How a kept name put back is signed. */
         const putBackAs = new Map<string, SignatureForm>();
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
@@ -5342,7 +5344,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 had = judged.had;
                 const freezing: { id: string; changeSeq: number }[] = [];
                 const sure = new Set<string>();
-                const again = new Map<string, boolean>();
+                const again = new Map<string, { before: boolean; changeSeq: number }>();
                 for (const verdict of judged.looks) {
                     const looked = `${verdict.id}:${verdict.changeSeq}`;
                     lookedAt.add(looked);
@@ -5359,10 +5361,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     }
                     if (verdict.do === 'wait') undecided.push(looked);
                     if (verdict.do !== 'rekey') continue;
-                    moved = true;
-                    if (!judged.cut.includes(verdict.id)) linksTried.add(looked);
-                    if (typeof verdict.name === 'number')
-                        putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
                     // At the target already, and moved with noise since it was made: a family's
                     // change carries no key but one its folder's present key leads to (NOT_CARRIED),
                     // so it gets another from the kept one.
@@ -5370,12 +5368,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         group !== null &&
                         item.node.keyEpoch >= targetEpoch &&
                         item.keys.some(({ keyEpoch }) => keyEpoch === item.node.keyEpoch);
-                    if (verdict.again || kept) again.set(verdict.id, verdict.again);
+                    if ((verdict.again || kept) && notGiven.get(verdict.id) === verdict.changeSeq) {
+                        undecided.push(looked);
+                        continue;
+                    }
+                    moved = true;
+                    if (!judged.cut.includes(verdict.id)) linksTried.add(looked);
+                    if (typeof verdict.name === 'number')
+                        putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
+                    if (verdict.again || kept)
+                        again.set(verdict.id, {
+                            before: verdict.again,
+                            changeSeq: verdict.changeSeq,
+                        });
                 }
                 if (again.size) {
                     const fresh = await givenAgain(api, ws, rootId, [...again.keys()]);
                     for (const [id, epoch] of fresh.epochs)
-                        againAt.set(id, { epoch, before: again.get(id)! });
+                        againAt.set(id, { epoch, ...again.get(id)! });
                     extra.push(...fresh.nodes);
                 }
                 if (freezing.length) {
@@ -5457,6 +5467,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const held = n.parentId === null ? undefined : openedNodes.get(n.parentId)?.epoch;
             return held ?? n.parentKeyEpoch;
         }
+        /* Of folders to be given a key again, those the server has none for: no work, so looked at again. */
+        function letGo(giving: RotationWorkNode[]) {
+            for (const n of giving) {
+                const given = againAt.get(n.id);
+                if (!given) continue;
+                againAt.delete(n.id);
+                notGiven.set(n.id, given.changeSeq);
+                lookedAt.delete(`${n.id}:${given.changeSeq}`);
+                wants(n);
+            }
+        }
         /* After a look found a way through: the work read again from the top, those items tried again. */
         async function lookedAgain() {
             const asked = [...toLook.keys()];
@@ -5480,21 +5501,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // News heard since the last batch is filed first, with nothing held here: a walk that
             // stopped for it would leave someone removed with the old keys for longer.
             await admitQueued(ws);
-            const work: RotationWork | null = await api
-                .rotationWork(ws, rootId, pages.cursor())
-                .catch((error: unknown) => {
-                    if (isBehind(error)) return null;
-                    throw error;
-                });
+            // Folders given a key again go by themselves, the one above first: until the server has
+            // it, whatever is further down is listed through a folder that opens for nobody. And before
+            // the work is asked for: such a folder has its key before the change may end.
+            const giving = deferChildren(extra);
+            extra = extra.filter((n) => !giving.includes(n));
+            const work: Pick<RotationWork, 'nodes' | 'nextCursor' | 'done'> | null = giving.length
+                ? { nodes: giving, nextCursor: null, done: false }
+                : await api.rotationWork(ws, rootId, pages.cursor()).catch((error: unknown) => {
+                      if (isBehind(error)) return null;
+                      throw error;
+                  });
             if (!work) continue;
             if (work.done) break;
-            // Folders given a key again go by themselves, the one above first: until the server has
-            // it, whatever is further down is listed through a folder that opens for nobody.
-            const giving = deferChildren(extra);
-            if (giving.length) {
-                extra = extra.filter((n) => !giving.includes(n));
-                work.nodes = giving;
-            }
             remember(work.nodes);
             // Never sent in a format this client doesn't read, which would look like one that doesn't open.
             const tried = new Set(
@@ -5543,6 +5562,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (parents.size) open = pages.worthTrying(open);
             // Nothing here can take a new key: on to the next page, with nothing more asked for it.
             if (!open.length) {
+                letGo(giving);
                 if ((await lookedAgain()) || giving.length) continue;
                 pages.walked(work, new Set());
                 if (pages.end() && !(await withKept()) && !(await setAside())) break;
@@ -5884,6 +5904,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
+            letGo(giving);
             if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);
             if (pages.end() && !(await withKept()) && !(await setAside())) break;

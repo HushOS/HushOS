@@ -862,7 +862,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 
 - What a walk couldn't open is looked at (`takeLooks`) once every key kept in the drive was tried, in no write turn. Then the work is read again from its top.
 - A name or version nothing opens goes along as it is, marked. An earlier name that opens goes back in its place. An item whose key nothing opens is set aside, and the change closes around it.
-- In a family folder, a folder given a key that opens for nobody gets another, at an epoch past the change's (`WalkLook.extra`), before anything in it.
+- In a family folder, a folder given a key that opens for nobody gets another, at an epoch past the change's (`WalkLook.extra`), before anything in it, and before the work is asked for again: with none left, the server ends the change and drops the keys before.
 - Where a folder above the change's own item is why nothing goes on, that item is set aside while it still has its old key (`setOwnItemAside`).
 - Only the owner, or a family's manager, is served a look. Anyone else's walk goes past such items, and the change waits for theirs.
 - The row says "Doesn't open", with Try again. **Delete forever is there only once a look on this phone found, for certain, that nothing opens the item as it is now** (`shutHere`, by change number, in memory). The server's word is never enough. `deleteForever` puts it in the Trash, looks at it again there, and asks for it only as that look found it (`purgeFrozen`). One that opens by then goes back where it was, unless someone else put it in the Trash.

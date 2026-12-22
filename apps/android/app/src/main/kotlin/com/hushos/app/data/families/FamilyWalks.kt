@@ -306,14 +306,12 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // first node with a share or link comes: one listed while the walk runs is carried, never ended as not listed.
         walkCarry = null
         listWait.batch()
-        var work = api.rotationWork(ws, rootId, cursor.after)
-        if (work.done) break
         // Folders given a key again go by themselves, the one above first: until the server has it, whatever is further down is
-        // listed through a folder that opens for nobody.
+        // listed through a folder that opens for nobody. And before the work is asked for: such a folder has its
+        // key before the change may end.
         val giving = deferChildren(look.extra)
-        if (giving.isNotEmpty()) {
-            work = RotationWork(work.targetEpoch, giving, work.nextCursor, done = false)
-        }
+        val work = if (giving.isEmpty()) api.rotationWork(ws, rootId, cursor.after) else RotationWork(epoch, giving, null, done = false)
+        if (work.done) break
         // Another run than the one this walk was given (a newer key change): left to the sync that names it.
         if (work.targetEpoch != epoch) throw WalkStopped("The rotation could not finish. Try again.")
         if (work.nodes.isEmpty()) {

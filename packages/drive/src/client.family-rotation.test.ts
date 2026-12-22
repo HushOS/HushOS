@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
@@ -119,6 +120,50 @@ describe('a folder a member’s batch gave a dead key', () => {
         expect(await f.running()).toBeNull();
         expect(await f.reads(plans, drafts, old)).toEqual(['Plans', 'Drafts', 'Old']);
         expect(await epochOf(plans)).toBeGreaterThan(target);
+    });
+
+    test('and once more, after the server refused it with nothing else left to do', async () => {
+        const target = await start(plans);
+        await f.theirs.rotates(plans.id);
+
+        const browser = await f.browser();
+        const refused: string[][] = [];
+        browser.hooks.beforeBatch = async (ids) => {
+            if (refused.length || !ids.includes(plans.id)) return;
+            refused.push(ids);
+            // The folder changes as the batch comes, and nothing is left in it.
+            const at = [f.manager.userId, f.ws] as const;
+            for (const { id } of [old, plans]) await server.trashNode(...at, id);
+            await server.purgeNode(...at, old.id);
+            await server.restoreNodes(...at, [plans.id]);
+        };
+        expect(await walk(browser)).toBeNull();
+        expect(refused).toHaveLength(1);
+        expect(await f.running()).toBeNull();
+        expect(await f.reads(plans)).toEqual(['Plans']);
+        expect(await epochOf(plans)).toBeGreaterThan(target);
+    });
+
+    test('is left by a device that may not send it, and not tried without end', async () => {
+        // It has a link, and this device hasn't the family's sharing at hand.
+        await f.letsShare();
+        const { client: manager } = await f.browser(await f.device(), { shares: true });
+        const { children } = await manager.listFolder(f.top.id);
+        const { link } = await manager.createLink(
+            children.find(({ id }) => id === plans.id)!,
+            {
+                password: null,
+                expiresAt: null,
+            },
+        );
+        await start(plans);
+        const sealed = { linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(104) };
+        await f.theirs.rotates(plans.id, { links: [{ id: link.id, ...sealed }] });
+
+        const browser = await f.browser();
+        expect(await walk(browser)).toBeInstanceOf(Error);
+        expect(await f.running()).not.toBeNull();
+        expect(browser.requests.filter(({ what }) => what === 'epochs')).toHaveLength(1);
     });
 
     test('and taken up by another device, once only the folder has its new one', async () => {

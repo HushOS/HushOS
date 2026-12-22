@@ -228,7 +228,7 @@ export async function family() {
         const requests: { what: string; ids: string[] }[] = [];
         /* Asked as each batch goes out: throw to stop the walk there. */
         const hooks = {
-            beforeBatch: (_ids: string[]): void => {},
+            beforeBatch: (_ids: string[]): void | Promise<void> => {},
             /* False for one who may walk a key change and be shown nothing kept, as a member is. */
             holder: true,
         };
@@ -284,7 +284,7 @@ export async function family() {
             ) => asked('put', [], server.putWorkspaceDocument(by, ws, kind, input)),
             rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
                 const ids = nodes.map((node) => node.id);
-                hooks.beforeBatch(ids);
+                await hooks.beforeBatch(ids);
                 return asked('rotate', ids, server.rotateNodes(by, ws, id, nodes));
             },
         } as unknown as DriveApi;
@@ -367,10 +367,12 @@ export async function family() {
                 key,
                 under,
                 shares = [],
+                links = [],
             }: {
                 key?: Uint8Array;
                 under?: Uint8Array;
                 shares?: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer }[];
+                links?: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
             } = {},
         ) {
             const rotation = (await driveRepository.activeRotation(db, ws))!;
@@ -397,7 +399,7 @@ export async function family() {
                                 : garbageName(),
                             versions: [],
                             shares,
-                            links: [],
+                            links,
                             unsealableLinks: [],
                         },
                     },

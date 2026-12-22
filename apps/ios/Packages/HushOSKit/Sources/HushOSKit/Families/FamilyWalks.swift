@@ -223,14 +223,14 @@ extension Vault {
                 _ = try familyTarget(workspaceId)
                 // The work from its start again: whether the list stands is asked again.
                 if cursor.after == nil { waiting = [] }
-                var work = try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor.after)
-                if work.done { break }
                 // Folders given a key again go by themselves, the one above first: until the server has it, whatever is further down
-                // is listed through a folder that opens for nobody.
+                // is listed through a folder that opens for nobody. And before the work is asked for: such a folder
+                // has its key before the change may end.
                 let giving = deferChildren(look.extra)
-                if !giving.isEmpty {
-                    work = RotationWork(rotation: work.rotation, nodes: giving, nextCursor: work.nextCursor, done: false)
-                }
+                let work = giving.isEmpty
+                    ? try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor.after)
+                    : RotationWork(rotation: RotationView(nodeId: rootId, targetEpoch: epoch), nodes: giving, nextCursor: nil, done: false)
+                if work.done { break }
                 guard work.rotation.targetEpoch == epoch else { throw WalkStopped.couldNotFinish }
                 if work.nodes.isEmpty {
                     if !cursor.next(applied: 0, of: work) {
