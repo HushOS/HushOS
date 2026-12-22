@@ -200,7 +200,9 @@ test.describe.serial('sharing from a family folder', () => {
         const create = maya.page.getByRole('dialog', { name: 'Create a family' });
         await create.getByLabel('Name').fill(family);
         await create.getByRole('button', { name: 'Create family' }).click();
-        await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
         await maya.page.getByRole('button', { name: 'Invite someone' }).click();
@@ -222,7 +224,9 @@ test.describe.serial('sharing from a family folder', () => {
             .getByRole('button', { name: 'Let them in' });
         await expect(confirm).toBeEnabled({ timeout: 30_000 });
         await confirm.click();
-        await expect(sam.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            sam.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 120_000,
         });
     });

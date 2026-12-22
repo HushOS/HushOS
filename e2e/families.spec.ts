@@ -303,7 +303,9 @@ async function letThemIn(admin: Person, newcomer: Person, family: string) {
     const said = await pressLetIn(admin, newcomer);
     await expect(admin.page.getByText(`${first} is in ${family}`)).toBeVisible({ timeout: 90_000 });
     await expect(row).toHaveCount(0, { timeout: 60_000 });
-    await expect(newcomer.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+    await expect(
+        newcomer.page.getByRole('heading', { level: 1, name: family, exact: true }),
+    ).toBeVisible({
         timeout: 90_000,
     });
     await noWords(newcomer.page);
@@ -367,7 +369,9 @@ test.describe.serial('two people', () => {
         for (const old of ['/app/families', `/app/families/${randomUUID()}`]) {
             await maya.page.goto(old);
             await expect(maya.page).toHaveURL(/\/app\/family$/);
-            await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+            await expect(
+                maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+            ).toBeVisible({
                 timeout: 60_000,
             });
         }
@@ -445,7 +449,9 @@ test.describe.serial('two people', () => {
         ).toBeVisible();
         // A reload holds: the family is checked on this device now, not joined again.
         await sam.page.reload();
-        await expect(sam.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            sam.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(sam.page.getByText(/looks different/)).toHaveCount(0);
@@ -799,7 +805,9 @@ async function openSubfolder(who: Person, name: string) {
 /* The family's own page (`/app/family`, Account → Family), where its members and Technical details are. */
 async function openFamilyPage(who: Person, path: string, family: string) {
     await who.page.goto(path);
-    await expect(who.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+    await expect(
+        who.page.getByRole('heading', { level: 1, name: family, exact: true }),
+    ).toBeVisible({
         timeout: 90_000,
     });
 }
@@ -1856,7 +1864,9 @@ test.describe.serial('three people', () => {
         const familyPath = new URL(maya.page.url()).pathname;
         const other = await signIn(browser, maya);
         await other.page.goto(familyPath);
-        await expect(other.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            other.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
 
@@ -1889,7 +1899,9 @@ test.describe.serial('three people', () => {
         // Refused as stale once, then stored once.
         expect(admits).toEqual([409, 200]);
         await maya.page.unroute('**/members/*/admit');
-        await expect(ana.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            ana.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
         await noWords(ana.page);
@@ -2136,7 +2148,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(choose.getByRole('heading', { name: 'Choose a plan' })).toBeVisible();
 
         await show(none, '/app/family/folders');
-        await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(maya.page.getByRole('button', { name: 'New family folder' })).toHaveCount(0);
@@ -2756,7 +2770,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             },
             '/app/family/folders',
         );
-        await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await canStillDelete();
@@ -2892,7 +2908,9 @@ test.describe.serial('Family in the sidebar', () => {
         await expect(item).toHaveAttribute('data-active', '');
         await nia.page.getByRole('tab', { name: 'People', exact: true }).click();
         await expect(nia.page).toHaveURL(/\/app\/family$/);
-        await expect(nia.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            nia.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(item).toHaveAttribute('data-active', '');
@@ -3631,7 +3649,9 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await dialog.getByRole('button', { name: 'Create and pay' }).click();
         // Where the checkout sent it, not the page a checkout that didn't open falls back to.
         await expect(rosa.page).toHaveURL(/\/app\/family#from-checkout$/, { timeout: 90_000 });
-        await expect(rosa.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            rosa.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
         expect(asked).toMatchObject({ productId: plus.id });
@@ -3943,7 +3963,9 @@ test.describe.serial('creating a family from Plans: where it stops', () => {
             nora.page.getByText(`${family} created, but the checkout didn’t open`),
         ).toBeVisible({ timeout: 90_000 });
         await expect(nora.page).toHaveURL(/\/app\/family$/);
-        await expect(nora.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            nora.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(nora.page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
@@ -4080,7 +4102,9 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             await restored(page);
             await expect(page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
             await expect(dialog).toHaveCount(0);
-            await expect(page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+            await expect(
+                page.getByRole('heading', { level: 1, name: family, exact: true }),
+            ).toBeVisible({
                 timeout: 60_000,
             });
             await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
@@ -4099,7 +4123,9 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             await page.waitForURL('about:blank', { timeout: 60_000 });
             await page.goBack();
             await expect(page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
-            await expect(page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+            await expect(
+                page.getByRole('heading', { level: 1, name: family, exact: true }),
+            ).toBeVisible({
                 timeout: 60_000,
             });
             await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
