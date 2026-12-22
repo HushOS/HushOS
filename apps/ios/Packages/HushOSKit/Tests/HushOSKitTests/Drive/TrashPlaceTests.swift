@@ -134,7 +134,7 @@ import Testing
         #expect(!TrashWords.empties(plan, in: .family("g")))
         #expect(TrashWords.stays(plan)?.hasSuffix("Only a family manager can delete what others added or changed.") == true)
         #expect(TrashWords.delete(picked: [loose, theirs], in: .family("g")) ==
-            "It goes for everyone in the family. It can’t be restored after this. 1 item others added or changed stays.")
+            "It’s deleted for everyone in the family. This can’t be undone. 1 item others added or changed stays.")
         #expect(TrashWords.emptied(plan, gone: ["loose"]) != "Trash emptied")
         // All of it theirs: emptied as before.
         #expect(TrashWords.empties(EmptyTrashPlan(TrashList(rows: [loose]), refused: { _ in nil }), in: .family("g")))

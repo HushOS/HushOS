@@ -64,7 +64,7 @@ public enum FamilySharingWords {
      * `listWaitsHere` on one whose repairs kept losing to someone else's write.
      */
     public static let listWaits = "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device."
-    public static let listWaitsHere = "HushOS finishes it on this device the next time it checks the family."
+    public static let listWaitsHere = "HushOS tries again by itself."
 
     /*
      * What a manager is told when their device wrote a folder's list of shares again and left shares off it that are still

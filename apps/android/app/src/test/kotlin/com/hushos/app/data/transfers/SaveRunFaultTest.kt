@@ -367,9 +367,9 @@ class SaveRunFaultTest {
         val signedOut = world.signedOut
         val outcome = played.outcome
         val message = if (outcome is Outcome.Stopped && !dead) outcome.stopped.message.orEmpty() else null
-        // What a stop left has a row; only "can no longer remove it", and a sign-out's "may still be
-        // there", excuse an unnamed node.
-        val excused = message != null && ("can no longer remove it" in message || (signedOut && "may still be there" in message))
+        // What a stop left has a row; only the sentence that it is out of reach, and a sign-out's that
+        // some of it may remain, excuse an unnamed node.
+        val excused = message != null && (SaveRuns.OUT_OF_REACH in message || (signedOut && SaveRuns.MAY_REMAIN in message))
         if (outcome is Outcome.Stopped && message != null) {
             val stopped = outcome.stopped
             val said = stopped.keptVersions + stopped.uncertainVersions
@@ -383,7 +383,7 @@ class SaveRunFaultTest {
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
         // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
         val forgets = plan?.fault in listOf(Fault.LOST, Fault.CRASH, Fault.DEATH, Fault.FULL, Fault.OUTAGE)
-        val inTrashSaid = forgets && message != null && "is in the Trash" in message
+        val inTrashSaid = forgets && message != null && (SaveRuns.CHANGED_IN_TRASH in message || SaveRuns.UNCHECKED_IN_TRASH in message)
         fun said(id: String) = excused || (inTrashSaid && world.inTrash(id))
         val offered = rows.filter { !it.done }
         if (outcome is Outcome.Finished && offered.isEmpty()) {

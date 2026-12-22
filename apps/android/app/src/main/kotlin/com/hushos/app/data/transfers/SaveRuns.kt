@@ -507,20 +507,28 @@ object SaveRuns {
         for (run in runs) run.abandon()
     }
 
+    /* What a stopped run says of what it left. The fault tests read these to tell whether a leftover was admitted to the person. */
+    const val HELD_REMAINS = "Changes are paused in this family, so what was made is still there."
+    const val MAY_BE_LEFT = "Some of it may be left, here or in the Trash. Delete it if you don’t need it."
+    const val OUT_OF_REACH = "Some of it may still be there, and you can’t change that folder any more."
+    const val MAY_REMAIN = "Some of what was made may still be there."
+    const val CHANGED_IN_TRASH = "It may have changed, so it’s in the Trash, not deleted."
+    const val UNCHECKED_IN_TRASH = "HushOS couldn’t check it, so it’s in the Trash, not deleted."
+
     /* What a stopped run says: never "nothing was saved" once a new version landed, or while one may (the web's stoppedWords). */
     fun words(reason: SaveRunStopped.Reason, shared: Boolean, failure: String?, kept: Int, uncertain: Int = 0, remains: SaveCleanup? = null,
               held: Boolean = false): String {
         // New files or folders that may still be there (LEFT), or out of reach. The row is kept, but no screen of the app asks
         // about it yet (interrupted): what was made stays until the person deletes it, and that is what is said. A family
         // manager's pause kept the clean-up from them: said as such.
-        val left = if (held && remains == SaveCleanup.LEFT) " Changes are paused in this family, so what was made is still there."
+        val left = if (held && remains == SaveCleanup.LEFT) " $HELD_REMAINS"
         else when (remains) {
-            SaveCleanup.LEFT -> " Some of it may be left, here or in the Trash. Delete it if you don’t need it."
-            SaveCleanup.NO_ACCESS -> " Some of it may still be there, and you can’t change that folder any more."
+            SaveCleanup.LEFT -> " $MAY_BE_LEFT"
+            SaveCleanup.NO_ACCESS -> " $OUT_OF_REACH"
             // After a sign-out: what may stay with nothing more to ask.
-            SaveCleanup.NOTHING -> " Some of what was made may still be there."
-            SaveCleanup.KEPT_IN_TRASH -> " It may have changed, so it’s in the Trash, not deleted."
-            SaveCleanup.UNCHECKED_IN_TRASH -> " HushOS couldn’t check it, so it’s in the Trash, not deleted."
+            SaveCleanup.NOTHING -> " $MAY_REMAIN"
+            SaveCleanup.KEPT_IN_TRASH -> " $CHANGED_IN_TRASH"
+            SaveCleanup.UNCHECKED_IN_TRASH -> " $UNCHECKED_IN_TRASH"
             SaveCleanup.PUT_BACK -> " Some of it was put back from the Trash."
             else -> ""
         }

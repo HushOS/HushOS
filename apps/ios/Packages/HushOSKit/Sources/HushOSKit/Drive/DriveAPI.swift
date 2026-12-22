@@ -72,7 +72,7 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
         // (App Review 3.1.3(f)). Android says the same.
         case .server(402, _), .server(413, _), .server(507, _): return Self.noRoom
         case .server(_, let message), .notFound(let message), .trashed(let message), .rotating(let message), .stale(let message), .notMoved(let message, _), .conflicted(let message), .forbidden(let message), .held(let message): return message
-        case .transport: return "We couldn’t reach HushOS. Check your connection, then try again."
+        case .transport: return AuthError.unreachable
         }
     }
 

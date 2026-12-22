@@ -681,6 +681,14 @@ public enum SaveRuns {
         }
     }
 
+    /* What a stopped run says of what it left. The fault tests read these to tell whether a leftover was admitted to the person. */
+    static let heldRemains = "Changes are paused in this family, so what was made is still there."
+    static let mayBeLeft = "Some of it may be left, here or in the Trash. Delete it if you don’t need it."
+    static let outOfReach = "Some of it may still be there, and you can’t change that folder any more."
+    static let mayRemain = "Some of what was made may still be there."
+    static let changedInTrash = "It may have changed, so it’s in the Trash, not deleted."
+    static let uncheckedInTrash = "HushOS couldn’t check it, so it’s in the Trash, not deleted."
+
     /* What a stopped run says: never "nothing was saved" once a new version landed, or while one may (the web's stoppedWords). */
     static func words(_ reason: SaveRunStopped.Reason, shared: Bool, failure: String?, kept: Int, uncertain: Int = 0,
                       remains: SaveCleanup? = nil, held: Bool = false) -> String {
@@ -688,12 +696,12 @@ public enum SaveRuns {
         // asks about it yet (interrupted): what was made stays until the person deletes it, and that is what is said.
         // `.nothing` here: after a sign-out, what may stay with nothing more to ask. A family manager's pause kept the
         // clean-up from them: said as such.
-        let left = held && remains == .left ? " Changes are paused in this family, so what was made is still there."
-            : remains == .left ? " Some of it may be left, here or in the Trash. Delete it if you don’t need it."
-            : remains == .noAccess ? " Some of it may still be there, and you can’t change that folder any more."
-            : remains == .nothing ? " Some of what was made may still be there."
-            : remains == .keptInTrash ? " It may have changed, so it’s in the Trash, not deleted."
-            : remains == .uncheckedInTrash ? " HushOS couldn’t check it, so it’s in the Trash, not deleted."
+        let left = held && remains == .left ? " \(heldRemains)"
+            : remains == .left ? " \(mayBeLeft)"
+            : remains == .noAccess ? " \(outOfReach)"
+            : remains == .nothing ? " \(mayRemain)"
+            : remains == .keptInTrash ? " \(changedInTrash)"
+            : remains == .uncheckedInTrash ? " \(uncheckedInTrash)"
             : remains == .putBack ? " Some of it was put back from the Trash." : ""
         let opening: String
         switch reason {

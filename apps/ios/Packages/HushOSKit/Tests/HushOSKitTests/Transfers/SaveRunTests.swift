@@ -710,7 +710,7 @@ let own = SaveSources.ownWriting
         await writer.set(held: true)
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
-        #expect(!stopped.message.contains("still there"))
+        #expect(!stopped.message.contains(SaveRuns.heldRemains))
         #expect(rows.list().first?.uploadIds.isEmpty == false)
         await gate.open()
         _ = try? await saving.value
@@ -1376,7 +1376,7 @@ let own = SaveSources.ownWriting
         #expect(await writer.sent.filter { $0 == "trash" || $0 == "purge" }.isEmpty)
         #expect(await writer.purged.isEmpty)
         #expect(stopped.cleanup == .left)
-        #expect(stopped.message.contains("may still be there"))
+        #expect(stopped.message.contains(SaveRuns.mayRemain))
     }
 
     /*
@@ -1393,7 +1393,7 @@ let own = SaveSources.ownWriting
         await writer.makeLater()
         #expect(stopped?.cleanup == .left)
         #expect(stopped?.message.contains("Nothing was saved") == false)
-        #expect(stopped?.message.contains("Delete it yourself") == true)
+        #expect(stopped?.message.contains(SaveRuns.mayBeLeft) == true)
         let row = try #require(rows.list().first)
         #expect(row.nodeIds == ["made-Out"])
         #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == .deleted)

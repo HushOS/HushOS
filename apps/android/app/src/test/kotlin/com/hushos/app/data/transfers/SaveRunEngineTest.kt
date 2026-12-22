@@ -320,9 +320,9 @@ class SaveRunEngineTest {
         val published = published(s)
         val signedOut = s.world.signedOut
         val message = if (outcome is Outcome.Stopped && !dead) outcome.stopped.message.orEmpty() else null
-        // What a stop left has a row; only "can no longer remove it", and a sign-out's "may still be
-        // there" (its journal went with the account), excuse an unnamed node.
-        val excused = message != null && ("can no longer remove it" in message || (signedOut && "may still be there" in message))
+        // What a stop left has a row; only the sentence that it is out of reach, and a sign-out's that
+        // some of it may remain (its journal went with the account), excuse an unnamed node.
+        val excused = message != null && (SaveRuns.OUT_OF_REACH in message || (signedOut && SaveRuns.MAY_REMAIN in message))
         if (outcome is Outcome.Stopped && message != null) {
             val stopped = outcome.stopped
             if ("Nothing was saved" in message && (published.isNotEmpty() || versions(s) > 0)) found += "says nothing was saved: ${published.size} there, ${versions(s)} versions"
@@ -332,7 +332,7 @@ class SaveRunEngineTest {
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
         // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
         val forgets = s.world.plan?.fault in listOf(Fault.LOST, Fault.CRASH, Fault.DEATH, Fault.OUTAGE, Fault.SLOW, Fault.LATE)
-        val inTrashSaid = forgets && message != null && "is in the Trash" in message
+        val inTrashSaid = forgets && message != null && (SaveRuns.CHANGED_IN_TRASH in message || SaveRuns.UNCHECKED_IN_TRASH in message)
         fun inTrash(id: String) = lineage(s, id).any { above -> runCatching { s.server.node(above) }.getOrNull()?.trashedAt != null }
         fun said(id: String) = excused || (inTrashSaid && inTrash(id))
         val offered = rows.filter { !it.done }

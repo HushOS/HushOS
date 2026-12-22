@@ -454,10 +454,10 @@ final class RunBox: @unchecked Sendable {
         func said(_ id: String) -> Bool { excused || (inTrashSaid && world.inTrash(id)) }
         if case .stopped(let stopped) = played.outcome, !dead {
             let message = stopped.message
-            // What a stop left has a row; only "can no longer remove it", and a sign-out's
-            // "may still be there", excuse an unnamed node.
-            excused = message.contains("can no longer remove it") || (signedOut && message.contains("may still be there"))
-            inTrashSaid = forgets && message.contains("is in the Trash")
+            // What a stop left has a row; only the sentence that it is out of reach, and a sign-out's
+            // that some of it may remain, excuse an unnamed node.
+            excused = message.contains(SaveRuns.outOfReach) || (signedOut && message.contains(SaveRuns.mayRemain))
+            inTrashSaid = forgets && (message.contains(SaveRuns.changedInTrash) || message.contains(SaveRuns.uncheckedInTrash))
             let counted = stopped.keptVersions + stopped.uncertainVersions
             if world.versions > counted { found.append("\(world.versions) versions published, \(counted) said") }
             // Never claiming more than is so.

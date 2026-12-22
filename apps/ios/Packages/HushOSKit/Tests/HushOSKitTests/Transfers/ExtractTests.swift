@@ -122,7 +122,7 @@ import Testing
         #expect(Extract.words("size") == Extract.words("crc"))
         #expect(Extract.words("empty") == "Nothing in this archive can be extracted.")
         #expect(Extract.words("ratio") == "This may be a zip bomb, so HushOS won’t open it.")
-        #expect(Extract.words("too-many-folders").hasPrefix("This archive makes more than 10,000 folders"))
+        #expect(Extract.words("too-many-folders") == "This archive has over 10,000 folders, too many to extract here.")
     }
 
     @Test func theNewFolderIsNamedAfterTheArchive() {

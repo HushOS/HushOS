@@ -1182,7 +1182,7 @@ class SaveRunTest {
         writer.live += writer.later
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
         assertFalse(stopped.message.orEmpty().contains("Nothing was saved"))
-        assertTrue(stopped.message.orEmpty().contains("Delete it yourself"))
+        assertTrue(stopped.message.orEmpty().contains(SaveRuns.MAY_BE_LEFT))
         val row = rows.list().single()
         assertEquals(listOf("made-Out"), row.nodeIds)
         assertEquals(SaveCleanup.DELETED, SaveRuns.cleanUp(row, writer, rows))
@@ -1756,7 +1756,7 @@ class SaveRunTest {
             assertFalse(stopper.isAlive)
             assertTrue(stillInterrupted)
             assertEquals(SaveCleanup.LEFT, stopped?.cleanup)
-            assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("Delete it yourself"))
+            assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains(SaveRuns.MAY_BE_LEFT))
             // Later calls return the settled outcome instead of waiting on it.
             val later = pool.submit<SaveRunStopped> { run.cancel() }
             assertEquals(stopped, later.get(5, TimeUnit.SECONDS))
@@ -1839,7 +1839,7 @@ class SaveRunTest {
             stopper.interrupt()
             stopper.join(5_000)
             assertEquals(1, stopped?.uncertainVersions)
-            assertFalse(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("Delete it yourself"))
+            assertFalse(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains(SaveRuns.MAY_BE_LEFT))
             assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("may have been saved"))
             writer.abortPause = null
             go.countDown()
@@ -1960,7 +1960,7 @@ class SaveRunTest {
             writer.held = true
             val stopped = run.cancel()
             assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-            assertFalse(stopped.message.orEmpty(), stopped.message.orEmpty().contains("still there"))
+            assertFalse(stopped.message.orEmpty(), stopped.message.orEmpty().contains(SaveRuns.HELD_REMAINS))
             assertTrue(rows.list().single().uploadIds.isNotEmpty())
             go.countDown()
             runCatching { saving.get(5, TimeUnit.SECONDS) }
@@ -2016,7 +2016,7 @@ class SaveRunTest {
             assertEquals(emptyList<String>(), writer.sent.filter { it == "trash" || it == "purge" })
             assertTrue(writer.purged.isEmpty())
             assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-            assertTrue(stopped.message, stopped.message.orEmpty().contains("may still be there"))
+            assertTrue(stopped.message, stopped.message.orEmpty().contains(SaveRuns.MAY_REMAIN))
         } finally {
             go.countDown()
             pool.shutdownNow()
