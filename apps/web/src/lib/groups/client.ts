@@ -1,3 +1,4 @@
+import { toast } from '@/components/ui/toast';
 import { deviceSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import {
@@ -79,5 +80,12 @@ export function groupContext(userId: string): GroupContext {
         get rotations() {
             return rotations;
         },
+        // What stopped for good waits to be read: they're still in the family.
+        removalEnded: (words, removed) =>
+            void toast.add(
+                removed
+                    ? { type: 'success', title: words }
+                    : { type: 'error', title: words, timeout: 0 },
+            ),
     };
 }

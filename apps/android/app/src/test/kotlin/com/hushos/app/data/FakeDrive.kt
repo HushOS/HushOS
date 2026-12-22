@@ -1407,3 +1407,30 @@ fun signOutEnded(): Boolean {
     val app = org.robolectric.RuntimeEnvironment.getApplication()
     return com.hushos.app.data.drive.Shared.session(app) == null && com.hushos.app.data.account.AccountStore.of(app).owner() == null
 }
+
+/*
+ * JSON rows a stand-in server keeps and a test changes while it runs. The server writes an answer out on its own thread, so an
+ * object a test still held and edited could change half-written (a ConcurrentModificationException in whichever test it hit).
+ * A row is copied as it goes in and as it is read: editing one that was read changes nothing the server serves, `edit` does.
+ */
+class ServedRows : AbstractMutableList<JSONObject>() {
+    private val rows = ArrayList<String>()
+    private fun read() = synchronized(rows) { rows.toList() }.map(::JSONObject)
+
+    override val size: Int get() = synchronized(rows) { rows.size }
+    override fun get(index: Int): JSONObject = JSONObject(synchronized(rows) { rows[index] })
+    override fun add(index: Int, element: JSONObject) = synchronized(rows) { rows.add(index, element.toString()) }
+    override fun add(element: JSONObject): Boolean = synchronized(rows) { rows.add(element.toString()) }
+    override fun set(index: Int, element: JSONObject): JSONObject = JSONObject(synchronized(rows) { rows.set(index, element.toString()) })
+    override fun removeAt(index: Int): JSONObject = JSONObject(synchronized(rows) { rows.removeAt(index) })
+    override fun clear() = synchronized(rows) { rows.clear() }
+    override fun removeIf(filter: java.util.function.Predicate<in JSONObject>): Boolean = synchronized(rows) { rows.removeIf { filter.test(JSONObject(it)) } }
+    /* Over the rows as they are now: one added or taken away meanwhile ends no loop. Rows go by `removeIf`. */
+    override fun iterator(): MutableIterator<JSONObject> = java.util.Collections.unmodifiableList(read()).iterator()
+
+    /* The one row `which` names, changed in one step. */
+    fun edit(which: (JSONObject) -> Boolean, change: (JSONObject) -> Unit) = synchronized(rows) {
+        val index = rows.indices.single { which(JSONObject(rows[it])) }
+        rows[index] = JSONObject(rows[index]).also(change).toString()
+    }
+}

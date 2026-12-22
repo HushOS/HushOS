@@ -356,6 +356,25 @@ class WriteHandoverTest {
     }
 
     /*
+     * The server refused this account's drive while a folder of it was being listed: that listing, landing after, isn't drawn,
+     * neither what opened nor what didn't. One begun since is, and so is another workspace's (a family's, a share's) whenever
+     * it was begun. Fails if a listing from before the refusal puts the drive back on the screen.
+     */
+    @Test
+    fun aListingBegunBeforeTheDriveWasRefusedIsNotDrawn() {
+        val row = model.state.value.folders[server.root]!!.single { it.name == "Trips" }
+        val own = row.node.workspaceId
+        val begun = DriveState.stamp()
+        val refused = DriveState(ownWorkspace = own, folders = mapOf("f" to listOf(row))).withoutDrive(own, emptySet(), DriveState.stamp())
+        assertNull(refused.folders["f"])
+        assertNull("drawn from before the refusal", refused.with("f", Listed(listOf(row)), begun).folders["f"])
+        assertNull("said from before the refusal", refused.with("f", Listed(emptyList(), listOf(row.node)), begun).unread["f"])
+        assertEquals(listOf("Trips"), refused.with("f", Listed(listOf(row)), DriveState.stamp()).folders["f"]?.map { it.name })
+        val another = DriveState(ownWorkspace = "another").withoutDrive("another", emptySet(), DriveState.stamp())
+        assertEquals(listOf("Trips"), another.with("f", Listed(listOf(row)), begun).folders["f"]?.map { it.name })
+    }
+
+    /*
      * A listing with nothing drawn ahead of it, or nothing it lacks, is drawn as it came: the same list, not a copy built
      * row by row. Fails if an ordinary refresh rebuilds every folder's rows.
      */

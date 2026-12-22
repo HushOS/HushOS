@@ -140,7 +140,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 8's seal of the group key to Maya (a manager), or none. */
     @Volatile var keySeal: JSONObject? = null
     /* Route 16: who waits to be let in, as JSON rows. */
-    val pendingRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val pendingRows = ServedRows()
     /* Every body routes 17 and 18 were sent, in order, byte for byte. */
     val callBodies = java.util.Collections.synchronizedList(ArrayList<String>())
     /* How route 17 answers each call, in turn (empty: apply it as the server would). Each sees the body. */
@@ -150,7 +150,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Every route 11 body, in order (an invitation the server took keeps the id its statement was signed for). */
     val invites = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     /* Route 12: the invitations still open, as JSON rows; route 13 takes one away. */
-    val invitationRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val invitationRows = ServedRows()
     /* Route 12's answer instead of the rows (a failure, a lost session), while set. */
     @Volatile var invitationsAnswer: Pair<Int, JSONObject>? = null
     /*
@@ -216,7 +216,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 28's calls (the run each names), and its answer: null puts the key again. */
     val previousRoots = java.util.Collections.synchronizedList(ArrayList<String>())
     @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
-    val holdRows = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val holdRows = ServedRows()
     /* Route 27: each hold asked, by whom it holds, and how it is answered while set (else placed). */
     val holdsAsked = java.util.Collections.synchronizedList(ArrayList<String>())
     @Volatile var holdAnswer: Pair<Int, JSONObject>? = null
@@ -651,6 +651,13 @@ class FamilyFixture(val server: FakeDrive) {
         chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
     }
 
+    /* Sam, on his own device, takes managing the family from Maya. */
+    fun samTakesManaging() {
+        val accepted = creatorChain()
+        val members = accepted.roster().members.map { if (it.userId.equals(member.id, ignoreCase = true)) it.copy(roles = emptyList()) else it }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
+    }
+
     /* Sam, on his own device, takes managing from Maya and lets only managers share: what her phone hasn't checked yet. */
     fun samKeepsSharingToManagers() {
         val accepted = creatorChain()
@@ -712,7 +719,7 @@ class FamilyFixture(val server: FakeDrive) {
 
     /* Route 16 serves `invitation` (id, invitedBy, statement, signature) with `person`'s row: the invitation they accepted. */
     fun accepted(person: FakeDrive.Person, invitation: JSONObject) {
-        synchronized(pendingRows) { pendingRows.single { it.optString("userId").equals(person.id, ignoreCase = true) }.put("invitation", invitation) }
+        pendingRows.edit({ it.optString("userId").equals(person.id, ignoreCase = true) }) { it.put("invitation", invitation) }
     }
 
     /* Route 16's invitation from what route 11 was sent, invited by Maya (this phone's account). */

@@ -218,6 +218,11 @@ export type GroupContext = {
      */
     mirrored?(named: readonly string[]): Promise<string[]>;
     rotations: RotationSource | null;
+    /*
+     * A removal kept on this device ended with nobody waiting on it, in its words, said wherever the
+     * person is. `removed`: they're out; else it stopped for good, and only a new press removes them.
+     */
+    removalEnded?(words: string, removed: boolean): void;
 };
 
 /*

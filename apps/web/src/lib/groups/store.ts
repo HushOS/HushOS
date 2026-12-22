@@ -23,6 +23,7 @@ import { deleteDatabase } from '@/lib/account/device-data';
  * - `outbox`: roster calls not yet known to have landed (outbox.ts).
  * - `joins`: the code a newcomer compared and matched, sealed by the worker
  *   only, kept between "They match" and the join's end (join.ts).
+ * - `removals`: a removal a manager confirmed that hasn't ended (kept-removals.ts).
  * - `holds`: a newcomer's join escalation (the held positions and the
  *   family's wrong pair), sealed by the worker, from when a join compared
  *   words here. Nothing writes or reads one now; a wipe takes what is left.
@@ -50,6 +51,8 @@ export type ChainRow = {
     areas: string[];
 };
 export type OutboxRow = { id: string; userId: string; groupId: string; envelope: string };
+/* A removal under way, found by an id of its own: whom it removes is in the envelope only. */
+export type RemovalRow = OutboxRow;
 export type JoinRow = { userId: string; groupId: string; envelope: string };
 export type HoldsRow = { userId: string; groupId: string; envelope: string };
 /*
@@ -108,6 +111,10 @@ export interface GroupStore {
     outboxRow(userId: string, groupId: string, id: string): Promise<OutboxRow | null>;
     putOutbox(row: OutboxRow): Promise<void>;
     deleteOutbox(id: string): Promise<void>;
+    /* The removals under way in one group. */
+    removals(userId: string, groupId: string): Promise<RemovalRow[]>;
+    putRemoval(row: RemovalRow): Promise<void>;
+    deleteRemoval(id: string): Promise<void>;
     join(userId: string, groupId: string): Promise<JoinRow | null>;
     putJoin(row: JoinRow): Promise<void>;
     deleteJoin(userId: string, groupId: string): Promise<void>;
@@ -127,7 +134,7 @@ export interface GroupStore {
     ): Promise<void>;
     /* This account's families with a record and a state, each pair as it stood at one moment. */
     kept(userId: string): Promise<{ state: StateRow; record: string }[]>;
-    /* Everything kept of one group: its record, outbox, pending join, join escalation and state. */
+    /* All kept of one group: its record, outbox, removals, pending join, join escalation and state. */
     forgetGroup(userId: string, groupId: string): Promise<void>;
 }
 
@@ -141,13 +148,17 @@ const groupsIn = (userId: string, rows: { userId: string; groupId: string }[]) =
 interface Schema extends DBSchema {
     chains: { key: string; value: ChainRow & { key: string } };
     outbox: { key: string; value: OutboxRow & { group: string }; indexes: { group: string } };
+    removals: { key: string; value: RemovalRow & { group: string }; indexes: { group: string } };
     joins: { key: string; value: JoinRow & { key: string } };
     holds: { key: string; value: HoldsRow & { key: string } };
     states: { key: string; value: StateRow & { key: string } };
 }
 
-/* Version 2 added `holds`, version 3 `states`; an older database keeps its stores and gains them. */
-const DATABASE_VERSION = 3;
+/*
+ * Version 2 added `holds`, version 3 `states`, version 4 `removals`; an older database keeps its
+ * stores and gains them.
+ */
+const DATABASE_VERSION = 4;
 function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
     if (oldVersion < 1) {
         db.createObjectStore('chains', { keyPath: 'key' });
@@ -156,6 +167,8 @@ function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
     }
     if (oldVersion < 2) db.createObjectStore('holds', { keyPath: 'key' });
     if (oldVersion < 3) db.createObjectStore('states', { keyPath: 'key' });
+    if (oldVersion < 4)
+        db.createObjectStore('removals', { keyPath: 'id' }).createIndex('group', 'group');
 }
 
 function stateIn(stored: (StateRow & { key: string }) | undefined): StateRow | null {
@@ -222,6 +235,18 @@ export function createIndexedDbGroupStore(
         async deleteOutbox(id) {
             await (await open()).delete('outbox', id);
         },
+        async removals(userId, groupId) {
+            const rows = await (
+                await open()
+            ).getAllFromIndex('removals', 'group', keyOf(userId, groupId));
+            return rows.map(({ group: _group, ...rest }) => rest);
+        },
+        async putRemoval(row) {
+            await (await open()).put('removals', { ...row, group: keyOf(row.userId, row.groupId) });
+        },
+        async deleteRemoval(id) {
+            await (await open()).delete('removals', id);
+        },
         async join(userId, groupId) {
             const row = await (await open()).get('joins', keyOf(userId, groupId));
             if (!row) return null;
@@ -282,18 +307,16 @@ export function createIndexedDbGroupStore(
         },
         async forgetGroup(userId, groupId) {
             const db = await open();
-            const stores = ['chains', 'outbox', 'joins', 'holds', 'states'] as const;
+            const stores = ['chains', 'outbox', 'removals', 'joins', 'holds', 'states'] as const;
             const tx = db.transaction(stores, 'readwrite');
             const key = keyOf(userId, groupId);
             await tx.objectStore('chains').delete(key);
             await tx.objectStore('joins').delete(key);
             await tx.objectStore('holds').delete(key);
             await tx.objectStore('states').delete(key);
-            const index = tx.objectStore('outbox').index('group');
-            let cursor = await index.openKeyCursor(key);
-            while (cursor) {
-                await tx.objectStore('outbox').delete(cursor.primaryKey);
-                cursor = await cursor.continue();
+            for (const name of ['outbox', 'removals'] as const) {
+                const store = tx.objectStore(name);
+                for (const id of await store.index('group').getAllKeys(key)) await store.delete(id);
             }
             await tx.done;
         },
@@ -304,6 +327,7 @@ export function createIndexedDbGroupStore(
 export function createMemoryGroupStore(): GroupStore {
     const chains = new Map<string, ChainRow>();
     const outbox = new Map<string, OutboxRow>();
+    const removals = new Map<string, RemovalRow>();
     const joins = new Map<string, JoinRow>();
     const holds = new Map<string, HoldsRow>();
     const states = new Map<string, StateRow>();
@@ -328,6 +352,12 @@ export function createMemoryGroupStore(): GroupStore {
         },
         putOutbox: async (row) => void outbox.set(row.id, copy(row)),
         deleteOutbox: async (id) => void outbox.delete(id),
+        removals: async (userId, groupId) =>
+            [...removals.values()]
+                .filter((row) => row.userId === userId && row.groupId === groupId)
+                .map(copy),
+        putRemoval: async (row) => void removals.set(row.id, copy(row)),
+        deleteRemoval: async (id) => void removals.delete(id),
         join: async (userId, groupId) => copy(joins.get(keyOf(userId, groupId)) ?? null),
         putJoin: async (row) => void joins.set(keyOf(row.userId, row.groupId), copy(row)),
         deleteJoin: async (userId, groupId) => void joins.delete(keyOf(userId, groupId)),
@@ -351,8 +381,9 @@ export function createMemoryGroupStore(): GroupStore {
             chains.delete(keyOf(userId, groupId));
             joins.delete(keyOf(userId, groupId));
             holds.delete(keyOf(userId, groupId));
-            for (const [id, row] of outbox)
-                if (row.userId === userId && row.groupId === groupId) outbox.delete(id);
+            for (const kept of [outbox, removals])
+                for (const [id, row] of kept)
+                    if (row.userId === userId && row.groupId === groupId) kept.delete(id);
         },
     };
 }
@@ -376,6 +407,9 @@ export function createUnavailableGroupStore(): GroupStore {
         outboxRow: async () => null,
         putOutbox: refuse,
         deleteOutbox: async () => {},
+        removals: async () => [],
+        putRemoval: refuse,
+        deleteRemoval: async () => {},
         join: async () => null,
         putJoin: refuse,
         deleteJoin: async () => {},

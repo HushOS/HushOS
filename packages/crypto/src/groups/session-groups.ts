@@ -530,12 +530,13 @@ type GrantInput = {
 
 /* Records the data layer keeps sealed in its own IndexedDB stores. */
 /*
- * The data layer's own store. `joins` (the compared code) and `holds` (the
+ * The data layer's own stores: roster calls not known to have landed, the removals a manager
+ * confirmed that haven't ended, and where the account stands with a family. `joins` (the compared code) and `holds` (the
  * join's escalation) are this worker's alone, as `chains` is: a joins record
  * the data layer could seal would commit a family nobody compared.
  */
-export type DeviceStore = 'outbox' | 'states';
-const DEVICE_STORES: readonly string[] = ['outbox', 'states'] satisfies DeviceStore[];
+export type DeviceStore = 'outbox' | 'removals' | 'states';
+const DEVICE_STORES: readonly string[] = ['outbox', 'removals', 'states'] satisfies DeviceStore[];
 
 export type GroupRequests = {
     /*
@@ -1257,7 +1258,7 @@ export type GroupHost = {
  * verifies from version 1 against the settings pin alone (a family with no pin
  * either is then unchecked on this device).
  * `chains` (the cache and the device pin) and `staged` (a roster call's
- * secrets) are opened only here; `outbox`, `joins` and `states` are the data layer's.
+ * secrets) are opened only here; `outbox`, `removals`, `joins` and `states` are the data layer's.
  */
 const STORE_INFO = 'hushos/group/device-store/v1';
 const STORE_DOMAIN = 'hushos/group/device-store';

@@ -6,6 +6,7 @@ import {
     type CryptoResults,
     type GroupStageOp,
     type GroupRole,
+    type GroupView,
     type GroupWriter,
     type RosterCallBody,
 } from '@hushos/crypto';
@@ -14,6 +15,14 @@ import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
 import { GroupApiError, isNotMember, isRefusal, type ChainHead } from './api';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
+import {
+    dropRemovalOf,
+    goesOn,
+    loadRemovals,
+    sayRemoved,
+    stoppedWords,
+    type KeptRemoval,
+} from './kept-removals';
 import type { OutboxRow } from './store';
 import {
     fetchIdentities,
@@ -114,6 +123,8 @@ export type SendOutcome =
           head: ChainHead | null;
           sync: SyncResult | null;
           notices: GroupNotice[];
+          /* From a sync, which says it once it read the member list: the removal this call ended. */
+          removed?: KeptRemoval;
       }
     /* Another roster won at that version: dropped and re-synced; rebuild only if the intent still holds. */
     | { status: 'stale'; data: unknown }
@@ -179,6 +190,7 @@ async function openRow(ctx: GroupContext, row: OutboxRow): Promise<OutboxEntry |
         envelope: row.envelope,
     });
     if ('value' in opened && isEntry(opened.value, row.id, row.groupId)) return opened.value;
+    await dropRemovalOf(ctx, row.groupId, row.id);
     await ctx.store.deleteOutbox(row.id);
     return null;
 }
@@ -235,6 +247,33 @@ function canonical(value: unknown): string {
 async function discard(ctx: GroupContext, entry: OutboxEntry) {
     await ctx.rpc('groupDrop', { outboxId: entry.id });
     await ctx.store.deleteOutbox(entry.id);
+}
+
+/*
+ * The removal this call belongs to, once the call ended for good: let go of before the entry is, so
+ * nothing removes anyone again behind what the person is told. Its removal call ends it however that
+ * came out; a step before it (the demotion, a departure marked left) only when refused. Said here
+ * when it stopped, and handed back when they're out, for whoever reads the member list next. In the
+ * removal's own turn (`own`) nothing is touched: it goes on, and says how it ended itself.
+ */
+async function endRemoval(
+    ctx: GroupContext,
+    entry: OutboxEntry,
+    end: { landed: true } | { landed?: false; code: string; data: unknown },
+    { own }: SendMode,
+): Promise<KeptRemoval | undefined> {
+    const { route } = entry;
+    if (route.kind !== 'remove' && route.kind !== 'member' && route.kind !== 'rosters') return;
+    const removal = (await loadRemovals(ctx, entry.groupId)).removals.find(
+        (kept) =>
+            kept.outboxId === entry.id || (route.kind === 'remove' && kept.userId === route.userId),
+    );
+    if (!removal || removal.userId === own) return;
+    if (route.kind !== 'remove' && (end.landed || end.code === 'stale')) return;
+    if (!end.landed && goesOn(end.code)) return;
+    await ctx.store.deleteRemoval(removal.id);
+    if (end.landed) return removal;
+    ctx.removalEnded?.(stoppedWords(removal, end.code, end.data), false);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -455,11 +494,13 @@ async function landed(
         await ctx.rpc('groupDrop', { outboxId: entry.id });
         return finishCreation(ctx, entry);
     }
+    const removed = await endRemoval(ctx, entry, { landed: true }, mode);
     await discard(ctx, entry);
-    const sync = mode.inSync
-        ? null
-        : await syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
-    return { status: 'landed', head, sync, notices: entry.notices ?? [] };
+    const notices = entry.notices ?? [];
+    if (mode.inSync) return { status: 'landed', head, sync: null, notices, removed };
+    const sync = await syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
+    if (removed && sync?.status === 'accepted') sayRemoved(ctx, [removed], sync.view);
+    return { status: 'landed', head, sync, notices };
 }
 
 /*
@@ -493,9 +534,10 @@ async function finishCreation(ctx: GroupContext, entry: OutboxEntry): Promise<Se
 /*
  * `inSync`: sent once from a sync, which accepts right after: no resends, no sync of its own.
  * `walking`: told when a `rotating` answer makes this call finish a folder's walk first (true)
- * and when that walk is done (false), so a caller showing steps can say so.
+ * and when that walk is done (false), so a caller showing steps can say so. `own`: whose removal's
+ * own turn sends it (removal.ts), which goes on after this call and says how it ended itself.
  */
-type SendMode = { inSync?: boolean; walking?: (running: boolean) => void };
+type SendMode = { inSync?: boolean; walking?: (running: boolean) => void; own?: string };
 
 /*
  * The admin's pin of an admission's person as the shared reader takes it: their user id and
@@ -528,6 +570,7 @@ async function sendLocked(
     const read = readOutboxEntry(entry, entry.groupId, await admissionPin(ctx, entry));
     // Not an entry the shared reader takes: never sent (fail closed), dropped and counted lost.
     if (!read) {
+        await endRemoval(ctx, entry, { code: 'lost', data: null }, mode);
         await discard(ctx, entry);
         return {
             status: 'refused',
@@ -603,7 +646,9 @@ async function refused(
         const finished = await finishCreation(ctx, entry);
         if (finished.status === 'landed' || finished.status === 'pending') return finished;
     }
+    const ended = { code: error.code, data: error.data };
     const final = async (): Promise<SendOutcome> => {
+        await endRemoval(ctx, entry, ended, mode);
         await discard(ctx, entry);
         return { status: 'refused', code: error.code, message: error.message, data: error.data };
     };
@@ -615,11 +660,13 @@ async function refused(
         return null;
     }
     if (step === 'stale') {
+        await endRemoval(ctx, entry, { ...ended, code: 'stale' }, mode);
         await discard(ctx, entry);
         await resync();
         return { status: 'stale', data: error.data };
     }
     if (step === 'membership-moved') {
+        await endRemoval(ctx, entry, ended, mode);
         await discard(ctx, entry);
         await resync();
         return {
@@ -748,17 +795,21 @@ export async function dropHeldBack(ctx: GroupContext, groupId: string): Promise<
  * landed answers as a replay and is dropped here, staged chain and all, so
  * acceptance never meets this device's own staged roster among the served
  * ones it has not let go of. Creations are left to resumeOutbox, and an
- * earlier version's held-back admission is never sent.
+ * earlier version's held-back admission is never sent. `removed`: removals that
+ * ended with one, said once the sync has the member list. `own`: SendMode's.
  */
-export async function flushOutbox(ctx: GroupContext, groupId: string) {
+export async function flushOutbox(ctx: GroupContext, groupId: string, own?: string) {
     const { entries, notices } = await loadOutbox(ctx, groupId);
+    const removed: KeptRemoval[] = [];
     for (const entry of entries) {
         if (entry.state !== 'ready' || entry.route.kind === 'create') continue;
-        const outcome = await sendLocked(ctx, entry, { inSync: true });
-        if (outcome.status === 'wiped') return { wiped: true, notices };
-        if (outcome.status === 'landed') notices.push(...outcome.notices);
+        const outcome = await sendLocked(ctx, entry, { inSync: true, own });
+        if (outcome.status === 'wiped') return { wiped: true, notices, removed };
+        if (outcome.status !== 'landed') continue;
+        notices.push(...outcome.notices);
+        if (outcome.removed) removed.push(outcome.removed);
     }
-    return { wiped: false, notices };
+    return { wiped: false, notices, removed };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -833,6 +884,16 @@ export type StageOutcome =
     | { status: 'not-synced'; sync: SyncResult };
 
 /*
+ * A call that is a step of `userId`'s removal: `over` sees the very member list it is signed over
+ * (and stops it by throwing), and `link` notes its outbox id with the removal before it is kept.
+ */
+export type RemovalStage = {
+    userId: string;
+    over: (view: GroupView) => Promise<void>;
+    link: (outboxId: string) => Promise<void>;
+};
+
+/*
  * Stages one change on the committed chain, keeps it, then sends it. The
  * family is synced first under the same lock, so the call builds on the head
  * the server has.
@@ -841,7 +902,11 @@ export function stageChange(
     ctx: GroupContext,
     groupId: string,
     op: GroupStageOp,
-    options: { writers?: GroupWriter[]; walking?: SendMode['walking'] } = {},
+    options: {
+        writers?: GroupWriter[];
+        walking?: SendMode['walking'];
+        removal?: RemovalStage;
+    } = {},
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, () => stageLocked(ctx, groupId, op, options));
 }
@@ -855,9 +920,11 @@ async function stageLocked(
         walking?: SendMode['walking'];
         /* An admission's roles as the person was shown them: anything else is never sent. */
         expectRoles?: readonly GroupRole[];
+        removal?: RemovalStage;
     },
 ): Promise<StageOutcome> {
-    const sync = await syncLocked(ctx, groupId);
+    const { removal } = options;
+    const sync = await syncLocked(ctx, groupId, { own: removal?.userId });
     if (sync.status !== 'accepted') return { status: 'not-synced', sync };
     // The head, the members' keys and the family key's seal, asked for together: none needs another's
     // answer, and each round trip one after another is what a person waits on. The head decides first.
@@ -869,6 +936,7 @@ async function stageLocked(
     if (detail.head.version !== sync.view.rosterVersion) return { status: 'not-synced', sync };
     const identities = await identitiesRead;
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
+    await removal?.over(sync.view);
     const kems: Record<string, string> = {};
     for (const [userId, member] of identities)
         if (member.identity) kems[userId] = member.identity.kemPublicKey;
@@ -916,10 +984,16 @@ async function stageLocked(
         previousRosterDigest: staged.previousRosterDigest,
         rosterDigest: staged.rosterDigest,
     };
+    try {
+        await removal?.link(entry.id);
+    } catch (error) {
+        await ctx.rpc('groupDrop', { outboxId: entry.id });
+        throw error;
+    }
     return {
         status: 'sent',
         entry,
-        outcome: await sendLocked(ctx, entry, { walking: options.walking }),
+        outcome: await sendLocked(ctx, entry, { walking: options.walking, own: removal?.userId }),
         needsCheck: staged.needsCheck,
     };
 }
@@ -1017,12 +1091,22 @@ export function dropKeptAdmission(ctx: GroupContext, entry: OutboxEntry) {
  * anyone left must), and with the succession when one held `members`. The
  * change that met left-due is then rebuilt by its own flow, never resent.
  */
-export async function markDepartedLeft(ctx: GroupContext, groupId: string, userIds: string[]) {
+export async function markDepartedLeft(
+    ctx: GroupContext,
+    groupId: string,
+    userIds: string[],
+    removal?: RemovalStage,
+) {
     if (!ctx.rotations) throw new Error('Open the family’s folders first, then try again.');
-    const sync = await syncGroup(ctx, groupId);
+    const sync = await syncGroup(ctx, groupId, { own: removal?.userId });
     if (sync.status !== 'accepted') return { status: 'not-synced' as const, sync };
     const areas = Object.keys(sync.view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
     const rotations = await ctx.rotations.read(groupId, areas);
     const writers = await ctx.rotations.writers(groupId);
-    return stageChange(ctx, groupId, { kind: 'markLeft', userIds, rotations }, { writers });
+    return stageChange(
+        ctx,
+        groupId,
+        { kind: 'markLeft', userIds, rotations },
+        { writers, removal },
+    );
 }
