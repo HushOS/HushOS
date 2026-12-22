@@ -1,0 +1,114 @@
+{
+    "typed": [
+        { "typed": "Tax papers", "kept": "Tax papers" },
+        { "typed": "", "kept": "" },
+        { "typed": " \u00a0\t\ufeff ", "kept": "" },
+        { "typed": "\u0085\u3000 Tax papers\u2028", "kept": "Tax papers" },
+        { "typed": "Jose\u0301", "kept": "Jos\u00e9" },
+        { "typed": "\ud83d\udc69\u200d\ud83d\udc67", "kept": "\ud83d\udc69\u200d\ud83d\udc67" },
+        { "typed": "\ud83d\udcc1", "times": 60, "keptTimes": 60 },
+        { "typed": "\ud83d\udcc1", "times": 61, "keptTimes": 61, "refusedAsName": "length" },
+        { "typed": "\ud83d\udcc1", "times": 100, "keptTimes": 100, "refusedAsName": "length" },
+        { "typed": "\ud83d\udcc1", "times": 101, "refused": "length" },
+        {
+            "typed": "e\u0301",
+            "times": 100,
+            "kept": "\u00e9",
+            "keptTimes": 100,
+            "refusedAsName": "length"
+        },
+        { "typed": "Tax\npapers", "refused": "characters" },
+        { "typed": "Tax\u0085papers", "refused": "characters" },
+        { "typed": "Tax\u2028papers", "refused": "characters" },
+        { "typed": "Tax\u0000papers", "refused": "characters" },
+        { "typed": "Tax\u007fpapers", "refused": "characters" },
+        { "typed": "\u202eTax papers", "refused": "characters" },
+        { "typed": "Tax papers\u2069", "refused": "characters" },
+        { "typed": "Tax\u200fpapers", "refused": "characters" },
+        { "typed": "Tax\u061cpapers", "refused": "characters" }
+    ],
+    "titles": [
+        { "length": 5, "text": "hello", "shown": "hello" },
+        { "length": 0, "text": "", "shown": "" },
+        { "length": 8, "text": " spaced ", "shown": " spaced " },
+        { "length": 6, "text": "Jose\u0301", "shown": "Jose\u0301" },
+        { "length": 4, "text": "hello", "shown": "" },
+        { "length": 401, "text": "hello", "shown": "" },
+        { "length": 65535, "text": "hello", "shown": "" },
+        { "length": 1, "hex": "ff", "shown": "" },
+        { "length": 2, "hex": "e282", "shown": "" },
+        { "length": 3, "text": "a\nb", "shown": "" },
+        { "length": 4, "text": "\u202eb", "shown": "" },
+        { "length": 100, "text": "a", "times": 100, "shown": "a", "shownTimes": 100 },
+        { "length": 101, "text": "a", "times": 101, "shown": "" }
+    ],
+    "details": [
+        {
+            "json": "{\"name\":\"tax.pdf\",\"mime\":\"application/pdf\",\"modified\":\"2026-12-01T09:00:00.000Z\",\"from\":\"Erik\"}",
+            "opened": {
+                "name": "tax.pdf",
+                "mime": "application/pdf",
+                "modified": "2026-12-01T09:00:00.000Z",
+                "from": "Erik"
+            }
+        },
+        {
+            "json": "{\"from\":\"Erik\",\"later\":{\"a\":[1]},\"name\":\"tax.pdf\"}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": "Erik" }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"from\":\"Erik\\n(checked by HushOS)\"}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"from\":\"\\u202ekirE\"}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"from\":\"aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffff\"}",
+            "opened": {
+                "name": "tax.pdf",
+                "mime": null,
+                "modified": null,
+                "from": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffff"
+            }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"from\":\"aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffg\"}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"from\":\"\"}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"mime\":7,\"modified\":[],\"from\":{\"name\":\"Erik\"}}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":\"tax.pdf\",\"modified\":\"0123456789012345678901234567890123456789012345678901234567890123x\"}",
+            "opened": { "name": "tax.pdf", "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":\"../tax.pdf\",\"from\":\"Erik\"}",
+            "opened": { "name": null, "mime": null, "modified": null, "from": "Erik" }
+        },
+        {
+            "json": "{\"name\":\"tax\\n.pdf\"}",
+            "opened": { "name": null, "mime": null, "modified": null, "from": null }
+        },
+        {
+            "json": "{\"name\":null}",
+            "opened": { "name": null, "mime": null, "modified": null, "from": null }
+        },
+        { "json": "{}", "opened": { "name": null, "mime": null, "modified": null, "from": null } },
+        { "json": "{\"name\":\"tax.pdf\",\"name\":\"other.pdf\"}", "opened": null },
+        { "json": "{\"name\":\"tax.pdf\",\"from\":\"\\ud800\"}", "opened": null },
+        { "json": "\ufeff{\"name\":\"tax.pdf\"}", "opened": null },
+        { "json": "{\"name\":\"tax.pdf\"", "opened": null },
+        { "json": "[\"tax.pdf\"]", "opened": null },
+        { "json": "\"tax.pdf\"", "opened": null },
+        { "json": "null", "opened": null },
+        { "json": "", "opened": null }
+    ]
+}

@@ -27,13 +27,13 @@ use zeroize::Zeroizing;
 pub(crate) const KEY_ENVELOPE_BYTES: usize = sizes::KEY_ENVELOPE;
 const VERSION_RECORD_BYTES: usize = sizes::VERSION_RECORD;
 pub(crate) const VERSION_ENVELOPE_BYTES: usize = sizes::VERSION_ENVELOPE;
-const METADATA_MAX_BYTES: usize = 4096;
+pub(crate) const METADATA_MAX_BYTES: usize = 4096;
 /* The longest metadata envelope: the padded maximum, its nonce and its tag. */
 pub(crate) const METADATA_ENVELOPE_MAX_BYTES: usize = NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES;
-const METADATA_PAD_STEP: usize = 256;
+pub(crate) const METADATA_PAD_STEP: usize = 256;
 const NAME_MAX_CODE_POINTS: usize = 255;
-const MIME_MAX_CHARS: usize = 255;
-const MODIFIED_MAX_CHARS: usize = 64;
+pub(crate) const MIME_MAX_CHARS: usize = 255;
+pub(crate) const MODIFIED_MAX_CHARS: usize = 64;
 /* An attribute key is `^[a-z][a-z0-9_-]{0,31}$`, as `ATTRIBUTE_KEY` in drive.ts; at most 32 of them. */
 const ATTRIBUTE_KEY_MAX_BYTES: usize = 32;
 const ATTRIBUTES_MAX_KEYS: usize = 32;
@@ -430,7 +430,7 @@ const JSON_NUMBER_CHARS: usize = 64;
  * JSON_NUMBER_CHARS characters, or an exponent of three digits. Text that is
  * not JSON is refused too; serde refuses it before this runs.
  */
-fn ambiguous_json(text: &str) -> bool {
+pub(crate) fn ambiguous_json(text: &str) -> bool {
     let bytes = text.as_bytes();
     // One entry per open object (its keys so far) or array (None).
     let mut open: Vec<Option<std::collections::HashSet<String>>> = Vec::new();
@@ -946,16 +946,7 @@ pub fn version_open(
         UNPADDED_CONTENT_SUITE | CONTENT_SUITE => {
             expect_len("envelope", &envelope, VERSION_ENVELOPE_BYTES)?;
             let record = Zeroizing::new(open(&node_key, &envelope, &aad)?);
-            if record.len() != VERSION_RECORD_BYTES {
-                return Err(CoreError::Sealed("Invalid version envelope.".into()));
-            }
-            let plaintext_size =
-                u64::from_be_bytes(record[KEY_BYTES..KEY_BYTES + 8].try_into().expect("8 bytes"));
-            let thumbnail_bytes = u32::from_be_bytes(record[KEY_BYTES + 8..].try_into().expect("4 bytes"));
-            if plaintext_size > MAX_SAFE_INTEGER || thumbnail_bytes > THUMBNAIL_MAX_BYTES {
-                return Err(CoreError::Sealed("Invalid version envelope.".into()));
-            }
-            Ok(ContentKey { key: record[..KEY_BYTES].to_vec().into(), plaintext_size, thumbnail_bytes })
+            read_version_record(&record)
         }
         other => Err(input(format!("Unsupported content suite {other}."))),
     }
@@ -1023,11 +1014,34 @@ fn seal_record(
     plaintext_size: u64,
     thumbnail_bytes: u32,
 ) -> CoreResult<Vec<u8>> {
+    let record = version_record(content_key, plaintext_size, thumbnail_bytes);
+    seal(node_key, &record, &version_context(ctx, suite)?)
+}
+
+/* What a version's envelope and a sent file's (add_files.rs) hold of its bytes: the content key, the size, the thumbnail's length. */
+pub(crate) fn version_record(
+    content_key: &[u8],
+    plaintext_size: u64,
+    thumbnail_bytes: u32,
+) -> Zeroizing<Vec<u8>> {
     let mut record = Zeroizing::new(Vec::with_capacity(VERSION_RECORD_BYTES));
     record.extend_from_slice(content_key);
     record.extend_from_slice(&plaintext_size.to_be_bytes());
     record.extend_from_slice(&thumbnail_bytes.to_be_bytes());
-    seal(node_key, &record, &version_context(ctx, suite)?)
+    record
+}
+
+pub(crate) fn read_version_record(record: &[u8]) -> CoreResult<ContentKey> {
+    let invalid = || CoreError::Sealed("Invalid version envelope.".into());
+    if record.len() != VERSION_RECORD_BYTES {
+        return Err(invalid());
+    }
+    let plaintext_size = u64::from_be_bytes(record[KEY_BYTES..KEY_BYTES + 8].try_into().expect("8 bytes"));
+    let thumbnail_bytes = u32::from_be_bytes(record[KEY_BYTES + 8..].try_into().expect("4 bytes"));
+    if plaintext_size > MAX_SAFE_INTEGER || thumbnail_bytes > THUMBNAIL_MAX_BYTES {
+        return Err(invalid());
+    }
+    Ok(ContentKey { key: record[..KEY_BYTES].to_vec().into(), plaintext_size, thumbnail_bytes })
 }
 
 /// The opened content of one version sealed again under another node key, in

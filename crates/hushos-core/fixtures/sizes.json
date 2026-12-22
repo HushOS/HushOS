@@ -41,6 +41,13 @@
     "report": { "1": 112, "2": 1224 },
     "shareV5": { "87-1024": 6363, "87-768": 5883, "65-1024": 5045 },
     "reportV3": 1704,
+    "addFiles": {
+        "publicKeys": 1600,
+        "box": 1672,
+        "title": 442,
+        "makerRecord": 168,
+        "dropKey": 1704
+    },
     "keyEnvelope": 72,
     "versionEnvelope": { "1": 72, "2": 84, "3": 84 },
     "photo": { "1": 171 },

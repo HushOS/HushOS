@@ -32,6 +32,7 @@ pub use account::recovery::*;
 pub use account::signup::*;
 pub use account::two_step::*;
 pub use account::typed_password::*;
+pub use drive::add_files::*;
 pub use drive::backup_record::*;
 pub use drive::batch::*;
 pub use drive::colour::*;

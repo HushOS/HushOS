@@ -228,7 +228,8 @@ export async function openV3(
  * from it only that the sealer knew the fields. The payload is the key and the
  * SHA-256 of the fields, so an envelope is bound to its context by its content
  * too, and not by the associated data alone. A report is one
- * (drive/reports-v3.ts).
+ * (drive/reports-v3.ts), and a file sent through a link is another
+ * (drive/add-files.ts).
  */
 export type AnonymousKind = {
     /* The HKDF `info`: a kind's own. */
