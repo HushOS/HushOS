@@ -772,6 +772,7 @@ Every account has an invite link (`/r/<code>`, shown under Invite friends in Dri
 - When someone they invited first pays for a plan, the inviter earns `REFERRAL_PAID_BONUS_BYTES` more, up to `REFERRAL_PAID_CAP_BYTES`.
 - `0` turns a reward off.
 - Every reward is a storage entitlement, never money. Rewards are ordinary entitlements, granted when the new account finishes setting up or when Polar reports the first paid order.
+- When either person deletes their account, the other keeps the storage they were given. Nothing left names an inviter who has gone: not their account, nor their invite code.
 
 ### Affiliates
 
@@ -2571,6 +2572,29 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Accounts that invited someone (`20261221225431_referrals_outlive_inviter`)
+
+- Before this release, an account whose invite link anyone had signed up through could not be deleted: the server answered 503, and with billing on it had already stopped the person's plan at Polar. They can delete it now. The plan is stopped only once the deletion has been tried and undone in the database.
+- Loosens the check on `referrals`, and lets its `code` be null. The lock on `referrals` (sign-ups through a link, the Invite friends page, paid orders) lasts until the run commits: the check reads the table once, about 90 ms for a million rows. It waits at most five seconds for the lock (`lock_timeout`) and fails rather than queue requests behind it. Run it again.
+- A container of the previous release beside the new ones deletes such an account too, but leaves its invite code on its friends' rows and on what their sign-ups kept of the link. Once none is left, run this whole, in this order: the first two find the codes by the third's rows.
+
+    ```sql
+    begin;
+    update account_enrollments set intent = intent - 'referral'
+    where lower(intent->>'referral') in (
+        select code from referrals where kind = 'user' and referrer_user_id is null
+    );
+    update account_intents set referral_code = null
+    where lower(referral_code) in (
+        select code from referrals where kind = 'user' and referrer_user_id is null
+    );
+    update referrals set code = null
+    where kind = 'user' and referrer_user_id is null and code is not null;
+    commit;
+    ```
+
+- To roll back, the schema can stay: the previous release writes nothing the new check refuses.
 
 #### Envelopes kept after a move or a rename (`20261220074555_kept_envelopes`)
 

@@ -310,7 +310,7 @@ export const authApi = new Elysia()
             response: { 200: successResponse },
         },
         async ({ sessionToken, body, set }) => {
-            const result = await auth.finishAccountDeletion(sessionToken, body, async (userId) => {
+            const stopBilling = async (userId: string) => {
                 try {
                     await billing.revokeForDeletion(userId);
                 } catch (error) {
@@ -320,7 +320,13 @@ export const authApi = new Elysia()
                         throw new auth.AuthError(error.message, 409, { cause: error });
                     throw error;
                 }
-            });
+            };
+            const result = await auth.finishAccountDeletion(
+                sessionToken,
+                body,
+                // Without billing there is no plan to stop, nor to say was stopped.
+                billing.billingEnabled() ? stopBilling : undefined,
+            );
             set.headers['set-cookie'] = [
                 authCookie('session', null),
                 authCookie('enrollment', null),

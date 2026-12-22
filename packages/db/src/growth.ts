@@ -188,8 +188,7 @@ export async function grantReferralRewards(input: {
             .from(referrals)
             .where(eq(referrals.id, input.referralId))
             .for('update');
-        if (!referral || referral.kind !== 'user' || !referral.referrerUserId)
-            return { referrer: false, referred: false };
+        if (!referral || referral.kind !== 'user') return { referrer: false, referred: false };
         const referred = await grantOnce(
             tx,
             referral.id,
@@ -197,6 +196,8 @@ export async function grantReferralRewards(input: {
             'referred',
             input.bonusBytes,
         );
+        // The inviter deleted their account since the sign-up was counted: the friend keeps theirs.
+        if (!referral.referrerUserId) return { referrer: false, referred };
         const earned = await grantedBytes(tx, referral.referrerUserId, 'referrer');
         const referrer =
             earned + input.bonusBytes <= input.signupCapBytes &&
