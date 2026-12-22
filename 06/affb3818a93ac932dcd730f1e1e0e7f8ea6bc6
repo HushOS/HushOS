@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_bcbec405f9c7da 509,589,621,655,803,824,861,909,929,934,981,1030,1151,1196-1197,1278-1279,1288,1332-1335,1337,1498,1523
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_f4e2dfa0743db3 292,352
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_9e13b19cbb773f 147,384,552,604,626,629,646,821-822,829
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_0d03d4b5944ede 272,353,369,493,835,850,856,874,968,1072,1243,1247-1248
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_8802f350e5aef4 479-480,482,486-489,493-500,510-511
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "06affb3818a93ac932dcd730f1e1e0e7f8ea6bc6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
