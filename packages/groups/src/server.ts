@@ -462,11 +462,19 @@ function larger(identity: IdentityRow) {
     return identity.mlDsaPublicKey.length === SIZES.mlDsa[87].publicKey;
 }
 /*
- * A group key with ML-DSA-87 is made only by a person whose own key is of that size: an app that signs
- * with one knows how to read the other, and no family gets a key its maker's own app can't use.
+ * A first group key with ML-DSA-87, or one that takes over from a smaller, is made only by a person whose
+ * own key is of that size: an app that signs with one knows how to read the other, and no family gets a key
+ * its maker's own app can't use. One that takes over from another ML-DSA-87 key is anybody's to make: it is
+ * signed with the old one, so their app knows the size, and no app goes back to the smaller
+ * (groupSuccessionStatement).
  */
-function mayMakeGroupKey(mlDsaPublicKeyBytes: number, signer: IdentityRow) {
-    return mlDsaPublicKeyBytes !== SIZES.mlDsa[87].publicKey || larger(signer);
+function mayMakeGroupKey(
+    mlDsaPublicKeyBytes: number,
+    signer: IdentityRow,
+    replacedMlDsaPublicKeyBytes: number | null = null,
+) {
+    const large = SIZES.mlDsa[87].publicKey;
+    return mlDsaPublicKeyBytes !== large || replacedMlDsaPublicKeyBytes === large || larger(signer);
 }
 function sameKeys(a: RosterMember, b: RosterMember) {
     return (
@@ -633,7 +641,9 @@ async function checkSuccession(
     );
     if (!signerMlDsa) throw invalid('signer-key');
     const newMlDsaPublicKey = Buffer.from(succession.newMlDsaPublicKey, 'base64url');
-    if (!mayMakeGroupKey(newMlDsaPublicKey.length, signerMlDsa)) throw invalid('group-key');
+    const replaced = Buffer.from(succession.oldMlDsaPublicKey, 'base64url').length;
+    if (!mayMakeGroupKey(newMlDsaPublicKey.length, signerMlDsa, replaced))
+        throw invalid('group-key');
     const parsed = {
         ...statementRow(signed),
         oldVersion: succession.oldVersion,
@@ -693,9 +703,10 @@ function sealerOn(
 
 /*
  * The size of the ML-KEM key each member's entry names, which with the
- * sealer's own keys says what form a seal to them has. An account deleted
- * since has no identity left: its seals are taken for version 2 ones here, and
- * the repository refuses them.
+ * sealer's own keys says what form a seal to them has. Keys nobody had never
+ * get here: checkNextRoster refuses the list that names them. An account
+ * deleted since has no identity left: its seals are taken for version 2 ones,
+ * and the repository refuses them (refuseFutureKeys).
  */
 async function kemSizes(entries: readonly RosterMember[]) {
     const identities = await groupsRepository.identitiesOf([

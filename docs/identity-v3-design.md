@@ -201,6 +201,12 @@ A family key only changes today when a manager leaves, is removed or stops being
 
 **Managers who stay on an old app.** One manager who hasn't opened a new app holds the change back, and the family keeps its old key until they do, stop being a manager, or leave. Everything works meanwhile. There is no date after which it goes ahead without them. One case doesn't wait: if a manager leaves, the key has to change at once, and an upgraded manager then makes the larger one. The one who hasn't opened HushOS gets it sealed to the key they have, and needs a new app to open it, which they need for everything else by then.
 
+**A family key never goes back to the smaller size.** Once it is an ML-DSA-87 one, only another ML-DSA-87 one can replace it. That holds for a manager whose keys in the list are still version 2 as well: when another manager leaves or is removed, their app makes a larger key and signs the change with the family's old one and their own version 2 keys. Three rules say so:
+
+- **The statement can't be written.** There is no form of it that leads from 87 to 65, so no app makes one, and no app and no server reads one.
+- **The server takes an ML-DSA-87 key from a manager on version 2 only where it replaces another.** They have signed with the old one, so their app knows the size. The first larger key, for a new family or in place of an ML-DSA-65 one, has to come from somebody whose own listed key is ML-DSA-87.
+- **So nothing has to be brought forward again.** The automatic change runs at most once in a family's life.
+
 **Two devices at once.** Two things keep it to one change:
 
 - **One device is meant to do it:** the one whose list put the last manager's new keys in, right after the server has taken that list. Any other manager's device waits: it does it only if it is still due a day after that device first saw that it was. That covers a phone switched off in between, and a manager on version 2 who stopped being one.

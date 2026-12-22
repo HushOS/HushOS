@@ -9,10 +9,18 @@ import {
     signInvitation,
     type GroupInvitation,
 } from '@hushos/crypto/invitation';
+import { groupKeyPair, rosterDigest, signGroup } from '@hushos/crypto/groups';
 import { scopedId } from '@hushos/db';
 import * as driveServer from '@hushos/drive/server';
 import { db } from '../../db/src/client';
-import { driveLinks, driveNodes, groupKeySuccessions, groupRosters } from '../../db/src/schema';
+import {
+    areaGrants,
+    driveLinks,
+    driveNodes,
+    groupKeySeals,
+    groupKeySuccessions,
+    groupRosters,
+} from '../../db/src/schema';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import {
     ORGANIZER,
@@ -37,6 +45,7 @@ import {
     type Member,
     type SealForm,
 } from '../test/kit';
+import type { SignedStatementWire } from './api';
 import { INVITATION_DAYS } from './protocol';
 import * as groups from './server';
 
@@ -126,6 +135,41 @@ describe('a group key of either size', () => {
                 }),
             ),
         ).toEqual({ code: 'invalid', reason: 'group-key' });
+    });
+
+    test('a manager still on version 2 keys can replace a larger one, by another as large and never by a smaller', async () => {
+        const fam = await family(await upgraded());
+        const older = await member();
+        await admitted(fam, older, ['members']);
+        const [{ revision }, at] = [await head(fam.groupId), await position(fam)];
+        const post = async (succession: SignedStatementWire) =>
+            groups.postSuccession(older.userId, fam.groupId, {
+                expectedRevision: revision,
+                succession,
+                seals: [
+                    await sealWire(fam.groupId, older.who, older.who, at, 2),
+                    await sealWire(fam.groupId, older.who, fam.organizer.who, at, 2),
+                ],
+            });
+        const old = fam.h.keys[0]!;
+        const larger = await fam.h.succession(older.who);
+        // No app makes this statement, so it is written by hand, in the form a key of the smaller size has.
+        const parts = JSON.parse(new TextDecoder().decode(larger.statement)) as unknown[];
+        const small = (await groupKeyPair(randomBytes(64), 'ml-dsa-65')).publicKey;
+        parts.splice(5, 2);
+        parts[1] = 1;
+        parts[7] = small.ed25519PublicKey;
+        parts[8] = small.mlDsaPublicKey;
+        const statement = new TextEncoder().encode(JSON.stringify(parts));
+        const smaller = wire({
+            statement,
+            signature: await signGroup(statement, old),
+            signerSignature: await signIdentity(statement, older.who.signer),
+        });
+        expect(await refusal(post(smaller))).toEqual({ code: 'invalid', reason: 'succession' });
+        expect(await post(wire(larger))).toMatchObject({ groupKeyVersion: 2 });
+        const next = await nextRoster(fam, older, entries(fam.h));
+        await groups.postRoster(older.userId, fam.groupId, next.call);
     });
 
     test('a family made before the upgrade moves to the larger key once its manager has the larger keys', async () => {
@@ -271,6 +315,55 @@ describe('a member’s keys on the list', () => {
                 }),
             ),
         ).toEqual({ code: 'invalid', reason: 'rollback' });
+    });
+
+    test('an entry that names keys its member never had is refused, and the seal and grant sent with it aren’t stored', async () => {
+        const fam = await family();
+        const other = await member();
+        await admitted(fam, other, ['members']);
+        const before = other.who;
+        await upgradeIdentity(other);
+        const [now, old] = [other.who.entry(['members']), before.entry(['members'])];
+        const strangers = (await member()).who.entry(['members']);
+        const stored = async () => ({
+            head: await head(fam.groupId),
+            seals: await db.select().from(groupKeySeals).orderBy(groupKeySeals.holderUserId),
+            grants: await db.select().from(areaGrants).orderBy(areaGrants.granteeUserId),
+        });
+        const first = await stored();
+        for (const entry of [
+            // Their own two sets mixed, either way round, and somebody else's.
+            { ...now, kemPublicKeyDigest: old.kemPublicKeyDigest },
+            { ...now, mlDsaPublicKeyDigest: old.mlDsaPublicKeyDigest },
+            { ...strangers, userId: other.userId, keyVersion: now.keyVersion },
+        ]) {
+            const signed = await forgedRoster(fam, fam.organizer, (roster) => ({
+                ...roster,
+                members: roster.members.map((at) =>
+                    at.userId === other.userId
+                        ? { ...entry, sinceVersion: roster.rosterVersion }
+                        : at,
+                ),
+            }));
+            const at = {
+                rosterVersion: first.head.rosterVersion + 1,
+                rosterDigest: await rosterDigest(signed.statement),
+            };
+            // Of the smaller form, which is what `kemSizes` asks for when it finds no such keys.
+            const to = [fam.organizer.who, other.who, at] as const;
+            const form = { recipient: before };
+            expect(
+                await refusal(
+                    groups.postRoster(fam.organizer.userId, fam.groupId, {
+                        expectedRevision: first.head.revision,
+                        roster: wire(signed),
+                        seals: [await sealWire(fam.groupId, ...to, 1, form)],
+                        grants: [await grantWire(fam.groupId, fam.areaId, 1, ...to, form)],
+                    }),
+                ),
+            ).toEqual({ code: 'invalid', reason: 'roster-chain' });
+        }
+        expect(await stored()).toEqual(first);
     });
 
     test('a family made just before the upgrade still lands after it, as the same bytes', async () => {
