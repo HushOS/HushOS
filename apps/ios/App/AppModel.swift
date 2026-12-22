@@ -693,6 +693,14 @@ final class AppModel {
     /* Signed in with words this phone made that wait to be checked (WordsWaiting): the kit shows before the drive. */
     private(set) var wordsWaiting = false
 
+    /*
+     * The words waiting were made here just now, with the app in front ever since: the only ones shown without the
+     * phone's check, once. The same words at a later start, or after the app was away, ask (PhraseCheck).
+     */
+    private var phraseMade = false
+    func takePhraseMade() -> Bool { defer { phraseMade = false }; return phraseMade }
+    func leftScreen() { phraseMade = false }
+
     func startSignup() { signingUp = true }
 
     /*
@@ -748,6 +756,7 @@ final class AppModel {
         }
         await anotherAccount(since: previous)
         signupDone()
+        phraseMade = UIApplication.shared.applicationState != .background
         signedIn(user)
         return true
     }

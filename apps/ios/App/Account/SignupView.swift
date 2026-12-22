@@ -318,13 +318,10 @@ private struct SignupDetails: View {
  */
 struct FirstKitView: View {
     @Environment(AppModel.self) private var model
-    @State private var phrase: String?
-    /* The recovery version of the words shown: the check confirms these, never a kit replaced since. */
-    @State private var version: UInt64?
-    @State private var error = ""
+    /* Words made just now are shown at once; the same words at a later start, or after the app was away, ask. */
+    @State private var check: PhraseCheck<WordsToCheck>?
     @State private var saved = false
-    @State private var checking = false
-    @State private var attempt = 0
+    @State private var checking: WordsToCheck?
 
     var body: some View {
         NavigationStack {
@@ -333,7 +330,8 @@ struct FirstKitView: View {
                     Text("If you forget your password, these words are the only way back into your account.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
-                if let phrase {
+                PhraseSections(check: check) { words in
+                    let phrase = words.phrase
                     Section { PhraseGrid(phrase: phrase, columns: 3).padding(.vertical, Alpine.Space.s2).alpineRow() }
                     Section {
                         // Not filled: the screen's one filled button is Continue, below.
@@ -345,50 +343,52 @@ struct FirstKitView: View {
                     } footer: {
                         Text("Print it, save it to Files, or write the words down, and keep it somewhere safe.")
                     }
-                    SavedCheck(saved: $saved, title: "Continue") { checking = true }
-                } else if !error.isEmpty {
-                    Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() }
-                    Section {
-                        Button { attempt += 1 } label: { Text("Try again").frame(maxWidth: .infinity) }
-                            .buttonStyle(PrimaryCapsuleStyle())
-                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-                    }
-                } else {
-                    Section { ProgressView().frame(maxWidth: .infinity).alpineRow() }
+                    SavedCheck(saved: $saved, title: "Continue") { checking = words }
                 }
             }
             .alpineGrouped()
             .navigationTitle("Save your recovery kit")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $checking) {
-                if let phrase {
-                    CheckWordsView(phrase: phrase, recoveryVersion: version, done: {
-                        NoticeCenter.shared.show("Recovery phrase saved")
-                        model.wordsChecked()
-                    }, sessionEnded: { model.sessionLost() })
-                }
+            .navigationDestination(item: $checking) { words in
+                CheckWordsView(phrase: words.phrase, recoveryVersion: words.version, done: {
+                    NoticeCenter.shared.show("Recovery phrase saved")
+                    model.wordsChecked()
+                }, sessionEnded: { model.sessionLost() })
             }
-            // Loaded again when the session is replaced (a sign-in from the Files app): the words are that session's.
-            .task(id: "\(attempt) \(model.vault.map { ObjectIdentifier($0).hashValue } ?? 0)") { await load() }
+            .phraseGate(check, inFront: checking == nil)
+            // Again when the session is replaced (a sign-in from the Files app): the words are that session's.
+            .task(id: model.vault.map { ObjectIdentifier($0).hashValue } ?? 0) { await prepare() }
         }
     }
 
-    private func load() async {
-        error = ""
+    private func prepare() async {
+        check = nil
         // Checked already (on the web, or before this phone was stopped): nothing waits.
-        if let key = try? await Auth.recoveryKey(), key.confirmed { model.wordsChecked(); return }
-        guard let vault = model.vault else { error = "Your recovery phrase didn’t open. Try again."; return }
-        phrase = nil
-        version = nil
-        do { (phrase, version) = try await vault.recoveryPhraseAndVersion() } catch {
-            // The session ended under this screen (it stands in for the drive, so the drive's own signed-out alert
-            // isn't here): back to sign-in, the words still marked as waiting, so they come first after it. Unless a
-            // sign-in has replaced that session since: then Try again uses the new one.
-            if case AuthError.sessionEnded(let tag) = error, tag == nil || tag == SharedKeychain.session?.tag {
-                model.sessionLost()
-                return
+        let model = model
+        if let key = try? await Self.minding(model, { try await Auth.recoveryKey() }), key.confirmed { model.wordsChecked(); return }
+        // The session ended: sign-in is on screen, and nobody is asked for a check first.
+        guard !Task.isCancelled, model.state == .signedIn else { return }
+        check = PhraseCheck(justMade: model.takePhraseMade(), password: { typed in
+            try await Self.minding(model) { try await Devices.checkPassword(typed) }
+        }) { pass in
+            try await Self.minding(model) {
+                guard let vault = model.vault else { throw AuthError.message("Your recovery phrase didn’t open. Try again.") }
+                let words = try await vault.recoveryPhrase(pass)
+                if words.confirmed { model.wordsChecked() }
+                return WordsToCheck(phrase: words.phrase, version: words.version)
             }
-            self.error = ErrorWords.say(error, otherwise: "Your recovery phrase didn’t open. Try again.") ?? ""
+        }
+    }
+
+    /*
+     * The session ended under this screen (it stands in for the drive, so the drive's own signed-out alert isn't here):
+     * back to sign-in, the words still marked as waiting, so they come first after it. Unless a sign-in has replaced
+     * that session since: then Try again uses the new one.
+     */
+    private static func minding<T>(_ model: AppModel, _ work: @MainActor () async throws -> T) async throws -> T {
+        do { return try await work() } catch {
+            if case AuthError.sessionEnded(let tag) = error, tag == nil || tag == SharedKeychain.session?.tag { model.sessionLost() }
+            throw error
         }
     }
 }

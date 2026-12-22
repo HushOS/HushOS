@@ -136,6 +136,16 @@ public enum Devices {
         return ["attemptToken": attemptToken, "finishLoginRequest": finish.request]
     }
 
+    /*
+     * Returns when `password` is the account's; a wrong one throws. The exchange proves it on this phone (the core opens
+     * the server's reply only with the right password), so nothing is finished or changed there.
+     */
+    public static func checkPassword(_ password: String) async throws {
+        try await PasswordTurn.take()
+        defer { PasswordTurn.shared.leaveSoon() }
+        _ = try await passwordProof(password)
+    }
+
     /* Signs another device out at once; the server refuses this phone (sign out instead). */
     public static func remove(_ id: String, password: String) async throws {
         try await PasswordTurn.take()

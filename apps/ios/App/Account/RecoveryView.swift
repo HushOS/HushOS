@@ -469,9 +469,18 @@ private struct NewPhraseStep: View {
     let account: RecoveredAccount
     let finish: () -> Void
     @State private var saved = false
-    @State private var checking = false
+    @State private var checking: WordsToCheck?
+    /* The words just made, shown at once; asked for like any others once the app was away. */
+    @State private var check: PhraseCheck<String>
     /* The reset did not sign the app in: the words are shown from memory, in the web's panel and its words (`StepWords.newPhrase…`). */
     private var held: Bool { account.user == nil }
+
+    init(account: RecoveredAccount, finish: @escaping () -> Void) {
+        self.account = account
+        self.finish = finish
+        let shown = UIApplication.shared.applicationState != .background
+        _check = State(initialValue: PhraseCheck(justMade: shown, memoryOnly: account.user == nil || !account.certain) { _ in account.phrase })
+    }
 
     var body: some View {
         Form {
@@ -482,27 +491,30 @@ private struct NewPhraseStep: View {
                     : "Your old phrase no longer works. Save these 24 words before you leave this page.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
-            Section {
-                PhraseGrid(phrase: account.phrase, columns: 3).padding(.vertical, Alpine.Space.s2).alpineRow()
-            } footer: {
-                if held { Text(StepWords.newPhraseOnce) }
+            PhraseSections(check: check) { phrase in
+                Section {
+                    PhraseGrid(phrase: phrase, columns: 3).padding(.vertical, Alpine.Space.s2).alpineRow()
+                } footer: {
+                    if held { Text(StepWords.newPhraseOnce) }
+                }
+                Section {
+                    Button {
+                        // The new recovery key came with the reset: with no session there is nothing to read it back with.
+                        let recovery = try? JSONSerialization.jsonObject(with: account.recovery) as? [String: Any]
+                        Task { await KitShare.present(phrase: account.phrase, email: account.email, accountId: account.userId, recovery: recovery) }
+                    } label: { Text("Save the kit").frame(maxWidth: .infinity) }
+                        .buttonStyle(PrimaryCapsuleStyle())
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+                SavedCheck(saved: $saved, title: held ? StepWords.newPhraseSaved : "Continue") { checking = WordsToCheck(phrase: phrase, version: account.recoveryVersion) }
             }
-            Section {
-                Button {
-                    // The new recovery key came with the reset: with no session there is nothing to read it back with.
-                    let recovery = try? JSONSerialization.jsonObject(with: account.recovery) as? [String: Any]
-                    Task { await KitShare.present(phrase: account.phrase, email: account.email, accountId: account.userId, recovery: recovery) }
-                } label: { Text("Save the kit").frame(maxWidth: .infinity) }
-                    .buttonStyle(PrimaryCapsuleStyle())
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-            }
-            SavedCheck(saved: $saved, title: held ? StepWords.newPhraseSaved : "Continue") { checking = true }
         }
         .alpineGrouped()
         .navigationTitle(held ? StepWords.newPhraseTitle : "Your new recovery phrase")
-        .navigationDestination(isPresented: $checking) {
+        .phraseGate(check, inFront: checking == nil)
+        .navigationDestination(item: $checking) { words in
             // With no session the check is only made here; it is recorded at the sign-in that follows.
-            CheckWordsView(phrase: account.phrase, recoveryVersion: account.recoveryVersion, records: account.user != nil) {
+            CheckWordsView(phrase: words.phrase, recoveryVersion: words.version, records: account.user != nil) {
                 if account.user != nil { NoticeCenter.shared.show("Recovery phrase saved") }
                 finish()
             }

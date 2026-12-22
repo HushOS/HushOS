@@ -39,6 +39,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /* Words shown without asking are for whoever made them, while the app stays in front (DriveViewModel.phraseCheck). */
+    override fun onStart() {
+        super.onStart()
+        model.onScreen(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) model.onScreen(false)
+    }
+
     override fun onResume() {
         super.onResume()
         model.resumed()

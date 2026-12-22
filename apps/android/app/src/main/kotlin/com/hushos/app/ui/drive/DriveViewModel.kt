@@ -2335,6 +2335,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     val user = recovered.user
                     if (user != null) {
                         recovery = RecoveryFlow(RecoveryStep.NEW_PHRASE, email = enrollment.email, newPhrase = recovered.phrase)
+                        phraseMade = onScreen
                         signedIn(user)
                     } else {
                         // No session came of it: the words are shown from here, over everything, and the marker stays
@@ -2520,7 +2521,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             result.fold(
                 { user ->
                     if (user == null) signup = SignupFlow(SignupStep.CREATED, email = enrollment.email)
-                    else { signup = SignupFlow(SignupStep.PHRASE, email = enrollment.email); signedIn(user) }
+                    else { signup = SignupFlow(SignupStep.PHRASE, email = enrollment.email); phraseMade = onScreen; signedIn(user) }
                 },
                 {
                     if (!created) signup = signup?.copy(pending = false, error = com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER))
@@ -2848,7 +2849,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun revokeLink(link: LinkView, item: Opened): StopWords.Stop = viewModelScope.async { stopNow(listOf(null to { it.revokeLink(link, item) }), item) }.await()
 
     suspend fun report(item: Opened, category: String, reason: String, email: String?): Boolean? = io { it.report(item, category, reason, email) }
-    suspend fun recoveryPhrase(): String? = io { it.recoveryPhrase() }
     suspend fun contacts(): List<ContactPin>? = io { it.contacts() }
     /* `failure` hears why the words couldn’t be opened, for the sheet to say in place. */
     suspend fun ownFingerprint(failure: ((String) -> Unit)? = null): String? = io(failure) { it.currentOwnFingerprint() }
@@ -3067,7 +3067,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return@launch
         }
         val signedInAs = keys.user
-        if (signedInAs != null) signedIn(signedInAs)
+        if (signedInAs != null) { phraseMade = onScreen; signedIn(signedInAs) }
         // No session came of it: the words from memory, and the sign-in after them. Or one did, on the account as it
         // was, and nothing confirmed the rotation: the person stays in the app, and the words are shown from memory
         // all the same (the account would only show the old ones), with "keep both".
@@ -3246,13 +3246,45 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The phrase, the recovery key for the kit file, and whether the phrase was confirmed as saved. */
     data class RecoveryKit(val phrase: String, val recovery: org.json.JSONObject, val confirmed: Boolean)
 
-    suspend fun recoveryKit(): RecoveryKit? {
-        val phrase = recoveryPhrase() ?: return null
+    private suspend fun recoveryKit(pass: com.hushos.app.data.account.PhrasePass): RecoveryKit? {
+        val phrase = io { it.recoveryPhrase(pass) } ?: return null
         val asked = Shared.session(context)
         val backup = withContext(Dispatchers.IO) { runCatching { Auth.recoveryBackup(context) } }
         if (backup.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
         val (recovery, confirmed) = backup.getOrNull() ?: return null
         return RecoveryKit(phrase, recovery, confirmed)
+    }
+
+    /*
+     * The check before the account's words are on screen (PhraseCheck), for a screen just opened. `fresh`: a screen for
+     * words this phone made. They are shown without asking only if it made them just now, with the app in front
+     * (`phraseMade`), and once: the same words at a later start, or after the app was away, ask.
+     */
+    internal fun phraseCheck(fresh: Boolean): com.hushos.app.data.account.PhraseCheck<RecoveryKit> {
+        val made = phraseMade && fresh
+        phraseMade = false
+        return com.hushos.app.data.account.PhraseCheck(viewModelScope, justMade = made, system = ::askScreenLock, password = ::checkPassword, read = ::recoveryKit)
+    }
+
+    /* The same for words only this phone's memory holds (heldWords), with no session left to check a password with. */
+    internal fun phraseCheck(held: HeldWords): com.hushos.app.data.account.PhraseCheck<RecoveryKit> =
+        com.hushos.app.data.account.PhraseCheck(viewModelScope, justMade = onScreen, memoryOnly = true, system = ::askScreenLock, password = {}, read = { held.kit })
+
+    private suspend fun askScreenLock() = com.hushos.app.ui.account.ScreenLock.ask(context, com.hushos.app.data.account.PhraseAskWords.ASK)
+
+    /* Throws unless `password` is the account's. */
+    private suspend fun checkPassword(password: String) {
+        val asked = Shared.session(context)
+        change { Auth.checkPassword(context, password) }.onFailure { if (it is NotAuthenticated) sessionEnded(asked); throw it }
+    }
+
+    /* Whether MainActivity is on screen, and whether new words were made while it was. */
+    private var onScreen = false
+    private var phraseMade = false
+
+    internal fun onScreen(now: Boolean) {
+        onScreen = now
+        if (!now) phraseMade = false
     }
 
     /* After the check: the server records that this phrase was saved. */

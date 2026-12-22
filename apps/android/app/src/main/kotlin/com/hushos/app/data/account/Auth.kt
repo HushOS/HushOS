@@ -888,6 +888,15 @@ object Auth {
         return JSONObject().put("attemptToken", started.getString("attemptToken")).put("finishLoginRequest", finish.request)
     }
 
+    /*
+     * Returns when `password` is the account's; a wrong one throws. The exchange proves it on this phone (the core opens
+     * the server's reply only with the right password), so nothing is finished or changed there.
+     */
+    fun checkPassword(context: Context, password: String) {
+        val session = sessionOf(context)
+        passwordTurn { passwordProof(session, password) }
+    }
+
     /* Signs another device out at once; the server refuses this phone (sign out instead). */
     fun removeDevice(context: Context, id: String, password: String) {
         val session = sessionOf(context)

@@ -187,6 +187,14 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Nothing names a file on the Lock Screen. The Live Activity and transfer notifications carry counts, and a finished summary's second line says where a tap goes (Android's words).
 - The app covers itself in the app switcher (`PrivacyCover`, a window above sheets).
 - `PhraseGrid` hides the words while the screen is captured.
+- Nothing shows the 24 words before `PhraseCheck` says so (`HushOSKit/Account/PhraseCheck.swift`; Android's `PhraseCheck.kt` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
+    - It asks the phone (`ScreenLock`: Face ID, Touch ID or the passcode), every time a screen of words opens.
+    - No passcode on the phone: the account's password (`Devices.checkPassword`). Too many wrong tries is a no, never the way to the password.
+    - Words made just now are shown at once (`AppModel.takePhraseMade`), once, and only while the app has stayed in front.
+    - The app goes to the background: the words go, with the kit's share sheet, and coming back asks. Face ID's own prompt only makes the app inactive.
+    - Words only in memory, with no certain session, are shown on a phone that can't check: they are nowhere else.
+    - A new screen of words uses `PhraseSections` and `phraseGate`.
+    - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
 - Copies to the pasteboard are local-only and expire.
 
 ### Keyboards and password fields

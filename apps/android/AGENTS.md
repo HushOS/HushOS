@@ -483,6 +483,17 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - A sign-up link opened while signed in is not used: a notice says to sign out first, and the link stays good.
     - It waits for the server to answer for the stored session (`sessionPending`): one that has ended uses the link. Test: `aSignUpLinkWaitsForTheSessionCheck`.
 
+### The recovery phrase on screen
+
+- Nothing shows the 24 words before `PhraseCheck` says so (`data/account/PhraseCheck.kt`; iPhone's `PhraseCheck.swift` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
+    - It asks the phone (`ScreenLock`: a face, a finger or the PIN), every time a page of words opens.
+    - No screen lock on the phone: the account's password (`Auth.checkPassword`). Too many wrong tries is a no, never the way to the password.
+    - Words made just now are shown at once (`DriveViewModel.phraseMade`), once, and only while the app has stayed in front.
+    - The app leaves the screen: the words go, and coming back asks. A rotation is not leaving.
+    - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
+- A new page of words uses `PhraseGate` and `PhraseAsk`.
+- It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
+
 ## Data and sync
 
 ### Mirror and catalogue

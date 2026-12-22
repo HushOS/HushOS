@@ -847,6 +847,17 @@ struct PhraseGrid: View {
 /* Save the kit: the web's kit file through the share sheet (Print, Save to Files, AirDrop). */
 @MainActor
 enum KitShare {
+    private static weak var sheet: UIActivityViewController?
+    private static var folder: URL?
+
+    /* The app left the screen: whoever comes back to it hasn't been checked, so the kit isn't waiting there to be sent. */
+    static func close() {
+        sheet?.dismiss(animated: false)
+        sheet = nil
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        folder = nil
+    }
+
     /* `recovery`: the recovery key when the caller holds it (a rotation's, before any session can read it back); else it is read from the account. */
     static func present(phrase: String, email: String, accountId: String, recovery: [String: Any]? = nil) async {
         let envelope: [String: Any]
@@ -862,6 +873,9 @@ enum KitShare {
         // The kit holds the phrase in plain text: gone once the sheet has handed it on or was dismissed.
         sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: directory) }
         guard let top = TextPrompt.topController() else { try? FileManager.default.removeItem(at: directory); return }
+        // Read from the server meanwhile: the app may have left the screen since the button was pressed.
+        guard UIApplication.shared.applicationState != .background else { try? FileManager.default.removeItem(at: directory); return }
+        (Self.sheet, folder) = (sheet, directory)
         top.present(sheet, animated: true)
     }
 }
@@ -870,14 +884,11 @@ struct RecoveryPhraseSheet: View {
     @Environment(DriveStore.self) private var store
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var phrase: String?
-    @State private var error = ""
+    /* Asked every time the sheet opens, and again after the app was away. */
+    @State private var check: PhraseCheck<(phrase: String, version: UInt64, confirmed: Bool)>?
     @State private var copied = false
-    /* Whether the server has this phrase marked as saved, and the version to confirm; nil until known. */
-    @State private var confirmed: Bool?
-    @State private var version: UInt64 = 0
     @State private var saved = false
-    @State private var checking = false
+    @State private var checking: WordsToCheck?
 
     var body: some View {
         NavigationStack {
@@ -886,7 +897,8 @@ struct RecoveryPhraseSheet: View {
                     Text("These 24 words get you back in if you forget your password. Keep them somewhere private and offline.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
-                if let phrase {
+                PhraseSections(check: check) { words in
+                    let phrase = words.phrase
                     Section { PhraseGrid(phrase: phrase).padding(.vertical, Alpine.Space.s2).alpineRow() }
                     BareSection {
                         HStack(spacing: Alpine.Space.s2) {
@@ -903,13 +915,9 @@ struct RecoveryPhraseSheet: View {
                         }
                     }
                     // Not yet marked as saved: say so, then pick three words back, as on the web and Android.
-                    if confirmed == false {
-                        SavedCheck(saved: $saved, title: "Check three words") { checking = true }
+                    if !words.confirmed {
+                        SavedCheck(saved: $saved, title: "Check three words") { checking = WordsToCheck(phrase: phrase, version: words.version) }
                     }
-                } else if !error.isEmpty {
-                    Text(error).foregroundStyle(Alpine.danger).alpineRow()
-                } else {
-                    ProgressView("Opening…").frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
             }
             .listStyle(.insetGrouped)
@@ -917,17 +925,11 @@ struct RecoveryPhraseSheet: View {
             .navigationTitle("Recovery phrase")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .navigationDestination(isPresented: $checking) {
-                if let phrase {
-                    CheckWordsView(phrase: phrase, recoveryVersion: version) { store.notify("Recovery phrase saved"); dismiss() }
-                }
+            .navigationDestination(item: $checking) { words in
+                CheckWordsView(phrase: words.phrase, recoveryVersion: words.version) { store.notify("Recovery phrase saved"); dismiss() }
             }
-            .task {
-                do { phrase = try await store.vault.recoveryPhrase() } catch {
-                    if let words = ErrorWords.say(error) { self.error = words }
-                }
-                if let key = try? await Auth.recoveryKey() { confirmed = key.confirmed; version = key.envelope.recoveryVersion }
-            }
+            .phraseGate(check, inFront: checking == nil)
+            .onAppear { if check == nil { check = PhraseCheck { [store] in try await store.vault.recoveryPhrase($0) } } }
         }
     }
 }
@@ -940,8 +942,10 @@ struct ResetKeysSheet: View {
     @State private var pending = false
     @State private var error = ""
     @State private var phrase: String?
+    /* The new words, shown at once; asked for like any others once the app was away. */
+    @State private var check: PhraseCheck<String>?
     @State private var saved = false
-    @State private var checking = false
+    @State private var checking: WordsToCheck?
     @State private var step = StepUpModel(.masterKey)
     /* The new recovery key, for the kit file: no session is left to read it with while the sign-in waits. */
     @State private var recovery = NewRecoveryKey()
@@ -958,7 +962,7 @@ struct ResetKeysSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let phrase {
+                if let check {
                     Section {} header: {
                         // Not signed in again (the sign-in waits for these words): the web's panel, in its words. Nothing could
                         // say whether the rotation was made (its reply was lost): the words are shown, and the old ones kept.
@@ -967,21 +971,23 @@ struct ResetKeysSheet: View {
                             : "Your old phrase and any printed kit no longer work. Save these 24 words instead.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                     }
-                    Section {
-                        PhraseGrid(phrase: phrase, columns: 3).padding(.vertical, Alpine.Space.s2).alpineRow()
-                    } footer: {
-                        if signInAfter { Text(StepWords.newPhraseOnce) }
-                    }
-                    Section {
-                        VStack(spacing: Alpine.Space.s2) {
-                            Button { Task { await KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "", recovery: recovery.value) } } label: {
-                                Text("Save the kit").frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(PrimaryCapsuleStyle())
+                    PhraseSections(check: check) { phrase in
+                        Section {
+                            PhraseGrid(phrase: phrase, columns: 3).padding(.vertical, Alpine.Space.s2).alpineRow()
+                        } footer: {
+                            if signInAfter { Text(StepWords.newPhraseOnce) }
                         }
-                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                        Section {
+                            VStack(spacing: Alpine.Space.s2) {
+                                Button { Task { await KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "", recovery: recovery.value) } } label: {
+                                    Text("Save the kit").frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(PrimaryCapsuleStyle())
+                            }
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                        }
+                        SavedCheck(saved: $saved, title: signInAfter ? StepWords.newPhraseSaved : "I’ve saved it") { checking = WordsToCheck(phrase: phrase) }
                     }
-                    SavedCheck(saved: $saved, title: signInAfter ? StepWords.newPhraseSaved : "I’ve saved it") { checking = true }
                 } else {
                     Section {} header: {
                         VStack(alignment: .leading, spacing: Alpine.Space.s2) {
@@ -1008,33 +1014,33 @@ struct ResetKeysSheet: View {
             // Not while the rotation is out: its new words come back to this sheet, and dismissed it would show them nowhere.
             .toolbar { if phrase == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }
             .interactiveDismissDisabled(phrase != nil || pending)
-            .navigationDestination(isPresented: $checking) {
-                if let phrase {
-                    // The new phrase's version: read after the reset, since the server made it.
-                    // No session is left to record the check with while the sign-in waits: the app records it once signed in.
-                    // Nothing confirmed the rotation: the account may still hold its old phrase, and a check of these words is not recorded against it.
-                    CheckWordsView(phrase: phrase, recoveryVersion: nil, records: !signInAfter && !uncertain) {
-                        NoticeCenter.shared.show("Recovery phrase saved")
-                        guard signInAfter, let email = model.user?.email, let userId = model.user?.id else {
-                            model.ownChange.released()
-                            dismiss()
-                            // A session that ended while the words were held was not said then: it is asked about now
-                            // (nothing is shown when it is still live).
-                            Task { await model.sessionEnded() }
-                            return
-                        }
-                        // Whose words were checked, where, and which: recorded only at a sign-in that is theirs.
-                        model.ownChange.wordsChecked(uncertain ? nil : CheckedWords(userId: userId, origin: model.origin, recoveryVersion: recoveryVersion))
-                        let (model, password) = (model, password)
+            .phraseGate(check, inFront: checking == nil)
+            .navigationDestination(item: $checking) { words in
+                let phrase = words.phrase
+                // The new phrase's version: read after the reset, since the server made it.
+                // No session is left to record the check with while the sign-in waits: the app records it once signed in.
+                // Nothing confirmed the rotation: the account may still hold its old phrase, and a check of these words is not recorded against it.
+                CheckWordsView(phrase: phrase, recoveryVersion: nil, records: !signInAfter && !uncertain) {
+                    NoticeCenter.shared.show("Recovery phrase saved")
+                    guard signInAfter, let email = model.user?.email, let userId = model.user?.id else {
+                        model.ownChange.released()
                         dismiss()
-                        Task {
-                            // Muted until the sign-in has answered: a late 401 from the old session says nothing over it.
-                            // A second step that names these words' recovery key is answered with them; any other is the person's.
-                            let signedIn = try? await model.signIn(email: email, password: password, holding: (phrase, recovery.value?["wrappingSalt"] as? String ?? ""))
-                            model.ownChange.settled()
-                            // No sign-in (no connection): the ended session is said now, as it would have been.
-                            if signedIn == nil { await model.sessionEnded() }
-                        }
+                        // A session that ended while the words were held was not said then: it is asked about now
+                        // (nothing is shown when it is still live).
+                        Task { await model.sessionEnded() }
+                        return
+                    }
+                    // Whose words were checked, where, and which: recorded only at a sign-in that is theirs.
+                    model.ownChange.wordsChecked(uncertain ? nil : CheckedWords(userId: userId, origin: model.origin, recoveryVersion: recoveryVersion))
+                    let (model, password) = (model, password)
+                    dismiss()
+                    Task {
+                        // Muted until the sign-in has answered: a late 401 from the old session says nothing over it.
+                        // A second step that names these words' recovery key is answered with them; any other is the person's.
+                        let signedIn = try? await model.signIn(email: email, password: password, holding: (phrase, recovery.value?["wrappingSalt"] as? String ?? ""))
+                        model.ownChange.settled()
+                        // No sign-in (no connection): the ended session is said now, as it would have been.
+                        if signedIn == nil { await model.sessionEnded() }
                     }
                 }
             }
@@ -1065,6 +1071,7 @@ struct ResetKeysSheet: View {
                 // Held too when a session was kept but nothing confirmed the rotation: if it landed after all, that session
                 // ends, and "You've been signed out" must not come up over words nobody has saved yet.
                 if signInAfter || uncertain { model.ownChange.hold() } else { model.ownChange.ended() }
+                check = PhraseCheck(justMade: UIApplication.shared.applicationState != .background, memoryOnly: signInAfter || uncertain) { _ in made.phrase }
             } catch {
                 model.ownChange.ended()
                 if let words = await step.failed(error) { self.error = words }
