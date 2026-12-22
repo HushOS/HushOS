@@ -8,6 +8,7 @@
  *   bun run verify --all            every suite, whatever changed
  *   bun run verify --specs tar,csp  these browser specs as well
  *   bun run verify --base <ref>     compare with this instead of origin/main
+ *   bun run verify --workers 2      this many browser specs at once, not playwright.config.ts's
  *
  * Lint, format and typecheck always run. The rest depends on the files changed:
  * - unit tests: those that import a changed source file, and the few that read the source itself.
@@ -48,6 +49,7 @@ const { values: options } = parseArgs({
         base: { type: 'string', default: 'origin/main' },
         list: { type: 'boolean', default: false },
         specs: { type: 'string', default: '' },
+        workers: { type: 'string' },
     },
 });
 
@@ -61,6 +63,9 @@ function git(...args: string[]) {
     if (!result.success) fail(`git ${args.join(' ')} failed:\n${result.stderr.toString().trim()}`);
     return result.stdout.toString();
 }
+
+if (options.workers !== undefined && !/^[1-9]\d*$/.test(options.workers))
+    fail(`--workers takes a number from 1 up, not "${options.workers}".`);
 
 /* What differs from where this branch left the base: commits, the working tree and new files. */
 const from = git('merge-base', options.base, 'HEAD').trim();
@@ -355,6 +360,7 @@ function plan(files: string[]) {
                         '--project=chromium',
                         '--project=mobile',
                         '--retries=1',
+                        ...(options.workers ? [`--workers=${options.workers}`] : []),
                         // A `test.only` left in would skip the rest.
                         '--forbid-only',
                         // Not the shared test-results/, which every run empties as it starts.
