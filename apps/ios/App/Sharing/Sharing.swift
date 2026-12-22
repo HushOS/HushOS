@@ -1340,6 +1340,7 @@ struct PeopleView: View {
     private func load() async {
         do {
             pins = try await store.vault.contacts().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            store.accountContacts = pins.count
             error = nil
         } catch {
             // A session that ended is the store's to say (it closes People); anything else is said here.

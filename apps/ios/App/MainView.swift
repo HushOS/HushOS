@@ -3,12 +3,12 @@ import SwiftUI
 import UIKit
 
 /*
- * Home, Files, Shared and Account, then search as its own tab (the iOS 26 search
- * role, drawn apart at the end of the bar as the board has it). Account stays a tab
+ * Home, Files, Shared and Settings, then search as its own tab (the iOS 26 search
+ * role, drawn apart at the end of the bar as the board has it). Settings is a tab
  * (the user's call over the board's avatar) and keeps Trash. Links that open the app
  * land here: the right tab, then the folder, file, share or page they name.
  */
-enum MainTab: Hashable { case home, files, shared, account, search }
+enum MainTab: Hashable { case home, files, shared, settings, search }
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -74,8 +74,8 @@ struct MainView: View {
                     Tab("Shared", systemImage: "person.2", value: MainTab.shared) {
                         SharedView(visible: tab == .shared).environment(store)
                     }
-                    Tab("Account", systemImage: "person.crop.circle", value: MainTab.account) {
-                        AccountView().environment(store)
+                    Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
+                        SettingsView().environment(store)
                     }
                     Tab(value: MainTab.search, role: .search) {
                         SearchView(query: $searchQuery).environment(store)
@@ -125,17 +125,17 @@ struct MainView: View {
                 .onChange(of: rows(store).isEmpty, initial: true) { _, empty in NoticeCenter.shared.bottom = empty ? 76 : 124 }
                 // While the app is on screen the lists follow the server; in the background nothing polls.
                 .task(id: scenePhase) {
-                    // Back from Settings: the Account lines read the settings again.
+                    // Back from the phone's settings: the lines in Settings › Advanced read them again.
                     if scenePhase == .active { BackgroundAccess.shared.version += 1; await BackgroundAccess.shared.readNotifications() }
                     // Another device may be asking this one to confirm it's you: looked for whenever the app comes to the front.
                     if scenePhase == .active { await ApprovalInbox.shared.load() }
                     if scenePhase == .active { await store.liveSync() }
                 }
-                // A family's folders open in Files (the invitation sheet's), its settings in Account.
+                // A family's folders open in Files (the invitation sheet's), its settings in Settings.
                 .onChange(of: store.familyToOpen) { _, route in
                     guard let route else { return }
                     store.whenEditorAllows {
-                        if case .folders = route { tab = .files } else { tab = .account }
+                        if case .folders = route { tab = .files } else { tab = .settings }
                     }
                 }
                 // Anything that routes (a link, Info's Folder row) brings its tab forward.
@@ -144,7 +144,7 @@ struct MainView: View {
                     case .home: tab = .home; store.route = nil
                     case .files, .node: tab = .files
                     case .shared, .share, .incompleteShare: tab = .shared
-                    case .trash: tab = .account
+                    case .trash: tab = .settings
                     // The reset and sign-up links never route here: AppModel.open sends each to its screen; an invitation opens its sheet.
                     case .recover, .register, .join, .incompleteInvite, nil: break
                     }
@@ -167,18 +167,18 @@ struct MainView: View {
                         }
                     }
                 }
-                // A tapped notice: Shared for a share, Account for devices (pushed there), two-step sign-in and families, someone
+                // A tapped notice: Shared for a share, Settings for devices (pushed there), two-step sign-in and families, someone
                 // waiting to join their family's page with Let them in open, else as it was.
                 .onChange(of: appeared ? PhonePush.shared.opening : nil, initial: true) { _, target in
                     switch target {
                     case .shared: PhonePush.shared.opening = nil; store.route = .shared(byMe: false)
-                    // Account clears it once Devices is pushed; kept editing, it goes without being opened.
-                    case .devices: store.whenEditorAllows({ tab = .account }, dropped: { PhonePush.shared.opening = nil })
-                    case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { tab = .account }
-                    // The family's page is pushed in Account (familyToOpen), and their Let them in opens once its list is read.
+                    // Settings clears it once Devices is pushed; kept editing, it goes without being opened.
+                    case .devices: store.whenEditorAllows({ tab = .settings }, dropped: { PhonePush.shared.opening = nil })
+                    case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { tab = .settings }
+                    // The family's page is pushed in Settings (familyToOpen), and their Let them in opens once its list is read.
                     case let .letIn(groupId, waiting):
                         PhonePush.shared.opening = nil
-                        store.whenEditorAllows { tab = .account; store.openLetIn(groupId, waiting: waiting) }
+                        store.whenEditorAllows { tab = .settings; store.openLetIn(groupId, waiting: waiting) }
                     case .app: PhonePush.shared.opening = nil
                     case nil: break
                     }
@@ -240,7 +240,7 @@ struct MainView: View {
             }
         }
         #if DEBUG
-        // Evidence runs: -HushOSTab files|shared|account|search picks the tab at launch (DebugStart).
+        // Evidence runs: -HushOSTab files|shared|settings|search picks the tab at launch (DebugStart).
         .task { if let start = DebugStart.tab { tab = start } }
         #endif
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }

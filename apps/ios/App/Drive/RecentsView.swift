@@ -4,7 +4,7 @@ import SwiftUI
 /*
  * Home: the title with Add (into the top folder), what is on this phone (once something is), then
  * Recent with, once a tag exists, the tags row. A folder in Recent opens on top
- * of Home. Search (which finds things by kind: "photos") and Account have their own tabs.
+ * of Home. Search (which finds things by kind: "photos") and Settings have their own tabs.
  */
 /* A tag in one place's list: the same id or name in two places is two tags. */
 struct TagKey: Hashable {
@@ -108,7 +108,7 @@ struct HomeView: View {
                         .bareRow(top: Alpine.Space.s8)
                     } header: {
                         // Only with something in it: an empty header would push the first card down past the
-                        // list's own first-section margin, which Files, Shared and Account start at.
+                        // list's own first-section margin, which Files, Shared and Settings start at.
                         if store.offline { top }
                     }
                 } else {
@@ -117,7 +117,7 @@ struct HomeView: View {
                             NavigationLink { OnThisPhoneView() } label: { onThisPhone(kept) }.itemRow()
                         } header: {
                             // Only with something in it: an empty header would push the first card down past the
-                            // list's own first-section margin, which Files, Shared and Account start at.
+                            // list's own first-section margin, which Files, Shared and Settings start at.
                             if store.offline { top }
                         }
                     }

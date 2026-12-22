@@ -218,7 +218,7 @@ struct SignInView: View {
 
 /*
  * Self-hosting › Server address (DESIGN.md): the HushOS server this app
- * signs in to. Changed from sign-in only; signed in, Account › Advanced shows it read-only,
+ * signs in to. Changed from sign-in only; signed in, Settings › Advanced shows it read-only,
  * since the session, keys and kept files all belong to the server it was opened on.
  */
 struct SelfHostingView: View {
@@ -244,7 +244,7 @@ struct SelfHostingView: View {
             } header: {
                 FieldLabel("Server address")
             } footer: {
-                Text("Only if you run your own HushOS server.")
+                Text(readOnly ? "Sign out to change it" : "Only if you run your own HushOS server.").foregroundStyle(Alpine.inkMuted)
             }
             if !readOnly {
                 Section {

@@ -37,7 +37,7 @@ import com.hushos.tokens.AlpineSpace
 /*
  * Self-hosting › Server address: which HushOS this phone signs in to, changed only before
  * signing in (from sign-in's gear). Signed in, it shows the address read-only and says how to
- * change it (Account › Advanced). A custom address changes where the app signs in; links still
+ * change it (Settings › Advanced). A custom address changes where the app signs in; links still
  * open only for the server signed in to (AppLinks compares against it).
  */
 @Composable
@@ -63,7 +63,7 @@ fun SelfHostingScreen(model: DriveViewModel, state: DriveState, signedIn: Boolea
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (!signedIn) save() }),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("Only if you run your own HushOS server.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+            if (!signedIn) Text("Only if you run your own HushOS server.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             if (!signedIn) {
                 TextButton(onClick = { draft = ServerAddress.HUSHOS; error = null }) { Text("Use hushos.com") }
                 Button(onClick = ::save, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Save") }
