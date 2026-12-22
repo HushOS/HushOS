@@ -859,13 +859,14 @@ export async function consumeRateLimit(bucket: Buffer, limit: number, windowMs: 
  * Takes one use of a bucket if it has room, and otherwise leaves it exactly as it is: for a use
  * that may be given back (`releaseRateLimit`). `consumeRateLimit` counts a refused call too, so
  * giving back the one before it would leave the bucket full of nothing. One statement: uses
- * taken at the same moment never go past the limit between them.
+ * taken at the same moment never go past the limit between them. Returns when the window it was
+ * taken in ends, to give it back in that one, or null when there was no room.
  */
 export async function reserveRateLimit(bucket: Buffer, limit: number, windowMs: number) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + windowMs);
     const over = sql`${authRateLimits.expiresAt} <= ${now}`;
-    const taken = await db
+    const [taken] = await db
         .insert(authRateLimits)
         .values({ keyHash: keyedHash(bucket), count: 1, expiresAt })
         .onConflictDoUpdate({
@@ -876,8 +877,8 @@ export async function reserveRateLimit(bucket: Buffer, limit: number, windowMs: 
             },
             setWhere: sql`${over} or ${authRateLimits.count} < ${limit}`,
         })
-        .returning({ count: authRateLimits.count });
-    return taken.length > 0;
+        .returning({ window: authRateLimits.expiresAt });
+    return taken?.window ?? null;
 }
 
 /*
@@ -910,17 +911,18 @@ export async function rateLimitEndsAt(bucket: Buffer) {
 /*
  * Takes one use back off a bucket, for a count of things that should have finished and
  * did (a password proof started, then completed). The row goes at zero. It is locked first:
- * two uses given back at the same moment are both taken off.
+ * two uses given back at the same moment are both taken off. With `window` (what
+ * `reserveRateLimit` returned), only in that window: a later one counts other uses.
  */
-export async function releaseRateLimit(bucket: Buffer) {
+export async function releaseRateLimit(bucket: Buffer, window?: Date) {
     const bucketRow = eq(authRateLimits.keyHash, keyedHash(bucket));
     await db.transaction(async (tx) => {
         const [row] = await tx
-            .select({ count: authRateLimits.count })
+            .select({ count: authRateLimits.count, expiresAt: authRateLimits.expiresAt })
             .from(authRateLimits)
             .where(bucketRow)
             .for('update');
-        if (!row) return;
+        if (!row || (window && row.expiresAt.getTime() !== window.getTime())) return;
         if (row.count <= 1) await tx.delete(authRateLimits).where(bucketRow);
         else
             await tx

@@ -351,6 +351,19 @@ describe('guessing', () => {
         }
     });
 
+    test('a right code taken as the day ends gives nothing back to the next day', async () => {
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        const taken = await codes.takeTry(randomBytes(32), NEW, CLIENT);
+        if (typeof taken === 'string') throw new Error(taken);
+        vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
+        // Somebody's wrong code starts the next day before that one is given back.
+        const asked = await ask();
+        expect(await type(asked, wrong(asked))).toBe('code-wrong');
+        await codes.giveBack(taken);
+        for (const bucket of ['server', `client:${CLIENT}`, `email:${NEW}`])
+            expect(await spent(bucket), bucket).toBe(1);
+    });
+
     test('one IPv6 network is one client: addresses in a /64 share the twenty', async () => {
         const asked = await ask(NEW, { client: '2001:db8:1:2::1' });
         for (let n = 1; n <= 4; n++)
@@ -489,11 +502,28 @@ describe('two holders of one handle: a duplicated tab, or a page back from the b
         const first = await auth.verifySignupCode(typed, CLIENT);
         // The fifth try was the right one, so the twin has none left.
         const twin = await auth.verifySignupCode(typed, CLIENT, first.enrollmentToken);
-        expect(twin).toEqual(first);
+        expect(twin.enrollment).toEqual(first.enrollment);
+        // Not a new token, nor the old one again: the browser has it, or a later one by now.
+        expect(twin.enrollmentToken).toBeNull();
         // Another browser that holds the handle, but not what was verified, gets nothing.
         await expect(auth.verifySignupCode(typed, CLIENT, null)).rejects.toMatchObject({
             code: 'code-over',
         });
+    });
+
+    test('the email’s link opened here is not its code used: a code that is over stays over', async () => {
+        const asked = await ask();
+        const { enrollmentToken: held } = await auth.verifyEmail(asked.link!);
+        for (let n = 1; n <= 5; n++) await type(asked, wrong(asked, n));
+        await expect(
+            auth.verifySignupCode(
+                { email: NEW, handle: asked.handle, code: asked.code! },
+                CLIENT,
+                held,
+            ),
+        ).rejects.toMatchObject({ code: 'code-over' });
+        // And what the link gave is as good as it was.
+        expect(await auth.getEnrollment(held)).toMatchObject({ email: NEW });
     });
 
     test('a code that is over never brings back an older sign-up for the same address', async () => {

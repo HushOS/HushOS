@@ -37,8 +37,8 @@ export type Reply = {
     status: number;
     body: any;
     session: string | null | undefined;
-    /* The confirmed email's cookie, when the answer sets one. */
-    enrollment: string | undefined;
+    /* The confirmed email's cookie, as `session`: a token, null when cleared, else untouched. */
+    enrollment: string | null | undefined;
 };
 export type Notice = {
     to: string;
@@ -219,7 +219,7 @@ export async function loadEdge(
             status: response.status,
             body: await response.json().catch(() => null),
             session: cookie('session'),
-            enrollment: cookie('enrollment') || undefined,
+            enrollment: cookie('enrollment'),
         };
     }
 

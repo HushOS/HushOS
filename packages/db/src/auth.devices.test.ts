@@ -827,6 +827,26 @@ describe('password proofs a signed-in session makes', () => {
         expect(again).toEqual(Array(8).fill(true));
     });
 
+    test('a use is taken only where there is room, and given back only in its own window', async () => {
+        const bucket = hash(`reserved:${randomUUID()}`);
+        // At the same moment, no more than there is room for; the refused leave no mark.
+        const taken = await Promise.all(
+            Array.from({ length: 6 }, () => auth.reserveRateLimit(bucket, 2, 40)),
+        );
+        const windows = taken.filter((window) => window !== null);
+        expect(windows).toHaveLength(2);
+        await auth.releaseRateLimit(bucket, windows[0]);
+        expect(await auth.reserveRateLimit(bucket, 2, 40)).toEqual(windows[0]);
+        // The window ends, and somebody else's use starts the next one: theirs is not given back.
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const next = await auth.reserveRateLimit(bucket, 1, HOUR);
+        expect(next!.getTime()).toBeGreaterThan(windows[0]!.getTime());
+        await auth.releaseRateLimit(bucket, windows[1]);
+        expect(await auth.reserveRateLimit(bucket, 1, HOUR)).toBeNull();
+        await auth.releaseRateLimit(bucket, next!);
+        expect(await auth.reserveRateLimit(bucket, 1, HOUR)).not.toBeNull();
+    });
+
     test('a session left on an earlier credential does not count as signed in', async () => {
         const user = await account();
         const laptop = await keyedDevice(user.id, 'laptop');

@@ -143,7 +143,10 @@ export const authApi = new Elysia()
                 requestAddress(request),
                 held,
             );
-            set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
+            // None for a code this browser already used: sent late, its old cookie would take the
+            // place of what another tab has verified since.
+            if (enrollmentToken)
+                set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
             return { enrollment };
         },
     )

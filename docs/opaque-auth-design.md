@@ -180,7 +180,7 @@ row.code_hash        = HMAC-SHA-256(K, JSON.stringify(
 **Using it.** `POST /api/auth/register/code` takes `{ email, handle, code }`. The checks run in this order, and a call refused at one never reaches the next:
 
 1. The shapes; the handle's HMAC for this address; its expiry. Nothing is counted, so nobody spends a budget without first having an email sent.
-2. The four budgets below, each taken before the code is looked at, so parallel guesses can't slip past. A shared budget that is spent is left as it is, and those taken before it are given back, so a refused call adds nothing to the count of wrong codes.
+2. The four budgets below, each taken before the code is looked at, so parallel guesses can't slip past. A shared budget that is spent is left as it is, and those taken before it are given back, so a refused call adds nothing to the count of wrong codes. A use is given back only in the day it was taken in.
 3. One `UPDATE` that names the handle hash, the code hash, `purpose = 'register'` and an unexpired row, and in the same statement clears the code and the link, and stores a new enrollment token. Two servers, or two copies of one request, get one success. When it matches nothing, one lookup by the handle tells a code already used here from a wrong one.
 
 A right code gives back the three shared budgets it took, and answers like the link does: the enrollment, and its cookie. The handle is taken only as its one canonical Base64url spelling, so a respelled one has no tries of its own.
@@ -204,7 +204,7 @@ There is no account yet, so the email address stands for it. A spent budget stop
 
 **Sending a new code.** It makes a new enrollment with its own code, handle, link and five tries. The tab keeps only the newest handle, so an older email's code is a wrong code there. Every link still works until it is used or runs out, as before.
 
-**One handle in two tabs.** A duplicated tab copies `sessionStorage`, and a page brought back from the browser's back-forward cache still holds what it held, so two pages can have one handle. They share its five tries, which are counted by the handle. The right code works in one of them. The other sends it under the enrollment cookie the first was given, and where the server would say `code-over` it answers with that enrollment again: only when it was verified by this very handle, never because an older sign-up has the same address. Both then go on to the name and password; if both send that form, the second is told its registration session is over, as two tabs that opened one link always were.
+**One handle in two tabs.** A duplicated tab copies `sessionStorage`, and a page brought back from the browser's back-forward cache still holds what it held, so two pages can have one handle. They share its five tries, which are counted by the handle. The right code works in one of them. The other sends it under the enrollment cookie the first was given, and where the server would say `code-over` it answers with that enrollment again: only when its code was used with this very handle, never because an older sign-up has the same address or this email's link was opened here. That answer sets no cookie: late, it would replace what another tab has verified since. Both then go on to the name and password; if both send that form, the second is told its registration session is over, as two tabs that opened one link always were.
 
 **The code and the link.**
 

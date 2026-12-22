@@ -352,16 +352,18 @@ export async function verifySignupCode(
     /*
      * Over for good, unless this very code is what the browser already verified: a duplicated
      * tab, or a page back from the browser's cache, then goes on with it. Told by the handle,
-     * not by the address: an older sign-up for the same one is another sign-up.
+     * not by the address: an older sign-up for the same one is another sign-up. Its link opened
+     * here is not its code used (`codeHash` is still there). No new token: the browser has one.
      */
     const usedHere = async () => {
         const enrollment =
             held && TOKEN_PATTERN.test(held)
                 ? await authRepository.getEnrollment(hash(held))
                 : null;
-        if (!held || !enrollment?.codeHandleHash?.equals(handle.handleHash)) throw over();
+        if (enrollment?.codeHash !== null || !enrollment.codeHandleHash?.equals(handle.handleHash))
+            throw over();
         const { id, purpose } = enrollment;
-        return { enrollment: { id, email: enrollment.email, purpose }, enrollmentToken: held };
+        return { enrollment: { id, email: enrollment.email, purpose }, enrollmentToken: null };
     };
     if (handle.expired) return usedHere();
     const taken = await takeTry(handle.handleHash, email, address);
@@ -383,7 +385,7 @@ export async function verifySignupCode(
                   code: 'code-wrong',
               })
             : over();
-    await giveBack(email, address);
+    await giveBack(taken);
     if (result.status === 'used') return usedHere();
     return { enrollment: result.enrollment, enrollmentToken };
 }

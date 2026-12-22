@@ -145,7 +145,12 @@ describe('two tabs of one browser verify two addresses', () => {
         // Its password step was under way, or not begun, when the other tab verified.
         const begun = await details(first.enrollment!, mine);
         const second = await b(other);
-        const refused = { status: 409, body: { code: 'enrollment-changed' } };
+        // And the refusal leaves the cookie, the second tab's, where it is.
+        const refused = {
+            status: 409,
+            body: { code: 'enrollment-changed' },
+            enrollment: undefined,
+        };
         const late = await details(second.enrollment!, mine);
         expect(late.started).toMatchObject(refused);
         expect(late.started.body).not.toHaveProperty('registrationResponse');
@@ -200,7 +205,8 @@ test('a duplicated tab goes on with what this browser verified; an older sign-up
     expect(await edge.call('POST', '/register/code', typed, holding)).toMatchObject({
         status: 200,
         body: { enrollment: { id: verified.body.enrollment.id } },
-        enrollment: verified.enrollment,
+        // The cookie is not set again: late, it would replace what another tab has verified since.
+        enrollment: undefined,
     });
     const later = await ask();
     const wrong = { ...later, code: String((Number(later.code) + 1) % 1e6).padStart(6, '0') };

@@ -143,28 +143,32 @@ const shared = (email: string, address: string) =>
         [PER_SERVER, SIGNUP_CODE_WRONG_PER_SERVER],
     ] as const;
 
+/* A use of a shared budget, and the window it was taken in: given back in that one or not at all. */
+type Taken = { bucket: Buffer; window: Date };
+
 /*
  * Takes one try from every budget, before the code is looked at, so guesses sent at the same
  * moment can't share one. It stops at the first shared budget that is spent, leaves that one as
  * it is and gives back those before it: only a wrong code that was looked at stays counted. The
- * emailed code's own try is not given back.
+ * emailed code's own try is not given back. Returns what it took, for `giveBack`.
  */
 export async function takeTry(handleHash: Buffer, email: string, address: string) {
     if (
         !(await authRepository.consumeRateLimit(tries(handleHash), SIGNUP_CODE_TRIES, TRIES_WINDOW))
     )
         return 'over' as const;
-    const taken: Buffer[] = [];
+    const taken: Taken[] = [];
     for (const [bucket, limit] of shared(email, address)) {
-        if (await authRepository.reserveRateLimit(bucket, limit, DAY)) {
-            taken.push(bucket);
+        const window = await authRepository.reserveRateLimit(bucket, limit, DAY);
+        if (window) {
+            taken.push({ bucket, window });
             continue;
         }
-        await release(taken);
+        await giveBack(taken);
         if (bucket === PER_SERVER) await warnPaused();
         return 'limited' as const;
     }
-    return 'taken' as const;
+    return taken;
 }
 
 /* Whether the emailed code can be tried again. */
@@ -172,19 +176,16 @@ export function triesLeft(handleHash: Buffer) {
     return authRepository.rateLimitHasRoom(tries(handleHash), SIGNUP_CODE_TRIES);
 }
 
-/* The code was not wrong: the shared budgets count wrong ones only. */
-export const giveBack = (email: string, address: string) =>
-    release(shared(email, address).map(([bucket]) => bucket));
-
 /*
- * The answer is settled by now, a right code spent and its address verified, so a failure here
+ * The code was not wrong, or was not looked at: the shared budgets count wrong ones only. The
+ * answer is settled by now, a right code spent and its address verified, so a failure here
  * is the operator's to see and never the person's: that budget then counts one use too many
  * until its day is over.
  */
-async function release(buckets: readonly Buffer[]) {
-    for (const bucket of buckets)
+export async function giveBack(taken: readonly Taken[]) {
+    for (const { bucket, window } of taken)
         try {
-            await authRepository.releaseRateLimit(bucket);
+            await authRepository.releaseRateLimit(bucket, window);
         } catch (error) {
             serverLog.warn({
                 message:
