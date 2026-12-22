@@ -159,10 +159,12 @@ class FamilyManageModelTest {
         assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first }.distinct())
         repeat(2) { settled { model.refreshFamilies(force = true) } }
         assertEquals("signed again right after", signed, family.rotatingCalls.size)
+        // Read and closed: one still on screen would hide a second with the same words.
+        assertEquals(1, host.read().size)
         ahead = 31_000L
         settled { model.refreshFamilies(force = true) }
         assertTrue("never tried again", family.rotatingCalls.size > signed)
-        assertEquals(1, host.read().size)
+        assertEquals("said again after it was read", emptyList<String>(), host.read())
     }
 
     /* `work`, then everything it left running in the families' scope. */
