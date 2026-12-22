@@ -277,6 +277,23 @@ describe('a folder a member’s batch gave a dead key', () => {
         await staysOpen(browser, side, inner);
     });
 
+    test('is sent once more after a look for its links alone', async () => {
+        await linkedAndDead();
+        const browser = await f.browser(await f.device(), { shares: true });
+        let first = true;
+        browser.hooks.answered = (operation, answer) => {
+            if (operation !== 'driveLookNodes' || !first) return answer;
+            first = false;
+            // The look stopped short: what else is kept for the link is still to be tried.
+            const judged = answer as CryptoResults['driveLookNodes'];
+            return { ...judged, cut: judged.looks.map(({ id }) => id) };
+        };
+        expect(await walk(browser)).toBeNull();
+        expect(await f.running()).toBeNull();
+        expect(asked(browser, 'freeze')).toEqual([]);
+        expect(await f.reads(plans, old)).toEqual(['Plans', 'Old']);
+    });
+
     test('is left by a device that may not send it, and not tried without end', async () => {
         await linkedAndDead();
         const browser = await f.browser();

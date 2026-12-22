@@ -5552,6 +5552,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             for (const n of giving) {
                 const given = againAt.get(n.id);
                 if (!given) continue;
+                // Held back for its links alone: sent again once they had their look.
+                if (toLook.get(n.id)?.links) {
+                    extra.push(n);
+                    continue;
+                }
                 againAt.delete(n.id);
                 notGiven.set(n.id, given.changeSeq);
                 lookedAt.delete(`${n.id}:${given.changeSeq}`);
