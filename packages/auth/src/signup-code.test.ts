@@ -313,6 +313,44 @@ describe('guessing', () => {
         expect((await ask(MAYA)).code).toBeNull();
     });
 
+    test('right codes at the same moment never use up the last wrong one the server allows', async () => {
+        const asks: Asked[] = [];
+        for (let n = 0; n < 8; n++)
+            asks.push(await ask(`person-${n}@hush.example`, { client: `198.51.100.${n}` }));
+        await setSpent('server', codes.SIGNUP_CODE_WRONG_PER_SERVER - 1);
+        const answers = await Promise.all(
+            asks.map((asked, n) => type(asked, asked.code!, { client: `198.51.100.${n}` })),
+        );
+        expect(answers).toContain('ok');
+        expect(answers.filter((answer) => answer !== 'ok' && answer !== 'code-limited')).toEqual(
+            [],
+        );
+        // None of the eight was wrong, so codes are as open as they were.
+        expect(await spent('server')).toBe(codes.SIGNUP_CODE_WRONG_PER_SERVER - 1);
+        expect((await ask(MAYA, { client: '192.0.2.1' })).code).toMatch(/^\d{6}$/);
+        // One refused meanwhile was not looked at: it is still good.
+        for (const [n, asked] of asks.entries())
+            if (answers[n] !== 'ok')
+                expect(await type(asked, asked.code!, { client: `198.51.100.${n}` })).toBe('ok');
+    });
+
+    test('a try that is refused costs none of the budgets, whichever one is spent', async () => {
+        const asked = await ask();
+        const budgets = [`client:${CLIENT}`, `email:${NEW}`, 'server'];
+        const limits = [
+            codes.SIGNUP_CODE_WRONG_PER_CLIENT,
+            codes.SIGNUP_CODE_WRONG_PER_EMAIL,
+            codes.SIGNUP_CODE_WRONG_PER_SERVER,
+        ];
+        vi.spyOn(log, 'warn').mockImplementation(() => {});
+        for (const [full, bucket] of budgets.entries()) {
+            const before = limits.map((limit, n) => (n === full ? limit : 3));
+            for (const [n, budget] of budgets.entries()) await setSpent(budget, before[n]!);
+            expect(await type(asked, wrong(asked)), bucket).toBe('code-limited');
+            expect(await Promise.all(budgets.map(spent)), bucket).toEqual(before);
+        }
+    });
+
     test('one IPv6 network is one client: addresses in a /64 share the twenty', async () => {
         const asked = await ask(NEW, { client: '2001:db8:1:2::1' });
         for (let n = 1; n <= 4; n++)
@@ -442,6 +480,39 @@ describe('two holders of one handle: a duplicated tab, or a page back from the b
         expect(await spent('server')).toBe(0);
         // Later too: a page brought back with Back still holds the handle and the digits.
         expect(await type(asked, asked.code!)).toBe('code-over');
+    });
+
+    test('the browser that used the code goes on with it, out of tries or not', async () => {
+        const asked = await ask();
+        for (let n = 1; n <= 4; n++) await type(asked, wrong(asked, n));
+        const typed = { email: NEW, handle: asked.handle, code: asked.code! };
+        const first = await auth.verifySignupCode(typed, CLIENT);
+        // The fifth try was the right one, so the twin has none left.
+        const twin = await auth.verifySignupCode(typed, CLIENT, first.enrollmentToken);
+        expect(twin).toEqual(first);
+        // Another browser that holds the handle, but not what was verified, gets nothing.
+        await expect(auth.verifySignupCode(typed, CLIENT, null)).rejects.toMatchObject({
+            code: 'code-over',
+        });
+    });
+
+    test('a code that is over never brings back an older sign-up for the same address', async () => {
+        const older = await ask();
+        const { enrollmentToken: held } = await auth.verifySignupCode(
+            { email: NEW, handle: older.handle, code: older.code! },
+            CLIENT,
+        );
+        // Started again, with another plan say, and then the tries of the new code run out.
+        const asked = await ask();
+        for (let n = 1; n <= 5; n++) await type(asked, wrong(asked, n));
+        const again = () =>
+            auth.verifySignupCode(
+                { email: NEW, handle: asked.handle, code: asked.code! },
+                CLIENT,
+                held,
+            );
+        await expect(again()).rejects.toMatchObject({ code: 'code-over' });
+        expect(await auth.getEnrollment(held)).toMatchObject({ email: NEW });
     });
 
     test('they share the five tries', async () => {

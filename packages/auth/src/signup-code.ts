@@ -135,22 +135,33 @@ export async function codesOpen(email: string, address: string) {
  */
 const TRIES_WINDOW = 2 * ENROLLMENT_SECONDS * 1000;
 
+/* The budgets other people's codes share, in the order they are taken: the server's last. */
+const shared = (email: string, address: string) =>
+    [
+        [perClient(address), SIGNUP_CODE_WRONG_PER_CLIENT],
+        [perEmail(email), SIGNUP_CODE_WRONG_PER_EMAIL],
+        [PER_SERVER, SIGNUP_CODE_WRONG_PER_SERVER],
+    ] as const;
+
 /*
  * Takes one try from every budget, before the code is looked at, so guesses sent at the same
- * moment can't share one. In this order, stopping at the first that is spent: a call that is
- * refused spends nothing of the budgets after it, the server's last of all.
+ * moment can't share one. It stops at the first shared budget that is spent, leaves that one as
+ * it is and gives back those before it: only a wrong code that was looked at stays counted. The
+ * emailed code's own try is not given back.
  */
 export async function takeTry(handleHash: Buffer, email: string, address: string) {
-    const { consumeRateLimit } = authRepository;
-    if (!(await consumeRateLimit(tries(handleHash), SIGNUP_CODE_TRIES, TRIES_WINDOW)))
-        return 'over' as const;
     if (
-        !(await consumeRateLimit(perClient(address), SIGNUP_CODE_WRONG_PER_CLIENT, DAY)) ||
-        !(await consumeRateLimit(perEmail(email), SIGNUP_CODE_WRONG_PER_EMAIL, DAY))
+        !(await authRepository.consumeRateLimit(tries(handleHash), SIGNUP_CODE_TRIES, TRIES_WINDOW))
     )
-        return 'limited' as const;
-    if (!(await consumeRateLimit(PER_SERVER, SIGNUP_CODE_WRONG_PER_SERVER, DAY))) {
-        await warnPaused();
+        return 'over' as const;
+    const taken: Buffer[] = [];
+    for (const [bucket, limit] of shared(email, address)) {
+        if (await authRepository.reserveRateLimit(bucket, limit, DAY)) {
+            taken.push(bucket);
+            continue;
+        }
+        await release(taken);
+        if (bucket === PER_SERVER) await warnPaused();
         return 'limited' as const;
     }
     return 'taken' as const;
@@ -161,18 +172,23 @@ export function triesLeft(handleHash: Buffer) {
     return authRepository.rateLimitHasRoom(tries(handleHash), SIGNUP_CODE_TRIES);
 }
 
+/* The code was not wrong: the shared budgets count wrong ones only. */
+export const giveBack = (email: string, address: string) =>
+    release(shared(email, address).map(([bucket]) => bucket));
+
 /*
- * The code was right: the shared budgets count wrong ones only. It is spent by now and the
- * address verified, so a failure here is the operator's to see and never the person's: each
- * budget then counts one use too many until its day is over.
+ * The answer is settled by now, a right code spent and its address verified, so a failure here
+ * is the operator's to see and never the person's: that budget then counts one use too many
+ * until its day is over.
  */
-export async function giveBack(email: string, address: string) {
-    for (const bucket of [perClient(address), perEmail(email), PER_SERVER])
+async function release(buckets: readonly Buffer[]) {
+    for (const bucket of buckets)
         try {
             await authRepository.releaseRateLimit(bucket);
         } catch (error) {
             serverLog.warn({
-                message: 'A right sign-up code could not be taken off the count of wrong ones.',
+                message:
+                    'A sign-up code that was not wrong could not be taken off the count of wrong ones.',
                 failure: sanitizeFailure(error),
             });
         }

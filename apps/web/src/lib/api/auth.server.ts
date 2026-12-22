@@ -137,10 +137,11 @@ export const authApi = new Elysia()
             }),
             response: { 200: verifiedEnrollmentResponse },
         },
-        async ({ body, request, set }) => {
+        async ({ body, enrollmentToken: held, request, set }) => {
             const { enrollment, enrollmentToken } = await auth.verifySignupCode(
                 body,
                 requestAddress(request),
+                held,
             );
             set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
             return { enrollment };
@@ -165,17 +166,22 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/start',
         {
-            body: t.Object({ registrationRequest: opaqueMessage }),
+            body: t.Object({
+                registrationRequest: opaqueMessage,
+                // The enrollment the page was opened for. The phones name none, and never have to.
+                enrollmentId: t.Optional(uuidSchema),
+            }),
             response: { 200: registrationChallengeResponse },
         },
         ({ enrollmentToken, body }) =>
-            auth.startRegistration(enrollmentToken, body.registrationRequest),
+            auth.startRegistration(enrollmentToken, body.registrationRequest, body.enrollmentId),
     )
     .post(
         '/auth/register/finish',
         {
             body: t.Object({
                 name: t.String({ minLength: 1, maxLength: 200 }),
+                enrollmentId: t.Optional(uuidSchema),
                 registrationRecord: opaqueMessage,
                 envelope: envelopeSchema,
                 recovery: recoverySchema,

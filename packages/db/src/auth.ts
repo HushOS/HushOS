@@ -856,6 +856,31 @@ export async function consumeRateLimit(bucket: Buffer, limit: number, windowMs: 
 }
 
 /*
+ * Takes one use of a bucket if it has room, and otherwise leaves it exactly as it is: for a use
+ * that may be given back (`releaseRateLimit`). `consumeRateLimit` counts a refused call too, so
+ * giving back the one before it would leave the bucket full of nothing. One statement: uses
+ * taken at the same moment never go past the limit between them.
+ */
+export async function reserveRateLimit(bucket: Buffer, limit: number, windowMs: number) {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + windowMs);
+    const over = sql`${authRateLimits.expiresAt} <= ${now}`;
+    const taken = await db
+        .insert(authRateLimits)
+        .values({ keyHash: keyedHash(bucket), count: 1, expiresAt })
+        .onConflictDoUpdate({
+            target: authRateLimits.keyHash,
+            set: {
+                count: sql`case when ${over} then 1 else ${authRateLimits.count} + 1 end`,
+                expiresAt: sql`case when ${over} then ${expiresAt} else ${authRateLimits.expiresAt} end`,
+            },
+            setWhere: sql`${over} or ${authRateLimits.count} < ${limit}`,
+        })
+        .returning({ count: authRateLimits.count });
+    return taken.length > 0;
+}
+
+/*
  * Whether a bucket still has room for one more use, without taking it: for a
  * budget charged only when the thing it bounds actually happens (a group's
  * stored rosters), so refused or replayed calls cost nothing.

@@ -1,5 +1,6 @@
+import { createCryptoSession } from '@hushos/crypto';
 import { client } from '@hushos/crypto/server';
-import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -91,4 +92,122 @@ test('what is not six digits, or comes from another site, is refused before it i
     ).toBe(403);
     // None of them cost a try.
     expect((await edge.call('POST', '/register/code', typed)).status).toBe(200);
+});
+
+/*
+ * One browser has one enrollment cookie for all its tabs. `tab` is a page that verified an
+ * address its own way; what it then sends goes under whatever cookie the browser holds by then.
+ */
+describe('two tabs of one browser verify two addresses', () => {
+    const other = 'other@hush.example';
+
+    async function byCode(address: string) {
+        const asked = await edge.call('POST', '/register/email', { email: address, code: true });
+        const code = codeIn(edge.verifications.at(-1)!.text)!;
+        return edge.call('POST', '/register/code', {
+            email: address,
+            handle: asked.body.handle,
+            code,
+        });
+    }
+    async function byLink(address: string) {
+        await edge.call('POST', '/register/email', { email: address });
+        const token = linkIn(edge.verifications.at(-1)!.text);
+        return edge.call('POST', '/register/verify', { token });
+    }
+    /* What a client sends for an account: the same maths and keys the web's worker makes. */
+    async function details(enrollment: string, named: { enrollmentId?: string }) {
+        const session = createCryptoSession();
+        let id = 0;
+        const own = (operation: string, input: unknown) =>
+            session.handle({ id: ++id, operation, input } as Parameters<typeof session.handle>[0]);
+        const start = await own('registerStart', { password: 'long enough words' });
+        const started = await edge.call(
+            'POST',
+            '/register/start',
+            { ...named, ...(start as object) },
+            { enrollment },
+        );
+        const finish = async () => ({
+            name: 'Maya',
+            ...((await own('registerFinish', started.body)) as object),
+        });
+        return { started, finish };
+    }
+
+    test.each([
+        ['codes', byCode, byCode],
+        ['links', byLink, byLink],
+        ['a code, then a link', byCode, byLink],
+    ])('%s: the first tab makes no account for the second one’s address', async (_how, a, b) => {
+        const first = await a(email);
+        const mine = { enrollmentId: first.body.enrollment.id as string };
+        // Its password step was under way, or not begun, when the other tab verified.
+        const begun = await details(first.enrollment!, mine);
+        const second = await b(other);
+        const refused = { status: 409, body: { code: 'enrollment-changed' } };
+        const late = await details(second.enrollment!, mine);
+        expect(late.started).toMatchObject(refused);
+        expect(late.started.body).not.toHaveProperty('registrationResponse');
+        expect(
+            await edge.call(
+                'POST',
+                '/register/finish',
+                { ...mine, ...(await begun.finish()) },
+                { enrollment: second.enrollment! },
+            ),
+        ).toMatchObject(refused);
+
+        // The tab that verified last goes on, for its own address.
+        const named = { enrollmentId: second.body.enrollment.id as string };
+        const last = await details(second.enrollment!, named);
+        expect(
+            await edge.call(
+                'POST',
+                '/register/finish',
+                { ...named, ...(await last.finish()) },
+                { enrollment: second.enrollment! },
+            ),
+        ).toMatchObject({ status: 200, body: { user: { email: other } } });
+    });
+
+    test('a phone app, which names no enrollment, makes its account as before', async () => {
+        const opened = await byLink(email);
+        await byLink(other);
+        // It sends the token its own link gave it, whatever was verified since.
+        const phone = await details(opened.enrollment!, {});
+        expect(phone.started.status).toBe(200);
+        expect(
+            await edge.call('POST', '/register/finish', await phone.finish(), {
+                enrollment: opened.enrollment!,
+            }),
+        ).toMatchObject({ status: 200, body: { user: { email } } });
+    });
+});
+
+test('a duplicated tab goes on with what this browser verified; an older sign-up is not taken for it', async () => {
+    const ask = async () => {
+        const asked = await edge.call('POST', '/register/email', { email, code: true });
+        return {
+            email,
+            handle: asked.body.handle as string,
+            code: codeIn(edge.verifications.at(-1)!.text)!,
+        };
+    };
+    const typed = await ask();
+    const verified = await edge.call('POST', '/register/code', typed);
+    const holding = { enrollment: verified.enrollment! };
+    expect(await edge.call('POST', '/register/code', typed, holding)).toMatchObject({
+        status: 200,
+        body: { enrollment: { id: verified.body.enrollment.id } },
+        enrollment: verified.enrollment,
+    });
+    const later = await ask();
+    const wrong = { ...later, code: String((Number(later.code) + 1) % 1e6).padStart(6, '0') };
+    for (let n = 0; n < 4; n++) await edge.call('POST', '/register/code', wrong, holding);
+    expect(await edge.call('POST', '/register/code', wrong, holding)).toMatchObject({
+        status: 409,
+        body: { code: 'code-over' },
+        enrollment: undefined,
+    });
 });

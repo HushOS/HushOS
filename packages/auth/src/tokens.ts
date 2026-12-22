@@ -44,6 +44,8 @@ export type TokenKind = 'session' | 'enrollment';
  * - `code-limited`: too many wrong codes lately, here or on this server: use the link;
  * - `code-unavailable`: this server did not make the handle that came with the code (it
  *   restarted, or another one did, with no OPAQUE_SERVER_SETUP to share): use the link;
+ * - `enrollment-changed`: the browser has since verified another address or email, in another
+ *   tab, so what this page was about to finish is no longer this browser's to finish;
  * - `approval-over`, `approval-taken`, `approval-refused`: a request an approving device
  *   can no longer answer, one another device is answering, and a signature that did not verify.
  */
@@ -73,6 +75,7 @@ export type AuthErrorCode =
     | 'code-over'
     | 'code-limited'
     | 'code-unavailable'
+    | 'enrollment-changed'
     | 'approval-over'
     | 'approval-taken'
     | 'approval-refused';

@@ -330,6 +330,8 @@ export async function verifyEmail(token: string) {
 export async function verifySignupCode(
     input: { email: string; handle: string; code: string },
     address = 'unknown',
+    /* The enrollment token the browser came with, if it has one. */
+    held: string | null = null,
 ) {
     const email = normalizeEmail(input.email);
     if (!SIGNUP_CODE_PATTERN.test(input.code))
@@ -347,9 +349,23 @@ export async function verifySignupCode(
         new AuthError('This code no longer works. Send a new one, or open the link.', 409, {
             code: 'code-over',
         });
-    if (handle.expired) throw over();
+    /*
+     * Over for good, unless this very code is what the browser already verified: a duplicated
+     * tab, or a page back from the browser's cache, then goes on with it. Told by the handle,
+     * not by the address: an older sign-up for the same one is another sign-up.
+     */
+    const usedHere = async () => {
+        const enrollment =
+            held && TOKEN_PATTERN.test(held)
+                ? await authRepository.getEnrollment(hash(held))
+                : null;
+        if (!held || !enrollment?.codeHandleHash?.equals(handle.handleHash)) throw over();
+        const { id, purpose } = enrollment;
+        return { enrollment: { id, email: enrollment.email, purpose }, enrollmentToken: held };
+    };
+    if (handle.expired) return usedHere();
     const taken = await takeTry(handle.handleHash, email, address);
-    if (taken === 'over') throw over();
+    if (taken === 'over') return usedHere();
     if (taken === 'limited')
         throw new AuthError('Too many wrong codes. Open the link in the email instead.', 429, {
             code: 'code-limited',
@@ -368,7 +384,7 @@ export async function verifySignupCode(
               })
             : over();
     await giveBack(email, address);
-    if (result.status === 'used') throw over();
+    if (result.status === 'used') return usedHere();
     return { enrollment: result.enrollment, enrollmentToken };
 }
 
@@ -384,24 +400,38 @@ export async function getEnrollment(
         : null;
 }
 
+/*
+ * `named`: the enrollment the page asking was opened for. A browser has one enrollment cookie for
+ * all its tabs, so a second address verified in another tab replaces the first one's, and the
+ * first tab would make the account for an address it does not show. It is refused before anything
+ * it sent is looked at. The phone apps, and pages from before this, name none: a phone holds its
+ * enrollment's own token and sends no other.
+ */
 async function requireEnrollment(
     enrollmentToken: string | null,
     purpose: 'register' | 'recover',
     message: string,
+    named?: string,
 ) {
     const enrollment = await getEnrollment(enrollmentToken, purpose);
     if (!enrollmentToken || !enrollment) throw new AuthError(message, 401);
+    if (named !== undefined && named !== enrollment.id)
+        throw new AuthError('This sign-up was continued in another tab. Start again here.', 409, {
+            code: 'enrollment-changed',
+        });
     return { enrollment, token: enrollmentToken };
 }
 
 export async function startRegistration(
     enrollmentToken: string | null,
     registrationRequest: string,
+    enrollmentId?: string,
 ) {
     const { enrollment } = await requireEnrollment(
         enrollmentToken,
         'register',
         'Verify your email before creating an account.',
+        enrollmentId,
     );
     await ready;
     try {
@@ -435,12 +465,14 @@ export async function finishRegistration(
         recovery: RecoveryEnvelope;
         identity: IdentityEnvelope;
         workspace: { id: string; grant: WorkspaceKeyEnvelope };
+        enrollmentId?: string;
     },
 ) {
     const { enrollment, token } = await requireEnrollment(
         enrollmentToken,
         'register',
         'Your registration session expired. Verify your email again.',
+        input.enrollmentId,
     );
     const name = normalizeName(input.name);
     if (
