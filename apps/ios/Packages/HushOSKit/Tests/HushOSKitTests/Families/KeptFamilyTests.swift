@@ -417,6 +417,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server refuses the folder's other key each time, though nothing about the folder changed: it is sent once, and the walk
+         * ends, its change left for a later one. Fails if it is given another for ever.
+         */
+        @Test func aFolderWhoseOtherKeyIsRefusedEachTimeEndsTheWalk() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs) = (b.server, b.family.docs.id)
+            try server.replaceKeys()
+            server.rekeyedElsewhere(b.family.rootId, docs, member: true)
+            let noise = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock {
+                server.change(docs) { $0["keyEnvelope"] = noise }
+                server.rotations.refuses = [docs]
+                // Taken in the end, so that a walk that never stops sending it fails here.
+                server.rotations.beforeRotationSend = { [unowned server] _ in server.lock.withLock { if server.rotations.sends > 9 { server.rotations.refuses = [] } } }
+            }
+            await #expect(throws: (any Error).self) { _ = try await walk(b) }
+            #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 1)
+            #expect(server.running(b.family.rootId) && server.node(b.deep.id)?.frozen != true)
+        }
+
+        /*
          * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
          * goes past it, sets nothing aside, and leaves the change open for a manager's.
          */

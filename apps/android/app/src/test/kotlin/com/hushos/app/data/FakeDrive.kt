@@ -727,6 +727,9 @@ class FakeDrive : AutoCloseable {
     /* Runs as a rotation send arrives, before anything of it is applied (another device's batch landing first). */
     @Volatile var beforeRotationSend: ((ids: List<String>) -> Unit)? = null
 
+    /* Answered `stale` in every batch, with nothing about it changed. */
+    @Volatile var refuses: Set<String> = emptySet()
+
     /* Whether the run from `nodeId` is still running (route 25 names it). */
     fun running(nodeId: String): Boolean = synchronized(lock) { rotations[nodeId]?.finished == false }
 
@@ -1257,7 +1260,7 @@ class FakeDrive : AutoCloseable {
                     val wire = wires.getJSONObject(i)
                     val node = node(wire.getString("id"))
                     // A node sent at a change order the server has moved past (another device's walk applied it): stale.
-                    if (!wire.isNull("changeSeq") && wire.optInt("changeSeq") != node.changeSeq) { results.put(JSONObject().put("id", node.id).put("status", "stale")); continue }
+                    if (node.id in refuses || (!wire.isNull("changeSeq") && wire.optInt("changeSeq") != node.changeSeq)) { results.put(JSONObject().put("id", node.id).put("status", "stale")); continue }
                     // Below the run's top: the parent must be re-keyed already, and at the epoch the node was wrapped under
                     // (packages/db rotateNodeIn). Each node is judged on its own, so a batch can land in part.
                     if (node.id != segments[2] && node.parentId != null) {

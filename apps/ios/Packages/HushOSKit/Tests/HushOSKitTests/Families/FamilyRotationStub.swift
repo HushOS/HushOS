@@ -45,6 +45,8 @@ final class RotationStub: @unchecked Sendable {
     var loseRotationAnswers: Set<Int> = []
     /* Runs as a batch arrives, before any of it is applied (another device's batch landing first). */
     var beforeRotationSend: (@Sendable ([String]) -> Void)?
+    /* Answered `stale` in every batch, with nothing about it changed. */
+    var refuses: Set<String> = []
     /*
      * The answer to the batch holding this node, held off the loading thread until `release` is
      * signalled (`arrived` is signalled as it is held): the phone goes on meanwhile, as it would
@@ -410,7 +412,7 @@ extension FamilyServer {
             for wire in wires {
                 guard let id = wire["id"] as? String, let node = tree[id] else { continue }
                 // Sent at a change order the server has moved past (another device's walk applied it): stale.
-                if let seq = wire["changeSeq"] as? Int, seq != node.changeSeq {
+                if rotations.refuses.contains(id) || (wire["changeSeq"] as? Int).map({ $0 != node.changeSeq }) == true {
                     results.append(["id": id, "status": "stale"])
                     continue
                 }

@@ -394,6 +394,27 @@ class KeptFamilyTest {
     }
 
     /*
+     * The server refuses the folder's other key each time, though nothing about the folder changed: it is sent once, and the walk
+     * ends, its change left for a later one. Fails if it is given another for ever.
+     */
+    @Test
+    fun aFolderWhoseOtherKeyIsRefusedEachTimeEndsTheWalk() {
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.rekeyedElsewhere(family.rootId, sub, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        server.refuses = setOf(sub)
+        // Taken in the end, so that a walk that never stops sending it fails here.
+        server.beforeRotationSend = { if (server.rotationBatches.size > 9) server.refuses = emptySet() }
+        val target = accepted().areas.single().walkTarget()!!
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        assertEquals(1, server.rotationBatches.count { sub in it })
+        assertTrue(server.running(family.rootId))
+        assertFalse(server.node(deep).frozen)
+    }
+
+    /*
      * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
      * goes past it, sets nothing aside, and leaves the change open for a manager's.
      */
