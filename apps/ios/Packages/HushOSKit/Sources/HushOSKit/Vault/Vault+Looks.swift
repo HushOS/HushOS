@@ -289,7 +289,8 @@ extension Vault {
             case .purged:
                 shutHere[item.id] = nil
                 return .gone
-            case .refused(_, "changed", _): continue
+            // Put back by someone else as it went, or changed: another look says which.
+            case .refused(_, "changed", _), .refused(_, "not-trashed", _): continue
             case .refused(_, _, let message): throw DriveAPIError.server(409, message)
             default: throw changed()
             }

@@ -189,7 +189,10 @@ class FakeDrive : AutoCloseable {
         body.optJSONArray("frozen")?.let { frozen ->
             val results = (0 until frozen.length()).map { frozen.getJSONObject(it) }.map { said ->
                 val (id, node) = said.getString("id") to nodes[said.getString("id")]
-                if (node?.trashedAt == null || !node.frozen || node.changeSeq != said.getInt("changeSeq")) JSONObject().put("id", id).put("status", "refused").put("reason", "changed").put("message", "This item changed.")
+                // In packages/db's order.
+                val refusal = if (node == null) "not-found" else if (node.trashedAt == null) "not-trashed"
+                    else if (!node.frozen || node.changeSeq != said.getInt("changeSeq")) "changed" else null
+                if (refusal != null) JSONObject().put("id", id).put("status", "refused").put("reason", refusal).put("message", "It stays.")
                 else { bury(id); JSONObject().put("id", id).put("status", "purged").put("changeSeq", changeSeq) }
             }
             return 200 to JSONObject().put("results", JSONArray(results))

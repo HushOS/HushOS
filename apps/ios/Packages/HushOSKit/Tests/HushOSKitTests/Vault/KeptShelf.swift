@@ -331,13 +331,14 @@ extension FakeDrive {
         case ("POST", ["workspaces", workspace, "kept", "confirm"]):
             return (200, shelf.confirm((try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["items"] as? [[String: Any]] ?? [], of: nodes))
         case ("POST", ["workspaces", workspace, "purge-batch"]):
-            // As packages/db's purgeNodes: only what is in the Trash, and still set aside at the change number named.
+            // As packages/db's purgeNodes, in its order: only what is in the Trash, and still set aside at the change number named.
             let sent = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["frozen"] as? [[String: Any]] ?? []
             return (200, ["results": sent.map { item -> [String: Any] in
                 let id = item["id"] as? String ?? ""
-                guard let row = nodes[id], row.trashedAt != nil, row.frozen == true, row.changeSeq == (item["changeSeq"] as? NSNumber)?.intValue else {
-                    return ["id": id, "status": "refused", "reason": "changed", "message": "This item changed."]
-                }
+                func refused(_ reason: String) -> [String: Any] { ["id": id, "status": "refused", "reason": reason, "message": "It stays."] }
+                guard let row = nodes[id] else { return refused("not-found") }
+                guard row.trashedAt != nil else { return refused("not-trashed") }
+                guard row.frozen == true, row.changeSeq == (item["changeSeq"] as? NSNumber)?.intValue else { return refused("changed") }
                 nodes[id] = nil
                 trashed.remove(id)
                 return ["id": id, "status": "purged", "changeSeq": shelf.next()]

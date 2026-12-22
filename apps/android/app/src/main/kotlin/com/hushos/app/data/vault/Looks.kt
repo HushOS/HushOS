@@ -242,7 +242,8 @@ fun Vault.deleteForever(node: NodeView): DeletedForever {
                 shutHere.remove("${node.workspaceId.lowercase()}/${node.id.lowercase()}")
                 return DeletedForever.GONE
             }
-            answer is BatchRefusal && answer.reason == "changed" -> {}
+            // Put back by someone else as it went, or changed: another look says which.
+            answer is BatchRefusal && answer.reason in listOf("changed", "not-trashed") -> {}
             answer is BatchRefusal -> throw ApiError(409, answer.message, answer.reason)
             else -> throw changed()
         }

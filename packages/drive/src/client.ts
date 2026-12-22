@@ -3786,7 +3786,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 return 'deleted';
             }
             if (answer?.status !== 'refused') throw changed();
-            if (answer.reason !== 'changed')
+            // Put back by someone else as it went, or changed: another look says which.
+            if (answer.reason !== 'changed' && answer.reason !== 'not-trashed')
                 throw new DriveApiError(answer.message, 'conflict', 409);
         }
         throw trashed ? new DriveApiError('It’s in the Trash.', 'stale', 409) : changed();

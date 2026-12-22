@@ -721,12 +721,10 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect((await rowNow(moved)).key_epoch).toBe(1);
         expect(await deleting(moved)).toBe('opens');
         expect(await frozenIn(shared.id)).toContain(moved);
-        // As late as between that look and the delete.
+        // As late as between that look and the delete, and put back by someone else with it.
         hooks.beforePurge = async (id) => {
             await opens(id);
-            await db.$client.query('update drive_kept_keys set frozen = false where node_id = $1', [
-                id,
-            ]);
+            await server.restoreNodes(owner.userId, workspaceId, [id]);
         };
         expect(await deleting(late)).toBe('opens');
         // And put in the trash by someone else by then, who meant it to be there.
