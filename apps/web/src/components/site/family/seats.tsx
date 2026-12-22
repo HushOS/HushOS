@@ -95,7 +95,7 @@ export function Seats({
                     </span>
                 ))}
             </RadioGroup>
-            <div className="grid items-start gap-x-14 gap-y-7 md:grid-cols-[7fr_5fr]">
+            <div className="grid items-start gap-x-14 gap-y-7 lg:grid-cols-[7fr_5fr]">
                 <div>
                     <p
                         aria-live="polite"
@@ -148,7 +148,7 @@ export function Seats({
                                 <span>{other.plan}</span>
                                 <b
                                     className={cn(
-                                        'shrink-0 text-right font-bold tabular-nums',
+                                        'text-right font-bold tabular-nums',
                                         past > 0 && 'text-muted-foreground',
                                     )}
                                 >
