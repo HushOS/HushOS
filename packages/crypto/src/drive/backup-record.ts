@@ -108,6 +108,11 @@ export type BackupChange =
     /* This device's entry, whole. */
     | { do: 'device'; name: string; to: readonly BackupPlace[] }
     | { do: 'drop-device'; id: string }
+    /*
+     * The folder at `from` was sent again to where it has another id, `to`: every device that backs up to
+     * it backs up there. No yes goes along, so the app that moves it adds one for each person it named.
+     */
+    | { do: 'moved'; from: BackupPlace; to: BackupPlace }
     /* `shares` empty: this device is about to make the share, and names it with `seen` once it is there. */
     | ({ do: 'yes'; who: string; shares: readonly string[]; asked: BackupAsked } & BackupPlace)
     /* A no as well, where there was no yes: one that is still on its way must not land after it. */
@@ -398,6 +403,16 @@ function apply(
             requireIds(change.id);
             record.devices = record.devices.filter(({ id }) => id !== change.id);
             return true;
+        case 'moved': {
+            const { from, to } = change;
+            requireIds(from.space, from.folder, to.space, to.folder);
+            const devices = record.devices.filter((device) => device.to.some(samePlace(from)));
+            for (const device of devices)
+                device.to = device.to
+                    .map((place) => (samePlace(from)(place) ? { ...place, ...pick(to) } : place))
+                    .filter((place, at, all) => all.findIndex(samePlace(place)) === at);
+            return devices.length > 0;
+        }
         case 'yes': {
             requireWho(change);
             if (!stands(change.asked)) return false;
