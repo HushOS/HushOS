@@ -53,7 +53,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     var reset = false
     var first = true
     while (true) {
-        val page = api.changes(workspaceId, cursor, FEED_PAGE)
+        val page = ofOwnDrive { api.changes(workspaceId, cursor, FEED_PAGE, ownDrive = true) }
         heardKept(workspaceId, page.kept, page.head)
         // `resync` speaks of the cursor a pull starts from (the web client's rule): the later pages of a refill sit below
         // the server's dropped tombstones by nature, and heeding it there would start the refill over for ever.
@@ -198,7 +198,7 @@ internal class RecentCut(val ids: Set<String>, val from: Long?)
  * is already built. Returns whether it read the device's copy.
  */
 fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
-    if (catalogueState == CatalogueState.READY || catalogueDevice != null) return false
+    if (driveRefused || catalogueState == CatalogueState.READY || catalogueDevice != null) return false
     val ws = workspaceId
     val at = mirror.state(ws)
     if (at.cursor == 0 || at.refilling) return false
@@ -260,7 +260,7 @@ internal const val RECENT_PART = 64
  */
 fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): Boolean {
     val tree = earlyLock.withLock {
-        val tree = catalogueDevice ?: return false
+        val tree = catalogueDevice?.takeUnless { driveRefused } ?: return false
         if (catalogueRecent != null) return true
         tree
     }
@@ -297,7 +297,7 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
  * catalogue or the server.
  */
 fun Vault.wantFolder(folderId: String): Boolean = earlyLock.withLock {
-    val tree = catalogueDevice ?: return false
+    val tree = catalogueDevice?.takeUnless { driveRefused } ?: return false
     if (folderId in catalogueAnswers) return true
     val chain = tree.chain(folderId)?.takeIf { it.last().isFolder } ?: return false
     openEarly(tree.rows((chain + tree.children[folderId].orEmpty()).map { it.id }) ?: return false, workspaceId)
@@ -341,7 +341,13 @@ fun Vault.listFromDevice(folderId: String): Listed? {
 }
 
 /* Whether Recent answers from what this device holds, without the server: the whole catalogue, or Recent's rows opened early. */
-fun Vault.recentFromDevice(): Boolean = catalogueState == CatalogueState.READY || catalogueRecent != null
+fun Vault.recentFromDevice(): Boolean = !driveRefused && (catalogueState == CatalogueState.READY || catalogueRecent != null)
+
+/*
+ * Whether the whole catalogue answers: built, and the drive not refused since (Vault.ofOwnDrive). A refusal leaves what was
+ * built where it is, unanswered: a drive served again goes on from there.
+ */
+val Vault.catalogueAnswersAll: Boolean get() = catalogueState == CatalogueState.READY && !driveRefused
 
 /*
  * Builds the catalogue for this account's workspace; a second call while ready
@@ -352,7 +358,8 @@ fun Vault.buildCatalogue(): Boolean = buildCatalogue(atHead = false)
 
 /* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
 private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
-    if (catalogueState == CatalogueState.READY) return false
+    // Built, then refused: the server is asked for the drive again, and what was built answers once it serves it.
+    if (catalogueState == CatalogueState.READY) { if (driveRefused) loadWorkspace(); return false }
     val workspaceId = loadWorkspace().workspaceId
     catalogueState = CatalogueState.BUILDING
     try {
@@ -623,7 +630,7 @@ private fun Vault.rebuildCatalogue(workspaceId: String, atHead: Boolean = false)
  * or before that once the folder's chain and children opened from the device's copy (`wantFolder`).
  */
 fun Vault.catalogueChildren(folderId: String): List<Opened>? {
-    if (catalogueState != CatalogueState.READY && folderId !in catalogueAnswers) return null
+    if (driveRefused || (catalogueState != CatalogueState.READY && folderId !in catalogueAnswers)) return null
     val ws = workspaceId
     // Only this workspace's own folder: an id-only lookup could have found a share's node by the same id.
     nodes.row(ws, folderId) ?: return null
@@ -652,7 +659,7 @@ internal fun Vault.catalogueUnreadTrash(): List<UnreadTrash> = workspaceId.let {
  * read again is climbed past, by where it was last seen. Answers are remembered for the one call.
  */
 fun Vault.catalogueAll(): List<Opened> {
-    if (catalogueState != CatalogueState.READY) return emptyList()
+    if (!catalogueAnswersAll) return emptyList()
     val ws = workspaceId
     return nodes.rowsIn(ws).filter(liveRule(ws))
 }
@@ -684,6 +691,7 @@ private fun Vault.liveRule(ws: String): (Opened) -> Boolean {
  * newest changes is taken across all of them by the same rules, never one per drive put side by side.
  */
 fun Vault.catalogueRecents(limit: Int, keep: (Opened) -> Boolean = { true }, families: Boolean = false): Recents? {
+    if (driveRefused) return null
     if (catalogueState != CatalogueState.READY) return earlyRecents(limit, keep, families)
     val ws = workspaceId
     // Folders included, as the web's Recent and iOS list them; the top folder itself is not a recent item.
@@ -740,7 +748,7 @@ private fun Vault.isPurged(folder: String?, workspaceId: String): Boolean {
  * listed.
  */
 fun Vault.catalogueTrash(): List<TrashItem>? {
-    if (catalogueState != CatalogueState.READY) return null
+    if (!catalogueAnswersAll) return null
     val ws = workspaceId
     return nodes.rowsIn(ws).filter { it.node.trashedAt != null && !isPurged(it.node.parentId, ws) }
         .sortedWith(compareByDescending<Opened> { it.node.trashedAt }.thenBy { it.id })

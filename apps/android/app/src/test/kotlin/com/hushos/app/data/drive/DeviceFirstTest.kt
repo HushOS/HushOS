@@ -5,6 +5,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.deviceRemember
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -28,6 +29,8 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DeviceFirstTest {
+    /* The server's own answer when this account has no drive (packages/drive/src/server.ts, workspace). */
+    private val NO_DRIVE = "{\"message\":\"Finish account setup to open Drive.\",\"code\":\"not-found\"}"
     private val server = FakeDrive()
     private lateinit var context: Context
 
@@ -98,6 +101,89 @@ class DeviceFirstTest {
         assertEquals(listOf("newest.txt", "stays.txt"), names(vault, a))
         assertEquals(listOf("older.txt"), names(vault, b))
         assertNull("the deleted file is gone, not only unlisted", vault.item(gone))
+    }
+
+    /* What the server answers a read of this account's own drive (its workspace, its feed) with, until `served`. */
+    private fun answering(status: Int, body: String, paths: List<String> = listOf("workspace", "changes")) {
+        server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.last() in paths) status to JSONObject(body) else null }
+    }
+    private fun served() { server.extraRoutes = null }
+
+    /*
+     * The drive opens from this phone's copy and the server then refuses the workspace: nothing answers from the copy any
+     * more, not while the next build asks again (its feed still served, as a build that ended before the refusal had it), nor
+     * at the next start without network; served again, the drive opens again. Fails if the folders or Recent opened from the
+     * copy keep answering, if the saved workspace opens the next start, or if a refusal outlasts the server's next yes.
+     */
+    @Test
+    fun aRefusedWorkspaceIsNotOpenedFromTheCopyAgain() {
+        server.file(server.folder(server.root, "A"), "a.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        assertNotNull(vault.loadSavedWorkspace())
+        assertTrue(vault.openFromDevice(server.root))
+        assertTrue(vault.openRecentFromDevice())
+        answering(404, NO_DRIVE, listOf("workspace"))
+        assertTrue(runCatching { vault.refreshWorkspace() }.isFailure)
+        assertNull("a folder from the refused drive's copy", vault.listFromDevice(server.root))
+        assertNull("Recent from the refused drive's copy", vault.catalogueRecents(60))
+        runCatching { vault.buildCatalogue() }
+        assertNull("a build after the refusal answers", vault.catalogueChildren(server.root))
+        assertEquals(emptyList<String>(), vault.catalogueAll().map { it.name })
+
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("no network") }
+        val next = vault()
+        assertNull("the next start opened the refused drive", next.loadSavedWorkspace())
+        assertThrows(Unreachable::class.java) { next.loadWorkspace() }
+
+        server.beforeAnswer = null
+        served()
+        vault.buildCatalogue()
+        assertEquals(listOf("A"), names(vault, server.root))
+        assertNotNull("kept for the next start again", vault().loadSavedWorkspace())
+    }
+
+    /*
+     * The whole tree is built and a later pull of the feed is refused: folders, search, Recent and Trash stop answering, and
+     * go on, with what changed meanwhile, once the server serves the drive again. Fails if a built tree outlives the refusal.
+     */
+    @Test
+    fun aFeedRefusedAfterTheBuildTakesTheTreeAway() {
+        server.folder(server.root, "A")
+        val vault = vault()
+        vault.buildCatalogue()
+        assertEquals(listOf("A"), names(vault, server.root))
+        answering(404, NO_DRIVE)
+        assertTrue(runCatching { vault.sync() }.isFailure)
+        assertNull(vault.catalogueChildren(server.root))
+        assertEquals(emptyList<String>(), vault.catalogueAll().map { it.name })
+        assertNull(vault.catalogueRecents(60))
+        assertNull(vault.catalogueTrash())
+        assertNull(vault().loadSavedWorkspace())
+
+        served()
+        server.folder(server.root, "B")
+        assertNotNull(vault.sync())
+        assertEquals(listOf("A", "B"), names(vault, server.root))
+    }
+
+    /*
+     * A 403 or 404 that isn't the server's own answer about the drive: a hotel's sign-in page, a proxy's error, a server
+     * without the route. It is no answer: the copy goes on answering, now and at the next start. Fails if any refusal but the
+     * server's own takes someone's offline drive away.
+     */
+    @Test
+    fun aRefusalThatIsNotTheServersLeavesTheCopy() {
+        server.folder(server.root, "A")
+        lastStart()
+        for ((status, body) in listOf(403 to "{}", 403 to "{\"message\":\"Forbidden\"}", 403 to "{\"message\":\"No.\",\"code\":\"AccessDenied\"}", 404 to "{\"message\":\"Not found.\"}")) {
+            answering(status, body)
+            val vault = vault()
+            assertNotNull("$status $body: the saved workspace opens", vault.loadSavedWorkspace())
+            assertThrows("$status $body", Unreachable::class.java) { vault.refreshWorkspace() }
+            assertEquals("$status $body: the feed wasn't read", false, vault.buildCatalogue())
+            assertEquals("$status $body", listOf("A"), names(vault, server.root))
+        }
     }
 
     /*

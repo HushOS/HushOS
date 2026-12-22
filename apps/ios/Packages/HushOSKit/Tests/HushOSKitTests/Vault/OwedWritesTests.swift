@@ -743,9 +743,17 @@ extension OnFakeDrive {
      * this account again, with no build in between. Fails if the first refusal leaves every later write "catching up".
      */
     @Test func aWriteAfterARefusalSaysItAndGoesOnceServedAgain() async throws {
-        let feed = try FeedServer()
+        let drive = try await CatalogueFeedTests().granted()
+        let feed = drive.feed
         let server = feed.drive
-        let vault = try await behind(feed)
+        // The workspace as the server serves it: after a refusal it is asked for again before anything is written.
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+        }
+        let vault = try await CatalogueFeedTests().launched(drive)
+        #expect(await vault.buildCatalogue())
+        try await fallBehind(vault, feed)
         feed.refusal = 403
         await #expect(throws: (any Error).self) { try await vault.sync() }
         do {

@@ -135,6 +135,10 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         write { db -> db.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE) }
     }
 
+    fun removeDocument(key: String) {
+        write { db -> db.delete("documents", "key = ?", arrayOf(key)) }
+    }
+
     /* The last change sequence applied for this workspace; 0 when nothing has been. */
     fun cursor(workspaceId: String): Int = readableDatabase.rawQuery("SELECT cursor FROM cursors WHERE workspace_id = ?", arrayOf(workspaceId)).use {
         if (it.moveToFirst()) it.getInt(0) else 0

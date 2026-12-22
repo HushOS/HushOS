@@ -13,6 +13,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
+import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.sync
@@ -298,6 +299,43 @@ class DriveViewModelTest {
             server.beforeAnswer = null
             next.viewModelScope.cancel()
         }
+    }
+
+    /*
+     * The drive is on screen and the server refuses it to this account: its folders, Recent and what search looks through go,
+     * and are drawn again by the first sync the server answers. What is kept on this phone stays and opens by its record
+     * meanwhile, a kept folder as the files kept with it. Fails if the screens keep the refused drive's rows or stay empty
+     * once it is served again, if the drive's 404 takes a kept copy away, or if a kept folder opens through the refused tree.
+     */
+    @Test
+    fun aRefusedDriveLeavesTheScreensUntilItIsServedAgain() {
+        val app = RuntimeEnvironment.getApplication()
+        model.currentVault!!.let { it.keepFolder(it.resolve(trips)) }
+        model.refreshOffline()
+        val folder = model.state.value.keptFolders.single()
+        assertEquals("Trips", model.keptRow(folder.key)?.name)
+        model.refreshRecents()
+        eventually("Recent is drawn") { model.state.value.recents.isNotEmpty() }
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "GET" && segments.last() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "This workspace does not exist.").put("code", "not-found") else null
+        }
+        model.viewModelScope.launch { model.liveSync() }
+        eventually("the refused drive's folder is off the screen") { server.root !in model.state.value.folders }
+        assertEquals(emptyList<String>(), model.state.value.recents.map { it.name })
+        assertEquals(emptyList<String>(), model.searchable().map { it.name })
+        assertTrue("an empty drive isn't what this is", !model.searchesEverything())
+        val opening = model.onForeground()
+        eventually("the kept folders were looked at") { opening.isCompleted }
+        model.refreshOffline()
+        assertEquals("the kept folder stays", listOf(folder), model.state.value.keptFolders)
+        assertEquals("the kept folder opens as its files", null, model.keptRow(folder.key))
+        val entry = model.state.value.offline.single(folder.key::brought)
+        assertEquals("the kept file opens", "photo", Offline.file(app, entry).readText())
+
+        server.extraRoutes = null
+        model.viewModelScope.launch { model.liveSync() }
+        eventually("drawn again") { model.state.value.folders[server.root]?.map { it.name } == listOf("Trips") && model.state.value.recents.isNotEmpty() }
+        assertTrue(server.root !in model.state.value.failedFolders)
     }
 
     /*

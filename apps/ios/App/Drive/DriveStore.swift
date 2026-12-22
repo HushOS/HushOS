@@ -963,7 +963,7 @@ final class DriveStore {
 
     /*
      * The catalogue stopped answering after the screens may have drawn from this phone's copy of it (a refusal, a session that
-     * ended, a server too old, at whatever moment it came): the own drive's listings, Recent and search's pool let go of it.
+     * ended, a server too old, at whatever moment it came): the own drive's listings, Recent, Trash and search's pool let go of it.
      * Family folders' listings are their own, and stay.
      */
     private func dropWithdrawnCatalogue() async {
@@ -972,6 +972,7 @@ final class DriveStore {
         catalogueReady = false
         recents = []
         latest = []
+        if trashes[.mine]?.loaded == true { trashes[.mine] = TrashState(problem: ErrorWords.generic) }
         for id in Array(folders.keys) where !isFamilyFolder(id) {
             let drive = workspace(ofFolder: id)
             if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() {
@@ -2142,6 +2143,8 @@ final class DriveStore {
         do {
             found = try await vault.filesUnder(id)
         } catch DriveAPIError.notFound {
+            // The whole drive refused, not this folder gone: what is kept of it stays.
+            if own, !(await vault.driveServed()) { return 0 }
             await Offline.apart { _ = Offline.forgetFolder(at) }
             return 0
         } catch {

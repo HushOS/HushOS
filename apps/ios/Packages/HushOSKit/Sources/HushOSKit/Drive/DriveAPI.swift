@@ -204,12 +204,21 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
-        try JSONDecoder().decode(type, from: try await performData(request, kept: kept))
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, ownDrive: Bool = false) async throws -> T {
+        try JSONDecoder().decode(type, from: try await performData(request, kept: kept, ownDrive: ownDrive))
+    }
+
+    /*
+     * Whether a 403, 404 or 410 to a read of this account's own drive is this server's own answer about that drive (its error,
+     * with its code), not a page from something in front of it: a hotel's sign-in page, a proxy, a server without the route.
+     */
+    private static func refusesDrive(_ body: [String: Any]?) -> Bool {
+        guard let code = body?["code"] as? String, body?["message"] is String else { return false }
+        return code == "not-found" || code == "forbidden"
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil) async throws -> Data {
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, ownDrive: Bool = false) async throws -> Data {
         try await gate(request)
         let (data, response): (Data, URLResponse)
         if let kept {
@@ -227,6 +236,8 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            // A refusal of the drive takes this device's copy of it away (`Vault.refuseDrive`): only the server's own does.
+            if ownDrive, [403, 404, 410].contains(status), !DriveAPI.refusesDrive(body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
             // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if let path = request.url?.path, path.contains("/beneath/") || path.contains("/while-only/"),
@@ -306,7 +317,7 @@ public final class DriveAPI: Sendable {
     // MARK: Reads
 
     public func workspace() async throws -> WorkspaceView {
-        try await perform(try request("/workspace"), as: WorkspaceView.self)
+        try await perform(try request("/workspace"), as: WorkspaceView.self, ownDrive: true)
     }
 
     /*
@@ -343,12 +354,12 @@ public final class DriveAPI: Sendable {
         try await perform(try request("/workspaces/\(workspaceId)/storage"), as: StorageBreakdown.self)
     }
 
-    /* A page of the change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
+    /* A page of the own drive's change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
     func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
         let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
             URLQueryItem(name: "since", value: String(since)),
             URLQueryItem(name: "limit", value: String(limit)),
-        ]))
+        ]), ownDrive: true)
         return String(decoding: data, as: UTF8.self)
     }
 

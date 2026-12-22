@@ -81,6 +81,11 @@ final class Mirror {
         try gate.perform { try writing { run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) } }
     }
 
+    /* A document dropped; refused, as a write is, once the session it was asked for in ended. */
+    func removeDocument(_ key: String, gate: FamilyCopyGate) throws {
+        try gate.perform { try writing { run("DELETE FROM documents WHERE key = ?", bind: [key]) } }
+    }
+
     /* A number kept in the database's header, which a transaction reads and moves with its rows; nil when it couldn't be read. */
     private func number(_ pragma: String) -> Int? { checkedQuery("PRAGMA \(pragma)") { Int(sqlite3_column_int64($0, 0)) }?.first }
 

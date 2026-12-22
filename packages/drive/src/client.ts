@@ -849,9 +849,18 @@ async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
 const NOT_OPEN_YET = 'This item’s keys changed. It opens once Drive catches up.';
 const shown = (node: DriveNode) => node.openError !== NOT_OPEN_YET;
 
-/* What a refusal of the feed says: this account can't reach the workspace (any more), or is signed out. */
+/*
+ * What a refusal of the feed says: this account can't reach the workspace (any more), or is signed out. A 403, 404 or
+ * 410 counts only as the server's own error, with its code: a proxy's page or a hotel's sign-in page says nothing of the
+ * drive, and never takes the device's copy away.
+ */
 function accessRefused(error: unknown) {
-    return error instanceof DriveApiError && [401, 403, 404, 410].includes(error.status);
+    if (!(error instanceof DriveApiError)) return false;
+    if (error.status === 401) return true;
+    return (
+        [403, 404, 410].includes(error.status) &&
+        (error.code === 'not-found' || error.code === 'forbidden')
+    );
 }
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */

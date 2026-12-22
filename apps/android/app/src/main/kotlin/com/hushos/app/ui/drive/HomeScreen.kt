@@ -435,8 +435,6 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     BackHandler(enabled = held != null) { holding = null }
     // Files that came with a kept folder are listed under it, not one by one.
     val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedWith(compareBy(com.hushos.app.data.drive.NameOrder.names) { it.name }) else state.offline.filter { it.via == null }
-    // By its workspace when its record has one: never another place's row by the same id.
-    fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
     val open = { entry: Offline.Entry ->
         val file = Offline.file(context, entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
@@ -459,7 +457,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 val files = state.offline.filter(kept.key::brought)
                 // The failure count is added by the row itself, in red.
                 val note = listOfNotNull(if (files.size == 1) "1 file" else "${files.size} files", files.mapNotNull { it.size }.takeIf { it.isNotEmpty() }?.let { formatBytes(it.sum()) }).joinToString(" · ")
-                val folder = rowOf(kept.key)
+                val folder = model.keptRow(kept.key)
                 if (folder != null) NodeRow(model, state, folder, note = note, onClick = { browsing = folder }, onLongClick = { removingFolder = kept }, onMore = { selected = folder })
                 else Row(
                     // A kept folder this session cannot open in the tree yet: its name and what it holds; its files open as kept.
@@ -474,7 +472,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 }
             }
             items(looseFiles, key = { it.key.text }) { entry ->
-                val item = rowOf(entry.key)
+                val item = model.keptRow(entry.key)
                 val size = entry.size?.let { formatBytes(it) } ?: item?.size?.let { formatBytes(it) }
                 // One that came with a folder goes with that folder, never on its own.
                 val remove = { if (held != null) removingFolder = held else removing = entry }

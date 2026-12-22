@@ -654,6 +654,14 @@ extension OnFakeDrive {
         return Granted(feed: feed, accountKey: accountKey, saved: saved, current: Self.view(feed.drive, try #require(new)), file: file)
     }
 
+    /* The same, the workspace saved with the grant the server has now, so the copy's rows open. */
+    func openable() async throws -> Granted {
+        let drive = try await granted()
+        try #require(Mirror(url: drive.file)).putDocument("workspace:\(drive.feed.drive.session.userId)", try JSONEncoder().encode(drive.current),
+                                                          gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+        return drive
+    }
+
     /* A launch's vault: nothing of the workspace set by hand, so it reads the copy saved on this device. */
     func launched(_ drive: Granted, account: CopyEpoch = CopyEpoch()) async throws -> Vault {
         let server = drive.feed.drive
@@ -1750,7 +1758,7 @@ extension OnFakeDrive {
         let server = drive.feed.drive
         server.intercept = { method, parts, _ in
             guard method == "GET", parts.last == "workspace" else { return nil }
-            return (403, ["error": "forbidden"])
+            return FeedServer.noDrive
         }
         let vault = try await launched(drive)
         await vault.openCatalogue()
@@ -1767,6 +1775,96 @@ extension OnFakeDrive {
             _ = try await vault.sync()
         } catch {
             #expect(!Resumable.retryable(error) || error is DriveAPIError, "\(error)")
+        }
+    }
+
+    /*
+     * The same refusal, landing once the build has opened this device's copy and pulled to the end: the next build (every sync
+     * asks for one) asks the server before anything is drawn, a launch without network draws nothing, and a drive served again
+     * opens again. Fails if a build after the refusal answers from the copy, or from the tree it left, while it asks; if the
+     * copy kept on disk opens the next launch; if a refusal outlasts the server's next yes; or if On this phone goes on opening
+     * what is kept through the refused tree (and not by its own record), or takes the drive's 404 for a kept folder's.
+     */
+    @Test func aDriveRefusedAfterItsBuildEndedIsNotOpenedFromTheCopyAgain() async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        let held = FeedServer.Held()
+        drive.feed.workspaceHold = held
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return FeedServer.noDrive
+        }
+        let vault = try await launched(drive)
+        #expect(await vault.buildCatalogue())
+        #expect(await vault.catalogueState == .ready)
+        let kept = Offline.KeptID(id: server.f, workspaceId: server.workspace, family: nil)
+        #expect(await vault.row(of: kept) != nil)
+        #expect(await vault.contentsFromDevice(of: server.root) != nil)
+        await held.arrived()
+        held.release()
+        await vault.workspaceRead()
+        guard case .failed = await vault.catalogueState else {
+            Issue.record("the copy answers after the server refused the workspace")
+            return
+        }
+        #expect(await vault.takeCatalogueWithdrawn())
+        #expect(await vault.row(of: kept) == nil, "a kept file opened through the refused tree")
+        drive.feed.workspaceHold = nil
+        #expect(await !vault.driveServed())
+        drive.feed.workspaceHold = held
+
+        let again = Task { await vault.buildCatalogue() }
+        await held.arrived()
+        #expect(await vault.contentsFromDevice(of: server.root) == nil, "listed from the refused drive's copy")
+        #expect(await vault.recentsFromDevice(limit: 2) == nil, "Recent from the refused drive's copy")
+        held.release()
+        #expect(await !again.value)
+        guard case .failed = await vault.catalogueState else {
+            Issue.record("a build after the refusal answers from the copy")
+            return
+        }
+
+        drive.feed.workspaceHold = nil
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            throw URLError(.networkConnectionLost)
+        }
+        let next = try await launched(drive)
+        #expect(await next.contentsFromDevice(of: server.root) == nil, "the next launch opened the refused drive from its copy")
+
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+        }
+        await vault.buildCatalogue()
+        #expect(await vault.catalogueState == .ready)
+        #expect(await vault.catalogueChildren(of: server.root)?.isEmpty == false)
+        #expect(await vault.driveServed())
+        #expect(await vault.row(of: kept) != nil)
+    }
+
+    /*
+     * A 403 or 404 that isn't the server's own answer about the drive: a hotel's sign-in page, a proxy's JSON, a server
+     * without the route. It is no answer, to the workspace or to the feed: the copy goes on answering, now and at the next
+     * launch. Fails if any refusal but the server's own takes someone's offline drive away.
+     */
+    @Test(arguments: [(403, #"["Sign in to the Wi-Fi"]"#), (403, #"{"message":"Forbidden"}"#), (403, #"{"message":"No.","code":"AccessDenied"}"#), (404, #"{"message":"Not found."}"#)])
+    func aRefusalThatIsNotTheServersLeavesTheCopy(status: Int, body: String) async throws {
+        let answer = try JSONSerialization.jsonObject(with: Data(body.utf8))
+        let drive = try await openable()
+        let server = drive.feed.drive
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (status, answer)
+        }
+        drive.feed.foreignRefusal = (status, Data(body.utf8))
+        for start in ["this launch", "the next"] {
+            let vault = try await launched(drive)
+            await vault.openCatalogue()
+            await vault.workspaceRead()
+            #expect(await !vault.buildCatalogue(), "\(start): the feed wasn't read")
+            #expect(await !vault.takeCatalogueWithdrawn(), "\(start): withdrawn on a proxy's word")
+            #expect(await vault.contentsFromDevice(of: server.root)?.isEmpty == false, "\(start): the copy no longer lists")
         }
     }
 
@@ -1860,6 +1958,8 @@ final class FeedServer: @unchecked Sendable {
     private var holding: (number: Int, gate: Held)?
     /* Each part an upload sends to the store waits on this, when set, off the loading thread (`Held`). */
     var partHold: Held?
+    /* Each read of the workspace waits on this before its answer goes back, when set (`Held`). */
+    var workspaceHold: Held?
     /* Every feed request refused (403), or answered as a server from before pages said where the feed stands. */
     var refusing: Bool {
         get { refusal != nil }
@@ -1867,6 +1967,10 @@ final class FeedServer: @unchecked Sendable {
     }
     /* The status every feed request is refused with, when set. */
     var refusal: Int?
+    /* What something in front of the server answers every feed request with, when set. */
+    var foreignRefusal: (status: Int, body: Data)?
+    /* The server's own answer when this account has no drive (packages/drive/src/server.ts, workspace). */
+    static let noDrive: (Int, Any) = (404, ["message": "Finish account setup to open Drive.", "code": "not-found"])
     var outdated = false
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
@@ -1960,7 +2064,8 @@ final class FeedServerProtocol: URLProtocol {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
         do {
             if parts.count == 5, parts[2] == "workspaces", parts[4] == "changes", let feed = FeedServer.current {
-                if let status = feed.refusal { return deliver(status, try JSONSerialization.data(withJSONObject: ["message": "refused \(status)"])) }
+                if let foreign = feed.foreignRefusal { return deliver(foreign.status, foreign.body) }
+                if let status = feed.refusal { return deliver(status, try JSONSerialization.data(withJSONObject: ["message": "refused \(status)", "code": status == 404 ? "not-found" : status == 403 ? "forbidden" : "unsupported"])) }
                 guard let (page, held) = try feed.page(request.url!) else { throw URLError(.networkConnectionLost) }
                 let data = try JSONSerialization.data(withJSONObject: page)
                 if let held {
@@ -1988,6 +2093,9 @@ final class FeedServerProtocol: URLProtocol {
                 let (status, reply) = try server.answer(request, body: body)
                 let data = try JSONSerialization.data(withJSONObject: reply)
                 if request.httpMethod == "PUT", parts.first == "store", let held = FeedServer.current?.partHold {
+                    nonisolated(unsafe) let me = self
+                    held.arrive { me.deliver(status, data) }
+                } else if parts.last == "workspace", let held = FeedServer.current?.workspaceHold {
                     nonisolated(unsafe) let me = self
                     held.arrive { me.deliver(status, data) }
                 } else {

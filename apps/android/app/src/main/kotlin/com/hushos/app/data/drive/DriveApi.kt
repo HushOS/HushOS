@@ -43,6 +43,12 @@ class AlreadyEnded(message: String) : NotFound(message)
 class SharedAgain(message: String) : Refused("Still shared", message)
 /* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
 class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
+/*
+ * This server's own answer that the account has no such drive (a 403, 404 or 410 to a read of its workspace or its feed, with
+ * the API's code): nothing answers from the phone's copy until the server serves the drive again (Vault.refuseDrive).
+ */
+class DriveRefused(status: Int, message: String, code: String? = null) : ApiError(status, message, code)
+
 class Unreachable : Exception("Could not reach HushOS. Check your connection.")
 
 /*
@@ -294,11 +300,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * With a `call`, the body is read in pieces, stopping at the first read after a cut and past
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
-    private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
-        answer(connection, call).let { text -> if (text.isEmpty()) JSONObject() else JSONObject(text) }
+    private fun finish(connection: HttpURLConnection, call: RangeCall? = null, ownDrive: Boolean = false): JSONObject =
+        answer(connection, call, ownDrive).let { text -> if (text.isEmpty()) JSONObject() else JSONObject(text) }
 
     /* The body as it came, once the status said it is an answer. */
-    private fun answer(connection: HttpURLConnection, call: RangeCall? = null): String {
+    private fun answer(connection: HttpURLConnection, call: RangeCall? = null, ownDrive: Boolean = false): String {
         val status: Int
         val text: String
         try {
@@ -329,6 +335,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val body = runCatching { JSONObject(text) }.getOrNull()
             val message = body?.optString("message")
             val code = body?.optString("code")?.ifEmpty { null }
+            // Only the server's own error, with its code, refuses this account its drive. A page from something in front of it (a
+            // hotel's sign-in page, a proxy) or a server without the route is no answer.
+            if (ownDrive && status in setOf(403, 404, 410)) {
+                val own = body?.opt("message") is String && (body.opt("code") == "not-found" || body.opt("code") == "forbidden")
+                throw if (own) DriveRefused(status, message.orEmpty(), code) else Unreachable()
+            }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported` for a
             // Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
@@ -381,7 +393,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     // Reads
 
     /* The workspace as the server serves it, so the caller can keep the bytes for a start without network. */
-    fun workspaceJson(): JSONObject = get("/workspace")
+    fun workspaceJson(): JSONObject = finish(open("/workspace", "GET"), ownDrive = true)
 
     /*
      * The key change running in this account's own drive: the node it is of, and its target epoch. Null only when the server
@@ -442,8 +454,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         StorageBreakdown(it.getString("trashBytes").toLong(), it.getInt("trashItems"), it.getString("supersededBytes").toLong(), it.getInt("supersededVersions"))
     }
 
-    fun changes(workspaceId: String, since: Int, limit: Int = 500): ChangeFeed =
-        get("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString())).let {
+    /* `ownDrive`: the account's own, whose refusal takes the phone's copy away (DriveRefused). */
+    fun changes(workspaceId: String, since: Int, limit: Int = 500, ownDrive: Boolean = false): ChangeFeed =
+        finish(open("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString()), "GET"), ownDrive = ownDrive).let {
             ChangeFeed(it.getJSONArray("changes").objects().map { c ->
                 NodeChange(c.getString("kind"), c.getInt("changeSeq"), c.optJSONObject("node")?.let(NodeView::from), c.optString("nodeId").takeIf { s -> s.isNotEmpty() })
             }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"),

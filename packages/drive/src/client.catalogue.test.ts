@@ -1336,7 +1336,7 @@ describe('a reload whose feed refuses this account the workspace', () => {
         const feed = slowFeed({
             ...s.api,
             changes: async () => {
-                throw new DriveApiError('Not found.', 'not_found' as never, 404);
+                throw new DriveApiError('Not found.', 'not-found', 404);
             },
         } as DriveApi);
         const opener = pausedAfterFirst(worker());
@@ -1417,7 +1417,7 @@ describe('a workspace refused, then asked again while offline', () => {
             ...s.api,
             changes: async () => {
                 throw answer === 'refuse'
-                    ? new DriveApiError('Not found.', 'not_found' as never, 403)
+                    ? new DriveApiError('Not found.', 'not-found', 403)
                     : new Error('Failed to fetch');
             },
         } as DriveApi;
@@ -1438,6 +1438,28 @@ describe('a workspace refused, then asked again while offline', () => {
         expect(reloaded.recent(50)).toEqual([]);
     });
 
+    test('a proxy’s 403 is no refusal: the device’s copy goes on answering', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // As the web's API client words an answer without the server's code (drive-api.ts, unwrapDrive).
+        const api = {
+            ...s.api,
+            changes: async () => {
+                throw new DriveApiError('Please try again.', 'unavailable', 403);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        client.want({ folder: 'docs' });
+        await client.buildCatalogue(WS);
+        expect(client.localListing('docs')).not.toBeNull();
+        // Nor is it gone from the device: the next load draws from it too.
+        const reloaded = tab(api, mirror);
+        await reloaded.buildCatalogue(WS);
+        expect(reloaded.localListing('docs')).not.toBeNull();
+    });
+
     test('a refusal heard by a built catalogue withdraws it too', async () => {
         const s = shelves();
         const mirror = createMemoryMirror();
@@ -1447,7 +1469,7 @@ describe('a workspace refused, then asked again while offline', () => {
 
         s.file('c.md', 'docs');
         s.api.changes = async () => {
-            throw new DriveApiError('Not found.', 'not_found' as never, 404);
+            throw new DriveApiError('Not found.', 'not-found', 404);
         };
         await expect(client.catchUp()).rejects.toThrow('Not found.');
         expect(client.localListing('docs')).toBeNull();
@@ -1473,7 +1495,7 @@ describe('a refusal that comes while the device’s rows are opening', () => {
             ...s.api,
             changes: async () => {
                 setTimeout(refused, 0);
-                throw new DriveApiError('Not found.', 'not_found' as never, 404);
+                throw new DriveApiError('Not found.', 'not-found', 404);
             },
         } as DriveApi;
         const client = tab(api, mirror, rpc);
@@ -1501,7 +1523,7 @@ describe('an ordinary poll of the feed that is refused', () => {
             changes: async () => {
                 throw answer === 'offline'
                     ? new Error('Failed to fetch')
-                    : new DriveApiError('Not found.', 'not_found' as never, 404);
+                    : new DriveApiError('Not found.', 'not-found', 404);
             },
         } as DriveApi;
         const client = tab(api, mirror);
