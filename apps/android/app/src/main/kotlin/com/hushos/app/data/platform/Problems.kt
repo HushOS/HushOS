@@ -13,8 +13,9 @@ import com.hushos.app.data.drive.Unreachable
  * What went wrong, in the words iOS and the web use: a short title and a sentence saying what to do.
  * Nothing in it is an exception's own text: that is written for developers (a core error, a parser,
  * "The coroutine was canceled because it left the composition") and goes to the log, never on screen.
+ * `alone`: the sentence where no title stands above it (a field, a notice), for a body that needs its title.
  */
-data class Problem(val title: String, val body: String)
+data class Problem(val title: String, val body: String, val alone: String = body)
 
 object Problems {
     const val OFFLINE = "Couldn’t reach HushOS. Check your connection and try again."
@@ -38,13 +39,13 @@ object Problems {
             error is ApiError -> when {
                 error.status == 404 || error.status == 410 -> GONE
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)
-                error.status == 403 -> Problem("You can’t do that here", "Ask whoever shared it.")
+                error.status == 403 -> Problem("You can’t do that here", "Ask whoever shared it.", "You can’t do that here. Ask whoever shared it.")
                 // A key change hasn't reached the folder yet: nothing was changed elsewhere, and it passes by itself.
                 error.status == 409 && error.code == "rotating" -> Problem("Keys are being changed", KEY_CHANGE)
                 // Nothing changed meanwhile and trying again won't help: only the server knows who has to open it first.
                 error.status == 409 && error.code == "owner-first" && raw != null -> Problem("Not yet", raw)
                 error.status == 409 -> Problem("Something changed", "It changed somewhere else. Try again.")
-                error.status == 429 -> Problem("Too many tries", "Wait a moment, then try again.")
+                error.status == 429 -> Problem("Too many tries", "Wait a moment, then try again.", "Too many tries. Wait a moment, then try again.")
                 error.status >= 500 -> Problem("HushOS had a problem", SERVER)
                 else -> GENERIC
             }
@@ -57,11 +58,11 @@ object Problems {
         (error is com.hushos.app.data.drive.NotCaughtUp && error.cause is Unreachable)
 
     /*
-     * One sentence for a line under a field or a notice: the alert's sentence for what is known, and
+     * What a line under a field or a notice says: the alert's sentence for what is known (`alone`), and
      * `fallback` (what this screen was doing, in its words) for anything else. An AuthFailure is the
      * app's own sentence, or the server's chosen by signIn, so it is said as written.
      */
-    fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.body }
+    fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.alone }
 
     private val GONE = Problem("It’s no longer here", "It was moved, deleted, or isn’t shared with you any more.")
     private val GENERIC = Problem("That didn’t work", "Try again, or sign out and back in.")
