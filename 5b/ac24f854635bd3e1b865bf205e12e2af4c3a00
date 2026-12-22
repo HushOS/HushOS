@@ -1,0 +1,52 @@
+scripts/ci-runs.fixtures.json
+  s_4677cab5ae2f49::t_6e9053f8347222 1-343
+scripts/ci-runs.test.ts
+  s_4677cab5ae2f49::t_4ca35c2224a16e 1-188
+.github/workflows/full-ci.yml
+  s_4677cab5ae2f49::t_1db6861cceef87 1-37
+.github/workflows/kit.yml
+  s_4677cab5ae2f49::t_ba86fe89c03193 1-180
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_8aa9170cb9bbe9 7,25-26,28,49-51,55-56,59,96
+  s_4677cab5ae2f49::t_029f7fc9b90284 203,206,214
+scripts/ci-runs.ts
+  s_4677cab5ae2f49::t_daad8e8390ebb9 1-394
+.github/workflows/macs.yml
+  s_4677cab5ae2f49::t_f9a65a51790398 1-40
+apps/ios/AGENTS.md
+  s_74bad5870d9d78::t_046ed4af55d43c 1119
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_9e1a72b59d4eed 6-8,20-22,31-33,50-53,55,70-107,112-113,115-126,137,144,169-171,173-174,209-210,216-217,243,282,318-319,847,1197-1199,1248
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_c8aee5ddbaacbd 684,686-688,690,698-706,708-710,715,813
+docs/client-design.md
+  s_4677cab5ae2f49::t_ee8e6a245b4838 338
+docs/release/README.md
+  s_4677cab5ae2f49::t_d417c56a428d86 18-33
+scripts/report-on-main.sh
+  s_4677cab5ae2f49::t_a37a91a54afa4d 1-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5bac24f854635bd3e1b865bf205e12e2af4c3a00",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_74bad5870d9d78": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e86d1240-a359-4687-a593-245707f8e561",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
