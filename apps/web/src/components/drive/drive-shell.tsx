@@ -353,7 +353,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
                     {signOutFailed && (
                         <Alert variant="destructive" className="mt-5 text-left">
                             <AlertDescription>
-                                Signing out didn’t finish. Check your connection, then try again.
+                                Signing out didn’t finish. Check your connection and try again.
                             </AlertDescription>
                         </Alert>
                     )}
@@ -372,7 +372,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
                 {signOutFailed && (
                     <Alert variant="destructive" className="mt-5 text-left">
                         <AlertDescription>
-                            Signing out didn’t finish. Check your connection, then try again.
+                            Signing out didn’t finish. Check your connection and try again.
                         </AlertDescription>
                     </Alert>
                 )}

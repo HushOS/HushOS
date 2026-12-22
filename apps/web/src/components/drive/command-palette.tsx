@@ -200,7 +200,6 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
             toast.add({
                 type: 'success',
                 title: 'Trash emptied',
-                description: 'Their space frees up in a moment.',
             });
         } catch (error) {
             cue('error');

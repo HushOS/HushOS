@@ -67,7 +67,7 @@ export const refusalWords: Record<string, string> = {
     ratio: 'This may be a zip bomb, so HushOS won’t open it.',
     nested: archiveWords.nested,
     'gzip-ratio': 'This may be a zip bomb, so HushOS won’t open it.',
-    unreadable: 'Couldn’t read this archive. Check your connection, then try again.',
+    unreadable: 'Couldn’t read this archive. Check your connection and try again.',
 };
 
 /* An item's own refusal: "damaged" says the item is, not the archive, which still lists. */

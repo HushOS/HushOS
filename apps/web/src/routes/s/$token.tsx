@@ -748,7 +748,6 @@ function SaveToDrive({ opened }: { opened: Opened }) {
                     made === 1
                         ? `Saving “${node.name}” to your files`
                         : `Saving ${made} items to your files`,
-                description: 'It shows up in My files as it copies.',
             });
         } catch (error) {
             toast.add({

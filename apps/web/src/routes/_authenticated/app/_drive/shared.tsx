@@ -636,7 +636,7 @@ function ByMe() {
                         </AlertDialogTitle>
                         <AlertDialogDescription>
                             {stopping?.kind === 'link'
-                                ? `Anyone who has it can’t open “${displayName(stopping.link.node)}” any more.`
+                                ? 'It stops working for everyone who has it.'
                                 : stopping
                                   ? `${stopping.share.grantee.name} can’t open it in HushOS any more. Copies they downloaded stay with them.`
                                   : ''}

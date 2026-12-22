@@ -328,7 +328,7 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
                     <AlertDialogHeader>
                         <AlertDialogTitle>End this share?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            They can no longer open it. Copies they already saved stay with them.
+                            They can’t open it any more. Copies they saved stay with them.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

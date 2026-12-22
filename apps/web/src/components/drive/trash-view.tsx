@@ -359,7 +359,7 @@ export function TrashView({
                 : total === 1
                   ? `Deleted “${items[0]!.node.name}” forever`
                   : `${total} items deleted forever`,
-            description: all ? 'Their space frees up in a moment.' : trashError(error),
+            description: all ? undefined : trashError(error),
         });
     }
 
@@ -440,7 +440,6 @@ export function TrashView({
             toast.add({
                 type: 'success',
                 title: `Deleted “${item.node.name}” forever`,
-                description: 'Its space frees up in a moment.',
             });
             return;
         }

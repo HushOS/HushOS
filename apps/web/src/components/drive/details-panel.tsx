@@ -505,7 +505,7 @@ export function ItemDetails({
                             }
                         >
                             {version.objectStatus === 'missing'
-                                ? 'Missing. Upload it again, or move it to Trash.'
+                                ? 'This file is missing. Upload it again, or move it to Trash.'
                                 : 'Still uploading'}
                         </span>
                     </Fact>
