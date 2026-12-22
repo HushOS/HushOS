@@ -16,7 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
-import { endAddLinks } from './add-links-end';
+import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -1779,14 +1779,17 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
         .set({ revokedAt: now })
         .where(and(inArray(driveLinks.nodeId, held), isNull(driveLinks.revokedAt)))
         .returning({ id: driveLinks.id });
+    // What was sent to any of it and never taken in goes too.
+    await dropSentFiles(tx, inArray(driveAddLinks.nodeId, held));
     const added = await endAddLinks(tx, inArray(driveAddLinks.nodeId, held));
     return { status: 'ok' as const, shares: shares.length, links: links.length + added };
 }
 
 /*
  * The node and those in it, at any depth and in the Trash too, that have a live share or a link of
- * either kind. It walks up from the drive's live ones, not down through the folder, which can hold
- * any number of items. Under the drive's lock, so none is made and nothing moves meanwhile.
+ * either kind, or files sent to them that wait. It walks up from those, not down through the folder,
+ * which can hold any number of items. Under the drive's lock, so none is made and nothing moves
+ * meanwhile.
  */
 async function openedWithin(tx: Tx, workspaceId: string, nodeId: string) {
     const { rows } = await tx.execute<{ held: string }>(sql`
@@ -1798,7 +1801,7 @@ async function openedWithin(tx: Tx, workspaceId: string, nodeId: string) {
             where workspace_id = ${workspaceId} and revoked_at is null
             union
             select node_id from drive_add_links
-            where workspace_id = ${workspaceId} and revoked_at is null
+            where workspace_id = ${workspaceId} and (revoked_at is null or waiting > 0)
         ),
         up as (
             select node_id as held, node_id as id from held
@@ -2084,7 +2087,7 @@ export async function listTrash(input: {
  * unchanged. Throws PoolMovedError when the owner's family changed under the
  * check: the caller runs its transaction again (settlingPool).
  */
-async function freeBytes(tx: Tx, workspaceId: string) {
+export async function freeBytes(tx: Tx, workspaceId: string) {
     return storageFigures(tx, workspaceId, { lock: true });
 }
 
@@ -2102,7 +2105,7 @@ function spendable(storage: StorageFigures) {
 }
 const named = (free: bigint) => (free > 0n ? free : 0n);
 
-async function adjustStorage(tx: Tx, workspaceId: string, used: bigint, reserved: bigint) {
+export async function adjustStorage(tx: Tx, workspaceId: string, used: bigint, reserved: bigint) {
     await tx
         .update(workspaceStorage)
         .set({
@@ -2860,7 +2863,7 @@ async function uploaderOf(tx: Tx, versionId: string) {
  * viewer's; or, in a family folder, a manager's pause: requireStillWriter's rule, which throws
  * instead and so can release nothing), else the share they write through (null: a member).
  */
-async function standing(tx: Tx, userId: string | null, chain: Walk | null) {
+export async function standing(tx: Tx, userId: string | null, chain: Walk | null) {
     const access = userId && chain && !chain.purged ? await accessFor(tx, userId, chain) : null;
     if (!userId || !chain || !access) return { refused: 'not-found' as const };
     if (!atLeast(access.role, 'editor')) return { refused: 'forbidden' as const };
@@ -4502,7 +4505,7 @@ async function purgeOne(
     ancestorIds?: string[],
 ) {
     const [node] = await tx
-        .select({ id: driveNodes.id, purgedAt: driveNodes.purgedAt })
+        .select({ id: driveNodes.id, kind: driveNodes.kind, purgedAt: driveNodes.purgedAt })
         .from(driveNodes)
         .where(and(eq(driveNodes.id, nodeId), eq(driveNodes.workspaceId, workspaceId)))
         .for('update');
@@ -4550,7 +4553,11 @@ async function purgeOne(
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, nodeId), isNull(driveLinks.revokedAt)));
-    await endAddLinks(tx, eq(driveAddLinks.nodeId, nodeId));
+    if (node.kind === 'folder' && (await holdsAddLinks(tx, nodeId))) {
+        // What was sent to it and never taken in goes with it.
+        await dropSentFiles(tx, eq(driveAddLinks.nodeId, nodeId));
+        await endAddLinks(tx, eq(driveAddLinks.nodeId, nodeId));
+    }
     await dropKept(tx, workspaceId, [nodeId]);
     await dropReplaced(tx, workspaceId, [nodeId]);
     return true;
@@ -5317,9 +5324,10 @@ export async function markObjectReplicated(objectId: string) {
 
 /*
  * The nightly accounting check: `used_bytes` against the sum of every ready
- * version's object, for a sample of workspaces. A pending version's bytes are
- * the upload's reservation, not usage, so they are left out. Drift is
- * reported, never corrected here; a bug is something to look at, not paper over.
+ * version's object, and of every file that was sent through a link and waits, for a
+ * sample of workspaces. A pending version's bytes are the upload's reservation, not
+ * usage, so they are left out. Drift is reported, never corrected here; a bug is
+ * something to look at, not paper over.
  */
 export async function auditUsage(sample = 50) {
     const rows = await db.execute<{
@@ -5331,10 +5339,17 @@ export async function auditUsage(sample = 50) {
             select workspace_id, used_bytes from workspace_storage order by random() limit ${sample}
         ),
         content as (
-            select v.workspace_id, coalesce(sum(o.ciphertext_size), 0) as bytes
-            from file_versions v join drive_objects o on o.id = v.object_id
-            where v.status = 'ready' and v.workspace_id in (select workspace_id from sampled)
-            group by v.workspace_id
+            select workspace_id, sum(ciphertext_size) as bytes
+            from (
+                select v.workspace_id, o.ciphertext_size
+                from file_versions v join drive_objects o on o.id = v.object_id
+                where v.status = 'ready' and v.workspace_id in (select workspace_id from sampled)
+                union all
+                select f.workspace_id, o.ciphertext_size
+                from drive_sent_files f join drive_objects o on o.id = f.object_id
+                where f.status = 'waiting' and f.workspace_id in (select workspace_id from sampled)
+            ) stored
+            group by workspace_id
         )
         select s.workspace_id, s.used_bytes::text,
                coalesce(c.bytes, 0)::text as computed

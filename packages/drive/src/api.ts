@@ -1010,6 +1010,8 @@ export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; c
 
 export type PartUrl = { partNumber: number; length: number; url: string };
 export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string };
+/* A file begun through a link that lets people add files. */
+export type SentFileBegun = PartUrls & { id: string; expiresAt: string };
 export type StoredPart = { partNumber: number; etag: string; size: number };
 
 export interface DriveApi {

@@ -1,0 +1,243 @@
+import { authRepository, openAddTicket, sentFilesRepository } from '@hushos/db';
+import { SIZES } from '@hushos/crypto/sizes';
+import type { PartUrls, SentFileBegun } from './api';
+import { CHUNK_SIZE, CONTENT_SUITE, MAX_PART_URLS_PER_REQUEST, UPLOAD_TTL_HOURS } from './protocol';
+import {
+    addressLimit,
+    decodeEnvelope,
+    DriveError,
+    hashToken,
+    limited,
+    linkGone,
+    parseCiphertextSize,
+    partUrls,
+    requireMadeFor,
+    TOKEN_PATTERN,
+} from './server';
+import { objectKey, primaryStore } from './storage';
+
+/*
+ * Sending files through a link that lets people add them (docs/editable-links-design.md 3, 5 and
+ * 7). Whoever sends has no account. They show the link's token and the ticket of their visit
+ * (add-links.ts), and both are asked again in the transaction that acts (@hushos/db, sent-files.ts).
+ *
+ * What is sent makes no item in the drive: it waits, sealed, until one of the maker's devices takes
+ * it in.
+ */
+
+const HOUR = 60 * 60_000;
+/* Files begun in an hour. */
+export const SENDS_PER_VISIT = 300;
+export const SENDS_PER_LINK = 600;
+
+export const linkChanged = () =>
+    new DriveError('forbidden', 'This link’s password has changed. Open the link again.', 403);
+const noRoom = () => new DriveError('over-quota', 'There’s no more room here.', 402);
+const noUpload = () => new DriveError('not-found', 'This upload no longer exists.', 404);
+
+/*
+ * Who asks, before anything is looked up. Counted for the address, then for the visit, never for the
+ * link as a whole: one who sends a lot must not use up everybody else's requests. A ticket that is no
+ * ticket counts for the address alone.
+ */
+async function visiting(token: string, address: string, ticket: string) {
+    if (!TOKEN_PATTERN.test(token)) throw linkGone();
+    await addressLimit(address);
+    const visit = openAddTicket(ticket);
+    // The page shows the pass again and goes on with a new one for the same visit.
+    if (!visit) throw new DriveError('forbidden', 'Open the link again.', 403);
+    await limited(`add:visit:${visit.visitId}`, 120, 60_000);
+    return { ...visit, tokenHash: hashToken(token) };
+}
+
+/* One more file begun, or when there is room for the next: the page says so, and goes on then. */
+async function countStart(what: string, most: number) {
+    const bucket = hashToken(what);
+    if (await authRepository.consumeRateLimit(bucket, most, HOUR)) return;
+    const until = (await authRepository.rateLimitEndsAt(bucket))?.getTime() ?? 0;
+    const retryInSeconds = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+    const minutes = Math.ceil(retryInSeconds / 60);
+    throw new DriveError(
+        'conflict',
+        `You can send more in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`,
+        429,
+        { retryInSeconds },
+    );
+}
+
+/* What stops a visit, whatever it asks. */
+function requireOpen(status: string) {
+    if (status === 'gone') throw linkGone();
+    if (status === 'changed') throw linkChanged();
+}
+
+export type SentFileInput = {
+    ticket: string;
+    /* The sender's own, bound into what it sealed. */
+    id: string;
+    objectId: string;
+    objectIdSeed?: string;
+    keyEnvelope: string;
+    body: string;
+    contentSuite: number;
+    chunkCount: number;
+    contentNonce: string;
+    ciphertextSize: string;
+};
+
+export async function beginSentFile(
+    token: string,
+    address: string,
+    input: SentFileInput,
+): Promise<SentFileBegun> {
+    const visit = await visiting(token, address, input.ticket);
+    const found = await sentFilesRepository.visitedLink(visit);
+    requireOpen(found.status);
+    if (found.status !== 'ok') throw linkGone();
+    const { workspaceId } = found.link;
+    requireMadeFor(workspaceId, [{ kind: 'object', id: input.objectId, seed: input.objectIdSeed }]);
+    if (input.contentSuite !== CONTENT_SUITE)
+        throw new DriveError('unsupported', 'Open the link again.', 409);
+    const object = {
+        id: input.objectId,
+        objectKey: objectKey(workspaceId, input.objectId),
+        contentSuite: CONTENT_SUITE,
+        chunkSize: CHUNK_SIZE,
+        chunkCount: input.chunkCount,
+        contentNonce: decodeEnvelope(input.contentNonce, 16),
+        ciphertextSize: parseCiphertextSize(input.ciphertextSize, input.chunkCount),
+    };
+    const sealed = {
+        keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
+        body: dropBody(input.body),
+    };
+    await countStart(`add:sends:visit:${visit.visitId}`, SENDS_PER_VISIT);
+    await countStart(`add:sends:link:${visit.linkId}`, SENDS_PER_LINK);
+    const multipartId = await primaryStore().createMultipart(object.objectKey);
+    const expiresAt = new Date(Date.now() + UPLOAD_TTL_HOURS * HOUR);
+    const result = await sentFilesRepository
+        .beginSentFile({ visit, id: input.id, ...sealed, object, multipartId, expiresAt })
+        .catch(async (error: unknown) => {
+            await closeUpload({ objectKey: object.objectKey, multipartId });
+            throw error;
+        });
+    if (result.status === 'ok')
+        return {
+            id: input.id,
+            expiresAt: expiresAt.toISOString(),
+            ...(await partUrls({ ...object, multipartId }, 1, MAX_PART_URLS_PER_REQUEST)),
+        };
+    await closeUpload({ objectKey: object.objectKey, multipartId });
+    requireOpen(result.status);
+    switch (result.status) {
+        case 'full':
+            throw noRoom();
+        case 'busy':
+            throw new DriveError(
+                'conflict',
+                'Too many files are being sent. Please try again shortly.',
+                429,
+            );
+        default:
+            throw new DriveError('conflict', 'An upload with this id already exists.', 409);
+    }
+}
+
+/* A drop's second part comes in steps, so that its length doesn't give a name's away. */
+function dropBody(value: string) {
+    const body = decodeEnvelope(value, undefined, DROP_BODY.max);
+    if (body.length < DROP_BODY.min || (body.length - DROP_BODY.min) % DROP_BODY.step)
+        throw new DriveError('invalid', 'Invalid envelope: its contents must be padded.');
+    return body;
+}
+/* As add-files.ts in @hushos/crypto lays it out; the table checks the same. */
+export const DROP_BODY = { min: 340, max: 4180, step: 256 };
+
+/* Closes an upload at the store. Left open by a failure here, the store drops it by itself. */
+export const closeUpload = (at: { objectKey: string; multipartId: string }) =>
+    primaryStore()
+        .abortMultipart(at.objectKey, at.multipartId)
+        .catch(() => {});
+
+/* More addresses for its parts, which run out after an hour. */
+export async function sentFilePartUrls(
+    token: string,
+    address: string,
+    input: { ticket: string; id: string; from: number; count: number },
+): Promise<PartUrls> {
+    const visit = await visiting(token, address, input.ticket);
+    const found = await sentFilesRepository.getSentFile(visit, input.id);
+    requireOpen(found.status);
+    if (found.status !== 'ok') throw noUpload();
+    const { multipartId, status, expiresAt, ...row } = found.row;
+    if (status !== 'open' || !multipartId || expiresAt!.getTime() <= Date.now()) throw noUpload();
+    if (input.from < 1 || input.from > row.chunkCount)
+        throw new DriveError('invalid', 'Invalid part range.');
+    return partUrls(
+        { ...row, multipartId },
+        input.from,
+        Math.min(Math.max(1, input.count), MAX_PART_URLS_PER_REQUEST),
+    );
+}
+
+/*
+ * All its parts are there: the store puts them together, and it waits for the maker. The link is
+ * asked before that and after, so nothing lands through one that stopped meanwhile.
+ */
+export async function completeSentFile(
+    token: string,
+    address: string,
+    input: { ticket: string; id: string; parts: { partNumber: number; etag: string }[] },
+) {
+    const visit = await visiting(token, address, input.ticket);
+    const started = await sentFilesRepository.startReceiving(visit, input.id);
+    requireOpen(started.status);
+    if (started.status !== 'ok') throw noUpload();
+    const { row } = started;
+    if (row.status === 'waiting') return { received: true };
+    if (
+        input.parts.length !== row.chunkCount ||
+        new Set(input.parts.map((part) => part.partNumber)).size !== row.chunkCount
+    )
+        throw new DriveError('invalid', 'Every part must be listed exactly once.');
+    const upload = { objectKey: row.objectKey, multipartId: row.multipartId! };
+    const stored = await primaryStore().completeMultipart(
+        upload.objectKey,
+        upload.multipartId,
+        [...input.parts].sort((a, b) => a.partNumber - b.partNumber),
+    );
+    const finished = await sentFilesRepository.finishReceiving(
+        row,
+        stored ? BigInt(stored.size) : null,
+    );
+    requireOpen(finished.status);
+    switch (finished.status) {
+        case 'received':
+            return { received: true };
+        case 'size-mismatch':
+            await closeUpload(upload);
+            throw new DriveError('invalid', 'This didn’t upload whole. Upload it again.', 409);
+        case 'full':
+            throw noRoom();
+        default:
+            throw noUpload();
+    }
+}
+
+export async function cancelSentFile(
+    token: string,
+    address: string,
+    input: { ticket: string; id: string },
+) {
+    const visit = await visiting(token, address, input.ticket);
+    const result = await sentFilesRepository.cancelSentFile(visit, input.id);
+    requireOpen(result.status);
+    if (result.status === 'too-late')
+        throw new DriveError('conflict', 'This file was sent already.', 409);
+    if (result.status !== 'ok') throw noUpload();
+    await closeUpload({
+        objectKey: result.row.objectKey,
+        multipartId: result.row.multipartId!,
+    });
+    return { cancelled: true };
+}

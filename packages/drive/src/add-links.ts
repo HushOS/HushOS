@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SIZES } from '@hushos/crypto/sizes';
-import { ADD_TICKET_MS, addLinksRepository, sealAddTicket } from '@hushos/db';
+import { ADD_TICKET_MS, addLinksRepository, sealAddTicket, visitOfTicket } from '@hushos/db';
 import type { AddLinkView, OpenAddLinkView } from './api';
 import {
     b64,
@@ -21,6 +21,7 @@ import {
     tooDeep,
     trashed,
 } from './server';
+import { linkChanged } from './sent-files';
 
 /*
  * Links that let whoever has them add files to a folder and see nothing of it
@@ -248,9 +249,15 @@ const NO_PASS = randomBytes(32);
 
 /*
  * The second: a ticket for one visit, for whoever has the whole address and the password, since the
- * pass comes from both (@hushos/crypto, addFilesPass). Nothing takes a ticket yet.
+ * pass comes from both (@hushos/crypto, addFilesPass). `earlier` is the last ticket of a page that
+ * has been open longer than one lasts: the new one is for the same visit, whose uploads go on.
  */
-export async function startAddVisit(token: string, address: string, pass: string) {
+export async function startAddVisit(
+    token: string,
+    address: string,
+    pass: string,
+    earlier?: string,
+) {
     await limitLink(token, address);
     const given = hashToken(decodeEnvelope(pass, 32));
     const link = await addLinksRepository.resolveAddLink(hashToken(token));
@@ -258,18 +265,13 @@ export async function startAddVisit(token: string, address: string, pass: string
     if (!link) throw linkGone();
     // The page knows a wrong password before it asks (the box doesn't open), so this is one that
     // was changed since the page was opened. That the link is there, its token already showed.
-    if (!right)
-        throw new DriveError(
-            'forbidden',
-            'This link’s password has changed. Open the link again.',
-            403,
-        );
+    if (!right) throw linkChanged();
     const endsAt = new Date(Date.now() + ADD_TICKET_MS);
     return {
         ticket: sealAddTicket({
             linkId: link.id,
             generation: link.generation,
-            visitId: randomUUID(),
+            visitId: (earlier && visitOfTicket(earlier, link.id)) || randomUUID(),
             endsAt,
         }),
         endsAt: endsAt.toISOString(),

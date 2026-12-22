@@ -31,14 +31,17 @@ process.env.BILLING_PROVIDER = 'polar';
 
 const {
     closeDatabase,
+    addLinkInput,
     createTestAccount,
     createTestFamily,
     createTestIdentity,
     holdOwnWorkspace,
     resetDatabase,
+    sentFileInput,
     setTestMember,
 } = await import('../test/helpers');
 const signed = await import('../test/signed');
+const { beginSentFile } = await import('./sent-files');
 const auth = await import('./auth');
 const billing = await import('./billing');
 const { db } = await import('./client');
@@ -46,6 +49,7 @@ const drive = await import('./drive');
 const groups = await import('./groups');
 const { poolUsage } = await import('./pool');
 const {
+    driveAddLinks,
     groupDepartures,
     groupMemberships,
     groups: groupsTable,
@@ -806,6 +810,32 @@ describe('copies', () => {
         expect(await copy(sam, source)).toBe('ok');
         expect(await copy(sam, source)).toBe('over-quota');
         expect(await exactUsage(groupId)).toEqual({ used: 1400n * MIB, reserved: 0n });
+    });
+});
+
+describe('files sent through a link', () => {
+    test('into a family folder spend the pool, and leave a tenth of that free', async () => {
+        const organizer = await person();
+        const ana = await person();
+        const quota = 100n * GIB;
+        const { groupId, areaIds } = await family({ organizer, members: [ana], quota });
+        const workspaceId = areaIds[0]!;
+        await holdArea(workspaceId, organizer.userId);
+        const root = await rootOf(workspaceId, organizer.userId);
+        const theirs = await prepareUpload(ana.userId, ana.workspaceId, ana.root, 50n * GIB);
+        expect(await theirs()).toBe('ok');
+        const link = addLinkInput(
+            { workspaceId, nodeId: root.id, makerUserId: organizer.userId },
+            { spaceLimit: null },
+        );
+        // As a family that allows sharing has it; who may make one is family-shares.test.ts's.
+        await db.insert(driveAddLinks).values(link);
+        const send = async (size: bigint) =>
+            (await beginSentFile(sentFileInput(link, { size }))).status;
+        expect(await send(40n * GIB + 1n)).toBe('full');
+        expect(await send(40n * GIB)).toBe('ok');
+        expect(await send(16n)).toBe('full');
+        expect((await exactUsage(groupId)).reserved).toBe(90n * GIB);
     });
 });
 

@@ -2608,6 +2608,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Files sent through links that aren't offered yet (`20261222194603_sent_files`)
+
+- Adds the table `drive_sent_files`, a count of them on `drive_add_links`, and two triggers' functions. Nothing writes to the table unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: what is sent can't be taken in yet.
+- The new table's foreign keys hold off writes to `workspaces`, `drive_objects` and `drive_add_links` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- The worker's `drive.end-add-links`, once a minute, now also lets go of uploads through such links that ran out.
+- Rolling back can leave the table while the switch was never on: the previous release doesn't read it.
+
 #### A table for links that aren't offered yet (`20261222191505_add_links`)
 
 - Adds the table `drive_add_links`, with a trigger that empties a row as it ends. Nothing writes to it: the routes that would are not served unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset. What such a link brings in can't be received yet.

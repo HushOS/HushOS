@@ -687,6 +687,10 @@ export const driveLinks = pgTable(
  * the statement that sets `revoked_at`, so no path that ends one can forget to; and the checks take
  * neither a live row that lacks something nor an ended one that kept it. `created_at` then says when
  * it ended too.
+ *
+ * But for what was sent and is still to be taken in: only `maker_record` opens it, bound to its
+ * `generation`. While `waiting` counts any, an ended row keeps those two. The trigger of
+ * `drive_sent_files` keeps the count, and as the last one goes the row is cleared of them too.
  */
 export const driveAddLinks = pgTable(
     'drive_add_links',
@@ -714,6 +718,8 @@ export const driveAddLinks = pgTable(
         expiresAt: timestamp('expires_at', { withTimezone: true }),
         useCount: integer('use_count').notNull().default(0),
         lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+        // Files received and not yet taken in. Written by the trigger of drive_sent_files alone.
+        waiting: integer().notNull().default(0),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
     },
@@ -730,7 +736,69 @@ export const driveAddLinks = pgTable(
         ),
         check(
             'drive_add_links_ended_empty',
-            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.makerRecord}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ${table.generation} = 1)`,
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
+        ),
+        check('drive_add_links_waiting', sql`${table.waiting} >= 0`),
+    ],
+);
+
+/*
+ * Files sent through an "add files" link, until one of the maker's devices takes them in
+ * (docs/editable-links-design.md 3 and 17). They are no items of the drive: no folder lists them, no
+ * feed names them, and nobody but the maker is told of them. The bytes are an object like any other,
+ * counted as reserved while it is uploaded and as used once it is here.
+ *
+ * `key_envelope` and `body` are what the sender's device sealed to the link's keys, which the server
+ * never saw. The id is the sender's too: both are bound to it. It is one's own within its link, so
+ * nobody learns from a refusal that an id is in use anywhere else. `visit_id` is the ticket's: only
+ * that visit may go on with an upload or call it off, and once it is whole nobody who sends can. It
+ * names no one, and no address is kept. The body's lengths are those of a drop (@hushos/crypto,
+ * add-files.ts): 340 bytes, then steps of 256 up to 4,180.
+ *
+ * `open`, then `completing` while the store puts it together, then `waiting`, with no time limit. One
+ * that is refused, called off, taken in or deleted leaves no row.
+ */
+export const driveSentFiles = pgTable(
+    'drive_sent_files',
+    {
+        id: uuid().notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        linkId: uuid('link_id')
+            .notNull()
+            .references(() => driveAddLinks.id, { onDelete: 'cascade' }),
+        // The password it was sent under: another by the time it is whole, and it is refused.
+        generation: integer().notNull(),
+        visitId: uuid('visit_id').notNull(),
+        objectId: uuid('object_id')
+            .notNull()
+            .unique()
+            .references(() => driveObjects.id, { onDelete: 'cascade' }),
+        multipartId: text('multipart_id'),
+        keyEnvelope: bytea('key_envelope').notNull(),
+        body: bytea().notNull(),
+        status: text().notNull().$type<'open' | 'completing' | 'waiting'>().default('open'),
+        // While it is uploaded; none once it waits.
+        expiresAt: timestamp('expires_at', { withTimezone: true }),
+        completingAt: timestamp('completing_at', { withTimezone: true }),
+        createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+        receivedAt: timestamp('received_at', { withTimezone: true }),
+    },
+    (table) => [
+        primaryKey({ columns: [table.linkId, table.id] }),
+        index('drive_sent_files_workspace_idx').on(table.workspaceId),
+        // What the clean-up looks through: never those that wait.
+        index('drive_sent_files_unfinished_idx')
+            .on(table.expiresAt)
+            .where(sql`status in ('open', 'completing')`),
+        check(
+            'drive_sent_files_sealed',
+            sql`octet_length(${table.keyEnvelope}) = ${bytes(SIZES.addFiles.dropKey)} and octet_length(${table.body}) between 340 and 4180 and (octet_length(${table.body}) - 340) % 256 = 0`,
+        ),
+        check(
+            'drive_sent_files_status',
+            sql`(${table.status} in ('open', 'completing') and num_nulls(${table.multipartId}, ${table.expiresAt}) = 0 and ${table.receivedAt} is null and (${table.status} = 'completing') = (${table.completingAt} is not null)) or (${table.status} = 'waiting' and num_nonnulls(${table.multipartId}, ${table.expiresAt}, ${table.completingAt}) = 0 and ${table.receivedAt} is not null)`,
         ),
     ],
 );
