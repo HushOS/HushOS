@@ -23,7 +23,7 @@ export const FILE_BYTES = 256 * 1024 * 1024;
 /*
  * How often one item is put right on this device before it is left as it is. A record that is replaced
  * again and again would keep a device at it for as long as that goes on. A time nobody answered isn't
- * one of them: three outages say nothing of the item.
+ * one of them, nor one that found another key change running: they say nothing of the item.
  */
 export const REPAIRS = 3;
 const unanswered = (error: unknown) =>
@@ -264,12 +264,13 @@ export function createReplacedPass(does: {
                 if (!unanswered(error)) tried();
                 throw error;
             });
-            tried();
+            if (outcome !== 'busy') tried();
             if (outcome !== 'rekeyed') {
                 for (const [id] of under) left.set(id, null);
                 if (outcome === 'refused') continue;
-                // One that runs, or can't finish, holds every other up: for the next opening.
-                done.more = false;
+                // One that runs, or can't finish, holds every other up. It can end with nothing
+                // changed in the folder, so another look is due either way.
+                done.retry = true;
                 break;
             }
             // Compared once more: what is right now is confirmed, and said to have been put back.
@@ -294,7 +295,7 @@ export function createReplacedPass(does: {
             }
         }
         for (const id of due.keys()) if (!left.has(id)) left.set(id, null);
-        // Nothing to go on with at once where the store can't be reached.
+        // Nothing to go on with at once then.
         if (done.retry) done.more = false;
         return finish();
     };

@@ -489,6 +489,21 @@ describe('a repair', () => {
         expect(await opensFile(file)).toBe(true);
     });
 
+    test('is made however often another key change was running', async () => {
+        const [file, other] = [await f.file(plans, 'Will'), await f.folder(f.top, 'Other')];
+        await start(file);
+        await f.theirs.rotates(file.id);
+        await endsWithoutManager();
+        await start(other);
+        const browser = await opened();
+        // Another look is due though nothing in the folder changes: that change may end with nothing done.
+        for (let round = 0; round <= REPAIRS; round++)
+            expect(await passOf(browser)).toMatchObject({ left: 1, restored: 0, retry: true });
+        await endsWithoutManager();
+        expect(await passOf(browser)).toEqual(settled({ restored: 1 }));
+        expect(await opensFile(file)).toBe(true);
+    });
+
     test('left half way is refused to a member’s browser, which finishes it later', async () => {
         const file = await f.file(plans, 'Will');
         await start(plans);
