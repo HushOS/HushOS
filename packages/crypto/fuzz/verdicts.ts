@@ -50,6 +50,7 @@ import {
     type SuccessionLink,
 } from '../src/account/identity';
 import { decode, encode } from '../src/primitives/keys';
+import { openRecovery } from '../src/account/recovery';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
@@ -175,6 +176,7 @@ export const TARGETS = [
     'origin_open',
     'area_ledger',
     'kept',
+    'recovery_phrase',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2102,6 +2104,32 @@ async function originOpen(data: Uint8Array): Promise<Verdict> {
     );
 }
 
+/*
+ * Any text as a recovery phrase for core.json's recovery account: refused,
+ * that account's key, or a phrase that is another account's. The phones
+ * forgive what the web refuses (accents, commas, the kit's numbers), so only
+ * plain words are compared. The core's twin also holds its reader (which word
+ * is wrong, and whether the phrase is valid) to what opening takes.
+ */
+async function recoveryPhrase(data: Uint8Array): Promise<Verdict> {
+    let typed: string;
+    try {
+        typed = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+    } catch {
+        return skip;
+    }
+    const { userId, envelope } = core().recovery;
+    let out: Verdict;
+    try {
+        const { accountKey } = await openRecovery(typed, userId, envelope);
+        out = ok({ accountKey: encode(accountKey) });
+    } catch (error) {
+        if (!(error instanceof CryptoError)) throw error;
+        out = error.message.includes('does not match') ? ok({ accountKey: null }) : refused;
+    }
+    return /^[A-Za-z \t\n\r]*$/.test(typed) ? out : skip;
+}
+
 /* The verdict of `target` on `data`, with every invariant asserted. */
 export async function verdict(target: Target, data: Uint8Array): Promise<Verdict> {
     switch (target) {
@@ -2139,6 +2167,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return withJson(data, areaLedger);
         case 'kept':
             return withJson(data, kept);
+        case 'recovery_phrase':
+            return recoveryPhrase(data);
     }
 }
 

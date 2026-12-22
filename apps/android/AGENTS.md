@@ -452,6 +452,18 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Replace and delete is offered where an earlier version may be deleted here (`imageSharingIn`: `FolderCapabilities.change`, a writable family folder included); elsewhere the question has Save as a new file and Cancel. Not yet: pinch to zoom; the purge lists the file's versions again before each delete; a lossless WebP whose VP8L chunk sits past 1 MiB of metadata saves lossy.
 - Tests: `ImageMarkingTest` on the JVM (what a finger does to the list, what is typed and kept), `ui/ColourPickerTest` (colours to the picker's knobs and back), `ImageEditingTest` on the JVM (the save decision, the question's shared rows, the fixture's names, kinds, animation, Replace and delete against a stand-in that keeps versions and refuses a stale delete, stopped saves), `ui/viewers/ImageSharingTest` (where Replace and delete is offered), `foreign/ImageEditSaveTest` (the whole session over FakeDrive: a folder moved elsewhere, a close or an end while the server is asked, Save on top asking again), `FamilyCopyVersionsTest` (`whileCurrent` through the vault in a family folder) and `ImageEditDeviceTest` on a device (every `pixels` case of e2e/fixtures/images/edit/edit.json, a mark past a flip and the layers round one, photo.jpg and photo.heic keep only Display P3 when asked, every `details.json` photo keeps exactly its EXIF and no earlier picture, quadrants.jpg baked upright), and `ImageGestureDeviceTest` (`markGestures`: a gesture the screen is taken from, which Compose ends with every finger up and already consumed, leaves nothing): `ANDROID_SERIAL=<serial> ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hushos.app.ImageEditDeviceTest`. The device tests read `e2e/fixtures/images` as their assets (`convert/…`, `edit/…`).
 
+### Forgot your password
+
+- `ui/account/RecoverScreen.kt`, `DriveViewModel.RecoveryFlow`, `Auth.recover`: email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's.
+    - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
+    - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
+    - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
+- A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
+    - A kit file is known by its own marks (`RecoveryKitText.lineFromKit`), not by its words: one with a damaged word is still a kit. Another file is refused.
+- The word box offers paste and select all only (`staysHere`), and asks the keyboard not to learn (`NoKeyboardLearning`).
+- Reset password always answers: the reason is beside its box, scrolled to and announced. It hides the keyboard but never clears the focus: a second Enter on a real keyboard would then press Back and lose the words.
+
 ### Sign-up in the app
 
 - "Create an account" on the sign-in screen runs the web's /register in the app (`ui/account/SignupScreen.kt`, `DriveViewModel.SignupFlow`):

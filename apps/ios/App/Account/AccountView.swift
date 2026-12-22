@@ -664,14 +664,17 @@ struct PasswordHint {
 
     init(_ password: String) {
         if password.isEmpty { (label, hint, score) = ("", "At least 12 characters. A few unrelated words work well.", 0); return }
-        if password.count < 12 {
-            let left = 12 - password.count
+        // Counted as the rule counts (SignupRules), so the hint and the refusal never disagree.
+        let length = password.utf16.count
+        if length > SignupRules.passwordMax { (label, hint, score) = ("Too long", "Use no more than \(SignupRules.passwordMax) characters.", 0); return }
+        if length < SignupRules.passwordMin {
+            let left = SignupRules.passwordMin - length
             (label, hint, score) = ("Too short", "\(left) more \(left == 1 ? "character" : "characters") to go.", 0)
             return
         }
         let kinds = [password.contains(where: \.isLowercase), password.contains(where: \.isUppercase), password.contains(where: \.isNumber),
                      password.contains { !$0.isLetter && !$0.isNumber && !$0.isWhitespace }, password.contains(where: \.isWhitespace)].filter { $0 }.count
-        if password.count >= 20 || (password.count >= 14 && kinds >= 3) { (label, hint, score) = ("Strong", "Hard to guess. Make sure you can remember it.", 3); return }
+        if length >= 20 || (length >= 14 && kinds >= 3) { (label, hint, score) = ("Strong", "Hard to guess. Make sure you can remember it.", 3); return }
         if kinds >= 2 { (label, hint, score) = ("Good", "Longer is stronger. Another word would help.", 2); return }
         (label, hint, score) = ("Weak", "Easy to guess. Add another word or two.", 1)
     }
@@ -717,7 +720,7 @@ struct ChangePasswordSheet: View {
                         .listRowSeparator(.hidden)
                     Button { submit() } label: { Text(pending ? "Changing…" : "Change password").frame(maxWidth: .infinity) }
                         .buttonStyle(PrimaryCapsuleStyle())
-                        .disabled(pending || current.isEmpty || new.count < 12 || new != confirm)
+                        .disabled(pending || current.isEmpty || SignupRules.password(new) != nil || new != confirm)
                         .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }
@@ -766,28 +769,43 @@ struct PasswordField: View {
     @Binding var text: String
     /* Nil for a password typed only to confirm (Rotate account key, Delete account): not a sign-in, so nothing to save. */
     var content: UITextContentType? = .password
+    /* A new password typed only once: Show and Hide are written out, and the label has the room to stay on one line. */
+    var once = false
+    var wrong = false
+    var submit: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        HStack {
-            Text(label).foregroundStyle(Alpine.ink).frame(width: 90, alignment: .leading)
-            RevealingSecureField(placeholder: "Required", text: $text, content: content)
+        let field = RevealingSecureField(label: label, placeholder: "Required", text: $text, content: content, submit: submit, says: once)
+        if once, size.isAccessibilitySize {
+            VStack(alignment: .leading) { Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink); field }
+        } else {
+            HStack {
+                Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink).frame(width: once ? nil : 90, alignment: .leading)
+                field
+            }
         }
     }
 }
 
 /* A password field with the eye at its end, as on sign-in: ShowablePasswordField shows the characters in place. */
 struct RevealingSecureField: View {
+    /* What VoiceOver calls it. */
+    var label = "Password"
     let placeholder: String
     @Binding var text: String
     var content: UITextContentType? = .password
     var submit: (() -> Void)? = nil
+    /* Show and Hide in words rather than the eye. */
+    var says = false
     @State private var shown = false
 
     var body: some View {
         HStack {
-            ShowablePasswordField(placeholder: placeholder, text: $text, shown: shown, content: content, submit: submit)
+            ShowablePasswordField(label: label, placeholder: placeholder, text: $text, shown: shown, content: content, submit: submit)
             Button { shown.toggle() } label: {
-                Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted)
+                if says { Text(shown ? "Hide" : "Show").fontWeight(.semibold).foregroundStyle(Alpine.primary) }
+                else { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted) }
             }
             .buttonStyle(.plain).accessibilityLabel(shown ? "Hide password" : "Show password")
         }
