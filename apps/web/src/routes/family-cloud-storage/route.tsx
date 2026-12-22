@@ -56,7 +56,7 @@ export const Route = createFileRoute('/family-cloud-storage')({
         const { maxMembers } = families[0]!.plan;
         const title = `Private family cloud storage for up to ${maxMembers} people: prices`;
         const description =
-            'What private storage costs a family, compared: HushOS, Proton, iCloud+ and Microsoft. How many people fit, who can open the files, and what six pay.';
+            'What private storage costs a family, compared: HushOS, Proton, iCloud+ and Microsoft. How many people fit, who can open the files, and what each of you pays.';
         const plans = [
             ...families.map(({ plan }) => `HushOS ${familyTierName(plan)}`),
             ...otherFamilyPlans.map(({ plan }) => plan),
