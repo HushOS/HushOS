@@ -181,6 +181,7 @@ struct UnverifiedMark: View {
             .foregroundStyle(provenance.colour)
             // At the largest text the words may take two lines: kept on one they pushed the row off its card.
             .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
             .frame(minHeight: 30)
             .contentShape(Rectangle())
