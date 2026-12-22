@@ -1,0 +1,19 @@
+e2e/screenshots.spec.ts
+  s_93412a627d8526::t_2b154ba8a18fbb 577-578
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2c375b14d740a44aa56854e51ca2a8d876489846",
+  "prompts": {},
+  "sessions": {
+    "s_93412a627d8526": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b82-184e-7cc0-a931-80bf0270de6c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
