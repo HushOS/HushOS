@@ -1,0 +1,109 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_d1c43034af1375 25,401,413-414,417,455,472,475,542,547-548,550,552-562,568-572,574,640-647,900-903,1223,1250-1258,1293,1377-1385,1417-1420
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/SignupRules.kt
+  s_4677cab5ae2f49::t_f213aae352fda2 3-4,58-70
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_4677cab5ae2f49::t_291786845b1b29 1028-1031
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TypedPassword.kt
+  s_4677cab5ae2f49::t_02e7a8adee41ce 1-61
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Components.kt
+  s_4677cab5ae2f49::t_faf19e435ed296 453-455
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_92a227d9f1fd4f 50,55,166,168,170,269
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_59c9301c0cb703 584,587,615,618,640,648,657,659,663,667-669,678-679,682,727
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/FirstKitScreen.kt
+  s_4677cab5ae2f49::t_4ae0fcd9ad2c4f 1-172
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/RecoverScreen.kt
+  s_4677cab5ae2f49::t_d1117c06a4c53c 202-203,293,314,357,363-376
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_5e0307107dbf75 5-6,8,10,15,17,20,22,35,44,49,51-53,59,73-74,122,125-130,132,160,162-167,169-171
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignupFlow.kt
+  s_4677cab5ae2f49::t_ebfa3b1a0962b4 1-239
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignupScreen.kt
+  s_4677cab5ae2f49::t_196bd904c839a2 4-15,17,19-20,31-34,44,53-62,64-82,86-88,90,92,104-105,108-111,117-140,142-152,159-165,168,170-208,212-220,222-227,229-242,245-259,261-265,267,270-273,275-326,331-343,345,352-358,360,365-367
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_f46bc35e203373 93,997,1331,1436,2256,2296,2362-2365,2370-2384,2414-2416,2420,2422-2423,2428-2432,2460-2461,2467-2469,2493,2496
+apps/android/app/src/main/res/drawable/brand_mark.xml
+  s_4677cab5ae2f49::t_416f9e415b26ab 1-13
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/RecoveryKitTextTest.kt
+  s_4677cab5ae2f49::t_d62b381bcf0d99 146-147
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/ScriptedServer.kt
+  s_4677cab5ae2f49::t_d5b540d8b67e91 1-36
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/SignupRequestsTest.kt
+  s_4677cab5ae2f49::t_86c525992f96e7 1-59
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TwoStepTest.kt
+  s_4677cab5ae2f49::t_7f3395e8b93542 509
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TypedPasswordTest.kt
+  s_4677cab5ae2f49::t_bed944c5a192b1 1-131
+apps/android/app/src/test/kotlin/com/hushos/app/ui/account/SignupFlowTest.kt
+  s_4677cab5ae2f49::t_a4a15b0dca265a 1-275
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_a9d69ffe972299 617
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_0fe8134ad11a0b 851-852,862-863,865-868
+apps/ios/App/Account/FirstKit.swift
+  s_4677cab5ae2f49::t_3048a1922790dd 1-140
+apps/ios/App/Account/RecoveryView.swift
+  s_4677cab5ae2f49::t_20972b113788c5 160-161,223,233-234,484
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_0ef1040d0bd4a9 5,31-32,58-64,144-154,157,161
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_a93a6990773d37 5-9,13,17-22,24-65,67-102,104-109,112-120,123-136,139-147,149-150,152,161-162,165,168,170,175-176,179,182-183,185-186,188,195-197,199-201,203-206,209,211-212,214-216,218-224,226,229-241,244-320,323,325-339,341-370,373,378,380-384,387,390,397-401,403,415,417-418,420-421,426-427,429,432-433,437,443-444,450,455
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_d978c60cfa8136 691,695-696,753,762
+apps/ios/App/Assets.xcassets/BrandMark.imageset/Contents.json
+  s_4677cab5ae2f49::t_97ca8772e3580a 1-4
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_431bf8f0441646 365-378,406,564-575
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_4677cab5ae2f49::t_636a3251aebf60 229-235,237-239
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Devices.swift
+  s_4677cab5ae2f49::t_2ff0ea4271a738 128
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Recovery.swift
+  s_4677cab5ae2f49::t_ed7c5ce61b63be 438-457,472,478-479
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Signup.swift
+  s_4677cab5ae2f49::t_79d4dc7b6c20e3 4,12,18-19,21-28,32-36
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SignupFlow.swift
+  s_4677cab5ae2f49::t_6693ed17ecd76a 1-270
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_fe1f27c0e21a12 1089
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TypedPassword.swift
+  s_4677cab5ae2f49::t_e5084e51874fc5 1-74
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/RecoveryTests.swift
+  s_4677cab5ae2f49::t_e17f82e7248225 192-193
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SignupFlowTests.swift
+  s_4677cab5ae2f49::t_aa92d300aab992 1-309
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TypedPasswordTests.swift
+  s_4677cab5ae2f49::t_5a79f02dc03219 1-194
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_57855851a41940 97
+crates/hushos-core/fixtures/cut-passwords.json
+  s_4677cab5ae2f49::t_7fe49c40b0ef04 1-55
+crates/hushos-core/src/account.rs
+  s_4677cab5ae2f49::t_562b133882d4a9 17
+crates/hushos-core/src/account/opaque.rs
+  s_4677cab5ae2f49::t_fcc2ab2bf7d22a 359-374
+crates/hushos-core/src/account/recovery.rs
+  s_4677cab5ae2f49::t_50f848245f3efd 621-628,643-645
+crates/hushos-core/src/account/typed_password.rs
+  s_4677cab5ae2f49::t_79c63f3839679f 1-69
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_5f8b5271c61e96 33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "74b31481fa83a450ddbcb01ba41980e35a6c3bfa",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
