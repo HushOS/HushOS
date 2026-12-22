@@ -360,7 +360,7 @@ struct SharedView: View {
                                 UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
                                 store.notify("Link copied")
                             } else {
-                                store.notify("This link is too old to show or change. Turn it off and make a new one.")
+                                store.notify("This link is too old to show. Turn it off and make a new one to copy it.")
                             }
                         }
                     }
@@ -383,9 +383,9 @@ struct SharedView: View {
 
     private var stopMessage: String {
         guard let stopping else { return "" }
-        if stopping.link != nil { return "It stops working for everyone who has it." }
+        if stopping.link != nil { return "“\(stopping.item?.name ?? "")” stops opening for everyone who has this link." }
         let who = stopping.share.map { $0.grantee.name.isEmpty ? $0.grantee.email : $0.grantee.name } ?? ""
-        return "\(who) can’t open it any more. Copies they saved stay with them."
+        return "\(who) can’t open “\(stopping.item?.name ?? "")” any more. Copies they saved stay with them."
     }
 
     private func stop() {

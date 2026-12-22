@@ -657,8 +657,8 @@ struct TagManagerSheet: View {
             } message: {
                 if let placed = removing {
                     let count = store.registry(in: placed.place.workspace).nodes(with: placed.tag.id).count
-                    let list = placed.place.workspace == nil ? "your list" : "the family’s list"
-                    Text("It comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list). The items themselves aren’t touched.")
+                    let whose = placed.place.workspace == nil ? "" : " for everyone in the family"
+                    Text("It comes off \(count) \(count == 1 ? "item" : "items")\(whose). The items stay.")
                 }
             }
         }

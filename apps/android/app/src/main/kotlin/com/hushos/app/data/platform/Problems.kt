@@ -42,7 +42,7 @@ object Problems {
                 // A key change hasn't reached the folder yet: nothing was changed elsewhere, and it passes by itself.
                 error.status == 409 && error.code == "rotating" -> Problem("Updating this folder", KEY_CHANGE)
                 error.status == 409 -> Problem("Something changed", "It changed somewhere else. Try again.")
-                error.status == 429 -> Problem("Too many tries", "Wait a minute, then try again.")
+                error.status == 429 -> Problem("Too many tries", "Try again later.")
                 error.status >= 500 -> Problem("HushOS had a problem", SERVER)
                 else -> GENERIC
             }
@@ -71,7 +71,7 @@ object Problems {
      * written for people), otherwise one that says what happened, as iOS's sign-in does.
      */
     fun signIn(status: Int, serverMessage: String?): String = serverMessage?.takeIf { it.isNotBlank() } ?: when {
-        status == 429 -> "Too many tries. Wait a minute, then try again."
+        status == 429 -> "Too many tries. Try again later."
         status == 401 || status == 403 -> "That email and password don’t match. Check them and try again."
         status >= 500 -> SERVER
         else -> "HushOS didn’t answer as expected. Try again in a moment."

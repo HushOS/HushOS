@@ -347,7 +347,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         if (url != null) {
                             SensitiveClipboard.copy(context, "HushOS link", url)
                             model.notify("Link copied. Anyone with it can view “${row.name}”.")
-                        } else model.notify("This link is too old to show or change. Turn it off and make a new one.")
+                        } else model.notify("This link is too old to show. Turn it off and make a new one to copy it.")
                     }
                 }
                 if (row.item != null) SheetRow("Who can open", Icons.Outlined.Group) { outgoing = null; sharing = row.item }
@@ -364,7 +364,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         AlertDialog(
             onDismissRequest = { stopping = null },
             title = { Text(if (row.link != null) "Turn off this link?" else "Stop sharing “${row.name}”?") },
-            text = { Text(if (row.link != null) "It stops working for everyone who has it." else "$who can’t open it any more. Copies they saved stay with them.") },
+            text = { Text(if (row.link != null) "“${row.name}” stops opening for everyone who has this link." else "$who can’t open “${row.name}” any more. Copies they saved stay with them.") },
             confirmButton = { TextButton(onClick = {
                 stopping = null
                 scope.launch {

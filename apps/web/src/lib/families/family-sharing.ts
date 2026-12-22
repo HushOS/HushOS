@@ -428,7 +428,7 @@ export function endingWords(folder: string | null, names: readonly (string | nul
 
 /* The report's line when the folder's list of shares did not read or check (`list-unreadable`, `list-mismatch`). */
 export const LIST_UNCHECKED_WORDS =
-    'This folder’s sharing couldn’t be checked, so its shares ended.';
+    'This folder’s sharing couldn’t be checked, so some shares ended.';
 
 /*
  * What a key change carried, in words for the manager who ran it (design 3,

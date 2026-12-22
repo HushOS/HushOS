@@ -266,7 +266,7 @@ fun TagManagerSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Uni
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Remove “${tag.name}”?") },
-            text = { Text("It comes off ${if (count == 1) "1 item" else "$count items"}. The items stay.") },
+            text = { Text("It comes off ${if (count == 1) "1 item" else "$count items"}${if (ws == null) "" else " for everyone in the family"}. The items stay.") },
             confirmButton = { TextButton(onClick = { deleting = null; model.editTags(ws) { it.remove(tag.id) } }) { Text("Remove tag", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )

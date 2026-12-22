@@ -91,7 +91,7 @@ class ProblemsTest {
     @Test
     fun signInKeepsTheServersSentenceAndOtherwiseSaysWhatHappened() {
         assertEquals("This account is locked.", Problems.signIn(403, "This account is locked."))
-        assertEquals("Too many tries. Wait a minute, then try again.", Problems.signIn(429, ""))
+        assertEquals("Too many tries. Try again later.", Problems.signIn(429, ""))
         assertEquals(Problems.SERVER, Problems.signIn(503, null))
         assertEquals("HushOS didn’t answer as expected. Try again in a moment.", Problems.signIn(400, ""))
     }

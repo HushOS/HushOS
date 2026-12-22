@@ -809,7 +809,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
     if (stopping) AlertDialog(
         onDismissRequest = { stopping = false },
         title = { Text("Stop sharing with $first?") },
-        text = { Text("They can’t open it any more. Copies they saved stay with them.") },
+        text = { Text("$name can’t open “${item.name}” any more. Copies they saved stay with them.") },
         confirmButton = { TextButton(onClick = {
             stopping = false; busy = true
             scope.launch {
@@ -894,7 +894,7 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
                 }
             }
         }
-        if (url == null) Text(if (!link.current) OldLink().message!! else "This link is too old to show or change. Turn it off and make a new one.",
+        if (url == null) Text(if (!link.current) OldLink().message!! else "This link is too old to show. Turn it off and make a new one to copy it.",
             style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2))
         Button(
             enabled = url != null && !busy,
@@ -914,7 +914,7 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
     if (confirmOff) AlertDialog(
         onDismissRequest = { confirmOff = false },
         title = { Text("Turn off this link?") },
-        text = { Text("It stops working for everyone who has it.") },
+        text = { Text("“${item.name}” stops opening for everyone who has this link.") },
         confirmButton = { TextButton(onClick = {
             confirmOff = false; busy = true
             scope.launch {

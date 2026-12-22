@@ -341,10 +341,10 @@ describe('what a key change tells the manager who ran it', () => {
             listUnchecked: true,
         });
         expect(unchecked).toBe(
-            '0 shares kept. 2 shares ended. This folder’s sharing couldn’t be checked, so its shares ended.',
+            '0 shares kept. 2 shares ended. This folder’s sharing couldn’t be checked, so some shares ended.',
         );
         expect(LIST_UNCHECKED_WORDS).toBe(
-            'This folder’s sharing couldn’t be checked, so its shares ended.',
+            'This folder’s sharing couldn’t be checked, so some shares ended.',
         );
         expect(carriedWords({ carried: 1, ended: 1, fromRemoved: 0 })).toBe(
             '1 share kept. 1 share ended.',

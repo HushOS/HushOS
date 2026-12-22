@@ -829,13 +829,13 @@ private struct LinkCard: View {
             Button("Cancel", role: .cancel) {}
             Button("Turn off link", role: .destructive) { turnOff() }
         } message: {
-            Text("It stops working for everyone who has it.")
+            Text("“\(item.name)” stops opening for everyone who has this link.")
         }
     }
 
     private func copy() {
         guard let url else {
-            store.notify("This link is too old to show or change. Turn it off and make a new one.")
+            store.notify("This link is too old to show. Turn it off and make a new one to copy it.")
             return
         }
         UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
@@ -1047,7 +1047,7 @@ private struct PersonAccessSheet: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Stop sharing", role: .destructive) { stop() }
             } message: {
-                Text("They can’t open it any more. Copies they saved stay with them.")
+                Text("\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more. Copies they saved stay with them.")
             }
         }
         // Taller while their account changed, so Stop sharing (which never waits on Review) is in view without scrolling.

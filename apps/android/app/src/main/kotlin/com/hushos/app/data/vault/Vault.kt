@@ -961,7 +961,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (password != null) {
             LinkKdf.check(link.kdfVersion)
             val nodeKey = nodes.key(item) ?: throw ApiError(500, "Node not opened")
-            val sealed = link.secretEnvelope ?: throw ApiError(409, "This link is too old to show or change. Turn it off and make a new one.")
+            val sealed = link.secretEnvelope ?: throw ApiError(409, "This link’s password can’t be changed. Turn it off and make a new one.")
             val made = linkReseal(LinkContext(item.node.workspaceId, item.id, link.keyEpoch, link.id), nodeKey, base64urlDecode(sealed), password.ifEmpty { null })
             body.put("seal", JSONObject().put("linkEnvelope", made.linkEnvelope).put("linkSalt", made.linkSalt)
                 .put("hasPassword", made.hasPassword).put("secretEnvelope", made.secretEnvelope))
