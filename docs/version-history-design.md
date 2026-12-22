@@ -1,6 +1,6 @@
 # Version history
 
-Status: proposed 2026-12-22, for the owner. Nothing here is built. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
+Status: **decided, 22 December 2026** (section 12). Of section 11, step 1 (#733, without 1b) and step 2 (#679) are built, and nothing else. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
 
 The weakest parts, first:
 
@@ -387,18 +387,20 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 
 **With the editable links note (#686).** PR 4 here brings the version rule, and PR 3 the batch restore that "Turn off and undo" uses. So its step 6, "Can edit", waits for both; "Can add files" waits for nothing here. `before_link_version`, undo itself and removing a single version after a report are its own. Its decision 8 and decision 5 here are one decision.
 
-## 12. Decisions for the owner
+## 12. Decided, 22 December 2026
 
-1. **How long: 30 days on Free, 1 year on every paid plan, with 10 years to choose, at no extra price?** Recommended: yes. It meets Proton's paid offer and beats its free one, and it uses the space people bought.
-2. **Every version of the last 30 days, then one a month?** Recommended: yes, rather than one an hour, a day and a week. People lose the weekly ones between a month and a year back, and gain the whole month and a rule they can repeat.
-3. **Earlier versions use only space that is left, and make room by themselves?** Recommended: yes. An upload then never fails because of them.
-4. **Keep last week's good versions even when the drive is full, over the plan's size?** Recommended: yes. It is what saves someone from ransomware, and costs us at most about $1.20 for a full Plus drive, once.
-5. **Keep a person's version 30 days when somebody else saves over it, another member or a link?** Recommended: yes. For links it isn't optional. It ends only in a drive that is a whole plan over its size, or at 1,000 versions of one file, and never because of a link.
-6. **One file's versions: at most 1,000, a tenth of the plan's space, and 50 GB, with their replica copies gone after 3 days?** Recommended: yes. Otherwise one mail archive fills the drive and our bill.
-7. **Only the owner or a family manager deletes earlier versions and empties a family folder's Trash; others only what is theirs alone?** Recommended: yes, and now, ahead of the rest. Family members lose something they can do today.
-8. **People who can only view see the present version, not the past ones?** Recommended: yes. Say on the security page that this is the server's rule.
-9. **Put a folder back to a day: in the second release?** Recommended: yes. The first already keeps what it needs.
-10. **Moving a file into or out of a family folder leaves its earlier versions behind, with the number shown first?** Recommended: yes for now. It is a real loss, and the alternative is uploading all of them.
-11. **Old apps can't restore a version once we keep more, until they are updated?** Recommended: yes. The alternative is a version put back that nobody can open. From the release after that, they can't save over a file either.
-12. **Build this before the identity upgrade, with signed lists for old versions agreed in both designs first?** Recommended: yes.
-13. **A family member who isn't a manager can move out of a family folder only what is theirs alone?** Recommended: yes. Otherwise moving is a way round decision 7. They can copy anything.
+The owner agreed to all of these.
+
+1. **How long:** 30 days on Free, 1 year on every paid plan, with 10 years to choose, at no extra price.
+2. **Which versions:** every one of the last 30 days, then one a month.
+3. **Space:** earlier versions use only space that is left, and make room by themselves. An upload never fails because of them.
+4. **A full drive** keeps last week's good versions all the same, over the plan's size. This saves someone from ransomware, and costs us at most about $1.20 for a full Plus drive, once.
+5. **When somebody else saves over a person's version,** another member or a link, it stays 30 days. That ends only in a drive that is a whole plan over its size, or at 1,000 versions of one file, and never because of a link.
+6. **One file's versions:** at most 1,000, a tenth of the plan's space, and 50 GB. Their replica copies go after 3 days.
+7. **Who deletes:** only the owner or a family manager deletes earlier versions and empties a family folder's Trash. Others delete only what is theirs alone. Built in #733.
+8. **People who can only view** see the present version, not the past ones. The security page will say that this is the server's rule.
+9. **Put a folder back to a day** comes in the second release. The first already keeps what it needs.
+10. **Moving a file into or out of a family folder** leaves its earlier versions behind, with the number shown first. For now: it is a real loss, and the alternative is uploading all of them.
+11. **Old apps** can't restore a version once we keep more, until they are updated. From the release after that, they can't save over a file either.
+12. **Before the identity upgrade,** with signed lists for old versions agreed in both designs first.
+13. **Moving out of a family folder:** a member who isn't a manager can move out only what is theirs alone. They can copy anything.
