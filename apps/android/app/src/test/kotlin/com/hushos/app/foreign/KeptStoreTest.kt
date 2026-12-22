@@ -1,5 +1,13 @@
-package com.hushos.app.data.drive
+package com.hushos.app.foreign
 
+import com.hushos.app.data.drive.KeepFailure
+import com.hushos.app.data.drive.KeptDoubt
+import com.hushos.app.data.drive.KeptList
+import com.hushos.app.data.drive.KeptPlace
+import com.hushos.app.data.drive.KeptPresence
+import com.hushos.app.data.drive.KeptStore
+import com.hushos.app.data.drive.KeptUnsure
+import com.hushos.app.data.drive.Offline
 import com.hushos.core.Content
 import com.hushos.core.CopyCard
 import com.hushos.core.CoreException
@@ -31,6 +39,7 @@ import java.util.UUID
 /*
  * Kept files on the disk (KeptStore, docs/phone-lock-design.md section 3): the only copy of a file is never lost to a stop, to
  * an older list or to damage beside it, and a file the person removed never comes back. The iPhone's KeptStoreTests are the same.
+ * Its objects are read through a foreign trait, so it runs apart from the other tests.
  */
 class KeptStoreTest {
     @get:Rule val folder = TemporaryFolder()
