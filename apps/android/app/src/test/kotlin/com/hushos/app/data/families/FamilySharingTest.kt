@@ -1326,8 +1326,9 @@ class FamilySharingTest {
                 409 to JSONObject().put("code", "key-changed").put("message", "This folder’s keys changed.")
             } else served?.invoke(method, segments, query, body)
         }
-        val (_, target) = phone.vault.api.startRotationRun(family.workspaceId, file.id)
-        val stopped = runCatching { phone.vault.walkFamilyFolder(WalkTarget(family.workspaceId, null, file.id, target)) }.exceptionOrNull()
+        assertEquals(Rekey.WAITS, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        val run = server.rotationTarget(file.id)!!.toULong()
+        val stopped = runCatching { phone.vault.walkFamilyFolder(WalkTarget(family.workspaceId, null, file.id, run)) }.exceptionOrNull()
         assertEquals("$stopped", LIST_WAITS_HERE, (stopped as? WalkWaits)?.message)
         refusals = 1
         assertFalse("left off the list", phone.vault.share(second, grace, "viewer").unlisted)
@@ -1338,8 +1339,8 @@ class FamilySharingTest {
 
     /*
      * The check with the app closed over a list that waits for a manager: a wait, no failure, whether an item's change waits
-     * (this test) or the top folder's (the next). The pass is done, for the hourly check to ask again. Fails if it asks to come back at once, and again,
-     * for as long as no manager's device is on.
+     * (this test) or the top folder's (the next). The pass is done, for the hourly check to ask again. Fails if it asks to
+     * come back at once, and again, for as long as no manager's device is on.
      */
     @Test
     fun aBackgroundPassTakesAWaitingListForAWaitNotAFailure() {
