@@ -52,6 +52,7 @@ use crate::drive::drive::{
     document_open, document_seal, node_open_checked, node_wrap_checked, previous_root_key_open,
     DocumentContext, NodeKeyContext,
 };
+use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
@@ -60,7 +61,7 @@ use crate::groups::group_verdicts::{
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
 use crate::groups::rotation_records::{
-    carried_only, carry_items, rekey_node_records, reseal_grants, RotatedNode, RotatingNode,
+    carried_only, carry_items, rekey_node_records, reseal_grants, OldKeys, RotatedNode, RotatingNode,
 };
 use crate::primitives::bytes::{random, SecretBytes};
 use crate::primitives::canonical::uuid;
@@ -341,7 +342,8 @@ struct Held {
 struct Pending {
     fresh: Zeroizing<Vec<u8>>,
     epoch: u64,
-    old: Zeroizing<Vec<u8>>,
+    /* None for a node whose own key opens for nobody: only what was kept opens what is inside. */
+    old: Option<Zeroizing<Vec<u8>>>,
     old_epoch: u64,
     /* What the parent key the fresh one is wrapped under is rooted at. */
     rooted_at: Option<u64>,
@@ -922,7 +924,8 @@ impl State {
                 return Ok((pending.fresh.clone(), pending.rooted_at));
             }
             if pending.old_epoch == parent_key_epoch {
-                return Ok((pending.old.clone(), None));
+                let old = pending.old.clone().ok_or_else(|| refused(OLDER_FOLDER_KEY))?;
+                return Ok((old, None));
             }
         }
         let parent = self.node_key(workspace_id, parent_id).ok_or_else(|| refused(OPEN_PARENT))?;
@@ -1229,22 +1232,50 @@ impl State {
      * the rules allow, handed to `rekey` with the key it replaces, and is
      * marked pending only once `rekey` succeeded. A family folder's top level
      * is never a walk's (AREA_ROOT).
+     *
+     * `kept`: every key the node and its folders have had (kept.rs), for a node this ledger's own
+     * keys don't open. `rekey` is given its present key, if it has one that opens, and then each.
      */
     fn rotate_key_with<T>(
         &mut self,
         workspace_id: &str,
         node: &RotatingNodeKey,
         target_epoch: u64,
-        rekey: impl FnOnce(&[u8], &[u8]) -> CoreResult<T>,
+        kept: Option<&KeptKeys>,
+        rekey: impl FnOnce(&OldKeys, &[u8]) -> CoreResult<T>,
     ) -> CoreResult<Rotation<T>> {
         // As the web's driveRotateNodes: no walk in a family folder this device found unwritable.
         self.require_writable(workspace_id)?;
-        let old = self.rotation_old_key(workspace_id, node)?;
+        let mut kept_open = None;
+        let old = match (self.rotation_old_key(workspace_id, node), kept) {
+            (Ok(old), _) => Some(old),
+            (Err(refusal), Some(kept)) if node.parent_id != workspace_id => {
+                let under = ctx(
+                    workspace_id,
+                    &node.node_id,
+                    &node.parent_id,
+                    node.wrapped_parent_key_epoch,
+                    node.key_epoch,
+                );
+                kept_open = kept.open_under(&under, &node.key_envelope);
+                if kept_open.is_none() && kept.had(&node.node_id, node.key_epoch).next().is_none() {
+                    return Err(refusal);
+                }
+                kept_open.clone()
+            }
+            (Err(refusal), _) => return Err(refusal),
+        };
         // Already at the target, only wrapped under an unrotated parent: the same key, re-wrapped.
         if node.key_epoch >= target_epoch {
-            let kept = old.clone();
+            // One only a kept key opens is never carried: who sealed under that is anyone's guess, a
+            // removed member with the server's help included. An honest item is below the target.
+            let old = match kept_open {
+                None => old.ok_or_else(|| refused(NOT_CARRIED))?,
+                Some(_) => return Err(refused(NOT_CARRIED)),
+            };
+            let key = old.clone();
             let key_envelope = self.rewrap_at_target(workspace_id, node, old)?;
-            return Ok(Rotation::Rewrap { key_envelope, key: kept });
+            return Ok(Rotation::Rewrap { key_envelope, key });
         }
         // A second walk of the node to the same target while the first is pending: the first's fresh
         // key would be replaced under children already wrapped under it.
@@ -1262,7 +1293,10 @@ impl State {
             &fresh,
         )?;
         // The node's records, re-keyed before anything is held: a failure leaves no pending key.
-        let result = rekey(&old, &fresh)?;
+        let former =
+            kept.into_iter().flat_map(|kept| kept.had(&node.node_id, node.key_epoch)).map(|key| &key[..]);
+        let result =
+            rekey(&OldKeys { present: old.as_ref().map(|key| &key[..]), former: former.collect() }, &fresh)?;
         self.pending.insert(
             slot(workspace_id, &node.node_id),
             Pending {
@@ -1283,7 +1317,9 @@ impl State {
                 continue;
             };
             count += 1;
-            self.remember_prev_node_key(workspace_id, node_id, pending.old.to_vec(), pending.old_epoch, true);
+            if let Some(old) = &pending.old {
+                self.remember_prev_node_key(workspace_id, node_id, old.to_vec(), pending.old_epoch, true);
+            }
             // A fresh key: rooted where the parent it was wrapped under was.
             self.remember_node_key(
                 workspace_id,
@@ -1353,7 +1389,7 @@ fn record_node(statement: &RecordStatement) -> (&str, &str) {
 /* What a walk did with one node's key: re-wrapped it at the target, or replaced it (pending). */
 enum Rotation<T> {
     Rewrap { key_envelope: Vec<u8>, key: Zeroizing<Vec<u8>> },
-    Fresh { key_envelope: Vec<u8>, old: Zeroizing<Vec<u8>>, fresh: Zeroizing<Vec<u8>>, result: T },
+    Fresh { key_envelope: Vec<u8>, old: Option<Zeroizing<Vec<u8>>>, fresh: Zeroizing<Vec<u8>>, result: T },
 }
 
 pub(crate) fn area_write_version_of(chain: &AcceptedRosters, workspace_id: &str) -> Option<u64> {
@@ -1801,49 +1837,7 @@ impl AreaLedger {
         signing_seed: Vec<u8>,
     ) -> CoreResult<RotatedNode> {
         let signing_seed = Zeroizing::new(signing_seed);
-        let mut state = self.lock();
-        state.check_seed(&signing_seed)?;
-        state.require_writable(&workspace_id)?;
-        if !state.is_area(&workspace_id) {
-            return Err(refused(NOT_A_FAMILY_FOLDER));
-        }
-        // No share or link is carried here: rotate_node_carrying judges them against the folder's list.
-        if node.has_grants() {
-            return Err(refused(SHARED_IN_FAMILY));
-        }
-        let key = RotatingNodeKey {
-            node_id: node.node_id.clone(),
-            parent_id: node.parent_id.clone(),
-            parent_key_epoch: node.parent_key_epoch,
-            key_epoch: node.key_epoch,
-            wrapped_parent_key_epoch: node.wrapped_parent_key_epoch,
-            key_envelope: node.key_envelope.clone(),
-        };
-        let rotation = state.rotate_key_with(&workspace_id, &key, target_epoch, |old, fresh| {
-            rekey_node_records(&workspace_id, &node, old, fresh, target_epoch, &signing_seed)
-        })?;
-        Ok(match rotation {
-            Rotation::Rewrap { key_envelope, .. } => RotatedNode {
-                node_id: node.node_id,
-                key_envelope,
-                rewrap: true,
-                metadata: None,
-                versions: vec![],
-                shares: vec![],
-                links: vec![],
-                unsealable_links: vec![],
-            },
-            Rotation::Fresh { key_envelope, result: (metadata, versions), .. } => RotatedNode {
-                node_id: node.node_id,
-                key_envelope,
-                rewrap: false,
-                metadata: Some(metadata),
-                versions,
-                shares: vec![],
-                links: vec![],
-                unsealable_links: vec![],
-            },
-        })
+        self.rotate_records(&workspace_id, node, target_epoch, &signing_seed, None, None)
     }
 
     /// [`AreaLedger::rotate_node`] for a node with shares or links in a family
@@ -1869,64 +1863,111 @@ impl AreaLedger {
         walker: IdentityKeys,
         carry: Arc<FamilyCarry>,
     ) -> CoreResult<CarriedNode> {
-        let granter_user_id = self.signer_of(&walker)?;
-        if carry.workspace_id != workspace_id {
-            return Err(refused(NOT_THIS_FAMILYS));
+        self.rotate_carried(&workspace_id, node, target_epoch, &walker, &carry, None)
+    }
+
+    /// [`AreaLedger::rotate_node`], or with `carry`
+    /// [`AreaLedger::rotate_node_carrying`], for a node those refused: before
+    /// anything in an item is called broken, every key the item and its
+    /// folder have had is tried (`kept`, [`AreaLedger::judge_kept`]), each
+    /// record and link with the one that opens it. A device that still held a
+    /// key swapped in by someone's move wrote under it, and only the kept copy
+    /// opens that. A node already at the target that only a kept key opens is
+    /// not carried ([`NOT_CARRIED`]).
+    pub fn rotate_node_with_kept(
+        &self,
+        workspace_id: String,
+        node: RotatingNode,
+        target_epoch: u64,
+        walker: IdentityKeys,
+        carry: Option<Arc<FamilyCarry>>,
+        kept: Arc<KeptKeys>,
+    ) -> CoreResult<CarriedNode> {
+        if let Some(carry) = carry {
+            return self.rotate_carried(&workspace_id, node, target_epoch, &walker, &carry, Some(&kept));
         }
-        // Every share and link the server listed must be one this walk can judge.
-        let items = carry_items(&node)?;
-        // Judged before anything is made: a refusal (an older list) leaves nothing pending.
-        let report = carry.judge(&items)?;
-        let sent = carried_only(&node, &report.carried);
         let signing_seed = Zeroizing::new(walker.signing_seed.to_vec());
+        let node =
+            self.rotate_records(&workspace_id, node, target_epoch, &signing_seed, None, Some(&kept))?;
+        Ok(CarriedNode { node, carried: vec![], ended: vec![], from_removed: 0 })
+    }
+
+    /// What this family manager's device makes of a page of the folder's kept
+    /// keys and names ([`crate::judge_kept`], with this ledger's keys): no
+    /// folder key leaves it. Refused unless the folder can be written now, its
+    /// top folder opened here under the key its member list names.
+    pub fn judge_kept(
+        &self,
+        workspace_id: String,
+        page: String,
+        tries: Option<u32>,
+    ) -> CoreResult<Arc<KeptKeys>> {
+        let (keys, family) = {
+            let state = self.lock();
+            state.require_writable(&workspace_id)?;
+            let Some((at, version)) = state.read_at(&workspace_id)? else {
+                return Err(refused(NOT_A_FAMILY_FOLDER));
+            };
+            let root = state.root_ids.get(&at).ok_or_else(|| refused(KEYS_CHANGED))?;
+            if state.lineage_of(&workspace_id, root) != Some(version) {
+                return Err(refused(KEY_CHANGE_PENDING));
+            }
+            let root = state.node_key(&workspace_id, root).ok_or_else(|| refused(KEYS_CHANGED))?;
+            let held = state.workspace_keys.get(&workspace_id).ok_or_else(|| refused(OPEN_DRIVE))?;
+            let keys = held
+                .keys
+                .iter()
+                .map(|(version, key)| KeptWorkspaceKey {
+                    version: *version,
+                    key: SecretBytes::new(key.to_vec()),
+                })
+                .collect();
+            (keys, KeptFamily { version, top_key: SecretBytes::new(root.key.to_vec()) })
+        };
+        // Outside the lock: a page can take seconds.
+        judge_kept_in(workspace_id, keys, Some(&family), &page, tries).map(Arc::new)
+    }
+
+    /// Whether the key this ledger holds for a listed node is the one this very
+    /// row wraps. What is held answers for its whole epoch, and a key swapped
+    /// in by someone's move has the epoch of the one it replaced: only a row
+    /// this says yes to may be named, by its change number, as the one a move,
+    /// a restore or a rename is made from.
+    pub fn holds_key_of(&self, workspace_id: String, node: ServedNodeKey) -> bool {
+        let state = self.lock();
+        let Some(held) = state.node_key(&workspace_id, &node.node_id).filter(|h| h.epoch == node.key_epoch)
+        else {
+            return false;
+        };
+        let under = ctx(&workspace_id, &node.node_id, &node.parent_id, node.parent_key_epoch, node.key_epoch);
+        state
+            .parent_key_and_root(&workspace_id, &node.parent_id, node.parent_key_epoch)
+            .and_then(|(parent, _)| node_open_checked(&under, &parent, &node.key_envelope))
+            .is_ok_and(|key| *Zeroizing::new(key) == *held.key)
+    }
+
+    /// The right key of an item of `kept`, wrapped by the write rules under the
+    /// folder a move puts it in ([`KeptKeys::put_back`] in a family folder).
+    /// The key this ledger holds for the item is dropped: it has the epoch of
+    /// the one going back, so only the row as it is after the move says which
+    /// is the item's.
+    pub fn put_back_kept(
+        &self,
+        workspace_id: String,
+        kept: Arc<KeptKeys>,
+        node_id: String,
+        parent_id: String,
+        parent_key_epoch: u64,
+    ) -> CoreResult<Vec<u8>> {
         let mut state = self.lock();
-        state.check_seed(&signing_seed)?;
         state.require_writable(&workspace_id)?;
-        if !state.is_area(&workspace_id) {
+        if !state.is_area(&workspace_id) || !kept.is_of(&workspace_id) {
             return Err(refused(NOT_A_FAMILY_FOLDER));
         }
-        let key = RotatingNodeKey {
-            node_id: sent.node_id.clone(),
-            parent_id: sent.parent_id.clone(),
-            parent_key_epoch: sent.parent_key_epoch,
-            key_epoch: sent.key_epoch,
-            wrapped_parent_key_epoch: sent.wrapped_parent_key_epoch,
-            key_envelope: sent.key_envelope.clone(),
-        };
-        let rotation = state.rotate_key_with(&workspace_id, &key, target_epoch, |old, fresh| {
-            let records = rekey_node_records(&workspace_id, &sent, old, fresh, target_epoch, &signing_seed)?;
-            let grants =
-                reseal_grants(&workspace_id, &sent, old, fresh, target_epoch, &granter_user_id, &walker)?;
-            Ok((records, grants))
-        })?;
-        let node = match rotation {
-            Rotation::Rewrap { key_envelope, .. } => RotatedNode {
-                node_id: sent.node_id,
-                key_envelope,
-                rewrap: true,
-                metadata: None,
-                versions: vec![],
-                shares: vec![],
-                links: vec![],
-                unsealable_links: vec![],
-            },
-            Rotation::Fresh { key_envelope, result: ((metadata, versions), grants), .. } => RotatedNode {
-                node_id: sent.node_id,
-                key_envelope,
-                rewrap: false,
-                metadata: Some(metadata),
-                versions,
-                shares: grants.shares,
-                links: grants.links,
-                unsealable_links: grants.unsealable_links,
-            },
-        };
-        Ok(CarriedNode {
-            node,
-            carried: report.carried,
-            ended: report.ended,
-            from_removed: report.from_removed,
-        })
+        let parent_key = state.wrap_key_for(&workspace_id, &parent_id, parent_key_epoch)?;
+        let envelope = kept.put_back(node_id.clone(), parent_id, parent_key.to_vec(), parent_key_epoch)?;
+        state.pool_mut(&workspace_id).remove(&slot(&workspace_id, &node_id));
+        Ok(envelope)
     }
 
     /// What a reader shows for one record in a family folder (design 2.8): a
@@ -2316,6 +2357,101 @@ impl AreaLedger {
         Ok(())
     }
 
+    /* One node of a walk with its records, its carried grants sealed again by `granter`: none is judged here. */
+    fn rotate_records(
+        &self,
+        workspace_id: &str,
+        node: RotatingNode,
+        target_epoch: u64,
+        signing_seed: &[u8],
+        granter: Option<(&str, &IdentityKeys)>,
+        kept: Option<&KeptKeys>,
+    ) -> CoreResult<RotatedNode> {
+        let mut state = self.lock();
+        state.check_seed(signing_seed)?;
+        state.require_writable(workspace_id)?;
+        if !state.is_area(workspace_id) {
+            return Err(refused(NOT_A_FAMILY_FOLDER));
+        }
+        // No share or link is carried without a granter: rotate_carried judged those it passes.
+        if granter.is_none() && node.has_grants() {
+            return Err(refused(SHARED_IN_FAMILY));
+        }
+        let key = RotatingNodeKey {
+            node_id: node.node_id.clone(),
+            parent_id: node.parent_id.clone(),
+            parent_key_epoch: node.parent_key_epoch,
+            key_epoch: node.key_epoch,
+            wrapped_parent_key_epoch: node.wrapped_parent_key_epoch,
+            key_envelope: node.key_envelope.clone(),
+        };
+        let rotation = state.rotate_key_with(workspace_id, &key, target_epoch, kept, |old, fresh| {
+            let records = rekey_node_records(workspace_id, &node, old, fresh, target_epoch, signing_seed)?;
+            let grants = granter
+                .map(|(user_id, keys)| {
+                    reseal_grants(workspace_id, &node, old, fresh, target_epoch, user_id, keys)
+                })
+                .transpose()?;
+            Ok((records, grants))
+        })?;
+        Ok(match rotation {
+            Rotation::Rewrap { key_envelope, .. } => RotatedNode {
+                node_id: node.node_id,
+                key_envelope,
+                rewrap: true,
+                metadata: None,
+                versions: vec![],
+                shares: vec![],
+                links: vec![],
+                unsealable_links: vec![],
+            },
+            Rotation::Fresh { key_envelope, result: ((metadata, versions), grants), .. } => {
+                let (shares, links, unsealable_links) = grants.map_or_else(Default::default, |grants| {
+                    (grants.shares, grants.links, grants.unsealable_links)
+                });
+                RotatedNode {
+                    node_id: node.node_id,
+                    key_envelope,
+                    rewrap: false,
+                    metadata: Some(metadata),
+                    versions,
+                    shares,
+                    links,
+                    unsealable_links,
+                }
+            }
+        })
+    }
+
+    fn rotate_carried(
+        &self,
+        workspace_id: &str,
+        node: RotatingNode,
+        target_epoch: u64,
+        walker: &IdentityKeys,
+        carry: &FamilyCarry,
+        kept: Option<&KeptKeys>,
+    ) -> CoreResult<CarriedNode> {
+        let granter_user_id = self.signer_of(walker)?;
+        if carry.workspace_id != workspace_id {
+            return Err(refused(NOT_THIS_FAMILYS));
+        }
+        // Every share and link the server listed must be one this walk can judge.
+        let items = carry_items(&node)?;
+        // Judged before anything is made: a refusal (an older list) leaves nothing pending.
+        let report = carry.judge(&items)?;
+        let sent = carried_only(&node, &report.carried);
+        let signing_seed = Zeroizing::new(walker.signing_seed.to_vec());
+        let granter = Some((granter_user_id.as_str(), walker));
+        let node = self.rotate_records(workspace_id, sent, target_epoch, &signing_seed, granter, kept)?;
+        Ok(CarriedNode {
+            node,
+            carried: report.carried,
+            ended: report.ended,
+            from_removed: report.from_removed,
+        })
+    }
+
     /* The unlocked account's user id, generation and root, for work done outside the lock. */
     pub(crate) fn unlocked(&self) -> Option<(String, u64, Zeroizing<Vec<u8>>)> {
         let state = self.lock();
@@ -2333,7 +2469,7 @@ impl AreaLedger {
         node: RotatingNodeKey,
         target_epoch: u64,
     ) -> CoreResult<RotatedKey> {
-        Ok(match self.lock().rotate_key_with(&workspace_id, &node, target_epoch, |_, _| Ok(()))? {
+        Ok(match self.lock().rotate_key_with(&workspace_id, &node, target_epoch, None, |_, _| Ok(()))? {
             Rotation::Rewrap { key_envelope, key } => RotatedKey {
                 key_envelope,
                 rewrap: true,
@@ -2343,7 +2479,7 @@ impl AreaLedger {
             Rotation::Fresh { key_envelope, old, fresh, .. } => RotatedKey {
                 key_envelope,
                 rewrap: false,
-                old_key: Some(SecretBytes::new(old.to_vec())),
+                old_key: old.map(|old| SecretBytes::new(old.to_vec())),
                 fresh_key: Some(SecretBytes::new(fresh.to_vec())),
             },
         })
@@ -3679,6 +3815,9 @@ mod tests {
         }
     }
 
+    use crate::drive::drive::{metadata_open, version_open};
+    use crate::drive::kept::KeptAnswer;
+
     const FILE: u32 = 2;
     fn version_id(n: u32) -> String {
         format!("5e5e5e5e-0000-4000-8000-{n:012x}")
@@ -4193,6 +4332,170 @@ mod tests {
         assert_eq!(message(ledger.rotate_node(AREA.into(), top, 3, f.seed(1))), AREA_ROOT);
         // And the walk goes once the node is what a family folder holds.
         assert!(ledger.rotate_node(AREA.into(), file, 2, f.seed(1)).is_ok());
+    }
+
+    /*
+     * The server's page for the file of `file_node`: as it is in `now`, with each of `former` kept
+     * from the same folder, all replaced by person 2. Its one name is the file's own.
+     */
+    fn kept_page(f: &Family, now: &RotatingNode, former: &[&RotatingNode]) -> String {
+        use crate::primitives::bytes::encode;
+        use serde_json::json;
+        let node = |n: &RotatingNode, parent: Option<&str>| {
+            json!({
+                "id": n.node_id, "parentId": parent, "keyEpoch": n.key_epoch,
+                "parentKeyEpoch": n.wrapped_parent_key_epoch, "keyEnvelope": encode(&n.key_envelope),
+                "prevKeyEnvelope": null, "prevKeyEpoch": null, "prevParentKeyEpoch": null,
+                "metadataVersion": n.metadata_version, "metadataEnvelope": encode(&n.metadata_envelope),
+                "metadataSigner": null, "trashedAt": null, "changeSeq": 7, "envelopeSuite": 1,
+            })
+        };
+        let top = root_row(2);
+        let top = RotatingNode {
+            node_id: top.node_id,
+            key_envelope: top.key_envelope,
+            key_epoch: top.key_epoch,
+            wrapped_parent_key_epoch: top.parent_key_epoch,
+            ..now.clone()
+        };
+        let keys: Vec<_> = former
+            .iter()
+            .map(|row| {
+                json!({
+                    "keyEpoch": row.key_epoch, "keyEnvelope": encode(&row.key_envelope),
+                    "parentId": row.parent_id, "parentKeyEpoch": row.wrapped_parent_key_epoch,
+                    "replacedBy": { "id": f.id(2) },
+                })
+            })
+            .collect();
+        json!({
+            "items": [{ "node": node(now, Some(&now.parent_id)), "needsNewKeys": false, "keys": keys, "names": [] }],
+            "above": [{ "node": node(&top, None), "needsNewKeys": false, "keys": [], "names": [] }],
+            "steps": [], "cut": false,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_manager_s_ledger_judges_with_its_own_keys_and_puts_back_the_key_the_name_is_under() {
+        let f = family();
+        let ledger = f.ledger(1);
+        let (right, swapped) = (vec![0x51u8; 32], vec![0x52u8; 32]);
+        let before = file_node(&f, &right, 1, 2, Some(2));
+        // Person 2 moved it with another key that opens: its name stays under the right one.
+        let now = RotatingNode {
+            key_envelope: wrap(&node(FILE), &node(ROOT), 2, 1, &root_key(2), &swapped),
+            ..before.clone()
+        };
+        // The ledger answers for the epoch with whichever key it saw first, and says which row that is of.
+        list(&ledger, &before);
+        list(&ledger, &now);
+        let served = |n: &RotatingNode| ServedNodeKey {
+            node_id: n.node_id.clone(),
+            parent_id: n.parent_id.clone(),
+            parent_key_epoch: n.wrapped_parent_key_epoch,
+            key_epoch: n.key_epoch,
+            key_envelope: n.key_envelope.clone(),
+            prev_key_envelope: None,
+            prev_key_epoch: None,
+            prev_parent_key_epoch: None,
+        };
+        assert!(ledger.holds_key_of(AREA.into(), served(&before)));
+        assert!(!ledger.holds_key_of(AREA.into(), served(&now)));
+        let page = kept_page(&f, &now, &[&before]);
+        let kept = ledger.judge_kept(AREA.into(), page.clone(), None).unwrap();
+        let KeptAnswer::Repair { key: Some(key), new_keys: true, by, .. } = &kept.verdicts()[0].answer else {
+            panic!("{kept:?}")
+        };
+        assert!(key.back && !key.out);
+        assert_eq!(by, &Some(f.id(2)));
+        let envelope =
+            ledger.put_back_kept(AREA.into(), Arc::clone(&kept), node(FILE), node(ROOT), 2).unwrap();
+        let under = ctx(AREA, &node(FILE), &node(ROOT), 2, 1);
+        assert_eq!(node_open_checked(&under, &root_key(2), &envelope).unwrap(), right);
+        // The swapped key has the epoch of the right one: still held, it would answer for the row put right.
+        assert!(ledger.node_key(AREA.into(), node(FILE)).is_none());
+
+        // Not before this device opened the top folder the member list names, nor for a personal drive's page.
+        let unseen = AreaLedger::new();
+        unseen.open_account(f.id(1), f.keys(1).current, vec![9u8; 32]).unwrap();
+        unseen.commit(Arc::clone(&f.chain)).unwrap();
+        open(&unseen, 2, 2);
+        assert_eq!(message(unseen.judge_kept(AREA.into(), page, None)), KEYS_CHANGED);
+        let personal = crate::judge_kept(
+            "f0f0f0f0-0000-4000-8000-00000000000f".into(),
+            vec![],
+            r#"{"items":[],"above":[],"steps":[],"cut":false}"#.into(),
+            None,
+        );
+        assert_eq!(
+            message(ledger.put_back_kept(AREA.into(), personal.unwrap(), node(FILE), node(ROOT), 2)),
+            NOT_A_FAMILY_FOLDER
+        );
+    }
+
+    #[test]
+    fn a_walk_opens_each_record_with_the_kept_key_it_was_written_under() {
+        let f = family();
+        let (right, swapped) = (vec![0x51u8; 32], vec![0x52u8; 32]);
+        let mut now = file_node(&f, &right, 1, 2, Some(2));
+        // One version written before the swap, one by a device that still held the swapped key.
+        now.versions = vec![version_by(&f, 1, &right, Some(2)), version_by(&f, 2, &swapped, Some(2))];
+        let other = file_node(&f, &swapped, 1, 2, None);
+        // And with a present key that opens for nobody, which only the kept ones can stand in for.
+        let garbage = RotatingNode { key_envelope: vec![7; 72], ..now.clone() };
+        for (row, former) in [(&now, vec![&other]), (&garbage, vec![&now, &other])] {
+            let ledger = f.ledger(1);
+            let kept = ledger.judge_kept(AREA.into(), kept_page(&f, row, &former), None).unwrap();
+            assert!(ledger.rotate_node(AREA.into(), row.clone(), 2, f.seed(1)).is_err());
+            let walker = f.people[0].keys.clone();
+            let carried =
+                ledger.rotate_node_with_kept(AREA.into(), row.clone(), 2, walker, None, kept).unwrap();
+            assert_eq!(ledger.rotate_commit(AREA.into(), vec![node(FILE)]), 1);
+            let fresh = ledger.node_key(AREA.into(), node(FILE)).unwrap();
+            assert_eq!(fresh.epoch, 2);
+            for (n, version) in [(1, &carried.node.versions[0]), (2, &carried.node.versions[1])] {
+                let envelope = version.record.envelope.clone();
+                let content = version_open(version_ctx(n), 3, fresh.key.to_vec(), envelope, None).unwrap();
+                assert_eq!(content.key, vec![n as u8; 32]);
+            }
+            let name =
+                MetadataContext { workspace_id: AREA.into(), node_id: node(FILE), metadata_version: 1 };
+            let sealed = carried.node.metadata.unwrap().envelope;
+            assert_eq!(metadata_open(name, fresh.key.to_vec(), sealed).unwrap().name, "plan.txt");
+        }
+    }
+
+    /*
+     * A row planted at the target by a removed member, with the server's help, under a key its folder once had: one taken
+     * away by a key change (epoch 1), and one replaced at the folder's present epoch, which a put-back might still use. A
+     * kept key opens it either way, and carrying it would put their key into the folder's new tree. Nothing is left
+     * pending for it, and what is honest beside it goes on.
+     */
+    #[test]
+    fn a_node_at_the_target_that_only_a_kept_key_of_its_folder_opens_is_not_carried() {
+        for former_epoch in [1, 2] {
+            let f = family();
+            let ledger = f.ledger(1);
+            let (folder, planted) = (vec![0x61u8; 32], vec![0x62u8; 32]);
+            let holder = file_node(&f, &[0x63u8; 32], 2, 2, None);
+            let earlier = file_node(&f, &folder, former_epoch, 2, None);
+            let kept = ledger.judge_kept(AREA.into(), kept_page(&f, &holder, &[&earlier]), None).unwrap();
+            let child = RotatingNode {
+                node_id: node(9),
+                parent_id: node(FILE),
+                parent_key_epoch: 2,
+                wrapped_parent_key_epoch: former_epoch,
+                key_envelope: wrap(&node(9), &node(FILE), former_epoch, 2, &folder, &planted),
+                ..file_node(&f, &planted, 2, 2, None)
+            };
+            list(&ledger, &holder);
+            let walker = f.people[0].keys.clone();
+            let refused = ledger.rotate_node_with_kept(AREA.into(), child, 2, walker, None, kept);
+            assert_eq!(message(refused), NOT_CARRIED, "a key from epoch {former_epoch}");
+            assert!(ledger.node_key(AREA.into(), node(9)).is_none(), "nor held as the item's");
+            assert_eq!(ledger.rotate_drop_all(AREA.into()), 0);
+        }
     }
 
     #[test]

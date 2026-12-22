@@ -292,7 +292,7 @@ pub(crate) struct ResealedGrants {
 pub(crate) fn reseal_grants(
     workspace_id: &str,
     node: &RotatingNode,
-    old: &[u8],
+    old: &OldKeys,
     fresh: &[u8],
     target_epoch: u64,
     granter_user_id: &str,
@@ -320,7 +320,7 @@ pub(crate) fn reseal_grants(
         // The walker becomes the share's granter: the node's current key sealed again by them, at
         // its current epoch, keeps what is still under it open to the grantee until the walk
         // finishes (the web's rekeyNode does the same in a family folder).
-        let prev_share_envelope = Some(seal_at(old, node.key_epoch)?);
+        let prev_share_envelope = old.present.map(|old| seal_at(old, node.key_epoch)).transpose()?;
         out.shares.push(RotatedShare { id: share.id.clone(), share_envelope, prev_share_envelope });
     }
     for link in &node.links {
@@ -338,7 +338,9 @@ pub(crate) fn reseal_grants(
             continue;
         };
         // A secret that no longer opens is a link to end, not a rotation to fail on every retry.
-        let Ok(opened) = link_secret_open(context(node.key_epoch), old.to_vec(), envelope) else {
+        let Ok(opened) =
+            old.first(|old| link_secret_open(context(node.key_epoch), old.to_vec(), envelope.clone()))
+        else {
             out.unsealable_links.push(link.id.clone());
             continue;
         };
@@ -363,6 +365,34 @@ pub(crate) fn reseal_grants(
     Ok(out)
 }
 
+/*
+ * The keys a node's records may be under at its present epoch: the present one, none when it opens
+ * for nobody, then each one kept (kept.rs). Outside a walk that fell back to those there is the
+ * present one alone.
+ */
+pub(crate) struct OldKeys<'a> {
+    pub(crate) present: Option<&'a [u8]>,
+    pub(crate) former: Vec<&'a [u8]>,
+}
+
+impl<'a> OldKeys<'a> {
+    pub(crate) fn only(present: &'a [u8]) -> Self {
+        OldKeys { present: Some(present), former: vec![] }
+    }
+
+    /* What `open` makes of the first key it takes, or its refusal of the first one tried. */
+    fn first<T>(&self, mut open: impl FnMut(&'a [u8]) -> CoreResult<T>) -> CoreResult<T> {
+        let mut refusal = None;
+        for key in self.present.into_iter().chain(self.former.iter().copied()) {
+            match open(key) {
+                Ok(opened) => return Ok(opened),
+                Err(refused) => refusal = refusal.or(Some(refused)),
+            }
+        }
+        Err(refusal.unwrap_or_else(|| input("This item could not be opened. It may be damaged.")))
+    }
+}
+
 /* Which record of the node: its metadata, or one version. */
 enum Statement<'a> {
     Metadata(&'a MetadataStatement),
@@ -385,7 +415,7 @@ struct Served<'a> {
  * beside a re-key.
  */
 fn rekey_record(
-    served: Served,
+    served: &Served,
     old: &[u8],
     fresh: &[u8],
     target_epoch: u64,
@@ -516,7 +546,7 @@ fn rekey_record(
 pub(crate) fn rekey_node_records(
     workspace_id: &str,
     node: &RotatingNode,
-    old: &[u8],
+    old: &OldKeys,
     fresh: &[u8],
     target_epoch: u64,
     signing_seed: &[u8],
@@ -527,20 +557,16 @@ pub(crate) fn rekey_node_records(
         kind: node.kind,
         metadata_version: node.metadata_version,
     };
-    let metadata = rekey_record(
-        Served {
-            statement: Statement::Metadata(&metadata_statement),
-            envelope: &node.metadata_envelope,
-            signer: node.metadata_signer.as_deref(),
-            signature: node.metadata_signature.as_deref(),
-            rekey: node.metadata_rekey.as_ref(),
-            key_epoch: node.key_epoch,
-        },
-        old,
-        fresh,
-        target_epoch,
-        signing_seed,
-    )?;
+    let rekey =
+        |served: Served| old.first(|old| rekey_record(&served, old, fresh, target_epoch, signing_seed));
+    let metadata = rekey(Served {
+        statement: Statement::Metadata(&metadata_statement),
+        envelope: &node.metadata_envelope,
+        signer: node.metadata_signer.as_deref(),
+        signature: node.metadata_signature.as_deref(),
+        rekey: node.metadata_rekey.as_ref(),
+        key_epoch: node.key_epoch,
+    })?;
     let mut versions = Vec::with_capacity(node.versions.len());
     for version in &node.versions {
         let statement = VersionStatement {
@@ -550,20 +576,14 @@ pub(crate) fn rekey_node_records(
             object_id: version.object_id.clone(),
             content_suite: version.content_suite,
         };
-        let record = rekey_record(
-            Served {
-                statement: Statement::Version(&statement),
-                envelope: &version.envelope,
-                signer: version.signer.as_deref(),
-                signature: version.signature.as_deref(),
-                rekey: version.rekey.as_ref(),
-                key_epoch: node.key_epoch,
-            },
-            old,
-            fresh,
-            target_epoch,
-            signing_seed,
-        )?;
+        let record = rekey(Served {
+            statement: Statement::Version(&statement),
+            envelope: &version.envelope,
+            signer: version.signer.as_deref(),
+            signature: version.signature.as_deref(),
+            rekey: version.rekey.as_ref(),
+            key_epoch: node.key_epoch,
+        })?;
         versions.push(RotatedVersion { version_id: version.version_id.clone(), record });
     }
     Ok((metadata, versions))
