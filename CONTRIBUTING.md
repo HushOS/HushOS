@@ -703,7 +703,7 @@ GitHub is short of Macs. It cancels a job none took after about a quarter of an 
 - Before a merge, run them on your own Mac when the change reaches them: HushOSKit as in `apps/ios/AGENTS.md` (Testing), WebKit as [above](#webkit).
 - Before a release, both must be green on the commit being released ([docs/release](docs/release/README.md#each-release)).
 
-`.github/workflows/kit.yml` builds the Rust crates for a Mac, compiles and tests HushOSKit there, and compiles the Mac app.
+`.github/workflows/kit.yml` compiles and tests HushOSKit on a Mac. Beside it, in a job of its own, it compiles the iPhone app and the Mac app, unsigned and without tests, so a build of either on your own Mac isn’t needed before a merge.
 
 - It runs on `main` when a push can change the outcome, for the newest such commit: an older run still waiting for a Mac gives way.
 - It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac`.
