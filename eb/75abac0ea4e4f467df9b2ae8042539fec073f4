@@ -1,0 +1,43 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_93237c6555cc1c 196
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_2f61e5fcf9e3c3 442,464-466
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_bece9f87e13fc4 184-190
+crates/hushos-core/fuzz/fuzz_targets/recovery_phrase.rs
+  s_4677cab5ae2f49::t_14d4d4de44f5e0 1-3
+crates/hushos-core/fuzz/src/shape.rs
+  s_4677cab5ae2f49::t_0a52cd93c9b13e 264-278
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_ef47f3da034c48 39,61,1614-1660,2588-2603
+crates/hushos-core/src/account/recovery.rs
+  s_4677cab5ae2f49::t_4527af82fa9533 188,190,597-600
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_e86bbfe9d7ba71 326-362,389-393
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_7e957b236b5943 36
+packages/crypto/fuzz/oracles.test.ts
+  s_4677cab5ae2f49::t_176d5fb982ddbe 2-3,11-23
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_cad838536ac6ab 110-111
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_51effb997520f8 859-873,898-907
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_f18b54da6a84ba 53,177,2105-2130,2166-2167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eb75abac0ea4e4f467df9b2ae8042539fec073f4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
