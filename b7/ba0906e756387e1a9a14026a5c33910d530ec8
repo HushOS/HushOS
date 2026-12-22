@@ -1,0 +1,41 @@
+apps/web/src/components/account/recovery-phrase.tsx
+  s_4677cab5ae2f49::t_67646266bea91b 214,221-222,457-459,464,495
+apps/web/src/components/auth/verified-email-step.tsx
+  s_4677cab5ae2f49::t_0938aee870607f 85
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_ba4c46ff4aa7d0 356,375
+apps/web/src/lib/platform/form.ts
+  s_4677cab5ae2f49::t_7502314f4bc31d 22,28,30
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_4677cab5ae2f49::t_d084179cad359c 152
+apps/web/src/routes/login/route.tsx
+  s_4677cab5ae2f49::t_67c1a04744ff6e 172,187,245-247,351
+apps/web/src/routes/register/complete.tsx
+  s_4677cab5ae2f49::t_5cd35495d580d6 60
+e2e/signup.spec.ts
+  s_4677cab5ae2f49::t_30562c33b63df6 255
+e2e/two-step.spec.ts
+  s_4677cab5ae2f49::t_7cf325e474ca2c 579,625,692
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_29d4d6b319671a 302,353-354,836,856,908,910,947,960,978,1093,1244,1248
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_408a6a02f7c965 808-809,1641,1711
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_dd723f788e844c 72,82,159,848
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b7ba0906e756387e1a9a14026a5c33910d530ec8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
