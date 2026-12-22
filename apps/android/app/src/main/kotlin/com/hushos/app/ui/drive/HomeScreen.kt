@@ -85,7 +85,6 @@ import com.hushos.app.ui.RestoredFolder
 import com.hushos.app.ui.SearchPill
 import com.hushos.app.ui.SkeletonRows
 import com.hushos.app.ui.TagDot
-import com.hushos.app.ui.TagManagerSheet
 import com.hushos.app.ui.account.ApprovalBanner
 import com.hushos.app.ui.openWith
 import com.hushos.app.ui.rememberSavedItem
@@ -156,7 +155,7 @@ private fun TypeChips(value: TypeFilter, onChange: (TypeFilter) -> Unit) {
  * Home: the header, the search bar under it; then what is on this phone (once something is), and
  * Recent with the tags under its title (once there is one). Search finds things
  * by kind ("photos"). The + adds into Files, as Files' own does.
- * `screen` is which page of Home is showing: "home", "search", "phone", or
+ * `screen` is which page of Home is showing: "home", "search", "phone", "tags", or
  * "folder:<id>" for a folder opened from Recent.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -165,6 +164,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     when {
         screen == "search" -> { SearchScreen(model, state) { go("home") }; return }
         screen == "phone" -> { OnThisPhoneScreen(model, state) { go("home") }; return }
+        screen == "tags" -> { TagsScreen(model, state) { go("home") }; return }
         screen.startsWith("folder:") -> {
             val (id, workspace) = folderOfScreen(screen) ?: run { LaunchedEffect(screen) { go("home") }; return }
             if (workspace != null) {
@@ -178,7 +178,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     val alpine = Alpine.colors
     // The tag Home shows: "<workspace>|<tag id>", the workspace empty for My files (a family folder's list is its own).
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var managingTags by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSavedItem(model)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -209,7 +208,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         }
     }
     val carrying = filterTag?.let { tag -> (if (filterPlace == null) state.tags else state.tagsIn(filterPlace))?.nodesWith(tag.id)?.toSet() }
-    val tagged = rememberTagged(tagFilter, carrying) { filterTag?.let { if (filterPlace == null) model.tagged(it.id) else model.taggedIn(filterPlace, it.id) }.orEmpty() }
+    val tagged = rememberTagged(tagFilter, carrying, state.latest.takeIf { filterPlace == null }) { filterTag?.let { if (filterPlace == null) model.tagged(it.id) else model.taggedIn(filterPlace, it.id) }.orEmpty() }
     // Only a tag whose list is here shows its files: never ones found for a family folder that has since gone.
     val rows = if (filterTag != null) tagged.orEmpty() else state.recents
     // Recent's rows on screen: the drive's first rows, if Home is where it opened (OpenMarks).
@@ -269,7 +268,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                                 Text(place.name, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, modifier = Modifier.padding(start = AlpineSpace.S2, end = AlpineSpace.S1))
                                 for (tag in state.tagsIn(place.workspaceId)?.tags.orEmpty()) chip(place.workspaceId, tag)
                             }
-                            ManageChip { managingTags = true }
+                            ManageChip { go("tags") }
                         }
                     }
                     if ((loading || looking) && rows.isEmpty()) item(key = "loading") { SkeletonRows(4) }
@@ -295,7 +294,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         }
     }
     selected?.let { item -> ItemActions(model, state, item) { selected = null; model.refreshAccess() } }
-    if (managingTags) TagManagerSheet(model, state) { managingTags = false }
 }
 
 /*
@@ -312,13 +310,14 @@ internal fun DriveState.removedAlone(entry: Offline.Entry): Boolean = keptFolder
 
 /*
  * The items the chosen tag names (`tag`; `carrying`: the ids its list gives it, null before that list is here): looked for
- * whenever it is the one chosen, however it came to be (a fold, coming back to Home), and again when what carries it changes.
+ * whenever it is the one chosen, however it came to be (a fold, coming back to Home), and again when what carries it changes
+ * or the drive does (`changes`: a file replaced meanwhile is a newer one).
  * What lost the tag leaves at once. Null until the first look answers. A look ends with its tag.
  */
 @Composable
-internal fun rememberTagged(tag: String?, carrying: Set<String>?, find: suspend () -> List<Opened>): List<Opened>? {
+internal fun rememberTagged(tag: String?, carrying: Set<String>?, changes: Any?, find: suspend () -> List<Opened>): List<Opened>? {
     var found by remember(tag) { mutableStateOf<List<Opened>?>(null) }
-    LaunchedEffect(tag, carrying) { if (carrying != null) found = find() }
+    LaunchedEffect(tag, carrying, changes) { if (carrying != null) found = find() }
     return found?.filter { carrying?.contains(it.id) == true }
 }
 
@@ -457,11 +456,15 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedWith(compareBy(com.hushos.app.data.drive.NameOrder.names) { it.name }) else state.offline.filter { it.via == null }
     // By its workspace when its record has one: never another place's row by the same id.
     fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
+    // Its row when the file was replaced since it was kept: that opens as any other row does.
+    fun replaced(entry: Offline.Entry): Opened? = rowOf(entry.key)?.takeIf { row -> row.node.currentVersion?.id.let { it != null && it != entry.versionId } }
     val open = { entry: Offline.Entry ->
         val file = Offline.file(context, entry)
+        val now = replaced(entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
-        if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles)) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        if (now != null) model.openReplaced(now)
+        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {
@@ -485,7 +488,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 if (folder != null) NodeRow(model, state, folder, note = note, onClick = { browsing = folder }, onLongClick = { removingFolder = kept }, onMore = { selected = folder })
                 else Row(
                     // A kept folder this session cannot open in the tree yet: its name and what it holds; its files open as kept.
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { holding = kept.key.text }, onLongClick = { removingFolder = kept }).padding(horizontal = AlpineSpace.S4),
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { holding = kept.key.text }, onLongClick = { removingFolder = kept }).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Folder, null, tint = alpine.inkMuted) }
@@ -503,7 +506,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove ?: { selected = item }, onMore = { selected = item })
                 else Row(
                     // A kept file this session cannot name in the tree yet: its name and size, nothing more.
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = remove).padding(horizontal = AlpineSpace.S4),
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = remove).padding(start = AlpineSpace.S4, end = if (remove != null) AlpineSpace.S1 else AlpineSpace.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.inkMuted) }

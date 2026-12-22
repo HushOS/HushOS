@@ -30,7 +30,7 @@ import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
 import { safeFileName, saveBlob } from '@/lib/platform/save-file';
 import { Button } from '@/components/ui/button';
-import { backsUp, backupRecord, soon } from '@/lib/drive/backup-here';
+import { backsUp, backupRecord, calledBy, soon } from '@/lib/drive/backup-here';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioItem } from '@/components/ui/radio-group';
 import { CommandGroup, CommandItem, CommandList } from '@/components/ui/command';
@@ -893,7 +893,7 @@ function ShareForm({
                         {backsUp(backup.folders)}{' '}
                         {link
                             ? 'Anyone with the link will see new photos.'
-                            : `${act.email} will see new photos too.`}
+                            : `${calledBy({ contact: null, email: act.email }, firstName)} will see new photos too.`}
                     </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -1040,8 +1040,9 @@ function ShareForm({
                     </div>
                     {backup && (
                         <p className="text-sm">
-                            {backsUp(backup.folders)} {firstName(chosen.name)} will see new photos
-                            too.
+                            {backsUp(backup.folders)}{' '}
+                            {calledBy({ contact: chosen.name, email: chosen.email }, firstName)}{' '}
+                            will see new photos too.
                         </p>
                     )}
                     {error && (

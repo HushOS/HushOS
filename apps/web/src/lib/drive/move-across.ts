@@ -91,7 +91,15 @@ export async function moveAcross(
     queryClient: QueryClient,
     nodes: DriveNode[],
     destination: DriveNode,
-    options: { onProgress?: (done: number) => void } = {},
+    options: {
+        onProgress?: (done: number) => void;
+        /*
+         * Each folder moved with one of `nodes`, with the one made for it, once the move has gone through:
+         * every file landed and the old folder is in the Trash. Never for one whose old folder stays, so
+         * neither for a move that failed partway nor for one a reload finished (removeWhenMoved).
+         */
+        onMoved?: (folders: { from: DriveNode; to: DriveNode }[]) => void;
+    } = {},
 ) {
     // Asked here, not only of what the picker offered: an editor could trash the original in its
     // owner's drive once its copy stood here.
@@ -159,8 +167,13 @@ export async function moveAcross(
         return id;
     }
 
-    /* Returns the uploads queued for `node` and everything in it. */
-    async function moveTree(node: DriveNode, parent: DriveNode, name: string): Promise<string[]> {
+    /* Returns the uploads queued for `node` and everything in it, and notes each folder made for one. */
+    async function moveTree(
+        node: DriveNode,
+        parent: DriveNode,
+        name: string,
+        folders: { from: DriveNode; to: DriveNode }[],
+    ): Promise<string[]> {
         if (node.kind === 'file') return [await moveFile(node, parent, name)];
         const refused = moveRefusal(node, parent);
         if (refused) throw new Error(refused);
@@ -168,11 +181,12 @@ export async function moveAcross(
             signAs: copySignatureForms(node, 'drive').metadata,
             attributes: node.metadata?.attributes,
         });
+        folders.push({ from: node, to: made! });
         tick();
         const queued: string[] = [];
         const children = await clientFor(node.workspaceId).listFolder(node.id);
         for (const child of children.children)
-            queued.push(...(await moveTree(child, made!, child.name)));
+            queued.push(...(await moveTree(child, made!, child.name, folders)));
         return queued;
     }
 
@@ -182,8 +196,10 @@ export async function moveAcross(
         for (const node of nodes) {
             const name = nextName(node.name, taken);
             taken.add(name);
-            const queued = await moveTree(node, destination, name);
-            if (node.kind === 'folder') removeWhenMoved(queryClient, node, queued);
+            const folders: { from: DriveNode; to: DriveNode }[] = [];
+            const queued = await moveTree(node, destination, name, folders);
+            if (node.kind === 'folder')
+                removeWhenMoved(queryClient, node, queued, () => options.onMoved?.(folders));
         }
     } finally {
         await invalidateFolders(queryClient, destination.id);
@@ -217,7 +233,12 @@ async function refuseLarge(node: DriveNode): Promise<void> {
  * nobody moved. One whose move failed or was cancelled stays, with whatever
  * didn't move. Kept in this tab only: after a reload an emptied folder stays.
  */
-function removeWhenMoved(queryClient: QueryClient, folder: DriveNode, queued: string[]) {
+function removeWhenMoved(
+    queryClient: QueryClient,
+    folder: DriveNode,
+    queued: string[],
+    onMoved: () => void,
+) {
     const waiting = new Set(queued);
     const finish = async () => {
         stop();
@@ -231,6 +252,7 @@ function removeWhenMoved(queryClient: QueryClient, folder: DriveNode, queued: st
             }
         }
         await driveApi.trash(folder.workspaceId, folder.id);
+        onMoved();
         await invalidateFolders(queryClient, folder.parentId);
     };
     const stop = onTransferEvent((event) => {

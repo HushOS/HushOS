@@ -38,15 +38,15 @@ const MODIFIED_MAX_CHARS: usize = 64;
 const ATTRIBUTE_KEY_MAX_BYTES: usize = 32;
 const ATTRIBUTES_MAX_KEYS: usize = 32;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-const THUMBNAIL_MAX_BYTES: u32 = 65_536;
-const CONTENT_NONCE_BYTES: usize = 16;
+pub(crate) const THUMBNAIL_MAX_BYTES: u32 = 65_536;
+pub(crate) const CONTENT_NONCE_BYTES: usize = 16;
 const ENVELOPE_SUITE: u32 = 1;
 pub(crate) const LEGACY_CONTENT_SUITE: u32 = 1;
 pub(crate) const UNPADDED_CONTENT_SUITE: u32 = 2;
 pub(crate) const CONTENT_SUITE: u32 = 3;
-const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
-const THUMBNAIL_KDF_CONTEXT: &str = "hushthmb";
-const THUMBNAIL_KDF_SUBKEY: u64 = 1;
+pub(crate) const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const THUMBNAIL_KDF_CONTEXT: &str = "hushthmb";
+pub(crate) const THUMBNAIL_KDF_SUBKEY: u64 = 1;
 
 // ---------------------------------------------------------------------------
 // Workspace
@@ -535,7 +535,7 @@ pub struct MetadataContext {
 }
 
 /* An id as the web's envelope contexts take it: a lowercase UUID, or refused, as `drive.ts` refuses it. */
-fn context_id<'a>(value: &'a str, what: &str) -> CoreResult<&'a str> {
+pub(crate) fn context_id<'a>(value: &'a str, what: &str) -> CoreResult<&'a str> {
     crate::primitives::canonical::uuid(value, what).map_err(|_| input(format!("Invalid {what}.")))
 }
 
@@ -1105,7 +1105,7 @@ fn check_suite(suite: u32) -> CoreResult<u32> {
     }
 }
 
-fn trailer_len(thumbnail_bytes: u32) -> CoreResult<u64> {
+pub(crate) fn trailer_len(thumbnail_bytes: u32) -> CoreResult<u64> {
     if thumbnail_bytes > THUMBNAIL_MAX_BYTES {
         return Err(input("Invalid thumbnail size."));
     }
@@ -1290,7 +1290,7 @@ pub struct ByteRange {
     pub end: u64,
 }
 
-fn chunk_plaintext_len(length: u64, index: u64) -> u64 {
+pub(crate) fn chunk_plaintext_len(length: u64, index: u64) -> u64 {
     let start = index.saturating_mul(CHUNK_BYTES);
     if start >= length {
         0
@@ -1407,7 +1407,7 @@ impl fmt::Debug for Content {
     }
 }
 
-fn chunk_nonce(content: &Content, index: u64) -> CoreResult<[u8; NONCE_BYTES]> {
+pub(crate) fn chunk_nonce(content: &Content, index: u64) -> CoreResult<[u8; NONCE_BYTES]> {
     expect_len("key", &content.key, KEY_BYTES)?;
     expect_len("nonce", &content.nonce, CONTENT_NONCE_BYTES)?;
     let mut nonce = [0u8; NONCE_BYTES];

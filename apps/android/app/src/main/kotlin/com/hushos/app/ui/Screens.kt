@@ -12,10 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +39,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Close
@@ -58,7 +55,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -85,7 +81,6 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.TopAppBar
@@ -96,7 +91,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.EmptyTrashPlan
-import com.hushos.app.ui.drive.FamilyTags
 import com.hushos.app.ui.drive.ItemHeader
 import com.hushos.app.ui.drive.NodeRow
 import com.hushos.app.ui.drive.OFFERED_TAG_COLOURS
@@ -169,107 +163,6 @@ fun openElsewhere(context: android.content.Context, uri: android.net.Uri, type: 
     } catch (error: android.content.ActivityNotFoundException) {
         // No app for this kind: HushOS says so and offers Send a copy, not the system's bare "No apps can perform this action".
         model?.noApp(name ?: "this file", uri, type)
-    }
-}
-
-/*
- * Every tag list this phone reads, by place: My files, then each family folder whose top opened here ("<family> ›
- * <folder>", the family's own list). Each tag can be renamed, recoloured and removed (which asks first), with how many
- * items it names; a family folder's only while this phone may write there. Tags of the same name in two places are two
- * tags: each list is its own.
- */
-@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-fun TagManagerSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Unit) {
-    val alpine = Alpine.colors
-    // Each place's new-tag field, by its workspace ("" for My files).
-    var newNames by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
-    // A tag acted on, with the workspace of its list (null for My files).
-    var renaming by retain { mutableStateOf<Pair<String?, com.hushos.app.data.drive.Tag>?>(null) }
-    var renameDraft by rememberSaveable { mutableStateOf("") }
-    var deleting by retain { mutableStateOf<Pair<String?, com.hushos.app.data.drive.Tag>?>(null) }
-    var colouring by retain { mutableStateOf<Pair<String?, com.hushos.app.data.drive.Tag>?>(null) }
-    LaunchedEffect(Unit) { model.refreshTags() }
-    val places = model.families.tagPlaces()
-    // A family folder's list as read; null while it loads or when it didn't open (its words then say so).
-    val registryOf = { ws: String? -> if (ws == null) state.tags else state.tagsIn(ws) }
-    Sheet(onDismissRequest = dismiss) {
-        Text("Tags", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        LazyColumn {
-            // My files first, then each family folder: the family's list, which everyone in the family sees.
-            val sections = listOf(Triple<String?, String, Boolean>(null, "My files", true)) + places.map { Triple(it.workspaceId, it.name, it.writable) }
-            for ((ws, title, placeWritable) in sections) {
-                val key = ws ?: ""
-                if (places.isNotEmpty()) item(key = "place:$key") {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp))
-                }
-                val registry = registryOf(ws)
-                if (registry == null) {
-                    // Never another place's list in its stead: loading, or the words of why it didn't open.
-                    val failed = ws?.let { state.familyTags[it.lowercase()] } as? FamilyTags.Unavailable
-                    item(key = "state:$key") {
-                        if (failed != null) Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
-                            Text("Tags couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
-                            Text(failed.words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                        } else SkeletonRows(2)
-                    }
-                    continue
-                }
-                val writable = placeWritable
-                if (writable) item(key = "add:$key") {
-                    val draft = newNames[key].orEmpty()
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = draft, onValueChange = { newNames = newNames + (key to it) }, singleLine = true, label = { Text("New tag") }, modifier = Modifier.weight(1f))
-                        androidx.compose.material3.FilledTonalButton(enabled = draft.isNotBlank(), onClick = { newNames = newNames - key; model.editTags(ws) { it.add(draft) } }, modifier = Modifier.padding(start = 8.dp)) { Text("Add") }
-                    }
-                }
-                if (registry.tags.isEmpty() && (ws != null || state.tagsRead)) item(key = "none:$key") {
-                    Text(if (ws == null) "No tags yet" else "No tags in this folder yet.", color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
-                }
-                items(registry.tags, key = { "$key:${it.id}" }) { tag ->
-                    val count = registry.nodesWith(tag.id).size
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (writable) IconButton(onClick = { colouring = ws to tag }) { TagDot(tag.colour, 18.dp) }
-                        else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { TagDot(tag.colour, 18.dp) }
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text(tag.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(if (count == 1) "1 item" else "$count items", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                        }
-                        if (writable) {
-                            IconButton(onClick = { renameDraft = tag.name; renaming = ws to tag }) { Icon(androidx.compose.material.icons.Icons.Outlined.Edit, "Rename ${tag.name}") }
-                            IconButton(onClick = { deleting = ws to tag }) { Icon(androidx.compose.material.icons.Icons.Outlined.Delete, "Remove ${tag.name}") }
-                        }
-                    }
-                }
-            }
-            if (places.isEmpty()) item(key = "note") {
-                Text("Only you see your tags.",
-                    style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(24.dp))
-            }
-        }
-    }
-    colouring?.let { (ws, tag) -> ColourDialog(tag.name, current = tag.colour, onPick = { colour -> colouring = null; model.editTags(ws) { it.recolour(tag.id, colour) } }, onDismiss = { colouring = null }) }
-    renaming?.let { (ws, tag) ->
-        AlertDialog(
-            onDismissRequest = { renaming = null },
-            title = { Text("Rename tag") },
-            text = {
-                OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it }, singleLine = true, label = { Text("Name") })
-            },
-            confirmButton = { TextButton(enabled = renameDraft.isNotBlank(), onClick = { val name = renameDraft; renaming = null; model.editTags(ws) { it.rename(tag.id, name) } }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
-        )
-    }
-    deleting?.let { (ws, tag) ->
-        val count = registryOf(ws)?.nodesWith(tag.id)?.size ?: 0
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Remove “${tag.name}”?") },
-            text = { Text("The tag comes off ${if (count == 1) "1 item" else "$count items"} and leaves ${if (ws == null) "your list" else "the family’s list"}.") },
-            confirmButton = { TextButton(onClick = { deleting = null; model.editTags(ws) { it.remove(tag.id) } }) { Text("Remove tag", color = alpine.danger) } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
     }
 }
 

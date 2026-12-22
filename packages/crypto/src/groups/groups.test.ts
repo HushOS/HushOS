@@ -387,13 +387,15 @@ describe('group signatures', () => {
 
     test('the group key is the seed’s: Ed25519 from its first half, ML-DSA from its second', async () => {
         const seed = pattern(64, 3);
-        const key = await groupKeyPair(seed);
+        const key = await groupKeyPair(seed, 'ml-dsa-65');
         const changed = seed.slice();
         changed[40]! ^= 1;
-        const other = await groupKeyPair(changed);
+        const other = await groupKeyPair(changed, 'ml-dsa-65');
         expect(other.publicKey.ed25519PublicKey).toBe(key.publicKey.ed25519PublicKey);
         expect(other.publicKey.mlDsaPublicKey).not.toBe(key.publicKey.mlDsaPublicKey);
-        await expect(groupKeyPair(seed.subarray(1))).rejects.toThrow('Invalid group key.');
+        await expect(groupKeyPair(seed.subarray(1), 'ml-dsa-65')).rejects.toThrow(
+            'Invalid group key.',
+        );
     });
 });
 

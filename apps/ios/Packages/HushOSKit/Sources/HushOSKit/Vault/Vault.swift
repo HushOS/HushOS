@@ -533,6 +533,20 @@ public actor Vault {
         saveIndex()
     }
 
+    /*
+     * Many at once, the index written once. It is one file, read and written whole under a lock the app shares with Files: a
+     * row at a time, a first load of 10,000 items wrote it 10,000 times.
+     */
+    func rememberParents(_ nodes: some Sequence<NodeView>) {
+        var changed = false
+        for node in nodes {
+            guard let parent = node.parentId, parents[node.id] != parent else { continue }
+            seen(node.id, in: parent)
+            changed = true
+        }
+        if changed { saveIndex() }
+    }
+
     func unlockAccount() throws -> Data {
         if let accountKey { return accountKey }
         guard let device = try SharedKeychain.device?.open() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
@@ -1559,18 +1573,37 @@ public actor Vault {
             }
             latest[node.id] = node
         }
+        rememberParents(latest.values)
+        /*
+         * What each folder holds, listed in this read: once, however many of its rows changed. A row held from before never
+         * stands in for it: the feed says nothing of what is in a folder put in the Trash, and its listing is refused.
+         */
+        var there: [String: Set<String>] = [:]
         var items: [Opened] = []
         for node in latest.values {
-            // Out while an earlier row was resolved: nothing more is remembered or asked.
+            // Out while an earlier row was resolved: nothing more is asked.
             try refuseEndedSession()
-            if let parent = node.parentId { rememberParent(node.id, parent: parent) }
-            forget(node.id)
-            do { items.append(try await resolve(node.id)) } catch {
-                // A row that doesn't open is left out; the session's end, or the read given up, ends the read, never a
-                // shorter Recent answered as whole.
-                try refuseEndedSession()
-                if ErrorWords.isCancellation(error) { throw error }
+            // Its folder by the change itself, or by a row held here that is newer; never by the index, which a listing that was
+            // late may have set back meanwhile.
+            let held = opened[node.ref]?.node
+            guard let folder = (held.map { node.isOlder(than: $0) } == true ? held?.parentId : nil) ?? node.parentId else { continue }
+            if there[folder] == nil {
+                do {
+                    there[folder] = Set(try await openListing(of: folder, in: workspace.workspaceId).listing.children.map(\.id))
+                } catch {
+                    // A folder that isn't listed leaves its rows out; the session's end, or the read given up, ends the read,
+                    // never a shorter Recent answered as whole. Asked again for its next row only when no answer came.
+                    try refuseEndedSession()
+                    if ErrorWords.isCancellation(error) { throw error }
+                    if case DriveAPIError.transport = error { continue }
+                    there[folder] = []
+                }
             }
+            // A row held from before that the listing couldn't replace is not what changed.
+            guard there[folder]?.contains(node.id) == true, let row = opened[node.ref], row.node.trashedAt == nil, !row.node.isOlder(than: node),
+                  row.node.isFolder || row.node.currentVersion != nil,
+                  row.node.changeSeq != node.changeSeq || row.node.currentVersion?.id == node.currentVersion?.id else { continue }
+            items.append(row)
         }
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }

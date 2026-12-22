@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
@@ -106,6 +106,7 @@ beforeEach(async () => {
     rootId = created.root.id;
     rootEpoch = created.root.keyEpoch;
 });
+afterEach(() => void vi.restoreAllMocks());
 afterAll(closeDatabase);
 
 describe('change feeds', () => {
@@ -225,6 +226,59 @@ describe('change feeds', () => {
         expect(
             (await drive.listShareChanges({ shareId, granteeUserId: guest.userId })).status,
         ).toBe('revoked');
+    });
+
+    test('a share that ends while a poll is on its way hands over nothing that came after', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const shareId = await shareWithGuest(project);
+        const before = (await feedOf(shareId)).cursor;
+
+        // The share ends, and its folder gets something new, just before the page is read.
+        const read = db.transaction.bind(db);
+        vi.spyOn(db, 'transaction').mockImplementationOnce((async (
+            ...page: Parameters<typeof read>
+        ) => {
+            await drive.revokeShare(owner.workspaceId, shareId, owner.userId);
+            await folder(project.id, project.keyEpoch);
+            return read(...page);
+        }) as typeof db.transaction);
+        const page = await drive.listShareChanges({
+            shareId,
+            granteeUserId: guest.userId,
+            cursor: before,
+        });
+        expect(page).toEqual({ status: 'revoked' });
+    });
+
+    test('what an operator removed from a shared folder is told as deleted, with all it holds', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const taken = await folder(project.id, project.keyEpoch);
+        const inside = await folder(taken.id, taken.keyEpoch);
+        const shareId = await shareWithGuest(project);
+        // A device that has it all.
+        const had = await feedOf(shareId);
+        expect(had.changes.map(({ kind }) => kind)).toEqual(['node', 'node', 'node']);
+        await drive.removeNode({ workspaceId: owner.workspaceId, nodeId: taken.id });
+        // What it holds may change afterwards.
+        await db
+            .update(driveNodes)
+            .set({ changeSeq: sql`${driveNodes.changeSeq} + 1000` })
+            .where(eq(driveNodes.id, inside.id));
+        const gone = [taken, inside].map(({ id, parentId }) => ({
+            kind: 'tombstone',
+            nodeId: id,
+            parentId,
+        }));
+        expect((await feedOf(shareId, had.cursor)).changes).toEqual(gone);
+        // One that starts now is handed nothing of it either.
+        const all = (await feedOf(shareId)).changes;
+        expect(all.filter(({ kind }) => kind !== 'node')).toEqual(gone);
+        expect(all.flatMap((change) => (change.kind === 'node' ? [change.node.id] : []))).toEqual([
+            project.id,
+        ]);
+        // The owner's own feed goes on as it was.
+        const own = await ownFeed({ workspaceId: owner.workspaceId, since: 0 });
+        expect(own.changes.every(({ kind }) => kind === 'node')).toBe(true);
     });
 
     test('deletions show only inside the share, however they were purged; older tombstones never', async () => {

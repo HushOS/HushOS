@@ -122,6 +122,8 @@ struct FileVerdict: View {
             .font(.caption)
             .foregroundStyle(Alpine.inkMuted)
             .multilineTextAlignment(.center)
+            // Off the page below it, about as far as the bar holds it from the title. Here, so a file with nothing to say has no gap.
+            .padding(.bottom, Alpine.Space.s3)
     }
 }
 

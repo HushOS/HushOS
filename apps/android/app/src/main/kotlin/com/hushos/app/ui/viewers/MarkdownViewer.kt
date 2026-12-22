@@ -70,6 +70,7 @@ import com.hushos.app.data.editor.MdInline
 import com.hushos.app.data.editor.MdRun
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
+import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.openWebPage
 import com.hushos.app.ui.readableWidth
 import com.hushos.app.ui.subtitleGlyph
@@ -80,7 +81,7 @@ import kotlinx.coroutines.withContext
  * A Markdown file opened in the app: its name, the decrypted copy, its type for Open with, and the item and workspace
  * it came from, so a family's clear-out (FamiliesModel.clear) closes it with the rest of what the family showed.
  */
-data class Reading(val name: String, val uri: Uri, val mime: String?, val node: String? = null, val workspace: String? = null)
+data class Reading(val name: String, val uri: Uri, val mime: String?, val node: String? = null, val workspace: String? = null, val older: Boolean = false)
 
 /*
  * A Markdown file, drawn as a document rather than handed to whichever app claims text: the
@@ -116,12 +117,15 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
                 }
             } else {
                 // Filling the readable width, not shrinking to its widest block: a file of short lines stays at the left.
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(padding).readableWidth(720.dp).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    itemsIndexed(shown) { _, block -> SelectionContainer { MarkdownBlockView(block) } }
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (reading.older) OfflineCapsule(older = true)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().readableWidth(720.dp).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        itemsIndexed(shown) { _, block -> SelectionContainer { MarkdownBlockView(block) } }
+                    }
                 }
             }
         }

@@ -94,6 +94,27 @@ extension OfflineStore {
         }
     }
 
+    /* Offline, a file replaced since still opens as it was kept; an answer from the server, a refusal most of all, never does that. */
+    @Test func anOlderCopyOpensOnlyWhileTheServerCannotBeReached() throws {
+        try Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            let id = UUID().uuidString.lowercased(), drive = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
+            let first = file(id, UUID().uuidString.lowercased(), drive: drive, name: "Letter.txt"), second = file(id, UUID().uuidString.lowercased(), drive: drive, name: "Letter.txt")
+            let away = DriveAPIError.transport("No connection.")
+            try keep(first, "version one")
+            let older = try #require(Offline.olderCopy(of: second, after: away))
+            #expect(try String(contentsOf: Offline.file(for: older), encoding: .utf8) == "version one")
+            #expect(Offline.olderCopy(of: second, after: AuthError.message(AuthError.unreachable)) != nil)
+            for answer: Error in [DriveAPIError.forbidden("No."), .server(403, "No."), .notFound("Gone."), .server(500, "Down."), .notAuthenticated()] as [DriveAPIError] {
+                #expect(Offline.olderCopy(of: second, after: answer) == nil)
+            }
+            // The version kept is the current one, or the file is another drive's of the same id: neither is an older copy.
+            #expect(Offline.olderCopy(of: first, after: away) == nil)
+            #expect(Offline.olderCopy(of: file(id, UUID().uuidString.lowercased(), drive: other, name: "Letter.txt"), after: away) == nil)
+            try FileManager.default.removeItem(at: Offline.file(for: older))
+            #expect(Offline.olderCopy(of: second, after: away) == nil)
+        }
+    }
+
     /*
      * A copy an earlier version kept, in the folder named by its id alone, still opens where it is, and its next version goes
      * there too; a share's file of that id is kept beside it, and once removed nothing of it is left. Fails if an update
@@ -262,9 +283,22 @@ extension OfflineStore {
 
         // Sam stopped sharing; Priya's share is still open.
         let removed = Offline.forgetUnshared(own: "own", shared: ["priya"])
-        #expect(removed.map(\.id) == ["from-sam"])
+        // The folder is said once, its file not apart; the file kept on its own is said too.
+        #expect(removed.map(\.id).sorted() == ["from-sam", "sam-single"])
         #expect(Offline.keptFolders().map(\.id).sorted() == ["from-priya", "mine"])
         #expect(Offline.entries().map(\.id).sorted() == ["own-file", "priya-file"])
+        Offline.forgetAll()
+    }
+
+    /* Sam still shares something: only the file whose own share ended goes, never this drive's or a kept folder's of the same call. */
+    @Test func aStoppedFileGoesWhileItsOwnerStillSharesSomethingElse() {
+        Offline.forgetAll()
+        Offline.remember(opened("stopped", workspace: "sam"))
+        Offline.remember(opened("still", workspace: "sam"))
+        Offline.remember(opened("mine", workspace: "own"))
+        let removed = Offline.forgetUnshared(own: "own", shared: ["sam"], ended: [Offline.KeptID(id: "stopped", workspaceId: "sam"), Offline.KeptID(id: "mine", workspaceId: "own")])
+        #expect(removed.map(\.id) == ["stopped"])
+        #expect(Offline.entries().map(\.id).sorted() == ["mine", "still"])
         Offline.forgetAll()
     }
 }

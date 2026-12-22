@@ -135,6 +135,8 @@ vi.mock('@/lib/drive/backup-here', () => ({
     backupRecord: () => ({ said, agreed }),
     backsUp: () => 'Maya’s iPhone backs up here.',
     soon: (read: Promise<unknown>) => read,
+    calledBy: ({ contact, email }: { contact: string | null; email: string }) =>
+        contact?.split(' ')[0] ?? email,
 }));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
 vi.mock('@/lib/trust/contacts', () => {

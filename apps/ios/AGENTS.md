@@ -221,9 +221,14 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 
 ### Home
 
-- Tags row whose last chip is Manage, recent files, and On this phone once something is kept.
+- Tags row whose last chip, Manage, pushes `TagsView`; recent files, and On this phone once something is kept.
 - A row leads with where it is (`DriveStore.location`, search's words), asked for in the row itself, so Home doesn't redraw as folder names arrive.
 - No type chips. Search's kind words (`ItemKind` in HushOSKit, the web's split) find "photos", "videos", "documents" and "folders".
+
+### Tags
+
+- One list over every place (`DriveStore.tagPlaces`), a tag's items behind a tap, and New tag, which asks where it is used: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
+- From an item's own tag sheet it opens in a sheet with `browse: false`: a tap there would lead away from the item.
 
 ### Files
 
@@ -455,6 +460,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Why restores always load: the server leaves trashed items out, and a change can't say it was a restore.
 - `sharing` is replaced only when the marks changed.
 - `sharingVersion` moves when what the server lists changed (`SharingRefresh.listing`: share ids with roles, link ids). The marks miss a link replaced by another.
+- By me is one row an item (`Outgoing` in HushOSKit, the web's sentence).
 - Shared reloads By me on `sharingVersion` through one `.task(id:)`, only while its tab is on screen.
 - Tests: `SharingRefreshTests`.
     - A restore loads even when the sync brought nothing.

@@ -1,13 +1,7 @@
 import { keyDigest } from '../primitives/fingerprint';
-import {
-    verifySuccessionConsent,
-    verifySuccessionLink,
-    type PinnedKeys,
-    type ServedKeys,
-    type SuccessionLink,
-} from '../account/identity';
-import { decode } from '../primitives/keys';
-import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
+import { verifySuccessionConsent, type PinnedKeys, type ServedKeys } from '../account/identity';
+import { linkEnds, verifyLink, type MemberLink } from '../account/identity-v3';
+import { decodeMlDsaPublicKey } from '../primitives/identity-signatures';
 
 /*
  * The group core's own way along a member's succession links (group-trust.ts
@@ -28,6 +22,10 @@ import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
  *   link signed from the planted keys alone. The group walk never checks a
  *   consented link's version 2 signature, so it and the personal verifier can
  *   disagree on one link.
+ * An upgrade and a replacement (docs/identity-v3-design.md 2) are one statement
+ * the old and the new identity both sign, so each is its own consent and holds
+ * wherever a consented link does: keys planted before it can't sign for the new
+ * ones. Two devices that upgrade at once make the same keys, which is no fork.
  * The verified links form a graph between sets of keys. From `start` (matched
  * by X25519, Ed25519 and the ML-DSA key's digest) the reachable part must be a
  * single line:
@@ -60,7 +58,7 @@ import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
  * dropped first.
  */
 export type SuccessionPath =
-    | { status: 'path'; links: SuccessionLink[] }
+    | { status: 'path'; links: MemberLink[] }
     | { status: 'fork' }
     | { status: 'stale' }
     | { status: 'too-many' }
@@ -75,18 +73,18 @@ export const MAX_VERIFIED_LINKS = 4096;
 /* The SHA-256 of a base64url ML-DSA public key, as hex; null when it is not one. */
 async function mlDsaHash(publicKey: string) {
     try {
-        return await keyDigest(decode(publicKey, ML_DSA_PUBLIC_KEY_BYTES));
+        return await keyDigest(decodeMlDsaPublicKey(publicKey));
     } catch {
         return null;
     }
 }
 
 /* Whether a link's new keys are `keys` (X25519, Ed25519 and the ML-DSA key's digest). */
-async function leadsTo(link: SuccessionLink, keys: PinnedKeys) {
+async function leadsTo({ next }: Step, keys: PinnedKeys) {
     return (
-        link.newEncryptionPublicKey === keys.encryptionPublicKey &&
-        link.newSigningPublicKey === keys.signingPublicKey &&
-        (await mlDsaHash(link.newMlDsaPublicKey)) === keys.mlDsaPublicKeyHash
+        next.encryptionPublicKey === keys.encryptionPublicKey &&
+        next.signingPublicKey === keys.signingPublicKey &&
+        (await mlDsaHash(next.mlDsaPublicKey)) === keys.mlDsaPublicKeyHash
     );
 }
 
@@ -96,11 +94,12 @@ const sameKeys = (a: PinnedKeys, b: PinnedKeys) =>
     a.mlDsaPublicKeyHash === b.mlDsaPublicKeyHash;
 
 /*
- * A link's fields as plain values, or null when one is not the type a link
- * carries: what the walk verifies and what it remembers the verification by,
- * so no serialization hook or field order can make two links share one.
+ * A link's fields as plain values, or null when one is not the type a link of
+ * its kind carries: what the walk verifies and what it remembers the
+ * verification by, so no serialization hook or field order can make two links
+ * share one.
  */
-function snapshot(link: SuccessionLink) {
+function snapshot(link: MemberLink): MemberLink | null {
     const text = (value: unknown) => typeof value === 'string';
     const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value);
     if (
@@ -110,37 +109,59 @@ function snapshot(link: SuccessionLink) {
         !count(link.newKeyVersion) ||
         ![
             link.oldEncryptionPublicKey,
-            link.oldSigningPublicKey,
             link.oldMlDsaPublicKey,
             link.newEncryptionPublicKey,
-            link.newSigningPublicKey,
             link.newMlDsaPublicKey,
             link.newKemPublicKey,
             link.signature,
-        ].every(text) ||
-        !(link.consent === undefined || link.consent === null || text(link.consent))
+        ].every(text)
     )
         return null;
-    return {
+    const both = {
         oldKeyVersion: link.oldKeyVersion,
         newKeyVersion: link.newKeyVersion,
         oldEncryptionPublicKey: link.oldEncryptionPublicKey,
-        oldSigningPublicKey: link.oldSigningPublicKey,
         oldMlDsaPublicKey: link.oldMlDsaPublicKey,
         newEncryptionPublicKey: link.newEncryptionPublicKey,
-        newSigningPublicKey: link.newSigningPublicKey,
         newMlDsaPublicKey: link.newMlDsaPublicKey,
         newKemPublicKey: link.newKemPublicKey,
         signature: link.signature,
-        consent: link.consent ?? null,
     };
+    if (link.kind === 'upgrade')
+        return text(link.signingPublicKey)
+            ? { kind: 'upgrade', ...both, signingPublicKey: link.signingPublicKey }
+            : null;
+    if (!text(link.oldSigningPublicKey) || !text(link.newSigningPublicKey)) return null;
+    const signing = {
+        oldSigningPublicKey: link.oldSigningPublicKey,
+        newSigningPublicKey: link.newSigningPublicKey,
+    };
+    if (link.kind === 'replacement') return { kind: 'replacement', ...both, ...signing };
+    if (link.kind !== undefined && link.kind !== 'succession') return null;
+    if (!(link.consent === undefined || link.consent === null || text(link.consent))) return null;
+    return { kind: 'succession', ...both, ...signing, consent: link.consent ?? null };
+}
+
+/*
+ * Whether a link can start at keys of version `known`: a version 2 identity's
+ * version may have risen without new keys, a version 3 one's never does.
+ */
+const follows = (link: MemberLink, known: number | null) =>
+    known === null ||
+    (link.kind === 'replacement' ? link.oldKeyVersion === known : link.oldKeyVersion >= known);
+
+/* A link the walk can take: what it verifies, and the keys on each side of it. */
+type Step = ReturnType<typeof linkEnds> & { link: MemberLink };
+function stepOf(link: MemberLink): Step | null {
+    const plain = snapshot(link);
+    return plain && { link: plain, ...linkEnds(plain) };
 }
 
 export async function successionPath(
     userId: string,
     start: PinnedKeys,
     served: ServedKeys,
-    links: SuccessionLink[],
+    links: MemberLink[],
     options: {
         verified?: Map<string, boolean>;
         consentUntil?: PinnedKeys | null;
@@ -150,10 +171,11 @@ export async function successionPath(
 ): Promise<SuccessionPath> {
     const verified = options.verified ?? new Map<string, boolean>();
     const consentUntil = options.consentUntil ?? null;
-    const snapshots = links.map(snapshot);
+    const steps = links.map(stepOf);
     const holds = async (index: number, consent: boolean) => {
-        const link = snapshots[index];
-        if (!link) return false;
+        const step = steps[index];
+        if (!step) return false;
+        const { link, old } = step;
         const key = Array.from(
             new Uint8Array(
                 await crypto.subtle.digest(
@@ -167,12 +189,10 @@ export async function successionPath(
         ).join('');
         let held = verified.get(key);
         if (held === undefined) {
-            held = consent
-                ? await verifySuccessionConsent(userId, link)
-                : await verifySuccessionLink(userId, link, {
-                      signingPublicKey: link.oldSigningPublicKey,
-                      mlDsaPublicKey: link.oldMlDsaPublicKey,
-                  });
+            held =
+                consent && link.kind === 'succession'
+                    ? await verifySuccessionConsent(userId, link)
+                    : await verifyLink(userId, link, old);
         } else verified.delete(key);
         // Most recently used last; the oldest go once the map is full.
         verified.set(key, held);
@@ -182,20 +202,20 @@ export async function successionPath(
         }
         return held;
     };
-    const keysOf = (l: SuccessionLink) =>
+    const keysOf = ({ next }: Step) =>
         JSON.stringify([
-            l.newEncryptionPublicKey,
-            l.newSigningPublicKey,
-            l.newMlDsaPublicKey,
-            l.newKemPublicKey,
+            next.encryptionPublicKey,
+            next.signingPublicKey,
+            next.mlDsaPublicKey,
+            next.kemPublicKey,
         ]);
     const oldHashes = await Promise.all(
-        snapshots.map((link) => (link ? mlDsaHash(link.oldMlDsaPublicKey) : Promise.resolve(null))),
+        steps.map((step) => (step ? mlDsaHash(step.old.mlDsaPublicKey) : Promise.resolve(null))),
     );
     const leavesSet = (index: number, keys: PinnedKeys) =>
-        snapshots[index] !== null &&
-        snapshots[index]!.oldEncryptionPublicKey === keys.encryptionPublicKey &&
-        snapshots[index]!.oldSigningPublicKey === keys.signingPublicKey &&
+        steps[index] !== null &&
+        steps[index]!.old.encryptionPublicKey === keys.encryptionPublicKey &&
+        steps[index]!.old.signingPublicKey === keys.signingPublicKey &&
         oldHashes[index] === keys.mlDsaPublicKeyHash;
     // The cap counts only links that could join the member's chain: from the start, from one of
     // their key sets on the chain, or from a link the walk followed. Junk with other old keys is
@@ -208,11 +228,11 @@ export async function successionPath(
     if (counted.size > MAX_SUCCESSION_LINKS) return { status: 'too-many' };
     const servedHash = await mlDsaHash(served.mlDsaPublicKey);
     // Where the walk is: the start (its ML-DSA key known by digest only), then a link's new keys.
-    let at: SuccessionLink | null = null;
+    let at: Step['next'] | null = null;
     // Consent is asked of every link until the walk has reached `consentUntil`.
     let consenting = consentUntil !== null && !sameKeys(start, consentUntil);
     const seen = new Set<string>();
-    const path: SuccessionLink[] = [];
+    const path: MemberLink[] = [];
     for (let step = 0; step <= links.length; step++) {
         const atServed =
             at === null
@@ -220,27 +240,27 @@ export async function successionPath(
                   start.signingPublicKey === served.signingPublicKey &&
                   servedHash !== null &&
                   start.mlDsaPublicKeyHash === servedHash
-                : at.newEncryptionPublicKey === served.encryptionPublicKey &&
-                  at.newSigningPublicKey === served.signingPublicKey &&
-                  at.newMlDsaPublicKey === served.mlDsaPublicKey &&
-                  at.newKemPublicKey === served.kemPublicKey;
+                : at.encryptionPublicKey === served.encryptionPublicKey &&
+                  at.signingPublicKey === served.signingPublicKey &&
+                  at.mlDsaPublicKey === served.mlDsaPublicKey &&
+                  at.kemPublicKey === served.kemPublicKey;
         const continuing: number[] = [];
         links.forEach((_, index) => {
-            const link = snapshots[index];
-            if (!link) return;
+            const step = steps[index];
+            if (!step) return;
+            const { old, link } = step;
             const continues = at
-                ? link.oldEncryptionPublicKey === at.newEncryptionPublicKey &&
-                  link.oldSigningPublicKey === at.newSigningPublicKey &&
-                  link.oldMlDsaPublicKey === at.newMlDsaPublicKey &&
-                  link.oldKeyVersion >= at.newKeyVersion
-                : leavesSet(index, start) && link.oldKeyVersion >= (start.keyVersion ?? 0);
+                ? old.encryptionPublicKey === at.encryptionPublicKey &&
+                  old.signingPublicKey === at.signingPublicKey &&
+                  old.mlDsaPublicKey === at.mlDsaPublicKey &&
+                  follows(link, at.keyVersion)
+                : leavesSet(index, start) && follows(link, start.keyVersion);
             if (continues) continuing.push(index);
         });
         for (const index of continuing) counted.add(index);
         if (counted.size > MAX_SUCCESSION_LINKS) return { status: 'too-many' };
-        const leaving: SuccessionLink[] = [];
-        for (const index of continuing)
-            if (await holds(index, consenting)) leaving.push(links[index]!);
+        const leaving: number[] = [];
+        for (const index of continuing) if (await holds(index, consenting)) leaving.push(index);
         // At the served identity: done, unless a verified link leaves it (a rollback). A start
         // that is the served identity with nothing leaving it is no path: there was no change.
         if (atServed)
@@ -249,14 +269,15 @@ export async function successionPath(
                 : at === null
                   ? { status: 'none' }
                   : { status: 'path', links: path };
-        const targets = new Set(leaving.map(keysOf));
+        const targets = new Set(leaving.map((index) => keysOf(steps[index]!)));
         if (targets.size > 1) return { status: 'fork' };
-        const next = leaving[0];
-        if (!next || seen.has(keysOf(next))) return { status: 'none' };
-        seen.add(keysOf(next));
-        path.push(next);
-        at = next;
-        if (consenting && (await leadsTo(next, consentUntil!))) consenting = false;
+        if (leaving.length === 0) return { status: 'none' };
+        const step = steps[leaving[0]!]!;
+        if (seen.has(keysOf(step))) return { status: 'none' };
+        seen.add(keysOf(step));
+        path.push(links[leaving[0]!]!);
+        at = step.next;
+        if (consenting && (await leadsTo(step, consentUntil!))) consenting = false;
     }
     return { status: 'none' };
 }

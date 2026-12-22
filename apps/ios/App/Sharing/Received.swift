@@ -6,18 +6,19 @@ import UIKit
 /*
  * Shared (DESIGN.md): With me is what others gave this account,
  * each row "From Sam · can edit", with Save a copy and Report on a long-press; a share
- * that won't open says to ask that person again. By me is what this account gave,
- * people and links in two sections, each stoppable with one question. A pasted
- * HushOS link opens here too.
+ * that won't open says to ask that person again. By me is what this account gave, one
+ * row an item, saying everyone who can open it; stopping any of it asks once. A HushOS
+ * link someone sent opens from the menu at the top.
  */
 struct SharedView: View {
     @Environment(DriveStore.self) private var store
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var byMe = false
     @State private var mine: [SharedByMe] = []
     @State private var mineLoaded = false
     @State private var mineError: String?
-    @State private var linkText = ""
+    @State private var pasting = false
     @State private var openingLink: String?
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
@@ -28,7 +29,15 @@ struct SharedView: View {
     @State private var opening: String?
     @State private var action: NodeAction?
     @State private var viewing: Opened?
-    @State private var stopping: SharedByMe?
+    @State private var stopping: Stopping?
+    /* What Stop sharing or Turn off link was asked for: one of an item's people, or one of its links. */
+    private struct Stopping {
+        let item: Opened
+        var share: ShareView?
+        var link: LinkView?
+        /* Set with `share`: a link opens it too, and goes on doing so. */
+        var linked = false
+    }
     /* The Shared tab is the one on screen. */
     private let visible: Bool
 
@@ -61,8 +70,8 @@ struct SharedView: View {
     var body: some View {
         NavigationStack {
             List {
-                // The picker and the paste field over the list's first card, at the list's own first-section margin, the
-                // same gap under the title as the other tabs' first card.
+                // The picker over the list's first card, at the list's own first-section margin, the same gap under the
+                // title as the other tabs' first card.
                 BareSection { header }
                 if byMe { sharedByMe } else { sharedWithMe }
             }
@@ -71,7 +80,14 @@ struct SharedView: View {
             .environment(\.defaultMinListRowHeight, 1)
             .listSectionSpacing(Alpine.Space.s4)
             .navigationTitle("Shared")
-            .screenChrome(title: "Shared", root: true) { peopleButton }
+            .screenChrome(title: "Shared", root: true) {
+                peopleButton
+                Menu {
+                    Group { Button("Open a link", systemImage: "link") { pasting = true } }.menuItems()
+                } label: { HeaderIcon(symbol: "ellipsis") }
+                .accessibilityLabel("More")
+            }
+            .sheet(isPresented: $pasting) { OpenLinkSheet(open: openPasted) }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
             .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name) }
@@ -111,9 +127,8 @@ struct SharedView: View {
 
     private var peopleButton: some View {
         Button { showingPeople = true } label: {
-            Label("People", systemImage: "person.2").labelStyle(.titleAndIcon)
+            Label("Contacts", systemImage: "person.2").labelStyle(.titleAndIcon)
         }
-        .accessibilityLabel("Contacts")
     }
 
     private var header: some View {
@@ -124,36 +139,15 @@ struct SharedView: View {
                 Text("By me").tag(true)
             }
             .pickerStyle(.segmented)
-            if !byMe { pasteField }
-        }
-    }
-
-    /* The app's field (as the tag sheet's "Find or add a tag"), with Open beside it at the same height, not inside it. */
-    private var pasteField: some View {
-        HStack(spacing: Alpine.Space.s2) {
-            HStack(spacing: Alpine.Space.s2) {
-                Image(systemName: "link").foregroundStyle(Alpine.inkMuted).accessibilityHidden(true)
-                TextField("Paste a HushOS link", text: $linkText)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    .submitLabel(.go).foregroundStyle(Alpine.ink)
-                    .onSubmit(openPasted)
-            }
-            .padding(.horizontal, 14).frame(height: Theme.control)
-            .background(Alpine.surface, in: Capsule())
-            .highContrastEdge(Capsule())
-            Button("Open", action: openPasted).buttonStyle(PrimaryCapsuleStyle())
-                .disabled(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
     /* A pasted link opens here only if it is this server's; another server's says so plainly. */
-    private func openPasted() {
-        let text = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+    private func openPasted(_ text: String) {
         guard let url = URL(string: text) else { openingLink = text; return }
         switch AppLinks.parse(url, server: model.origin) {
         case .success(.share(let rebuilt)): openingLink = rebuilt
-        case .failure(.otherServer(let host)): store.notify("This link is for another HushOS server (\(host)). Sign in to that server to open it.")
+        case .failure(.otherServer(let host)): store.notify("That link is for another HushOS server (\(host)).")
         default: openingLink = text
         }
     }
@@ -168,7 +162,7 @@ struct SharedView: View {
             .bareRow(top: Alpine.Space.s8)
             .accessibilityHint(failure)
         } else if store.mountsLoaded && store.mounts.isEmpty {
-            EmptyStateView(title: "Nothing shared with you yet", message: "When someone shares a folder or file with you, it shows up here.")
+            EmptyStateView(title: "Nothing shared with you yet")
                 .bareRow(top: Alpine.Space.s8)
         } else if !store.mountsLoaded {
             ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
@@ -217,6 +211,8 @@ struct SharedView: View {
                         } else {
                             Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }
                         }
+                    } else if can.item.keepOffline {
+                        KeepItems(item: root, store: store)
                     }
                     if can.item.saveCopy {
                         Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
@@ -294,8 +290,6 @@ struct SharedView: View {
     /* MARK: By me */
 
     @ViewBuilder private var sharedByMe: some View {
-        let people = mine.filter { $0.share != nil }
-        let links = mine.filter { $0.link != nil }
         if let mineError, mine.isEmpty {
             EmptyStateView(title: "Couldn’t load what’s shared", message: "Check your connection and try again.") {
                 Button("Try again") { Task { await load() } }.buttonStyle(PrimaryCapsuleStyle())
@@ -303,99 +297,110 @@ struct SharedView: View {
             .bareRow(top: Alpine.Space.s8)
             .accessibilityHint(mineError)
         } else if mineLoaded && mine.isEmpty {
-            EmptyStateView(title: "You haven’t shared anything yet", message: "Choose Share on any folder or file to let someone open it.")
+            EmptyStateView(title: "You haven’t shared anything yet")
                 .bareRow(top: Alpine.Space.s8)
         } else if !mineLoaded {
             ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
         } else {
-            Section {
-                if people.isEmpty { Text("Nobody").foregroundStyle(Alpine.inkMuted).alpineRow() }
-                ForEach(people) { row in outgoing(row) }
-            } header: {
-                SectionTitle("With people")
-            }
-            Section {
-                if links.isEmpty { Text("No links on").foregroundStyle(Alpine.inkMuted).alpineRow() }
-                ForEach(links) { row in outgoing(row) }
-            } header: {
-                SectionTitle("Links")
-            } footer: {
-                Text("Long-press to copy a link or turn it off.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-            }
+            Section { ForEach(Outgoing.items(mine)) { row in outgoing(row) } }
         }
     }
 
-    private func detail(_ row: SharedByMe) -> String {
-        if let share = row.share {
-            let who = "\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) · \(share.role == "editor" ? "can edit" : "can view")"
-            // "since today, 14:02" mid-sentence, as on the web and Android.
-            guard let since = changedLabel(parseDate(share.createdAt)) else { return who }
-            return who + " · since " + since.prefix(1).lowercased() + since.dropFirst()
-        }
-        if let link = row.link { return "Anyone with the link · " + describeLink(link) }
-        return ""
-    }
+    private func day(_ date: Date) -> String { date.formatted(.dateTime.day().month(.wide).locale(.dayMonth)) }
 
-    @ViewBuilder private func outgoing(_ row: SharedByMe) -> some View {
-        let ending = (row.share?.id ?? row.link?.id).map(store.keyChanges.ending.contains) ?? false
-        Button { if let item = row.item { action = .share(item) } } label: {
-            HStack(spacing: Alpine.Space.s3) {
-                if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(1)
-                    AccessText.line(detail(row), link: row.link != nil).font(Theme.Text.footnote).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if ending { Underway(row.link != nil ? "Turning off" : "Stopping") }
-            }
-            .frame(minHeight: Theme.row).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Group {
-                if let link = row.link, let item = row.item {
-                    Button("Copy link", systemImage: "doc.on.doc") {
-                        Task {
-                            if let url = try? await store.vault.linkURL(link, for: item) {
-                                UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-                                store.notify("Link copied")
-                            } else {
-                                store.notify("This link was made before links could be shown again. Turn it off and make a new one.")
-                            }
-                        }
+    @ViewBuilder private func outgoing(_ row: Outgoing) -> some View {
+        let turningOff = row.links.contains { store.keyChanges.ending.contains($0.id) }
+        let ending = turningOff || row.shares.contains { store.keyChanges.ending.contains($0.id) }
+        HStack(spacing: Alpine.Space.s1) {
+            Button { if let item = row.item { action = .share(item) } } label: {
+                HStack(spacing: Alpine.Space.s3) {
+                    if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        // Never cut short at the largest text sizes: this is who can see it.
+                        AccessText.line(row.sharedWith(day: day), link: row.linked).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     }
+                    Spacer(minLength: 0)
+                    if ending { Underway(turningOff ? "Turning off" : "Stopping") }
                 }
-                if let item = row.item { Button("Who can open", systemImage: "person.2") { action = .share(item) } }
-                if let item = row.item, !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
+                .padding(.vertical, 6).frame(minHeight: Theme.row).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if row.item != nil {
+                Menu { menu(row) } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("More for \(row.item?.name ?? "")")
+            }
+        }
+        .contextMenu { menu(row) }
+        .itemRow()
+    }
+
+    /* One row's menu, from its ellipsis and a long press: each link's copy, who can open it, then each way it is shared to stop. */
+    @ViewBuilder private func menu(_ row: Outgoing) -> some View {
+        if let item = row.item {
+            Group {
+                ForEach(row.links) { link in
+                    Button(row.links.count == 1 ? "Copy link" : "Copy link · \(linkIs(link))", systemImage: "doc.on.doc") { copy(link, of: item) }
+                }
+                Button("Who can open", systemImage: "person.2") { action = .share(item) }
+                if !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
                 Divider()
-                Button(row.link != nil ? "Turn off link" : "Stop sharing", systemImage: row.link != nil ? "minus.circle" : "person.badge.minus", role: .destructive) { stopping = row }
-                    .disabled(row.item == nil || ending)
+                ForEach(row.shares) { share in
+                    Button("Stop sharing with \(row.name(of: share))", systemImage: "person.badge.minus", role: .destructive) { stopping = Stopping(item: item, share: share, linked: row.linked) }
+                        .disabled(store.keyChanges.ending.contains(share.id))
+                }
+                ForEach(row.links) { link in
+                    Button(row.links.count == 1 ? "Turn off link" : "Turn off link · \(linkIs(link))", systemImage: "minus.circle", role: .destructive) { stopping = Stopping(item: item, link: link) }
+                        .disabled(store.keyChanges.ending.contains(link.id))
+                }
             }.menuItems()
         }
-        .itemRow()
+    }
+
+    /* Which link, where an item has several: "opened 3 times · ends 12 October". */
+    private func linkIs(_ link: LinkView) -> String {
+        let words = describeLink(link)
+        return words.prefix(1).lowercased() + words.dropFirst()
+    }
+
+    private func copy(_ link: LinkView, of item: Opened) {
+        Task {
+            if let url = try? await store.vault.linkURL(link, for: item) {
+                UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                store.notify("Link copied")
+            } else {
+                store.notify("This link can’t be shown again. Turn it off and make a new one.")
+            }
+        }
     }
 
     private var stopTitle: String {
         guard let stopping else { return "" }
         if stopping.link != nil { return "Turn off this link?" }
-        return "Stop sharing “\(stopping.item?.name ?? "")”?"
+        return "Stop sharing “\(stopping.item.name)”?"
     }
 
     private var stopMessage: String {
         guard let stopping else { return "" }
-        if stopping.link != nil { return "Anyone who has it can’t open “\(stopping.item?.name ?? "")” any more." }
+        if stopping.link != nil { return "It stops working for everyone who has it." }
         let who = stopping.share.map { $0.grantee.name.isEmpty ? $0.grantee.email : $0.grantee.name } ?? ""
-        return "\(who) can’t open it in HushOS any more, but copies they downloaded stay with them."
+        if stopping.linked { return "Anyone with the link can still open it, \(who) too. Turn off the link to stop that." }
+        return "\(who) can’t open it any more. Copies they downloaded stay with them."
     }
 
     private func stop() {
-        guard let row = stopping, let item = row.item else { return }
+        guard let row = stopping else { return }
+        let item = row.item
         stopping = nil
         Task {
             do {
                 if let share = row.share {
                     try await store.revokeAndRotate(share, for: item)
-                    store.notify("\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
+                    store.notify(row.linked ? "Sharing stopped. The link still works."
+                        : "\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
                 } else if let link = row.link {
                     try await store.turnOffLink(link, for: item)
                     store.notify("Link turned off")
@@ -418,6 +423,7 @@ struct SharedView: View {
         if byMe {
             do {
                 mine = try await store.vault.sharedByMe()
+                store.showing(byMe: mine)
                 mineError = nil
             } catch {
                 // Left before it answered: what was shown stays.
@@ -426,8 +432,64 @@ struct SharedView: View {
             }
             mineLoaded = true
         } else {
-            await store.refreshMounts()
+            if let look = await store.refreshMounts() { await store.settleKeptShares(look) }
         }
+    }
+}
+
+/* Open a link someone sent: typed or pasted, then its page. */
+private struct OpenLinkSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let open: (String) -> Void
+    @State private var text = ""
+    @FocusState private var typing: Bool
+
+    private var link: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /* A share's link by its look: anything else would only be told its end is missing. */
+    private var isLink: Bool { link.contains("/s/") }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                HStack {
+                    TextField("HushOS link", text: $text).focused($typing)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .submitLabel(.go).foregroundStyle(Alpine.ink).onSubmit(go)
+                    // The system's own button: it reads the clipboard without asking, only when pressed.
+                    PasteButton(supportedContentTypes: [.url, .plainText]) { clips in
+                        guard let clip = clips.first else { return }
+                        // A copied link is an address, not text, here (Copy link) as in a browser.
+                        if clip.canLoadObject(ofClass: URL.self) {
+                            _ = clip.loadObject(ofClass: URL.self) { url, _ in
+                                if let words = url?.absoluteString { Task { @MainActor in text = words } }
+                            }
+                        } else {
+                            _ = clip.loadObject(ofClass: String.self) { words, _ in
+                                if let words { Task { @MainActor in text = words } }
+                            }
+                        }
+                    }
+                    .labelStyle(.titleOnly).buttonBorderShape(.capsule).tint(Alpine.primaryFill)
+                }
+                .alpineRow()
+            }
+            .alpineGrouped()
+            .navigationTitle("Open a link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Open", action: go).disabled(!isLink) }
+            }
+            .onAppear { typing = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func go() {
+        guard isLink else { return }
+        let link = link
+        dismiss()
+        open(link)
     }
 }
 
@@ -506,7 +568,7 @@ struct LinkBrowserView: View {
                     } else if !loaded {
                         ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     } else if children.isEmpty && unreadable.isEmpty {
-                        Text("Nothing in this folder.").foregroundStyle(Alpine.inkMuted).alpineRow()
+                        Text("This folder is empty").foregroundStyle(Alpine.inkMuted).alpineRow()
                     }
                     if current.isFolder {
                         ForEach(children) { child in
@@ -558,7 +620,7 @@ struct LinkBrowserView: View {
             Section {
                 VStack(spacing: Alpine.Space.s3) {
                     Text("This link has a password").font(Theme.Text.title).foregroundStyle(Alpine.ink)
-                    Text("Whoever shared it set one. Ask them if you don’t have it.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                    Text("Ask whoever shared it for the password.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity).padding(.horizontal, Alpine.Space.s6)
@@ -580,10 +642,10 @@ struct LinkBrowserView: View {
         switch problem {
         case .gone:
             EmptyStateView(title: "This link no longer works",
-                           message: "Whoever shared it turned it off, or it reached its end date. Ask them for a new link.")
+                           message: "It was turned off or has ended. Ask for a new link.")
         case .incomplete:
             EmptyStateView(title: "This link is incomplete",
-                           message: "The end of the link is missing, usually because it was cut off while copying. Paste the whole link.") {
+                           message: "The end of the link is missing. Paste the whole link.") {
                 // The same paste field as Shared's: the whole link opens here, in place of the broken one.
                 HStack(spacing: Alpine.Space.s2) {
                     Image(systemName: "doc.on.clipboard").foregroundStyle(Alpine.inkMuted).accessibilityHidden(true)
@@ -600,7 +662,7 @@ struct LinkBrowserView: View {
             }
         case .failed:
             EmptyStateView(title: "This link couldn’t be opened",
-                           message: "Check your connection and try again. If it keeps happening, ask for a new link.") {
+                           message: "Check your connection, or ask for a new link.") {
                 Button("Try again") { self.problem = nil; Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
             }
         case .damaged:
@@ -775,15 +837,15 @@ struct ReportSheet: View {
                                 .frame(width: 64, height: 64).background(Alpine.successSoft, in: Circle())
                             Text(duplicate ? "Already reported" : "Report sent").font(Theme.Text.title).foregroundStyle(Alpine.ink)
                             Text(duplicate
-                                 ? "You’ve reported “\(item.name)” before. They have it; there’s nothing more to do."
-                                 : "Thank you. The people who run this HushOS can now open “\(item.name)” and will look at it.")
+                                 ? "You already reported this. There’s nothing more to do."
+                                 : "Thank you. The people who run this HushOS will look at it.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     }
                 } else {
                     Section {} header: {
-                        Text("Reporting lets the people who run this HushOS open \(item.isFolder ? "this folder and everything inside it" : "this file"), so they can look. \(from.map { "\($0.split(separator: " ").first.map(String.init) ?? $0) isn’t" } ?? "Whoever shared it isn’t") told who reported it.")
+                        Text("If you report it, the people who run this HushOS can open \(item.isFolder ? "this folder, everything in it and anything added later" : "this file and its earlier versions"). \(from.map { "\($0.split(separator: " ").first.map(String.init) ?? $0)" } ?? "Whoever shared it") isn’t told.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                     }
                     Section {
@@ -800,7 +862,7 @@ struct ReportSheet: View {
                     Section {
                         TextField("Your email (optional)", text: $email).keyboardType(.emailAddress).textInputAutocapitalization(.never).alpineRow()
                     } footer: {
-                        Text("Only if you want to hear back.")
+                        Text("Only if you want to hear back.").foregroundStyle(Alpine.inkMuted)
                     }
                     if !error.isEmpty { Section { Text("Couldn’t send the report. \(error)").foregroundStyle(Alpine.danger).alpineRow() } }
                     Section {

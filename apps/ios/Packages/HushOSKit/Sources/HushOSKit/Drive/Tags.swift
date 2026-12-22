@@ -102,11 +102,12 @@ public struct TagRegistry: Sendable, Equatable {
     /* A tag something is narrowed to, while this list still has it: one deleted (here or elsewhere) narrows nothing any more. */
     public func standing(_ tagId: String?) -> String? { tagId.flatMap { id in tags.contains { $0.id == id } ? id : nil } }
 
-    public mutating func add(name: String) throws -> Tag {
+    /* A tag of this name, new or the one already here; a new one takes `colour`, else the next swatch in turn. */
+    public mutating func add(name: String, colour: String? = nil) throws -> Tag {
         let clean = try TagRegistry.checkName(name)
         if let existing = tags.first(where: { $0.name.caseInsensitiveCompare(clean) == .orderedSame }) { return existing }
         guard tags.count < TagRegistry.maxTags else { throw AuthError.message("A workspace can have at most 200 tags.") }
-        let tag = Tag(id: UUID().uuidString.lowercased(), name: clean, colour: TagRegistry.offered[tags.count % TagRegistry.offered.count])
+        let tag = Tag(id: UUID().uuidString.lowercased(), name: clean, colour: colour ?? TagRegistry.offered[tags.count % TagRegistry.offered.count])
         tags.append(tag)
         known.insert(tag.id)
         return tag

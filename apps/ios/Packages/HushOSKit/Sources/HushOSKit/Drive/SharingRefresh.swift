@@ -87,6 +87,15 @@ import Foundation
     public nonisolated static func listing(shares: [(id: String, role: String)], links: [String]) -> Set<String> {
         Set(shares.map { "share \($0.id) \($0.role)" }).union(links.map { "link \($0)" })
     }
+
+    /* A link with its password and its end: By me says both, so a link given another end is a changed list. */
+    nonisolated static func link(_ id: String, hasPassword: Bool, expiresAt: String?) -> String { "\(id) \(hasPassword) \(expiresAt ?? "")" }
+
+    /* The same, of the rows By me shows. */
+    public nonisolated static func listing(_ rows: [SharedByMe]) -> Set<String> {
+        listing(shares: rows.compactMap(\.share).map { ($0.id, $0.role) },
+                links: rows.compactMap(\.link).map { link($0.id, hasPassword: $0.hasPassword, expiresAt: $0.expiresAt) })
+    }
 }
 
 /*

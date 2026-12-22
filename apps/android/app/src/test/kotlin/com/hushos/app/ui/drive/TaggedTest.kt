@@ -58,7 +58,7 @@ class TaggedTest {
         scope.launch { recomposer.runRecomposeAndApplyChanges() }
         val composition = Composition(NoNodes, recomposer)
         try {
-            composition.setContent { shown = rememberTagged("|tax", carrying) { answer.await() }?.map { it.id } }
+            composition.setContent { shown = rememberTagged("|tax", carrying, null) { answer.await() }?.map { it.id } }
             // One pass: the test's writes applied, a frame sent, and the recomposition and effects it starts let run.
             suspend fun pass() {
                 Snapshot.sendApplyNotifications()
