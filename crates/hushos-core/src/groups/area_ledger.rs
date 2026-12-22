@@ -4557,7 +4557,7 @@ mod tests {
         assert_eq!(checked.list.as_ref().map(|list| (list.list_version, list.entries.len())), Some((4, 0)));
         assert_eq!(checked.mark, fresh.mark);
         // A mark that holds a version no list could have goes with the new list, never in its way.
-        let planted = crate::groups::family_shares::FamilySharesMark {
+        let out_of_reach = crate::groups::family_shares::FamilySharesMark {
             seen: vec![crate::groups::family_shares::SeenList {
                 roster_version: 1,
                 list_version: (1 << 52) - 1,
@@ -4567,7 +4567,7 @@ mod tests {
             document_version: Some(3),
         };
         let unread =
-            ledger.family_carry(AREA.into(), Some("{}".into()), Some(3), vec![], Some(planted)).unwrap();
+            ledger.family_carry(AREA.into(), Some("{}".into()), Some(3), vec![], Some(out_of_reach)).unwrap();
         let served =
             crate::groups::family_shares::FamilyDocumentServed { version: 3, envelope: b"junk".to_vec() };
         let past = ledger
