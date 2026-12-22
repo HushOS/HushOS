@@ -1,0 +1,90 @@
+packages/crypto/src/session.groups.test.ts
+  s_c56e31c87cddde::t_905d1e0347592d 3649-3659
+  s_4677cab5ae2f49::t_32c09682a98e4f 3696,3713-3714
+packages/drive/src/client.ts
+  s_75dbe24a0bc379::t_cf5569fba3b089 1271
+  s_4677cab5ae2f49::t_52295933ca8aef 15,45,3568,3572,3654,4038-4041,4049-4074,4078,4080,4090-4093,4095,7181-7182
+  s_4677cab5ae2f49::t_8187c8a61a0a3b 439-440,442-446,1272-1273,1275,1284,1323,1344-1345
+  s_4677cab5ae2f49::t_43a4caceb6209b 110,3550,3556,3559,3564,3569-3571,3573-3585,3591,3636,4094,7161
+packages/drive/src/transfers.photo.test.ts
+  s_4677cab5ae2f49::t_56715d22e8c51e 8,451-468,474-476,480-481,514-517,522-585,616-688
+packages/drive/src/transfers.harness.ts
+  s_4677cab5ae2f49::t_c99500f4b070a4 140-143,617-622,658-659
+packages/crypto/src/groups/session-groups.ts
+  s_c56e31c87cddde::t_0fc3c157854af2 4388,4470
+  s_4677cab5ae2f49::t_f9e1974ef00279 1052-1053,4384
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_1520ac737abe66 63-65,208
+apps/web/src/lib/drive/feed.ts
+  s_4677cab5ae2f49::t_c9e464496763be 7,73
+apps/web/src/lib/drive/owed-photos.test.ts
+  s_4677cab5ae2f49::t_bf43492e4e85f9 1-11,18-47,49-78,112-158
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_a8d382da11093e 277-319,322-323,333-348,357,360,367,369,449,477
+  s_4677cab5ae2f49::t_3fb03e9923fe96 349-356,358-359,361-362,364-366,368,370,438-448,450-471,473-476,478
+  s_4677cab5ae2f49::t_b638a56144ba4d 363,371-437,472
+docs/editing-design.md
+  s_4677cab5ae2f49::t_1f100c22d8b3a0 113
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_48091bca726c1e 306-323,333-335,512-515,1833-1835,1838-1842,1845-1859,1887-1889,2015-2019,2510,2539-2582,2610-2611,2623-2624,3003-3004,3283-3284
+  s_4677cab5ae2f49::t_0221d810338fff 29
+apps/web/src/lib/drive/owed-photos.ts
+  s_4677cab5ae2f49::t_6265c992dc75a1 1-5,7-21,24,27-56,59-89,92-93,95,100-115
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_3448f74d8995f5 32,292-293
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_02fdf86f0ce1dc 1228,1519-1527
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_b224c37c9288c9 9,177-179,185
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_adbe97f099b729 60,63-64
+  s_4677cab5ae2f49::t_8ed523234c3163 61-62
+packages/drive/src/device-reader.ts
+  s_4677cab5ae2f49::t_a84a48c66b28f0 2,33
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_1516f49a2f59a8 123,150,182,211-216
+apps/web/src/lib/drive/move-across.test.ts
+  s_4677cab5ae2f49::t_b30468b3e8461e 2,16-18,50-53,61,63,135-153
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_c19ea1d76b1d41 212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dc3c46c71f876dd0b9aac416f612c6d8f4074d89",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_75dbe24a0bc379": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ff31c0c0-5155-4ba8-bd7c-40246f630b88",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7c0f424aad5a1e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066e0597-a3d8-4afa-aee3-223b44357bd3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c56e31c87cddde": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3254715f-8393-40fe-bbc6-4e1b86d2829d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
