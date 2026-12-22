@@ -151,7 +151,7 @@ test('the kit from before the reset no longer opens the account', async () => {
     await passwords.nth(0).fill('yet-another-password-to-try-1');
     await passwords.nth(1).fill('yet-another-password-to-try-1');
     await page.getByRole('button', { name: 'Reset password' }).click();
-    await expect(page.getByRole('alert')).toContainText('didn’t open your account', {
+    await expect(page.getByRole('alert')).toContainText('These words didn’t work', {
         timeout: 120_000,
     });
     await expect(page).toHaveURL(/\/recover\/complete/);
