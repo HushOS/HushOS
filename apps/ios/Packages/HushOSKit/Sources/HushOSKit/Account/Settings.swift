@@ -524,7 +524,20 @@ extension Vault {
         SettingsCopy.Generation(writes: settingsWrites, guardWrites: contactGuard.generation.value)
     }
 
+    /*
+     * Another read or save on this phone (a transfer's, the Files app's) may have marked later settings while this answer
+     * was on its way: refused as older, it is asked for once more. What is served now is held to the marks again, so a
+     * server that really went back is refused again.
+     */
     private func readSettingsNow() async throws -> Settings {
+        do {
+            return try await readServedSettings()
+        } catch ContactError.message(SettingsMarks.rolledBack) {
+            return try await readServedSettings()
+        }
+    }
+
+    private func readServedSettings() async throws -> Settings {
         let marks = RollbackMarkStore.shared(session: session.token)
         let reply = try await Auth.settings(as: session)
         let document = reply.envelope?.version == 2

@@ -10,6 +10,7 @@ import com.hushos.app.data.account.IdentityMoved
 import com.hushos.app.data.account.MarksKey
 import com.hushos.app.data.account.OpenedIdentities
 import com.hushos.app.data.account.SettingsMark
+import com.hushos.app.data.account.SettingsRolledBack
 import com.hushos.app.data.account.openOwnIdentity
 import com.hushos.app.data.account.ownFingerprint
 import com.hushos.app.data.account.succeedOwnIdentity
@@ -1090,7 +1091,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun loadSettings(): Settings = settingsServed().first
 
     /* The settings as loadSettings reads them, with what the server served them in (the area ledger opens those itself). */
-    internal fun settingsServed(): Pair<Settings, Auth.StoredSettings> {
+    internal fun settingsServed(): Pair<Settings, Auth.StoredSettings> = try {
+        readSettingsNow()
+    } catch (_: SettingsRolledBack) {
+        // Another vault on this phone may have read or saved later settings while this answer was on its way (many
+        // uploads into a family each check it). Asked again now, what is served is held to the marks as they were then
+        // and since: a server that really went back is refused again.
+        readSettingsNow()
+    }
+
+    private fun readSettingsNow(): Pair<Settings, Auth.StoredSettings> {
         // Taken before the read: a guard write or a save while it runs leaves its copy unused (settingsToLook).
         val generation = memory.generation.get()
         val read = try {

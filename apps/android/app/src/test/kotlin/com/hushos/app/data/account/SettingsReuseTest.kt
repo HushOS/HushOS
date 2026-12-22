@@ -109,6 +109,19 @@ class SettingsReuseTest {
         assertEquals(reads + 1, server.settingsGets.get())
     }
 
+    /*
+     * Later settings read by another vault while this one's answer is on its way: that answer is older than the mark by
+     * the time it comes, and isn't the server going back. Fails if the read is refused for it.
+     */
+    @Test
+    fun anAnswerOvertakenByAnotherVaultsReadIsAskedForAgain() {
+        server.onNextSettingsGet = {
+            server.editSettings { it.json.put("marker", "read elsewhere") }
+            Vault(context, DriveApi(Shared.session(context)!!)).loadSettings()
+        }
+        assertEquals("read elsewhere", marker(vault.loadSettings()))
+    }
+
     /* A rollback: a fresh read refuses it, and then no reader goes on with the copy. Fails if the copy hides the refusal. */
     @Test
     fun aRollbackIsRefusedByAFreshReadAndNoCopyOutlivesIt() {

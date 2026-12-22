@@ -149,6 +149,23 @@ extension OnFakeDrive {
             #expect(try await phone.vault.markerLooked() == "read elsewhere")
         }
 
+        /*
+         * Later settings read by another reader while this one's answer is on its way: that answer is older than the mark
+         * by the time it lands, and isn't the server going back. Fails if the read is refused for it.
+         */
+        @Test func anAnswerOvertakenByALaterReadIsAskedForAgain() async throws {
+            let (_, server, phone, _) = try await setUp()
+            defer { phone.done() }
+            let vault = phone.vault
+            server.lock.withLock { server.holdsReply = { $0.httpMethod == "GET" && $0.url?.path == "/api/auth/settings" } }
+            let slow = Task { try await vault.markerNow() }
+            #expect(await server.arrived())
+            try server.editSettings { $0.setPin(Self.marker("read elsewhere")) }
+            #expect(try await vault.markerNow() == "read elsewhere")
+            server.heldRelease.signal()
+            #expect(try await slow.value == "read elsewhere")
+        }
+
         /* A rollback: refused by a fresh read, and then by every looking reader too. Fails if the copy hides it. */
         @Test func aRollbackIsRefusedByAFreshReadAndNoCopyOutlivesIt() async throws {
             let (_, server, phone, _) = try await setUp()
