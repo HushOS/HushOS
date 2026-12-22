@@ -1860,7 +1860,7 @@ extension OnFakeDrive {
             await vault.workspaceRead()
             #expect(await !vault.buildCatalogue(), "\(start): the feed wasn't read")
             #expect(await !vault.takeCatalogueWithdrawn(), "\(start): withdrawn on a proxy's word")
-            #expect(await vault.contentsFromDevice(of: server.root)?.isEmpty == false, "\(start): the copy no longer lists")
+            #expect(await vault.contentsFromDevice(of: server.root)?.items.isEmpty == false, "\(start): the copy no longer lists")
         }
     }
 
