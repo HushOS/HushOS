@@ -313,7 +313,44 @@ describe('space', () => {
         expect(await storage()).toEqual({ used: 0n, reserved: 60n * GB + 8n * MB });
     });
 
-    test('five at once from one visit, twenty through one link', async () => {
+    test('at the same moment as the owner’s own upload, the two never take more than there is, nor a sender the tenth', async () => {
+        const ownUpload = async (size: bigint) => {
+            const { object, multipartId, expiresAt } = sentFileInput(on, { size });
+            const { from } = (await drive.allocateKeyEpochs(owner.workspaceId, 1))!;
+            const result = await signed.beginUpload({
+                workspaceId: owner.workspaceId,
+                userId: owner.userId,
+                node: {
+                    existing: false,
+                    id: randomUUID(),
+                    parentId: inbox.id,
+                    envelopes: envelopes(from, inbox.keyEpoch),
+                },
+                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+                object,
+                multipartId,
+                expiresAt,
+            });
+            return result.status;
+        };
+        const on = await link({ spaceLimit: null });
+        const both = [tries(on, { size: 60n * GB }), ownUpload(60n * GB)];
+        expect((await Promise.all(both)).filter((status) => status === 'ok')).toHaveLength(1);
+        expect((await storage()).reserved).toBe(60n * GB);
+        // 40 GB left: each fits beside the other, but for the tenth, which only the owner may use.
+        const [theirs, mine] = await Promise.all([
+            tries(on, { size: 25n * GB }),
+            ownUpload(10n * GB),
+        ]);
+        expect(mine).toBe('ok');
+        const { reserved } = await storage();
+        expect(reserved).toBe(theirs === 'ok' ? 95n * GB : 70n * GB);
+        expect(await tries(on, { size: 21n * GB })).toBe('full');
+        expect(await ownUpload(100n * GB - reserved)).toBe('ok');
+        expect(await ownUpload(LEAST)).toBe('over-quota');
+    });
+
+    test('five at once from one visit, twenty through one link, however many visits', async () => {
         const on = await link();
         for (let visit = 0; visit < 4; visit++) {
             const visitId = randomUUID();

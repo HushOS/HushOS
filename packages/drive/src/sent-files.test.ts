@@ -187,39 +187,78 @@ describe('beginning', () => {
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(SIZE) });
     });
 
-    test('three hundred an hour in one visit, six hundred through one link, and when to go on', async () => {
+    const used = (what: string, times: number) =>
+        Promise.all(
+            Array.from({ length: times }, () =>
+                authRepository.consumeRateLimit(hashToken(what), 1000, 3_600_000),
+            ),
+        );
+    const refused = { status: 429, message: 'You can send more in 60 minutes.' };
+
+    /* A new visit is one more request with the pass, so the visit's number binds nobody who has it. */
+    test('six hundred an hour through one link, however many visits; three hundred in one, and when to go on', async () => {
         const on = await link();
         const [mine, theirs] = [await on.visit(), await on.visit()];
         const send = async (ticket: string) => {
             const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
             await sending.cancelSentFile(on.token, ADDRESS, { ticket, id });
         };
-        const used = (what: string, times: number, most: number) =>
-            Promise.all(
-                Array.from({ length: times }, () =>
-                    authRepository.consumeRateLimit(hashToken(what), most, 3_600_000),
-                ),
-            );
-        const visitId = openAddTicket(mine)!.visitId;
-        await used(`add:sends:visit:${visitId}`, 299, 300);
+        await used(`add:sends:visit:${openAddTicket(mine)!.visitId}`, 299);
         await send(mine);
-        await expect(send(mine)).rejects.toMatchObject({
-            status: 429,
-            message: 'You can send more in 60 minutes.',
-        });
+        await expect(send(mine)).rejects.toMatchObject(refused);
         vi.useFakeTimers({ now: Date.now() + 20 * 60_000, toFake: ['Date'] });
-        const refused = await send(mine).catch((error: unknown) => error);
+        const later = await send(mine).catch((error: unknown) => error);
         vi.useRealTimers();
-        expect(refused).toMatchObject({ message: 'You can send more in 40 minutes.' });
-        const { retryInSeconds } = (refused as { data: { retryInSeconds: number } }).data;
+        expect(later).toMatchObject({ message: 'You can send more in 40 minutes.' });
+        const { retryInSeconds } = (later as { data: { retryInSeconds: number } }).data;
         expect(retryInSeconds).toBeGreaterThan(39 * 60);
         expect(retryInSeconds).toBeLessThanOrEqual(40 * 60);
+        // Another visit goes on, until the link itself has had its six hundred.
         await send(theirs);
-        await used(`add:sends:link:${on.id}`, 597, 600);
+        await used(`add:sends:link:${on.id}`, 597);
         await send(theirs);
-        await expect(send(theirs)).rejects.toMatchObject({ status: 429 });
+        await expect(send(theirs)).rejects.toMatchObject(refused);
+        await expect(send(await on.visit())).rejects.toMatchObject(refused);
         const other = await link();
         await sending.beginSentFile(other.token, ADDRESS, input(await other.visit()));
+    });
+
+    test('a try that begins nothing uses up nobody’s hour', async () => {
+        const on = await link({ spaceLimit: BigInt(SIZE) });
+        const [mine, theirs] = [await on.visit(), await on.visit()];
+        await used(`add:sends:visit:${openAddTicket(mine)!.visitId}`, 298);
+        await used(`add:sends:link:${on.id}`, 598);
+        const begin = (ticket: string) => sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const { id } = await begin(mine);
+        for (let i = 0; i < 3; i++)
+            await expect(begin(mine)).rejects.toMatchObject({ code: 'over-quota' });
+        await sending.cancelSentFile(on.token, ADDRESS, { ticket: mine, id });
+        await begin(mine);
+        await expect(begin(mine)).rejects.toMatchObject(refused);
+        // The link had none left: nor does that count for their visit.
+        await expect(begin(theirs)).rejects.toMatchObject(refused);
+        const visit = hashToken(`add:sends:visit:${openAddTicket(theirs)!.visitId}`);
+        expect(await authRepository.rateLimitEndsAt(visit)).toBeNull();
+    });
+
+    test('an address whose tries keep failing is stopped for a minute, before the store hears of more', async () => {
+        const [full, open] = [await link({ spaceLimit: 16n }), await link()];
+        const begin = (on: typeof full, ticket: string, address = ADDRESS) =>
+            sending.beginSentFile(on.token, address, input(ticket));
+        // Files that did begin don't count: a family behind one address sends as it likes.
+        const theirs = await open.visit();
+        await begin(open, theirs);
+        // Two visits, since one may only ask 120 times a minute itself.
+        for (const ticket of [await full.visit(), await full.visit()])
+            for (let i = 0; i < 60; i++)
+                await expect(begin(full, ticket)).rejects.toMatchObject({ code: 'over-quota' });
+        const asked = store.opened.length;
+        await expect(begin(full, await full.visit())).rejects.toMatchObject({
+            status: 429,
+            message: 'You can send more in 1 minute.',
+        });
+        expect(store.opened).toHaveLength(asked);
+        await begin(open, theirs, '203.0.113.9');
     });
 
     test('a visitor who asks all the time is stopped alone, and the link goes on for others', async () => {

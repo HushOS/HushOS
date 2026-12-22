@@ -575,7 +575,9 @@ Each fails on something a person, an operator or an attacker would notice.
     - An upload has 24 hours, as any. Once a minute the worker lets go of those past that and of those of a link that ended, and finishes one whose request was cut off at the store, after an hour.
     - Whoever sends is told of one kind of "no room", whether it is the link's space, its 1,000 files or the drive's.
     - Requests count for the address, 300 a minute with those for view links, and for the visit, 120. Never for the link as a whole, so that one visitor can't use up everybody's. A ticket that isn't one counts for the address alone.
-    - Files begun are counted by the hour, 300 for a visit and 600 for the link. A refusal says when the hour is over, in words and in seconds.
+    - Files begun are counted by the hour, 300 for a visit and 600 for the link, and only those that did begin. A refusal says when the hour is over, in words and in seconds. Tries that begin nothing are counted for the address instead, 120 a minute.
+    - **What is counted for a visit binds nobody who has the pass**: another visit is one request. It keeps one page from using up the link by accident. What protects the owner is the link's own: 20 uploads at once, 600 files an hour, 1,000 files and its space, besides the tenth no link takes. So somebody with the address can fill a link and shut it for the others, for as long as an upload may stay open. The maker's answer is a new password or a new link.
+    - Deleting an account leaves its families first, as leaving does, and that lets go of what its links brought there. In its own drive everything goes.
     - Space counts what is here now: files that wait and uploads on their way. The files taken in, their earlier versions and the Trash join it with 3c.
 
     **3c, taking in**, has to show the maker what waits by who made the link, not by whether it is live: files that outlived theirs, stopped by hand, by its date or by a family's setting, are still theirs to take in.

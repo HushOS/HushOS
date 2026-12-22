@@ -888,6 +888,34 @@ describe('races', () => {
         expect((await poolUsage(db, groupId)).reserved).toBe(1200n * MIB);
     });
 
+    test('a file sent into a family folder and a member’s upload of their own never take the same bytes', async () => {
+        const organizer = await person();
+        const ana = await person();
+        const members = [ana];
+        const { groupId, areaIds } = await family({ organizer, members, quota: 100n * GIB });
+        const workspaceId = areaIds[0]!;
+        await holdArea(workspaceId, organizer.userId);
+        const root = await rootOf(workspaceId, organizer.userId);
+        const link = addLinkInput(
+            { workspaceId, nodeId: root.id, makerUserId: organizer.userId },
+            { spaceLimit: null },
+        );
+        await db.insert(driveAddLinks).values(link);
+        const theirs = await prepareUpload(ana.userId, ana.workspaceId, ana.root, 60n * GIB);
+        const { results } = await holding(
+            'select group_id from group_storage where group_id = $1 for update',
+            [groupId],
+            async (blocker) => {
+                const sent = beginSentFile(sentFileInput(link, { size: 60n * GIB }));
+                const results = Promise.all([sent.then(({ status }) => status), theirs()]);
+                expect(await lockWaiters(blocker, 2)).toBeGreaterThanOrEqual(2);
+                return { results };
+            },
+        );
+        expect((await results).filter((status) => status === 'ok')).toHaveLength(1);
+        expect((await exactUsage(groupId)).reserved).toBe(60n * GIB);
+    });
+
     test('a leave waits for an upload that holds the pool; the leaver’s own allowance then counts it', async () => {
         const organizer = await person();
         const ana = await person(100n);

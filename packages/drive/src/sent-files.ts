@@ -26,9 +26,14 @@ import { objectKey, primaryStore } from './storage';
  */
 
 const HOUR = 60 * 60_000;
-/* Files begun in an hour. */
+/*
+ * Files begun in an hour. The visit's keeps one page from using up the link's by accident; whoever
+ * has the pass can start another visit. The link's is what holds.
+ */
 export const SENDS_PER_VISIT = 300;
 export const SENDS_PER_LINK = 600;
+/* Tries that began nothing, from one address in a minute. A minute, so that nobody beside them waits long. */
+export const FAILED_PER_ADDRESS = 120;
 
 export const linkChanged = () =>
     new DriveError('forbidden', 'This link’s password has changed. Open the link again.', 403);
@@ -50,19 +55,42 @@ async function visiting(token: string, address: string, ticket: string) {
     return { ...visit, tokenHash: hashToken(token) };
 }
 
-/* One more file begun, or when there is room for the next: the page says so, and goes on then. */
-async function countStart(what: string, most: number) {
-    const bucket = hashToken(what);
-    if (await authRepository.consumeRateLimit(bucket, most, HOUR)) return;
+/* Too many in this window: when it ends, for the page to say and to go on then. */
+async function sendLater(bucket: Buffer) {
     const until = (await authRepository.rateLimitEndsAt(bucket))?.getTime() ?? 0;
     const retryInSeconds = Math.max(1, Math.ceil((until - Date.now()) / 1000));
     const minutes = Math.ceil(retryInSeconds / 60);
-    throw new DriveError(
+    return new DriveError(
         'conflict',
         `You can send more in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`,
         429,
         { retryInSeconds },
     );
+}
+
+/*
+ * Counts one more file begun, for the visit and for the link, or says when there is room again. Answers
+ * with what gives it back: a try that began nothing must not use up everybody's hour.
+ */
+async function countStart({ visitId, linkId }: { visitId: string; linkId: string }) {
+    const taken: { bucket: Buffer; window: Date }[] = [];
+    const giveBack = async () => {
+        for (const { bucket, window } of taken)
+            await authRepository.releaseRateLimit(bucket, window);
+    };
+    for (const [what, most] of [
+        [`add:sends:visit:${visitId}`, SENDS_PER_VISIT],
+        [`add:sends:link:${linkId}`, SENDS_PER_LINK],
+    ] as const) {
+        const bucket = hashToken(what);
+        const window = await authRepository.reserveRateLimit(bucket, most, HOUR);
+        if (!window) {
+            await giveBack();
+            throw await sendLater(bucket);
+        }
+        taken.push({ bucket, window });
+    }
+    return giveBack;
 }
 
 /* What stops a visit, whatever it asks. */
@@ -111,25 +139,40 @@ export async function beginSentFile(
         keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
         body: dropBody(input.body),
     };
-    await countStart(`add:sends:visit:${visit.visitId}`, SENDS_PER_VISIT);
-    await countStart(`add:sends:link:${visit.linkId}`, SENDS_PER_LINK);
-    const multipartId = await primaryStore().createMultipart(object.objectKey);
+    // Nothing is opened at the store for an address whose tries keep coming to nothing.
+    const failed = hashToken(`add:failed:${address}`);
+    if (!(await authRepository.rateLimitHasRoom(failed, FAILED_PER_ADDRESS)))
+        throw await sendLater(failed);
+    const giveBack = await countStart(visit);
     const expiresAt = new Date(Date.now() + UPLOAD_TTL_HOURS * HOUR);
-    const result = await sentFilesRepository
-        .beginSentFile({ visit, id: input.id, ...sealed, object, multipartId, expiresAt })
-        .catch(async (error: unknown) => {
-            await closeUpload({ objectKey: object.objectKey, multipartId });
-            throw error;
-        });
-    if (result.status === 'ok')
+    let multipartId = '';
+    let status: Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>>['status'] | null =
+        null;
+    try {
+        multipartId = await primaryStore().createMultipart(object.objectKey);
+        ({ status } = await sentFilesRepository.beginSentFile({
+            visit,
+            id: input.id,
+            ...sealed,
+            object,
+            multipartId,
+            expiresAt,
+        }));
+    } finally {
+        if (status !== 'ok') {
+            if (multipartId) await closeUpload({ objectKey: object.objectKey, multipartId });
+            await giveBack();
+        }
+    }
+    if (status === 'ok')
         return {
             id: input.id,
             expiresAt: expiresAt.toISOString(),
             ...(await partUrls({ ...object, multipartId }, 1, MAX_PART_URLS_PER_REQUEST)),
         };
-    await closeUpload({ objectKey: object.objectKey, multipartId });
-    requireOpen(result.status);
-    switch (result.status) {
+    await authRepository.consumeRateLimit(failed, FAILED_PER_ADDRESS, 60_000);
+    requireOpen(status);
+    switch (status) {
         case 'full':
             throw noRoom();
         case 'busy':
