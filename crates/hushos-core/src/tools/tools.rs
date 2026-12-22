@@ -78,6 +78,22 @@ pub trait ObjectSource: Send + Sync {
     fn drain_later(&self, ranges: Vec<ByteRange>);
 }
 
+/// The bytes of a file on this phone, by range: read from where the app keeps it, into memory, a
+/// range at a time. Either a kept copy as it is, or an object kept sealed, which
+/// [`VersionReader::over_file`] opens as it reads. No network; nothing is written.
+#[cfg_attr(feature = "uniffi", uniffi::export(with_foreign))]
+pub trait LocalSource: Send + Sync {
+    fn size(&self) -> u64;
+    fn read_at(&self, offset: u64, length: u64) -> Result<Vec<u8>, FetchError>;
+}
+
+/* Where a reader's object is: at the store, or whole in a file on this phone. */
+#[derive(Clone)]
+pub(crate) enum Stored {
+    Store(Arc<dyn ObjectSource>),
+    File(Arc<dyn LocalSource>),
+}
+
 /// Why the store's bytes did not come: the app's words, which the read fails with. Not a
 /// [`CoreError`], which is flat and so cannot be thrown back from Swift or Kotlin.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -441,9 +457,13 @@ struct ReaderState {
 /// padding chunk that fails to arrive fails that read and every later one. Any chunk that fails to open fails the read. In all a
 /// reader fetches at most four times its object's size (the padding not
 /// counted), then fails.
+///
+/// Over a file on this phone ([`over_file`](Self::over_file)) there is no store to
+/// tell anything: the padding is not read, and there is no limit, since a long
+/// video or another app may read the same pieces many times.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct VersionReader {
-    source: Arc<dyn ObjectSource>,
+    source: Stored,
     /* Everything about the version but its key, which is below, apart: wiped when the run ends. */
     content: Content,
     key: Mutex<Option<SecretBytes>>,
@@ -481,7 +501,23 @@ impl VersionReader {
         content: Content,
         control: Option<Arc<RunControl>>,
     ) -> CoreResult<Arc<Self>> {
+        Self::over(Stored::Store(source), content, control)
+    }
+
+    pub(crate) fn over(
+        source: Stored,
+        content: Content,
+        control: Option<Arc<RunControl>>,
+    ) -> CoreResult<Arc<Self>> {
         let layout = content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)?;
+        let fetch_limit = match &source {
+            Stored::Store(_) => layout.ciphertext_size.saturating_mul(FETCH_FACTOR),
+            // Cut short, or another file: said at once, not when a read gets that far.
+            Stored::File(file) if file.size() != layout.ciphertext_size => {
+                return Err(CoreError::Sealed(DAMAGED.into()));
+            }
+            Stored::File(_) => u64::MAX,
+        };
         let file_chunks = content.plaintext_size.div_ceil(layout.chunk_bytes).clamp(1, layout.chunk_count);
         // The key apart from the rest, so a run's end can wipe it while the reader lives on.
         let mut content = content;
@@ -495,7 +531,7 @@ impl VersionReader {
             chunk_count: layout.chunk_count,
             file_chunks,
             fetched: AtomicU64::new(0),
-            fetch_limit: layout.ciphertext_size.saturating_mul(FETCH_FACTOR),
+            fetch_limit,
             padding_failed: Mutex::new(None),
             content,
             state: Mutex::new(ReaderState { cache: VecDeque::new(), tail: None }),
@@ -514,8 +550,8 @@ impl VersionReader {
     /// until [`rearm`](Self::rearm) gives it each call's control, and never wiped by a call's end,
     /// so what it opened (the last chunk, two more) and the padding it fetched serve the next call
     /// too. Its owner calls [`wipe`](Self::wipe) when the session closes.
-    pub(crate) fn open_session(source: Arc<dyn ObjectSource>, content: Content) -> CoreResult<Arc<Self>> {
-        let reader = Self::open(source, content, None)?;
+    pub(crate) fn open_session(source: Stored, content: Content) -> CoreResult<Arc<Self>> {
+        let reader = Self::over(source, content, None)?;
         // Only this function makes one, and only before the reader is shared.
         let reader = Arc::try_unwrap(reader).map_err(|_| input(TOOL_FAILED))?;
         Ok(Arc::new(VersionReader { session: true, ..reader }))
@@ -599,7 +635,11 @@ impl VersionReader {
         let ciphertext = {
             let control = self.control();
             let _hold = control.as_ref().map(|control| control.hold());
-            self.source.fetch(range, drain).map_err(|FetchError::Failed { reason }| input(reason))?
+            match &self.source {
+                Stored::Store(store) => store.fetch(range, drain),
+                Stored::File(file) => file.read_at(range.start, length),
+            }
+            .map_err(|FetchError::Failed { reason }| input(reason))?
         };
         if ciphertext.len() as u64 != length {
             return Err(CoreError::Sealed(DAMAGED.into()));
@@ -625,9 +665,18 @@ impl VersionReader {
      * fails doesn't stop the rest; it fails this read and every later one. Once the run has
      * ended, every opened chunk goes, the padding not yet fetched is handed to the app to drain
      * in the background (`drain_later`), and the read returns at once; the tail is never opened.
+     * A file on this phone shows no store anything, so its padding is left alone.
      */
     fn tail(&self, index: u64) -> CoreResult<Plain> {
         self.check()?;
+        let store = match &self.source {
+            Stored::Store(store) => store,
+            Stored::File(_) => {
+                let ciphertext = self.fetch_raw(index, false)?;
+                self.check()?;
+                return self.keep_tail(self.open_chunk(index, ciphertext)?);
+            }
+        };
         let tail = self.fetch_raw(index, false);
         let mut failure = None;
         let mut later = Vec::new();
@@ -660,14 +709,17 @@ impl VersionReader {
                     )
                 })
                 .collect::<CoreResult<Vec<_>>>()?;
-            self.source.drain_later(ranges);
+            store.drain_later(ranges);
         }
         self.check()?;
         if let Some(error) = failure {
             *lock(&self.padding_failed) = Some(error.clone());
             return Err(error);
         }
-        let plaintext = self.open_chunk(index, tail?)?;
+        self.keep_tail(self.open_chunk(index, tail?)?)
+    }
+
+    fn keep_tail(&self, plaintext: Plain) -> CoreResult<Plain> {
         self.keep(|state| state.tail = Some(Arc::clone(&plaintext)))?;
         Ok(plaintext)
     }
@@ -694,7 +746,8 @@ impl VersionReader {
         self.control().is_some_and(|control| control.is_ended())
     }
 
-    fn chunk(&self, index: u64) -> CoreResult<Plain> {
+    /* Chunk `index`, opened (of one the file has; its last is `file_chunks - 1`). */
+    pub(crate) fn chunk(&self, index: u64) -> CoreResult<Plain> {
         let last = index + 1 == self.file_chunks;
         {
             let mut state = lock(&self.state);
@@ -768,6 +821,18 @@ impl VersionReader {
         control: Option<Arc<RunControl>>,
     ) -> CoreResult<Arc<Self>> {
         Self::open(source, content, control)
+    }
+
+    /// A reader over the same object kept sealed in a file on this phone, exactly the bytes the
+    /// store holds (or [`content_new`](crate::content_new)'s, sealed here). A file of another
+    /// length is refused at once.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn over_file(
+        source: Arc<dyn LocalSource>,
+        content: Content,
+        control: Option<Arc<RunControl>>,
+    ) -> CoreResult<Arc<Self>> {
+        Self::over(Stored::File(source), content, control)
     }
 
     /// The file's size in bytes.
@@ -957,7 +1022,7 @@ mod tests {
         let content = content(size, 0);
         let plain = plaintext(size);
         let source = store(object(&content, &plain));
-        let reader = VersionReader::open_session(source.clone(), content).unwrap();
+        let reader = VersionReader::open_session(Stored::Store(source.clone()), content).unwrap();
         let first = RunControl::new(30_000, None);
         reader.rearm(first.clone());
         assert_eq!(reader.read_at(size - 10, 10).unwrap(), plain[(size - 10) as usize..].to_vec());
@@ -1170,6 +1235,76 @@ mod tests {
         let reader = VersionReader::open(store.clone(), content, None).unwrap();
         assert!(reader.read_at(0, 10).is_ok());
         assert_eq!(*store.drained.lock().unwrap(), vec![1]);
+    }
+
+    /* An object whole in a file, counting what was read of it. */
+    struct Kept(Vec<u8>, Mutex<Vec<(u64, u64)>>);
+
+    impl LocalSource for Kept {
+        fn size(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, length: u64) -> Result<Vec<u8>, FetchError> {
+            self.1.lock().unwrap().push((offset, length));
+            Ok(self.0[offset as usize..(offset + length) as usize].to_vec())
+        }
+    }
+
+    #[test]
+    fn a_file_on_the_phone_reads_as_the_store_does_across_chunks_and_to_its_end() {
+        for (size, thumbnail) in [(0, 0), (5, 1000), (CHUNK, 0), (2 * CHUNK + 1000, 1000)] {
+            let content = content(size, thumbnail);
+            let plain = plaintext(size);
+            let object = object(&content, &plain);
+            let fetched = VersionReader::open(store(object.clone()), content.clone(), None).unwrap();
+            let kept = Arc::new(Kept(object, Mutex::default()));
+            let kept = VersionReader::over_file(kept, content, None).unwrap();
+            for (offset, length) in
+                [(0, 10), (CHUNK - 3, 6), (2 * CHUNK - 1, 500), (size.saturating_sub(4), 100), (size + 1, 1)]
+            {
+                let read = kept.read_at(offset, length).unwrap();
+                assert_eq!(read, fetched.read_at(offset, length).unwrap(), "{size}: {length} from {offset}");
+                let from = offset.min(size) as usize;
+                assert_eq!(read, plain[from..(offset + length).min(size).max(from as u64) as usize]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_on_the_phone_has_no_limit_and_leaves_its_padding_alone() {
+        // The thumbnail's bucket runs a whole chunk of padding past the file.
+        let content = content(CHUNK - 100, 2000);
+        let object = object(&content, &plaintext(CHUNK - 100));
+        assert_eq!(content_layout(3, CHUNK - 100, 2000).unwrap().chunk_count, 2);
+        let kept = Arc::new(Kept(object, Mutex::default()));
+        let reader = VersionReader::over_file(kept.clone(), content, None).unwrap();
+        reader.read_at(CHUNK - 101, 1).unwrap();
+        assert_eq!(*kept.1.lock().unwrap(), vec![(0, SEALED_CHUNK)]);
+        // As a long video read back and forth: far past the four times a store's object may be fetched.
+        for _ in 0..12 {
+            reader.forget();
+            reader.read_at(0, 1).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_on_the_phone_that_is_cut_short_or_changed_is_refused() {
+        let content = content(CHUNK + 1000, 0);
+        let whole = object(&content, &plaintext(CHUNK + 1000));
+        for length in [0, whole.len() - 1, whole.len() + 1] {
+            let mut other = whole.clone();
+            other.resize(length, 0);
+            let refused =
+                VersionReader::over_file(Arc::new(Kept(other, Mutex::default())), content.clone(), None);
+            assert!(matches!(refused, Err(CoreError::Sealed(_))), "{length} bytes");
+        }
+        let mut changed = whole;
+        changed[SEALED_CHUNK as usize] ^= 1;
+        let reader =
+            VersionReader::over_file(Arc::new(Kept(changed, Mutex::default())), content, None).unwrap();
+        assert!(reader.read_at(0, CHUNK).is_ok());
+        assert!(matches!(reader.read_at(CHUNK, 1), Err(CoreError::Sealed(_))));
     }
 
     /* A big suite 3 object served without being sealed whole: the file's chunks sealed as asked for, the padding as zeros. */

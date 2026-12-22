@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::tools::tar::{open_tar, read_entry, Cursor, TarFormat};
-use crate::tools::tools::{FetchError, ObjectSource, RunControl, VersionReader};
+use crate::tools::tools::{FetchError, LocalSource, ObjectSource, RunControl, Stored, VersionReader};
 use crate::{Content, CoreError};
 
 const MIB: u64 = 1024 * 1024;
@@ -2223,14 +2223,6 @@ impl std::fmt::Debug for ZipArchiveSession {
     }
 }
 
-/// The bytes of a zip this phone keeps (an offline copy), by range: read from where the app keeps
-/// it, into memory, a range at a time. No key and no network; nothing is written.
-#[cfg_attr(feature = "uniffi", uniffi::export(with_foreign))]
-pub trait LocalSource: Send + Sync {
-    fn size(&self) -> u64;
-    fn read_at(&self, offset: u64, length: u64) -> std::result::Result<Vec<u8>, FetchError>;
-}
-
 /* Where a session reads: a version through the core's reader, or a copy the phone keeps. */
 #[derive(Clone)]
 enum Backing {
@@ -2269,6 +2261,24 @@ impl RangeRead for LocalRead {
 }
 
 impl ZipArchiveSession {
+    /* A session over a sealed object, wherever it is; `open` reads its directory. */
+    fn over(
+        stored: Stored,
+        content: Content,
+        control: Arc<RunControl>,
+        open: fn(&dyn RangeRead) -> Result<Zip>,
+    ) -> Result<Arc<Self>> {
+        let reader = VersionReader::open_session(stored, content)?;
+        reader.rearm(control.clone());
+        let zip = open(&VersionSource(reader.clone())).inspect_err(|_| reader.wipe())?;
+        control.check()?;
+        Ok(Arc::new(ZipArchiveSession {
+            zip,
+            reader: Mutex::new(Some(Backing::Version(reader))),
+            turn: Mutex::new(()),
+        }))
+    }
+
     /* The session's reader for this call (a version's re-armed with its control); refused once closed. */
     fn reader(&self, control: &Arc<RunControl>) -> Result<Box<dyn RangeRead>> {
         match lock(&self.reader).clone().ok_or_else(closed_error)? {
@@ -2319,22 +2329,7 @@ impl ZipArchiveSession {
         content: Content,
         control: Arc<RunControl>,
     ) -> Result<Arc<Self>> {
-        let reader = VersionReader::open_session(source, content)?;
-        reader.rearm(control.clone());
-        let zip = Zip::open(&VersionSource(reader.clone()));
-        let zip = match zip {
-            Ok(zip) => zip,
-            Err(error) => {
-                reader.wipe();
-                return Err(error);
-            }
-        };
-        control.check()?;
-        Ok(Arc::new(ZipArchiveSession {
-            zip,
-            reader: Mutex::new(Some(Backing::Version(reader))),
-            turn: Mutex::new(()),
-        }))
+        Self::over(Stored::Store(source), content, control, |source| Zip::open(source))
     }
 
     /// The same, over a copy of the zip this phone keeps (offline): read by range from it, into
@@ -2359,21 +2354,7 @@ impl ZipArchiveSession {
         content: Content,
         control: Arc<RunControl>,
     ) -> Result<Arc<Self>> {
-        let reader = VersionReader::open_session(source, content)?;
-        reader.rearm(control.clone());
-        let zip = match Zip::open_tar(&VersionSource(reader.clone())) {
-            Ok(zip) => zip,
-            Err(error) => {
-                reader.wipe();
-                return Err(error);
-            }
-        };
-        control.check()?;
-        Ok(Arc::new(ZipArchiveSession {
-            zip,
-            reader: Mutex::new(Some(Backing::Version(reader))),
-            turn: Mutex::new(()),
-        }))
+        Self::over(Stored::Store(source), content, control, |source| Zip::open_tar(source))
     }
 
     /// A tar or tar.gz this phone keeps (offline), read by range from its copy.
@@ -2386,6 +2367,26 @@ impl ZipArchiveSession {
             reader: Mutex::new(Some(Backing::Local(source))),
             turn: Mutex::new(()),
         }))
+    }
+
+    /// A zip this phone keeps sealed: opened as it is read, from its file.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn open_sealed(
+        source: Arc<dyn LocalSource>,
+        content: Content,
+        control: Arc<RunControl>,
+    ) -> Result<Arc<Self>> {
+        Self::over(Stored::File(source), content, control, |source| Zip::open(source))
+    }
+
+    /// A tar or tar.gz this phone keeps sealed.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn open_sealed_tar(
+        source: Arc<dyn LocalSource>,
+        content: Content,
+        control: Arc<RunControl>,
+    ) -> Result<Arc<Self>> {
+        Self::over(Stored::File(source), content, control, |source| Zip::open_tar(source))
     }
 
     /// The list; empty once closed.

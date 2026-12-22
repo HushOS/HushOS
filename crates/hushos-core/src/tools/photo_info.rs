@@ -13,13 +13,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::primitives::error::CoreResult;
-use crate::tools::archive::LocalSource;
 use crate::tools::image_convert::{heif_boxes, heif_metadata, png_chunks, read_be, HeifBox};
 use crate::tools::image_details::{
     read, Details, Tags, Value, COPYRIGHT, LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE,
 };
 use crate::tools::image_edit::IPTC_PLACES;
-use crate::tools::tools::{RunControl, VersionReader};
+use crate::tools::tools::{LocalSource, RunControl, VersionReader};
 
 /// What one read asks for at least: a camera's metadata is inside the first.
 const WINDOW: u64 = 256 * 1024;

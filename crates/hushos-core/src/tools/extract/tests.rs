@@ -4,9 +4,9 @@
 //! are read from disk; the large ones are written here, as make.ts writes them.
 
 use super::super::archive::tests::{deflated_text, deflated_zeros, large, stored, write_zip, Spec};
-use super::super::archive::{EntrySink, LocalSource, RangeRead, ZipArchiveSession};
+use super::super::archive::{EntrySink, RangeRead, ZipArchiveSession};
 use super::*;
-use crate::tools::tools::RunControl;
+use crate::tools::tools::{LocalSource, RunControl};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;

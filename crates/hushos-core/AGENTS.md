@@ -119,6 +119,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `groups/area_open.rs`            | The worker's `groupOpenArea`, `grantAreaKey`/`openAreaSelfGrant`, `rewrapAreaSelfGrant`                                        | Opening a family folder, self-grants                                                                                        |
 | `tools/images_pdf.rs`            | `apps/web/src/lib/images-pdf/jpeg.ts`, `geometry.ts` (held to `e2e/fixtures/images`)                                           | The JPEG segment cutter, page geometry, `ImagesPdfWriter` for the phones                                                    |
 | `account/drafts.rs`              | `packages/crypto/src/account/drafts.ts` (held to `fixtures/drafts.json`, from `packages/crypto/scripts/draft-fixtures.ts`)     | The editor's sealed drafts: key, slot, record, restore decision, caps                                                       |
+| `drive/device_copies.rs`         | None: the web keeps no files                                                                                                   | A phone's kept files, sealed: the copies key, the cards, sealing on the phone, the comparison before a readable copy goes   |
 | `tools/tar.rs`                   | `apps/web/src/lib/archives/tar-format.ts`, `tar-archive.ts` (held to `e2e/fixtures/archives/tar/tar.json`, from `make-tar.ts`) | Tar and tar.gz listing, the gzip stream, its ratio and caps                                                                 |
 
 - `tools/tar.rs` and its web twin give one verdict on the same bytes: every path, kind, size and refusal in `tar.json`, the same name for bytes that are not UTF-8 (each byte as its ISO-8859-1 character, in both), and the same refusal code where a stream breaks and is a bomb at once (both feed it in 16 KiB pieces at fixed places, each charged before the decoder has it; both read the stream to its end before refusing the tar inside). A change to one is made in the other in the same PR, with a case in `make-tar.ts` both tests read. `tar` (below) compares them on fuzzed bytes.
@@ -207,6 +208,18 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 - A node re-keyed with parts that go along (`CarriedParts`) sends those without a new envelope, and never a name or version that opened.
 - Still decided in both phones' personal walks, one copy each: docs/drive-design.md, “Still to do: one walk for both phones”.
 - An item given a dead key goes to a fresh epoch, from the key it had before, only in a family folder and only by its manager.
+
+### Files kept on a phone (`device_copies.rs`)
+
+- Design: docs/phone-lock-design.md, section 3. No app calls it yet. It reads and writes no file: the apps do, whole and in the order the design gives.
+- The **copies key** is one random key per account and phone, sealed under the account's settings key. Not under the account key: one changed on another device would lose every kept file.
+    - `copies_key_open` has three answers. `NeedsSettingsKey` (the account key changed) asks the server for the envelope and goes to `copies_key_renew`; `Newer` is a later app's file. Neither lets anything be deleted or written over. Only an error is a damaged file.
+    - It stays in the core as `CopiesKey`.
+- A **card** opens only for its account, drive, item and version. `seal_card` refuses what could not open its object, since the readable copy goes afterwards.
+- `content_new` is for one file, sealed once. Never seal a local copy with the content its version came with: one changed byte would put two contents under one key and nonce.
+- `VersionReader::over_file` (and `ZipArchiveSession::open_sealed`, `open_sealed_tar`) reads the object from its file. It has no fetch limit and leaves the padding alone; a file of another length is refused at once. Every byte that holds the file is checked as it is read, so a changed byte in the padding is not noticed.
+- `copy_matches` is what lets a readable copy go. It opens an empty file too, and doesn't look at the thumbnail.
+- The formats are held to known answers another library made. A change to a label or a layout needs a new version byte, and the old one still opened.
 
 ### Re-keyed records
 
