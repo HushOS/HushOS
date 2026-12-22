@@ -299,7 +299,13 @@ export function liveOf(
     workspaceId: string,
 ): FamilyLive[] {
     for (const at of [...shares, ...links])
-        if (!at.id || !at.workspaceId || !at.nodeId || at.record === undefined)
+        if (
+            !at.id ||
+            !at.workspaceId ||
+            !at.nodeId ||
+            // Null where it has none; one that is there is whole.
+            (at.record !== null && !at.record?.statement)
+        )
             throw new Error('The server’s answer was incomplete. Try again.');
     return [
         ...shares.map((share) => ({ ...share, to: share.grantee?.id ?? '' })),

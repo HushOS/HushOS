@@ -296,6 +296,8 @@ describe('the managers’ list a repair goes by', () => {
             { shares: [share] },
             { links: [link] },
             { shares: [noRecord], links: [] },
+            { shares: [{ ...share, record: {} }], links: [] },
+            { shares: [], links: [{ ...link, record: { ...record, statement: '' } }] },
             { shares: [noItem], links: [] },
             { shares: [noFolder], links: [] },
         ])
