@@ -6,7 +6,7 @@ import type {
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
-import type { IdentityEnvelopeV3, MemberLink, UpgradeLink } from '@hushos/crypto/identity-v3';
+import type { IdentityEnvelopeV3, ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
@@ -1128,7 +1128,7 @@ export async function contactSuccession(
  * shows as the changed-key warning. A succession between version 2 keys has no
  * `kind`, as it always had none.
  */
-export function encodeLink(link: authRepository.IdentityLinkRow): MemberLink[] {
+export function encodeLink(link: authRepository.IdentityLinkRow): ServedLink[] {
     const b64 = (bytes: Buffer) => bytes.toString('base64url');
     if (!link.oldMlDsaPublicKey || !link.newMlDsaPublicKey) return [];
     if (link.signature.length === SIZES.identity[3].upgrade)

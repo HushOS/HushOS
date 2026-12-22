@@ -677,6 +677,10 @@ export async function verifyReplacementLink(
     }
 }
 
+/* What the server serves of a link. */
+export type ServedLink =
+    | (Omit<SuccessionLink, 'consent'> & { consent: string | null })
+    | Exclude<IdentityLink, { kind: 'succession' }>;
 /* Each kind of link read as the same thing: the keys before it, and the keys after. */
 export function linkEnds(link: MemberLink) {
     const upgrade = link.kind === 'upgrade';
