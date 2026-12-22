@@ -1,0 +1,37 @@
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_18f6c1c5a78a8a 146-149
+apps/web/src/lib/api/signup-code.db.test.ts
+  s_4677cab5ae2f49::t_769dd40c9ab152 148-153,208-209
+apps/web/src/lib/api/two-step-off.db.test.ts
+  s_4677cab5ae2f49::t_44397b5300839d 170-175,192
+apps/web/src/test/auth-edge.server.ts
+  s_4677cab5ae2f49::t_647a667600f9ce 40-41,222
+docs/opaque-auth-design.md
+  s_4677cab5ae2f49::t_e4322bf02ab44b 183,207
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_2223d1d7ed04c6 355-356,363-364,366,388
+packages/auth/src/signup-code.test.ts
+  s_4677cab5ae2f49::t_8b32dadcdb6b4c 354-366,505-507,514-528
+packages/auth/src/signup-code.ts
+  s_4677cab5ae2f49::t_1f484ac690f035 146-148,153,160,162-164,167,171,180-181,185-186,188
+packages/db/src/auth.devices.test.ts
+  s_4677cab5ae2f49::t_65bb68cb499cf6 830-849
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_4adfaa2ae7f610 862-863,869,880-881,914-915,917,921,925
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e37102a35d230605f36523aa69ccf31f5327fb47",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
