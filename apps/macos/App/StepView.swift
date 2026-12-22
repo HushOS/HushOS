@@ -26,7 +26,7 @@ struct StepView: View {
                 if let method = step.shown {
                     Section {
                         field(method)
-                        if !step.fieldError.isEmpty { Problem(text: step.fieldError) }
+                        if !step.fieldError.isEmpty { Problem(text: step.hiddenFieldError) }
                     }
                 } else {
                     Problem(text: step.nothingLeft)

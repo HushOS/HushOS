@@ -161,7 +161,12 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     // Account recovery, signed in or out: its own screens until the new phrase, which is saved signed in.
     model.recovery?.let { flow ->
         if (flow.step != DriveViewModel.RecoveryStep.NEW_PHRASE) { Noticed(model, state) { FormColumn { RecoverScreen(model, state) } }; return }
-        if (state.gate == Gate.SIGNED_IN) { Noticed(model, state) { FormColumn { PhraseScreen(model, fresh = true) { model.leaveRecovery() } } }; return }
+        if (state.gate == Gate.SIGNED_IN) {
+            // Back leads nowhere from words still to be saved, as after a rotation; it must not close the app over them.
+            BackHandler {}
+            Noticed(model, state) { FormColumn { PhraseScreen(model, fresh = true) { model.leaveRecovery() } } }
+            return
+        }
     }
     // Sign-up, signed out until the account exists; then its recovery kit, with no way into Drive but keeping it.
     model.signup?.let { flow ->

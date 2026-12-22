@@ -478,13 +478,14 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### Forgot your password
 
 - `ui/account/RecoverScreen.kt`, `DriveViewModel.RecoveryFlow`, `Auth.recover`: email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
-- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's. The second step's phrase box counts and names words with it too, and what it sends is read the same way: the text goes to the core as typed.
     - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
     - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
     - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
 - A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
     - A kit file is known by its own marks (`RecoveryKitText.lineFromKit`), not by its words: one with a damaged word is still a kit. Another file is refused.
 - The word box offers paste and select all only (`staysHere`), and asks the keyboard not to learn (`NoKeyboardLearning`).
+- Once the link is used up, at the kit step, leaving asks first ("Leave the reset?"), and the answer counts only for the reset it was asked about. Before that Back steps back without asking. On the new words' page Back does nothing, as on sign-up's kit page.
 - Reset password always answers: the reason is beside its box, scrolled to and announced. It hides the keyboard but never clears the focus: a second Enter on a real keyboard would then press Back and lose the words.
 
 ### Sign-up in the app

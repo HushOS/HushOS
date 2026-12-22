@@ -716,6 +716,9 @@ final class AppModel {
     /* Counts each time the reset screen must start over for a link that waited: its identity, so nothing of the reset before it stays on screen. */
     private(set) var recoveryRun = 0
 
+    /* Reset password was pressed: nothing closes or replaces its screen from here (`recover` lets go if the reset fails). */
+    func resetBegins() { resetHolds = true }
+
     private func resetReleased() {
         resetHolds = false
         if let url = linkAfterReset {
@@ -792,14 +795,14 @@ final class AppModel {
 
     /* The reset, then the app signed in under the new password, as a sign-in leaves it. */
     func recover(_ enrollment: RecoveryEnrollment, password: String, phrase: [String]) async throws -> NewWords {
+        // The reset's screen may come to hold the account's only phrase: no link replaces it (`open`).
+        resetHolds = true
         let asked = Foreground.shared.stay
         signInGeneration += 1
         signingIn += 1
         defer { signingIn -= 1 }
         await wiping?.value
         let previous = AccountStore.shared.owner()
-        // From here the reset's screen may come to hold the account's only phrase: no link replaces it (`open`).
-        resetHolds = true
         // And the session this phone has is ended by the reset: its end is this phone's own doing from here, so no
         // "You've been signed out" takes the reset's screen, and the words on it, away (`ownChange`).
         ownChange.begin()

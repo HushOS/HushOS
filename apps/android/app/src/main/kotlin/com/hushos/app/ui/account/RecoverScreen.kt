@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -105,6 +106,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.PasswordStrength
 import com.hushos.app.data.account.SignupRules
 import com.hushos.app.data.account.TypedPhrase
@@ -125,8 +127,26 @@ fun RecoverScreen(model: DriveViewModel, state: DriveState) {
     // Back steps back: out of the scanner or the typed words to the kit choices, from the
     // inbox to the email; only then out of recovery.
     val inner = remember { mutableStateOf<(() -> Unit)?>(null) }
-    val back = { inner.value?.invoke() ?: model.recoveryBack() }
+    // With the link used up, leaving is asked about first: there is no way back in without a new one.
+    val spent = flow.step == DriveViewModel.RecoveryStep.KIT
+    // The reset the question is about: another link's, opened over it or landing late, isn't left by its answer.
+    var leaving by retain { mutableStateOf<Auth.RecoveryEnrollment?>(null) }
+    val back = {
+        val step = inner.value
+        when {
+            step != null -> step()
+            spent -> leaving = flow.enrollment.takeIf { !flow.pending }
+            else -> model.recoveryBack()
+        }
+    }
     BackHandler(onBack = back)
+    leaving?.takeIf { spent && it == flow.enrollment }?.let { asked -> AlertDialog(
+        onDismissRequest = { leaving = null },
+        title = { Text("Leave the reset?") },
+        text = { Text("You’ll need a new link.") },
+        confirmButton = { TextButton(onClick = { leaving = null; if (model.recovery?.enrollment == asked) model.recoveryBack() }) { Text("Leave") } },
+        dismissButton = { TextButton(onClick = { leaving = null }) { Text("Stay") } },
+    ) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         DestinationBar("", onBack = back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),
