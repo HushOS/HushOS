@@ -1,0 +1,21 @@
+apps/web/src/components/account/account-two-step.test.tsx
+  s_27e85216102db4::t_34080e8f055eae 698-703
+apps/web/src/components/account/account-two-step.tsx
+  s_27e85216102db4::t_a4ecedceaa5b36 155-158,1915-1919
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c0699ea2399b98c4239d7b04d3625014eb59c9a2",
+  "prompts": {},
+  "sessions": {
+    "s_27e85216102db4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ba1-5318-7d40-830f-0df636a411e4",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
