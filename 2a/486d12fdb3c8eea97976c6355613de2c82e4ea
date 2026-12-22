@@ -1,0 +1,27 @@
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_b6a0158936289b 218,221-223,237-238,240-241,246
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_b5c79e0bda43dc 561,565
+packages/db/src/add-links.test.ts
+  s_4677cab5ae2f49::t_5adb1210b0db38 16,258-265
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_5b21f25b154b34 15,214-218,235-236
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_9280859e41d4ca 221-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2a486d12fdb3c8eea97976c6355613de2c82e4ea",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
