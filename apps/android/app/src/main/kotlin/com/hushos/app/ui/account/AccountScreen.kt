@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.AnimatedVisibility
@@ -512,18 +513,22 @@ private fun StorageRow(label: String, value: String, colour: androidx.compose.ui
     }
 }
 
-/* A password field with the eye, as on sign-in. */
+/* A password field with the eye, as on sign-in; `says`: Show and Hide in words, where the password is typed only once. `note` goes beneath when there is no error. */
 @Composable
-fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null, hint: String? = null, enabled: Boolean = true, placeholder: String? = null, onGo: (() -> Unit)? = null) {
+fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null, hint: String? = null, enabled: Boolean = true, placeholder: String? = null, says: Boolean = false, note: (@Composable () -> Unit)? = null, onGo: (() -> Unit)? = null) {
     var shown by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true, enabled = enabled, isError = error != null,
         placeholder = placeholder?.let { { Text(it) } },
-        supportingText = (error ?: hint)?.let { { Text(it) } },
+        supportingText = (error ?: hint)?.let { { Text(it) } } ?: note,
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Default),
         keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }),
-        trailingIcon = { IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (shown) "Hide password" else "Show password") } },
+        trailingIcon = {
+            val names = if (shown) "Hide password" else "Show password"
+            if (says) TextButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = names }) { Text(if (shown) "Hide" else "Show") }
+            else IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, names) }
+        },
         modifier = modifier.fillMaxWidth(),
     )
 }
