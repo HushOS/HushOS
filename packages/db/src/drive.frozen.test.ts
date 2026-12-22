@@ -1272,12 +1272,13 @@ describe('a folder given a dead key by a batch', () => {
         expect(theirs.status).toBe('ok');
         expect(await run.freeze(from)).toBe('ok');
         expect(await run.finish()).toBe(true);
-        // The one that opens the key the folder has again outlives the change; a link has only one seal.
+        // The one that opens the key the folder has again is the share's own; a link has only one seal.
         const served = async () =>
             (await drive.listSharesForGrantee(guest.userId)).find(({ id }) => id === share!.id);
         expect(await served()).toMatchObject({
-            prevShareEnvelope: hers,
-            prevKeyEpoch: (await rowOf(from.id)).keyEpoch,
+            shareEnvelope: hers,
+            keyEpoch: (await rowOf(from.id)).keyEpoch,
+            prevShareEnvelope: null,
         });
         const linkNow = async () =>
             (await db.select().from(driveLinks).where(eq(driveLinks.id, link!.id)))[0]!;

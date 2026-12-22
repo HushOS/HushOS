@@ -293,7 +293,15 @@ export async function family() {
          */
         async rotates(
             nodeId: string,
-            { key, under }: { key?: Uint8Array; under?: Uint8Array } = {},
+            {
+                key,
+                under,
+                shares = [],
+            }: {
+                key?: Uint8Array;
+                under?: Uint8Array;
+                shares?: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer }[];
+            } = {},
         ) {
             const rotation = (await driveRepository.activeRotation(db, ws))!;
             const row = await rowOf(nodeId);
@@ -318,7 +326,7 @@ export async function family() {
                                 ? await sealName(nodeId, 'Hers', row.metadataVersion, key)
                                 : garbageName(),
                             versions: [],
-                            shares: [],
+                            shares,
                             links: [],
                             unsealableLinks: [],
                         },
