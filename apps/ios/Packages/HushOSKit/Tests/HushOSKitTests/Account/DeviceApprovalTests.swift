@@ -2189,13 +2189,27 @@ extension OnFakeDrive {
 
         func done() { Auth.testSession = nil; Auth.testTransport = nil; StepServer.current = nil }
 
+        /*
+         * Files stored another session while this phone was about to describe itself. Fails if the request goes under that one:
+         * its device would get a key that nobody keeps, since the key is kept for the session described.
+         */
+        @Test func aDeviceIsDescribedUnderItsOwnSessionOnly() async {
+            let server = StepServer(500, "{}")
+            serve(server)
+            defer { done() }
+            let described = SharedKeychain.Session(origin: origin, token: "described", userId: account)
+            _ = try? await Devices.register(kind: "ios", name: "iPhone", signingPublicKey: "key", as: described)
+            #expect(server.requests.map(\.path) == ["/api/auth/devices"])
+            #expect(server.requests.first?.headers["Cookie"]?.hasSuffix("hushos-session=described") == true)
+        }
+
         @Test func anAnswerSentBeforeTheApprovalLandedIsPendingNeverWrongAndNamesItsRequest() async throws {
             let server = StepServer(409, json: ["message": "Waiting for your other device.", "code": "step-pending"])
             serve(server)
             defer { done() }
             let pending = PendingSignIn(origin: origin, email: "maya@example.org", challenge: step([.device, .totp]), exportKey: Data(repeating: 1, count: 64))
             var thrown: Error?
-            do { _ = try await Auth.answerStep(pending, proof: .device(requestId: "7C9E6679-7425-40DE-944B-E07FC1F90AE7")) } catch { thrown = error }
+            do { _ = try await Auth.answerStep(pending, proof: .device(requestId: "7C9E6679-7425-40DE-944B-E07FC1F90AE7"), by: .person) } catch { thrown = error }
             #expect(thrown as? StepError == .refused(.pending, "Waiting for your other device."))
             let sent = try #require(server.requests.first)
             #expect(sent.path == "/api/auth/login/two-step")
@@ -2232,7 +2246,7 @@ extension OnFakeDrive {
                 do {
                     _ = try await ask.answered(every: .milliseconds(5)) { answer -> Bool in
                         sent.add(answer)
-                        _ = try await Auth.answerStep(pending, proof: answer.proof)
+                        _ = try await Auth.answerStep(pending, proof: answer.proof, by: .person)
                         return true
                     }
                 } catch { thrown = error }
@@ -2247,7 +2261,7 @@ extension OnFakeDrive {
                     continue
                 }
                 var refused: Error?
-                do { _ = try await Auth.answerStep(pending, proof: again.proof) } catch { refused = error }
+                do { _ = try await Auth.answerStep(pending, proof: again.proof, by: .person) } catch { refused = error }
                 // One request to the other device, ever; the same request id answered the step both times.
                 #expect(server.requests.filter { $0.method == "POST" && $0.path == "/api/auth/approvals" }.count == 1, "\(first.status)")
                 let answers = server.requests.filter { $0.path == "/api/auth/login/two-step" }

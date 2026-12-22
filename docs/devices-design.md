@@ -433,7 +433,7 @@ Milestone 1 is built. Where it differs from sections 1 and 8, this section is wh
 
 **Enrolment** is the first device of an account that has none and is less than 30 minutes old; every other new device is `password`.
 
-**Sign-out removes the device** (revoked, its sessions ended, its key deleted on the device); a lock keeps both. **The device asking cannot remove itself** (409 `current`); signing out is that.
+**Sign-out removes the device** (revoked, its sessions ended, its key deleted on the device); a lock keeps both. **The device asking cannot remove itself** (409 `current`); signing out is that. **Open:** a sign-out the server never hears of (no network, or a request that fails) leaves the session valid and the device listed there until the session runs out, 30 days after its last request, or it is removed in Devices. The phone and the Mac keep nothing that could use it, and don't try again.
 
 **Proving the password while signed in is limited per session**: ten starts in 15 minutes for each session and thirty for the account, so another session on the account cannot use up the owner's Remove, Change password or Delete account. A wrong password fails on the device, so the server sees only starts that never finish; past five in an hour the account's email hears of it (no device named).
 

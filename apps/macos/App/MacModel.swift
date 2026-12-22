@@ -73,8 +73,6 @@ final class MacModel {
         started = true
         Task { await FolderPush.retryDeletions() }
         if leaving {
-            SharedKeychain.delete(SharedKeychain.sessionAccount)
-            SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
             await finishLeaving()
             return
         }
@@ -92,7 +90,7 @@ final class MacModel {
             case let .open(session, user, device):
                 guard SharedKeychain.sessionInUse == session else { continue }
                 AccountStore.shared.adopt(AccountOwner(session))
-                if let user, let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+                if let user, let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
                 entered(user ?? SessionUser(id: session.userId, name: "", email: lastEmail, credentialVersion: 0, role: "member"))
                 return
             }
@@ -126,7 +124,7 @@ final class MacModel {
             guard !leaving else { return }
         }
         notice = ""
-        switch try await Auth.startSignIn(origin: origin, email: email, password: password, asksDevice: false) {
+        switch try await Auth.startSignIn(origin: origin, email: email, password: password, by: .person, asksDevice: false) {
         case .signedIn(let user): entered(user)
         case .step(let pending): askStep(pending)
         }
@@ -148,7 +146,7 @@ final class MacModel {
         signingIn = true
         defer { signingIn = false }
         guard let pending = pendingStep, pending.dropIn() > .zero else { throw StepError.refused(.expired, StepWords.over) }
-        entered(try await Auth.answerStep(pending, proof: answer.proof))
+        entered(try await Auth.answerStep(pending, proof: answer.proof, by: .person))
     }
 
     /* Back to the password. `token` names the step a late answer was for: it ends no other. */
@@ -278,7 +276,7 @@ final class MacModel {
         guard case .signedIn(let user, let device) = answer else { return }
         self.user = user
         if !user.email.isEmpty { remember(user.email) }
-        if let device { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) }
+        if let device { try? await Auth.registerDevice(if: device, as: session, email: user.email) }
         if finder != .adding { await readFinder() }
         // A family left meanwhile took its location, whoever of us found it.
         showLeftBehind()
@@ -388,12 +386,18 @@ final class MacModel {
 
     /* MARK: Leaving */
 
-    /* Everything of the account on this Mac goes: Finder's location with what it downloaded, the keys, the lists. */
+    /*
+     * Everything of the account on this Mac goes: the session and the keys, then Finder's location with what it downloaded,
+     * and the lists. None of it waits for the server, which is told behind it, once, by the session from memory alone, as on
+     * iPhone (AccountWipe.signOut).
+     */
     func signOut() async {
+        let session = SharedKeychain.session
         closed()
         state = .checking
         leaving = true
-        await Auth.signOut()
+        SharedKeychain.deleteAccount()
+        if let session { Task { await Auth.endSession(origin: session.origin, token: session.token) } }
         await finishLeaving()
     }
 
@@ -404,13 +408,17 @@ final class MacModel {
     private func finishLeaving(behind: Bool = false) async {
         // Behind sign-in, whose fields stay as they were typed.
         if !behind { state = .checking }
+        // The session before the location: the extension drops what it half downloaded only once nobody is signed in.
+        let gone = SharedKeychain.deleteAccount()
         await FilesDomain.remove()
         showLeftBehind()
         AccountStore.shared.wipe()
         FamilySync.forget()
         remember("")
         if let domains = try? await NSFileProviderManager.domains(), !domains.contains(where: { $0.identifier == FilesDomain.identifier || FamilyFileIds.group(ofDomain: $0.identifier.rawValue) != nil }) {
-            leaving = false
+            // The keychain may have refused: the session would open again.
+            leaving = !gone
+            if !gone { notice = SessionBusy.words }
         } else {
             log.error("leaving: Finder still has the location")
             notice = "You’re signed out, but macOS hasn’t removed HushOS from Finder yet, and files it downloaded may still be on this Mac. Sign in again to retry, or restart your Mac."
@@ -422,9 +430,6 @@ final class MacModel {
     private func forgetRemoved() async {
         closed()
         leaving = true
-        // The session before the location: the extension drops what it half downloaded only once nobody is signed in.
-        SharedKeychain.delete(SharedKeychain.sessionAccount)
-        SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
         notice = ""
         await finishLeaving()
         if notice.isEmpty { notice = "This Mac was removed from your account. Sign in again to use it." }

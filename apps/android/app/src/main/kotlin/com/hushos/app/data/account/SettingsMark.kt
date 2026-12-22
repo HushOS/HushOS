@@ -288,13 +288,10 @@ class SettingsMark(private val folder: File, private val keys: MarksKeys, privat
          * Sign-out: the records under `noBackup`, the plaintext file of earlier versions, and what this process raised.
          * Under the lock, so a raise already writing finishes first (and is deleted), and one after finds its session gone.
          */
-        fun deleteAll(noBackup: File) {
-            synchronized(LOCK) {
-                FLOOR.clear()
-                GENERATION++
-                File(noBackup, FOLDER).deleteRecursively()
-                File(noBackup, LEGACY_FILE).delete()
-            }
+        fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
+            FLOOR.clear()
+            GENERATION++
+            listOf(FOLDER, LEGACY_FILE).map { File(noBackup, it).deleteRecursively() }.all { it }
         }
 
         /* What this process raised (tests: a fresh process). */

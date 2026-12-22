@@ -71,6 +71,13 @@ object Shared {
     private fun read(context: Context, account: String): JSONObject? =
         runCatching { prefs(context).getString(account, null) }.getOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() }
 
+    /*
+     * The session and the keys that open its account: nobody's while a sign-out is unfinished (AccountStore.leave). Here, so
+     * the app, the Files provider and every job hear it from the one place they all ask.
+     */
+    private fun readAccount(context: Context, account: String): JSONObject? =
+        if (com.hushos.app.data.account.AccountStore.leaving(context)) null else read(context, account)
+
     private fun write(context: Context, account: String, value: JSONObject) {
         prefs(context).edit().putString(account, value.toString()).apply()
     }
@@ -82,7 +89,7 @@ object Shared {
     fun session(context: Context): Session? {
         while (true) {
             val generation = com.hushos.app.data.transfers.Reservations.generation
-            val session = read(context, SESSION)?.let {
+            val session = readAccount(context, SESSION)?.let {
                 Session(it.getString("origin"), it.getString("token"), it.getString("userId"), it.optString("email"), generation)
             }
             whileSessionReads?.invoke()
@@ -108,7 +115,7 @@ object Shared {
         FilesRoots.changed(context)
     }
 
-    fun device(context: Context): Device? = read(context, DEVICE)?.let {
+    fun device(context: Context): Device? = readAccount(context, DEVICE)?.let {
         runCatching { Device(rememberedDeviceFromJson(it.getString("bundle")), base64urlDecode(it.getString("deviceKey"))) }.getOrNull()
     }
 
@@ -117,11 +124,7 @@ object Shared {
         JSONObject().put("bundle", rememberedDeviceToJson(memory.bundle)).put("deviceKey", base64urlEncode(memory.deviceKey)),
     )
 
-    fun clearDevice(context: Context) {
-        prefs(context).edit().remove(DEVICE).apply()
-    }
-
-    fun deviceIdentity(context: Context): DeviceIdentity? = read(context, DEVICE_IDENTITY)?.let {
+    fun deviceIdentity(context: Context): DeviceIdentity? = readAccount(context, DEVICE_IDENTITY)?.let {
         runCatching { DeviceIdentity(it.getString("userId"), it.getString("emailHash"), it.getString("deviceId"), base64urlDecode(it.getString("seed"))) }.getOrNull()
     }
 
@@ -133,6 +136,17 @@ object Shared {
 
     fun clearDeviceIdentity(context: Context) {
         runCatching { prefs(context).edit().remove(DEVICE_IDENTITY).apply() }
+    }
+
+    /*
+     * The session and the keys that open its account, in one write: a sign-out's first step. Whether it is on disk: false
+     * when the disk refused it or the store can't be opened now, and what it holds may be read again at the next start.
+     */
+    fun clearAccount(context: Context): Boolean {
+        com.hushos.app.data.vault.SavedHere.forget()
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).commit() }.getOrDefault(false)
+        FilesRoots.changed(context)
+        return gone
     }
 
     /*

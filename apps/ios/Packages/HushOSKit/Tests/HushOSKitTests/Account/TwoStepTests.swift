@@ -535,7 +535,7 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         func signedIn(_ taken: Auth.SignIn) -> SessionUser? { if case .signedIn(let who) = taken { who } else { nil } }
         // The step names the held words' recovery key: answered with them, as a signature that key verifies, and signed in.
         let sent = Sent()
-        #expect(signedIn(await Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held) { _, proof in await sent.took(proof); return user }) == user)
+        #expect(try await signedIn(Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held, by: .person) { _, proof in await sent.took(proof); return user }) == user)
         guard case .phrase(let signature)? = await sent.proofs.first else { Issue.record("no phrase answer"); return }
         #expect(twoStepPhraseVerify(publicKey: try base64urlDecode(value: fresh.envelope.publicKey), userId: userId,
                                     tokenDigest: stepTokenDigest(stepToken: token), signature: try base64urlDecode(value: signature)))
@@ -544,15 +544,27 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         let unasked = Sent()
         let another = try recoveryCreate(userId: userId, accountKey: randomBytes(length: 32), recoveryVersion: 2, keyVersion: 1).envelope.wrappingSalt
         for left in [step(another), step(nil), step(held, [.totp])] {
-            #expect(signedIn(await Auth.holding(left, phrase: fresh.phrase, recoverySalt: held) { _, proof in await unasked.took(proof); return user }) == nil)
+            #expect(try await signedIn(Auth.holding(left, phrase: fresh.phrase, recoverySalt: held, by: .person) { _, proof in await unasked.took(proof); return user }) == nil)
         }
         // No salt held at all never matches a step that names none.
-        #expect(signedIn(await Auth.holding(step(""), phrase: fresh.phrase, recoverySalt: "") { _, proof in await unasked.took(proof); return user }) == nil)
+        #expect(try await signedIn(Auth.holding(step(""), phrase: fresh.phrase, recoverySalt: "", by: .person) { _, proof in await unasked.took(proof); return user }) == nil)
         #expect(await unasked.proofs.isEmpty)
         // The answer didn't come back as a session: the step screen takes over, and nothing is thrown away.
-        #expect(signedIn(await Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held) { _, _ in throw StepError.lost(StepWords.lostStep) }) == nil)
+        #expect(try await signedIn(Auth.holding(step(held), phrase: fresh.phrase, recoverySalt: held, by: .person) { _, _ in throw StepError.lost(StepWords.lostStep) }) == nil)
         // No step at all: signed in as it was.
-        #expect(signedIn(await Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held) { _, _ in throw StepError.lost("") }) == user)
+        #expect(try await signedIn(Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held, by: .person) { _, _ in throw StepError.lost("") }) == user)
+        // Files stored another session meanwhile: no step is handed back, answered or not, since showing one ends the session on
+        // the phone. Signed in already, there is nothing to take back.
+        let own = SignInBy.change(SharedKeychain.Session(origin: "https://step.test", token: "asked", userId: userId))
+        try await SignInBy.$here.withValue({ _ in false }) {
+            for left in [step(held), step(nil)] {
+                await #expect(throws: SignedOutMeanwhile()) {
+                    try await Auth.holding(left, phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost(StepWords.lostStep) }
+                }
+            }
+            let done = try await Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost("") }
+            #expect(signedIn(done) == user)
+        }
     }
 
     @Test func aPhonesOwnRotationMutesTheSignedOutNoticeFromBeforeItsRequestToTheSignInAfter() {
@@ -899,7 +911,7 @@ extension OnFakeDrive {
             serve(server)
             defer { done() }
             do {
-                _ = try await Auth.answerStep(pending, proof: .totp(code: "123 456"))
+                _ = try await Auth.answerStep(pending, proof: .totp(code: "123 456"), by: .person)
                 return nil
             } catch {
                 return error
@@ -918,6 +930,34 @@ extension OnFakeDrive {
             // A sign-in has no session yet, and the phones never send one to it.
             #expect(sent?.headers["Cookie"] == nil)
             #expect(sent?.headers["Origin"] == origin)
+        }
+
+        /*
+         * The sign-ins the app makes by itself after a password change or a rotation, each of their requests: none goes out once
+         * the account left the phone, as the finish would end a newer session on this device. The person's own go out. Fails if
+         * a request reaches the server.
+         */
+        @Test func theAppsOwnSignInSendsNothingOnceItsSessionIsNotThePhones() async throws {
+            let requests: [(path: String, send: (SignInBy) async throws -> Void)] = [
+                ("/api/auth/login/start", { _ = try await Auth.startSignIn(origin: origin, email: "maya@example.org", password: "a password here", by: $0) }),
+                ("/api/auth/login/finish", {
+                    _ = try await Auth.finishHalf(origin: origin, email: "maya@example.org", attemptToken: "attempt", request: "ke3", exportKey: Data(repeating: 1, count: 64),
+                                                  by: $0, advertised: false, linkHost: nil, asksDevice: true)
+                }),
+                ("/api/auth/login/two-step", { _ = try await Auth.answerStep(pending, proof: .totp(code: "123456"), by: $0) }),
+            ]
+            let asked = SharedKeychain.Session(origin: origin, token: "asked", userId: "u")
+            for (path, send) in requests {
+                for (by, here, goes) in [(SignInBy.change(asked), true, true), (SignInBy.change(asked), false, false), (SignInBy.person, false, true)] {
+                    let server = StepServer(500, "{}")
+                    serve(server)
+                    defer { done() }
+                    var thrown: Error?
+                    do { try await SignInBy.$here.withValue({ _ in here }) { try await send(by) } } catch { thrown = error }
+                    #expect(server.requests.map(\.path) == (goes ? [path] : []), "\(by)")
+                    #expect((thrown is SignedOutMeanwhile) == !goes, "\(path): \(String(describing: thrown))")
+                }
+            }
         }
 
         @Test func signInSaysItCanAnswerASecondStep() {
@@ -945,9 +985,10 @@ extension OnFakeDrive {
             serve(server)
             defer { done() }
             await PasswordTurn.shared.enter()
+            let session = Auth.testSession!
             let changes: [(String, @Sendable () async -> Void)] = [
-                ("/api/auth/security/start", { try? await Auth.changePassword(current: "old password here", new: "new password here") }),
-                ("/api/auth/security/start", { _ = try? await Auth.rotateKeysKit(email: "maya@example.org", password: "old password here") }),
+                ("/api/auth/security/start", { try? await Auth.changePassword(as: session, current: "old password here", new: "new password here") }),
+                ("/api/auth/security/start", { _ = try? await Auth.rotateKeysKit(as: session, email: "maya@example.org", password: "old password here") }),
                 ("/api/auth/delete/start", { try? await Auth.deleteAccount(password: "old password here") }),
                 ("/api/auth/devices/reauth", { _ = try? await Devices.removeOthers(password: "old password here") }),
                 ("/api/auth/two-step/reauth", { _ = try? await TwoStep.newBackupCodes(password: "old password here", twoStep: nil) }),

@@ -789,6 +789,13 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - Every download (`Vault.download` → `Resumable.download`'s `guard`) writes only under the wipe's lock for the vault's account, after the copies lock.
     - A wipe that comes before the vault closes stops them.
 - Sign-out closes the vault off the main thread, still before the wipe.
+- Sign-out waits for no network (`Auth.signOut`): the session and the keys go in one write, then the files, then sign-in shows, and the server is told behind it from memory. Nothing reads its answer.
+    - `AccountStore.leave` leaves a mark until everything went: a sign-out the app was stopped in, or whose keys or files the disk refused to drop, is finished at the next start (`Auth.finishSignOut`) or by the next sign-in, which stores nothing until it is. The files go either way. The mark is written before anything waits (WorkManager can take five seconds to stop the jobs).
+    - While the mark is there `Shared` answers nobody (session, account key, device key), so the app, the Files provider and every job needn't know of it.
+    - Only the leaving account's jobs stop, by their tags (`TransferQueue.accountTag`, `FamilyWalkWork.cancelSession`), once it is settled whose the phone is.
+    - What a late answer brings (a password change's key, a rotation's session) is stored under `SessionGuard.storing`, and only while the account is still here. That lock is never held for a server's answer; `signingIn`'s is, so sign-out doesn't take it.
+    - A sign-in the app makes by itself (after a password change, a rotation's probe and step, once its words are saved) belongs to the session the change was asked under (`SignInBy.change`, never a default). It asks before each request, not only before it stores: the finish ends the session this device has at the server, which may be a newer one.
+    - A rotation's words still show if the person signed out meanwhile (`HeldWords.left`): they are the account's now. Saving them leads to sign-in, never back in.
 
 ### Upload reservations ledger
 

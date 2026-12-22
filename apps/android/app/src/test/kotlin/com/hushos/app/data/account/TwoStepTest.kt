@@ -532,7 +532,7 @@ class TwoStepTest {
             challenge(methods, salt?.let { StepPhrase(userId, 2uL, it) }), ByteArray(64)))
         // The step names the held words' recovery key: answered with them, as a signature that key verifies, and signed in.
         var sent: StepProof? = null
-        val signedIn = Auth.holding(step(held), fresh.phrase, held) { _, proof -> sent = proof; maya }
+        val signedIn = Auth.holding(step(held), fresh.phrase, held, {}) { _, proof -> sent = proof; maya }
         assertEquals(maya, (signedIn as Auth.SignIn.SignedIn).user)
         assertTrue(twoStepPhraseVerify(base64urlDecode(fresh.envelope.publicKey), userId, stepTokenDigest(token), base64urlDecode((sent as StepProof.Phrase).signature)))
         // Another key at the same version (a rotation that was not made after all), none named, no phrase method, or
@@ -540,16 +540,22 @@ class TwoStepTest {
         // (Counted, not thrown: a failed answer is swallowed and the step handed on, which would hide a phrase that was sent.)
         var asked = 0
         val another = recoveryCreate(userId, randomBytes(32u), 2uL, 1uL).envelope.wrappingSalt
-        for (left in listOf(step(another), step(null), step(held, listOf(StepMethod.TOTP)))) assertTrue(Auth.holding(left, fresh.phrase, held) { _, _ -> asked++; maya } === left)
+        for (left in listOf(step(another), step(null), step(held, listOf(StepMethod.TOTP)))) assertTrue(Auth.holding(left, fresh.phrase, held, {}) { _, _ -> asked++; maya } === left)
         val unheld = step("")
-        assertTrue(Auth.holding(unheld, fresh.phrase, "") { _, _ -> asked++; maya } === unheld)
+        assertTrue(Auth.holding(unheld, fresh.phrase, "", {}) { _, _ -> asked++; maya } === unheld)
         assertEquals(0, asked)
         // The answer didn't come back as a session: the step screen takes over, and nothing is thrown away.
         val failed = step(held)
-        assertTrue(Auth.holding(failed, fresh.phrase, held) { _, _ -> throw LostReply(StepWords.LOST_STEP) } === failed)
+        assertTrue(Auth.holding(failed, fresh.phrase, held, {}) { _, _ -> throw LostReply(StepWords.LOST_STEP) } === failed)
         // No step at all: signed in as it was.
         val plain = Auth.SignIn.SignedIn(maya)
-        assertTrue(Auth.holding(plain, fresh.phrase, held) { _, _ -> error("not asked") } === plain)
+        assertTrue(Auth.holding(plain, fresh.phrase, held, {}) { _, _ -> error("not asked") } === plain)
+        // A file picker stored another session meanwhile: no step is handed back, answered or not, since it would show over
+        // that session. Signed in already, there is nothing to take back.
+        val gone = { throw SignedOutMeanwhile() }
+        for (left in listOf(step(held), step(null)))
+            assertTrue(runCatching { Auth.holding(left, fresh.phrase, held, gone) { _, _ -> throw LostReply(StepWords.LOST_STEP) } }.exceptionOrNull() is SignedOutMeanwhile)
+        assertTrue(Auth.holding(plain, fresh.phrase, held, gone) { _, _ -> error("not asked") } === plain)
     }
 
     @Test

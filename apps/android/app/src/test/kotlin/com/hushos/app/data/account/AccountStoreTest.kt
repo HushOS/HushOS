@@ -86,6 +86,43 @@ class AccountStoreTest {
         assertEquals(0, storesForgotten)
     }
 
+    /*
+     * The app was stopped partway through a sign-out, or the disk kept the session. Fails if nothing says so at the next start,
+     * if the files stay because the session did, or if it passes for done before the session went.
+     */
+    @Test
+    fun aSignOutCutShortIsKnownUntilItIsFinished() {
+        store.claim("alice")
+        leaveAlicesData()
+        assertTrue(runCatching { store.leave { throw InterruptedException("stopped") } }.isFailure)
+        assertTrue("nothing says the account is leaving", AccountStore.leaving(files))
+        assertFalse("done with the session still on disk", AccountStore(files, cache, noBackup).leave { false })
+        for (file in aliceFiles) assertFalse("$file waits for the session to go", file.exists())
+        assertTrue("forgotten with the session still on disk", AccountStore.leaving(files))
+        assertTrue(store.leave { true })
+        assertFalse("still leaving", AccountStore.leaving(files))
+    }
+
+    /* The disk refuses to delete one of the files. Fails if the sign-out passes for done with it still there, so that nothing tries again. */
+    @Test
+    fun aFileThatCouldNotBeDeletedKeepsTheSignOutOwed() {
+        for (file in listOf(File(files, "offline/node-a/version-1/Tax return.pdf"), File(cache, "opened/node-a/version-1/Tax return.pdf"), File(noBackup, "drafts/AoryqQ4hNnH9KklxFbvPsw.json"))) {
+            store.claim("alice")
+            leaveAlicesData()
+            file.parentFile!!.setWritable(false)
+            try {
+                assertFalse("$file is still here", store.leave { true })
+                assertTrue("the disk let it go", file.exists())
+                for (other in aliceFiles - file) assertFalse("$other waits for $file", other.exists())
+                assertTrue("forgotten", AccountStore.leaving(files))
+            } finally {
+                file.parentFile!!.setWritable(true)
+            }
+            assertTrue(store.leave { true })
+            assertFalse(file.exists() || AccountStore.leaving(files))
+        }
+    }
+
     @Test
     fun dataNobodyIsRecordedAsOwningIsRemovedBeforeASignIn() {
         // Kept before the owner was recorded (an older version signed out without wiping).

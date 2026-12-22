@@ -128,8 +128,19 @@ public enum SharedKeychain {
         if status != errSecSuccess { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
-    public static func delete(_ account: String) {
-        SecItemDelete(query(account) as CFDictionary)
+    /* Whether it is gone: false when the keychain refused, and the item can be read again. */
+    @discardableResult
+    public static func delete(_ account: String) -> Bool {
+        [errSecSuccess, errSecItemNotFound].contains(SecItemDelete(query(account) as CFDictionary))
+    }
+
+    /*
+     * The session and the keys that open its account: a sign-out's first step. Whether they are all gone. Signing out removes
+     * this device on the server; its key goes too, so the next sign-in is a new device.
+     */
+    @discardableResult
+    public static func deleteAccount() -> Bool {
+        ![sessionAccount, deviceAccount, deviceIdentityAccount].map { delete($0) }.contains(false)
     }
 
     public static var session: Session? { read(sessionAccount, as: Session.self) }

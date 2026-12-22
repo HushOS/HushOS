@@ -547,7 +547,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private fun checkSession() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
+            withContext(Dispatchers.IO) { runCatching { Auth.finishSignOut(context) }; Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
             val seen = com.hushos.app.data.account.SessionGuard.seen()
             // A session stored on the phone opens the drive at once, from what the phone holds (docs/fast-open-design.md,
             // rule 1); the server's answer follows, and ends it as before if it ended. Only with no session stored does
@@ -578,8 +578,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     // Not if a sign-in began meanwhile (in a picker's sign-in screen too): that session is someone's now.
                     val wiped = withContext(Dispatchers.IO) {
                         com.hushos.app.data.account.SessionGuard.wipeUnlessSignedInSince(seen) {
-                            stopTransfers()
-                            Auth.forgetRemoved(context)
+                            Auth.forgetRemoved(context, stored)
                         }
                     }
                     if (wiped == null) { checkSession(); return@launch }
@@ -633,8 +632,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
         endExtract()
         endCompress()
-        // So are new words still held, and this phone's own change: a sign-in by any road ends both.
-        heldWords = null
+        // So are new words still held, and this phone's own change: a sign-in by any road ends both. But not words of an
+        // account that left the phone (a file picker's session opening behind them): nothing else has those.
+        if (heldWords?.left != true) heldWords = null
         signingInAfterWords = false
         // Whatever Two-step sign-in held belonged to the session before this one.
         endTwoStepFlow()
@@ -909,7 +909,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun signIn(email: String, password: String, done: (String?) -> Unit) {
         viewModelScope.launch {
             // SessionGuard (inside Auth.startSignIn) waits for a removal wipe under way, in this screen or another.
-            val result = withContext(Dispatchers.IO) { runCatching { Auth.startSignIn(context, state.value.origin, email, password) } }
+            val result = withContext(Dispatchers.IO) { runCatching { Auth.startSignIn(context, state.value.origin, email, password, com.hushos.app.data.account.SignInBy.Person) } }
             result.onSuccess { taken ->
                 when (taken) {
                     is Auth.SignIn.SignedIn -> signedIn(taken.user)
@@ -979,7 +979,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (pendingSignIn !== pending || stepBusy) throw kotlinx.coroutines.CancellationException("The step moved on.")
         stepBusy = true
         val sent = viewModelScope.async {
-            val result = withContext(Dispatchers.IO) { runCatching { Auth.answerStep(context, pending, answer.proof) } }
+            val result = withContext(Dispatchers.IO) { runCatching { Auth.answerStep(context, pending, answer.proof, com.hushos.app.data.account.SignInBy.Person) } }
             // An answer that comes back after its step was given up or replaced says and does nothing.
             if (pendingSignIn !== pending) return@async null
             stepBusy = false
@@ -1001,7 +1001,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         showingOwnWords = false
         contactStep = null
         signup = null
-        Shared.clearSession(context)
+        // Its own session only: one a file picker stored since stays.
+        val own = vault?.api?.session
+        com.hushos.app.data.account.SessionGuard.storing {
+            val stored = Shared.session(context)
+            if (own == null || stored == null || Auth.stillSignedIn(stored, own)) Shared.clearSession(context)
+        }
         endFamilyCleanups()
         vault?.close()
         vault?.areaLedger?.clear()
@@ -1053,7 +1058,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (stepBusy) return
         stepBusy = true
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Auth.answerStep(context, pending, answer.proof) } }
+            val result = withContext(Dispatchers.IO) { runCatching { Auth.answerStep(context, pending, answer.proof, com.hushos.app.data.account.SignInBy.Person) } }
             if (pendingSignIn !== pending) return@launch
             stepBusy = false
             result.onSuccess { user -> signedIn(user); done(null) }.onFailure { failure ->
@@ -1335,10 +1340,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         showingOwnWords = false
         contactStep = null
         signup = null
-        // Queued transfers belong to the account signing out: stopped now; Auth.signOut removes
-        // their copies with every other file of the account (AccountStore).
-        androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
-        com.hushos.app.data.FamilyWalkWork.cancel(context)
+        // What is queued is stopped by Auth.signOut, once it is settled whose it is, and goes with the account's files.
         queueWatch?.cancel(); queueWatch = null
         link = null
         // A link still waiting for this session's check was this session's: a sign-out chosen here drops it (only a session
@@ -1356,14 +1358,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         notices.clear()
         endArchive()
         endTextEdit()
-        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin)
+        // Nothing of the account is drawn from here; sign-in shows once nothing of it is on the phone either, which waits for no
+        // network (Auth.signOut). Screens going away don't stop it.
+        _state.value = DriveState(gate = Gate.CHECKING, origin = state.value.origin)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val outcome = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 ending?.close()
                 ending?.areaLedger?.clear()
-                Auth.signOut(context)
+                Auth.signOut(context, ending?.api?.session)
             }
             filesAppChanged()
+            // Someone signed in from a file picker meanwhile: the phone is theirs, and their drive opens. Otherwise sign-in, also
+            // while something the disk refused is still to go: nobody is signed in, and the next start tries again.
+            if (outcome == Auth.SignedOut.REPLACED) checkSession() else _state.update { it.copy(gate = Gate.SIGNED_OUT) }
         }
     }
 
@@ -1464,22 +1471,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val wiped = withContext(Dispatchers.IO) {
             com.hushos.app.data.account.SessionGuard.wipeUnlessSignedInSince(seen) {
                 if (!Auth.mayForgetRemoved(ended, Shared.session(context), com.hushos.app.data.account.AccountStore.of(context).owner())) return@wipeUnlessSignedInSince false
-                stopTransfers()
-                Auth.forgetRemoved(context)
+                Auth.forgetRemoved(context, ended)
                 true
             }
         }
         if (wiped != true) return
         filesAppChanged()
         _state.update { if (it.gate == Gate.SIGNED_OUT) it.copy(signedOutNotice = true, removed = true) else it }
-    }
-
-    /*
-     * Stops the account's queued and running transfers and waits for the cancel to be recorded, before
-     * a wipe. A worker already writing checks the account again before it keeps anything (Vault).
-     */
-    private fun stopTransfers() {
-        runCatching { androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG).result.get() }
     }
 
     /* The account's devices, for Account › Devices. A failure is a message to show; a lost session signs out. */
@@ -2218,8 +2216,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
         }
     }
-
-    private fun hostOf(origin: String) = runCatching { java.net.URI(origin).host }.getOrNull() ?: origin
 
     /*
      * Account recovery in the app, the web's /recover: email, the emailed link (which opens
@@ -3073,28 +3069,38 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     fun rotateKeys(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Boolean, Throwable?) -> Unit) = viewModelScope.launch {
         val user = state.value.user ?: return@launch
-        val origin = state.value.origin
+        val asked = Shared.session(context) ?: run { done(false, com.hushos.app.data.account.AuthFailure("Sign in first.")); return@launch }
+        val from = vault
         val stay = foreground.stay
         // Before the request, not after its answer: the rotation ends this session, and another request's 401 (the
         // feed's, every ten seconds) can arrive first and would take the app to "You've been signed out".
         ownChange = ownChange.begin()
-        val asked = Shared.session(context)
-        val keys = change { Auth.rotateKeysKit(context, user.email, password, twoStep) }.getOrElse { failure ->
+        val keys = change { Auth.rotateKeysKit(context, asked, user.email, password, twoStep) }.getOrElse { failure ->
             ownChange = ownChange.ended()
             if (failure is NotAuthenticated) sessionEnded(asked) else done(false, failure)
             return@launch
         }
-        val signedInAs = keys.user
+        rotated(keys, asked, stillOpen = vault === from, user, password, stay)
+        done(true, null)
+    }
+
+    /*
+     * What a rotation leaves on screen. `stillOpen`: the drive it was asked from is, so nobody signed out here meanwhile.
+     * If the person did, or someone else's session is on the phone, the words are shown all the same, as they are the
+     * account's now, or may be, and nothing else has them; but they lead no way back into it.
+     */
+    internal fun rotated(keys: Auth.RotatedKeys, session: Shared.Session, stillOpen: Boolean, user: SessionUser, password: String, stay: com.hushos.app.data.account.Foreground.Stay) {
+        val signedInAs = keys.user.takeIf { stillOpen }
+        val left = !stillOpen || (signedInAs == null && !com.hushos.app.data.account.SignInBy.change(session).stands(context))
         if (signedInAs != null) { phraseMade = stay; signedIn(signedInAs) }
         // No session came of it: the words from memory, and the sign-in after them. Or one did, on the account as it
         // was, and nothing confirmed the rotation: the person stays in the app, and the words are shown from memory
         // all the same (the account would only show the old ones), with "keep both".
         if (signedInAs == null || !keys.certain) {
-            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password, origin, keys.certain, reset = false, asked = stay,
-                keepsSession = signedInAs != null)
-            if (signedInAs == null) ownChange = ownChange.hold()
+            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password.takeUnless { left }, session.origin, keys.certain, reset = false, asked = stay,
+                keepsSession = signedInAs != null, session = session, left = left)
+            ownChange = if (left) ownChange.ended() else if (signedInAs == null) ownChange.hold() else ownChange
         }
-        done(true, null)
     }
 
     /*
@@ -3107,7 +3113,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         /* When the change that made them was asked for: shown without the phone's check only while the app has stayed in front since. */
         val asked: com.hushos.app.data.account.Foreground.Stay,
         /* The app is signed in already (a rotation nothing confirmed, on the account as it was): saving the words leads nowhere else. */
-        val keepsSession: Boolean = false) {
+        val keepsSession: Boolean = false,
+        /* The session a rotation was asked under: the sign-in after the words is its own (SignInBy). */
+        val session: Shared.Session? = null,
+        /* The person signed out of the account meanwhile (or someone else signed in): saving the words leads to whatever the phone is on, never back into it. */
+        val left: Boolean = false) {
         /* What checking them records at the next sign-in: this phrase, this account, this server. Nothing when nothing says they are the account's. */
         val checked: com.hushos.app.data.account.CheckedWords?
             get() = if (certain) com.hushos.app.data.account.CheckedWords(userId, origin, kit.recovery.optLong("recoveryVersion")) else null
@@ -3138,6 +3148,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Still signed in under the session the words were shown over: the person stays where they were. (If that
         // session has ended since, the rotation landed after all, and the sign-in below follows.)
         if (held.keepsSession && state.value.gate == Gate.SIGNED_IN) return
+        // Signed out meanwhile: sign-in is behind the words, or a file picker's session, which opens now. That these were
+        // checked is recorded whenever this account signs in here again.
+        if (held.left) { ownChange = ownChange.copy(checked = held.checked); sessionEnded(held.session); return }
         ownChange = ownChange.wordsChecked(held.checked)
         val password = held.password
         if (password == null) {
@@ -3153,10 +3166,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             return
         }
+        // Only a rotation's words come with a password, and with the session it was asked under.
+        val asked = held.session ?: return
         signingInAfterWords = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { Auth.signInHolding(context, held.origin, held.email, password, held.kit.phrase, held.kit.recovery.optString("wrappingSalt")) }
+                runCatching { Auth.signInHolding(context, held.origin, held.email, password, held.kit.phrase, held.kit.recovery.optString("wrappingSalt"),
+                    com.hushos.app.data.account.SignInBy.change(asked)) }
             }
             signingInAfterWords = false
             ownChange = ownChange.settled()
@@ -3166,8 +3182,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     is Auth.SignIn.Step -> awaitStep(taken.pending)
                 }
             }.onFailure {
-                // No sign-in: the session is over all the same, and sign-in says so.
-                sessionLost()
+                // No sign-in: the session is over all the same, and sign-in says so. That session only: one stored since stays, and opens.
+                sessionEnded(asked)
             }
         }
     }
@@ -3196,27 +3212,41 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun changePassword(current: String, new: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Throwable?) -> Unit) = viewModelScope.launch {
         val email = state.value.user?.email ?: return@launch
         val origin = state.value.origin
+        val asked = Shared.session(context) ?: run { done(com.hushos.app.data.account.AuthFailure("Sign in first.")); return@launch }
+        val from = vault
         // As a rotation: the change ends this session, and its end is this phone's own doing until the sign-in after it has answered.
         ownChange = ownChange.begin()
-        val asked = Shared.session(context)
-        val changed = change { Auth.changePassword(context, current, new, twoStep) }
+        val changed = change { Auth.changePassword(context, asked, current, new, twoStep) }
         changed.exceptionOrNull()?.let { failure ->
             ownChange = ownChange.ended()
             if (failure is NotAuthenticated) sessionEnded(asked) else done(failure)
             return@launch
         }
+        signInAfterChange(asked, from, origin, email, new) { done(null) }
+    }
+
+    /*
+     * The sign-in after this phone's own password change, for the session it was asked under (`from`: the drive it was asked
+     * from). Signed out meanwhile, before it or while it waits, the person stays signed out; someone else's session stored
+     * meanwhile opens.
+     */
+    internal suspend fun signInAfterChange(asked: Shared.Session, from: Vault?, origin: String, email: String, password: String, done: () -> Unit) {
         ownChange = ownChange.signInNext()
-        val result = withContext(Dispatchers.IO) { runCatching { Auth.startSignIn(context, origin, email, new) } }
+        val result = withContext(Dispatchers.IO) {
+            runCatching { Auth.startSignIn(context, origin, email, password, com.hushos.app.data.account.SignInBy.change(asked)) }
+        }
         ownChange = ownChange.settled()
+        // Signed out just as it was stored: that sign-out ended this session too.
+        if (vault !== from) return
         result.onSuccess { taken ->
             when (taken) {
-                is Auth.SignIn.SignedIn -> { signedIn(taken.user); done(null) }
+                is Auth.SignIn.SignedIn -> { signedIn(taken.user); done() }
                 // The form is gone with the session: the step screen says the change went through.
                 is Auth.SignIn.Step -> awaitStep(taken.pending, said = "Your password was changed.")
             }
         }.onFailure {
             // The password is changed and the session over, but the sign-in didn't happen: sign-in asks for it.
-            sessionLost()
+            sessionEnded(asked)
         }
     }
 
@@ -3226,7 +3256,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             Auth.deleteAccount(context, password, twoStep)
             // Off the main thread: closing the vault waits for the family copies' lock. The copies were wiped already: what a
             // download wrote since goes too, and none writes again. Then what is drawn, on the main thread (accountDeleted).
-            androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
             endFamilyCleanups()
             vault?.close(deleteCopies = true)
             vault?.areaLedger?.clear()

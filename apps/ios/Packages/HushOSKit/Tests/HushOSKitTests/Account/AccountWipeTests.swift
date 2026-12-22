@@ -47,7 +47,7 @@ import Testing
             return store.wipe()
         }
         func signIn(_ session: SharedKeychain.Session, waits: Bool = true, patience: Duration = .seconds(600)) async throws {
-            try await Auth.land(AccountOwner(session), in: store, waits: waits, patience: patience, deleteSession: { self.stored = .read(nil) }) {
+            try await Auth.land(AccountOwner(session), in: store, by: .person, waits: waits, patience: patience, deleteAccount: { self.stored = .read(nil); return true }) {
                 self.keep("new")
                 self.stored = .read(session)
             }
@@ -108,7 +108,8 @@ import Testing
      * next account's remembered device would be the last one's, or the wiped one's back on the phone.
      */
     @Test func whatIsRememberedOfAnAccountIsWrittenOnlyWhileItIsTheOneSignedIn() async throws {
-        let phone = phone, owner = AccountOwner(ended)
+        let phone = phone
+        phone.store.settle()
         for next in [someoneElse, nil] {
             phone.stored = .read(ended)
             phone.keep("old")
@@ -116,13 +117,13 @@ import Testing
             tried.lower()
             let writing = Task {
                 try await locked {
-                    try await Auth.whileSignedIn(owner, patience: .seconds(600), signedIn: { .account(phone.session.map(AccountOwner.init)) }) { phone.keep("rotated") }
+                    try await AccountWipe.ifHere(ended, store: phone.store, stored: { phone.stored }, patience: .seconds(600)) { phone.keep("rotated") }
                 }
                 over.raise()
             }
             try await Self.until { tried.isSet || over.isSet }
             #expect(phone.data == "old", "written while the sheet held the lock")
-            phone.stored = .read(next)
+            if let next { phone.stored = .read(next) } else { _ = phone.wipe() }
             phone.keep("next")
             close(sheet)
             try await writing.value
@@ -130,7 +131,7 @@ import Testing
         }
         // Its own session still there: written.
         phone.stored = .read(ended)
-        try await locked { try await Auth.whileSignedIn(owner, patience: .seconds(600), signedIn: { .account(phone.session.map(AccountOwner.init)) }) { phone.keep("rotated") } }
+        try await locked { try await AccountWipe.ifHere(ended, store: phone.store, stored: { phone.stored }, patience: .seconds(600)) { phone.keep("rotated") } }
         #expect(phone.data == "rotated")
     }
 
@@ -161,6 +162,153 @@ import Testing
         #expect(await leaving.value == .wiped)
         #expect(phone.session == nil && phone.store.owed() == nil)
         answer.continuation.yield()
+    }
+
+    /*
+     * A password change or a key rotation is with the server when the person signs out. Its answer brings the account's key,
+     * and a rotation's a session: neither is stored after the wipe, nor beside the next account's, and both are while the
+     * account is still here. Fails if either comes back to a phone the person signed out of.
+     */
+    @Test @MainActor func whatArrivesAfterTheSignOutIsNotStored() async throws {
+        let phone = phone
+        phone.store.settle()
+        func key() async throws -> Bool {
+            let written = Flag()
+            try await locked { try await AccountWipe.ifHere(ended, store: phone.store, stored: { phone.stored }) { @Sendable in written.raise() } }
+            return written.isSet
+        }
+        func session() async throws -> Bool {
+            let written = Flag()
+            do {
+                try await locked {
+                    try await SignInBy.$here.withValue({ AccountWipe.stillHere($0, store: phone.store, stored: phone.stored) }) {
+                        try await Auth.land(AccountOwner(ended), in: phone.store, by: .change(ended), waits: true, deleteAccount: { @Sendable in true }) { @Sendable in written.raise() }
+                    }
+                }
+            } catch is SignedOutMeanwhile {}
+            return written.isSet
+        }
+        #expect(try await key())
+        // The change ends the session itself, and its end may be heard of first.
+        phone.stored = .read(nil)
+        #expect(try await key())
+        #expect(try await session())
+
+        phone.stored = .read(ended)
+        phone.store.owe(OwedWipe(ended))
+        #expect(try await key() == false, "stored beside a wipe still owed")
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(try await key() == false)
+        #expect(try await session() == false)
+        #expect(phone.store.owner() == nil, "the account claimed the phone again")
+        try await locked { try await phone.signIn(someoneElse) }
+        #expect(try await key() == false)
+        #expect(try await session() == false)
+    }
+
+    /*
+     * The keychain keeps the session of a sign-out. The data goes, the wipe stays owed, nothing takes that session for one in
+     * use meanwhile, and the next try finishes. Fails if the refusal passes for done, holds the data back, or lets the session
+     * open a drive again.
+     */
+    @Test @MainActor func aSessionTheKeychainKeepsLeavesTheWipeOwed() async throws {
+        let phone = phone
+        func run(_ goes: Bool) async -> AccountWipe.Outcome {
+            await locked {
+                await AccountWipe.run(OwedWipe(ended), store: phone.store, stored: { phone.stored }, locations: { $0() }) {
+                    AccountWipe.clear(phone.store) {
+                        if goes { phone.stored = .read(nil) }
+                        return goes
+                    }
+                }
+            }
+        }
+        #expect(await run(false) == .wiped)
+        #expect(phone.data == nil && phone.store.owed() == OwedWipe(ended))
+        #expect(SharedKeychain.inUse(ended, store: phone.store) == nil && SharedKeychain.inUse(again, store: phone.store) == again)
+        #expect(await run(true) == .wiped)
+        #expect(phone.session == nil && phone.store.owed() == nil)
+        #expect(SharedKeychain.inUse(ended, store: phone.store) == ended)
+    }
+
+    /*
+     * The keychain keeps the last session at a sign-in too, and then refuses the new one. Fails if the sign-in takes away the
+     * mark that the wipe is owed: the last account's session would open its drive again.
+     */
+    @Test(arguments: [false, true]) func nobodySignsInOverASessionTheKeychainKeeps(waits: Bool) async throws {
+        let phone = phone
+        func signIn(_ goes: Bool) async throws {
+            try await locked {
+                try await Auth.land(AccountOwner(someoneElse), in: phone.store, by: .person, waits: waits, deleteAccount: {
+                    if goes { phone.stored = .read(nil) }
+                    return goes
+                }) { @Sendable in
+                    if !goes { throw NeverHappened() }
+                    phone.stored = .read(someoneElse)
+                }
+            }
+        }
+        await #expect(throws: SessionBusy.self) { try await signIn(false) }
+        #expect(phone.store.owed() == OwedWipe(ended) && phone.store.owner() == AccountOwner(ended))
+        #expect(SharedKeychain.inUse(ended, store: phone.store) == nil)
+        try await signIn(true)
+        #expect(phone.session == someoneElse && phone.store.owed() == nil && phone.store.owner() == AccountOwner(someoneElse))
+    }
+
+    /*
+     * The server has this phone's new device key, and the lock is held elsewhere when it is to be stored; or the keychain
+     * refuses once. It is stored when that is over, unless the account left meanwhile. Fails if it is given up, or comes back
+     * after a sign-out.
+     */
+    @Test func aDeviceKeyIsStoredOnceTheLockIsFree() async throws {
+        let phone = phone
+        phone.store.settle()
+        let (written, refused) = (Flag(), Flag())
+        func keep(_ write: @escaping @Sendable () throws -> Void) async -> Task<Void, Never>? {
+            await AccountWipe.keep(ended, store: phone.store, stored: { phone.stored }, patience: .zero, pause: { _ in .milliseconds(5) }, write: write)
+        }
+        try await locked {
+            var held = try holder()
+            var later = await keep { written.raise() }
+            #expect(!written.isSet && later != nil)
+            close(held)
+            await later?.value
+            #expect(written.isSet, "given up")
+
+            later = await keep {
+                guard refused.isSet else {
+                    refused.raise()
+                    throw NeverHappened()
+                }
+            }
+            #expect(refused.isSet && later != nil, "a refused write passes for done")
+            await later?.value
+
+            held = try holder()
+            let late = Flag()
+            later = await keep { late.raise() }
+            phone.stored = .read(someoneElse)
+            close(held)
+            await later?.value
+            #expect(!late.isSet, "stored beside the next account's")
+
+            // The keychain didn't answer who is signed in: that is not the account having left.
+            phone.stored = .failed
+            let unread = Flag()
+            later = await keep { unread.raise() }
+            #expect(!unread.isSet && later != nil, "given up for want of an answer")
+            phone.stored = .read(ended)
+            await later?.value
+            #expect(unread.isSet)
+        }
+    }
+
+    /* A session handed over and not stored. Fails if one on the stored session's own device is ended, which removes that device, or if any other is left signed in. */
+    @Test func aSessionNotStoredIsEndedUnlessItIsOnAStoredOnesDevice() {
+        #expect(Auth.mayEnd(attached: true, stored: .read(nil)))
+        #expect(Auth.mayEnd(attached: false, stored: .read(again)))
+        #expect(!Auth.mayEnd(attached: true, stored: .read(again)))
+        #expect(!Auth.mayEnd(attached: true, stored: .failed))
     }
 
     /* Fails without the lock: the wipe looked before the sign-in stored its session, and erased what it had claimed. */

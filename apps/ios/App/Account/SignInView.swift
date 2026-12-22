@@ -192,7 +192,7 @@ struct SignInView: View {
         pending = true
         Task {
             do {
-                try await model.signIn(email: address, password: password)
+                try await model.signIn(email: address, password: password, by: .person)
                 password = ""
             } catch {
                 if let words = ErrorWords.say(error) { formError = words }

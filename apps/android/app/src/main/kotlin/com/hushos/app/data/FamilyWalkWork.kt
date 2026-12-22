@@ -88,10 +88,7 @@ object FamilyWalkWork {
         WorkManager.getInstance(context).enqueueUniqueWork("$SOON:$key", ExistingWorkPolicy.KEEP, request)
     }
 
-    /* Signed out, the account wiped: nothing of any session is checked in the background. */
-    fun cancel(context: Context) { runCatching { WorkManager.getInstance(context).cancelAllWorkByTag(TAG) } }
-
-    /* In no family any more (left, removed): this session's checks stop, and only this session's. */
+    /* In no family any more (left, removed), or signed out: this session's checks stop, and only this session's. */
     fun cancelSession(context: Context, session: Shared.Session) {
         runCatching { WorkManager.getInstance(context).cancelAllWorkByTag(sessionTag(sessionKey(session))) }
     }

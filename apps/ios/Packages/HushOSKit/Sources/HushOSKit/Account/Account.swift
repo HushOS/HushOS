@@ -354,16 +354,17 @@ extension Auth {
     /*
      * The old password opens the account key; the new one seals it again one credential version up.
      * `twoStep` is the second step's answer, for an account that has it on: without one the server
-     * refuses with `two-step` (`StepError.refused(.required, …)`) and nothing changes.
+     * refuses with `two-step` (`StepError.refused(.required, …)`) and nothing changes. `asked`: the session it was asked
+     * under, read before anything waits; all of it goes out under that one.
      */
-    public static func changePassword(current: String, new: String, twoStep: StepAnswer? = nil) async throws {
+    public static func changePassword(as asked: SharedKeychain.Session, current: String, new: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
         let login = try opaqueStartLogin(password: current)
         let registration = try opaqueStartRegistration(password: new)
         let challenge = try await call("/api/auth/security/start", method: "POST", body: [
             "action": "password", "startLoginRequest": login.request, "registrationRequest": registration.request,
-        ])
+        ], as: asked)
         guard let attemptToken = challenge["attemptToken"] as? String, let loginResponse = challenge["loginResponse"] as? String,
               let registrationResponse = challenge["registrationResponse"] as? String, let userId = challenge["userId"] as? String,
               let envelopeJson = challenge["envelope"] as? [String: Any]
@@ -385,10 +386,11 @@ extension Auth {
         ]
         // No replacement session is asked for (`keepSession`): this phone signs in again, and is asked for the step.
         if let twoStep { body["twoStep"] = try twoStep.json() }
-        try done(try await call("/api/auth/security/finish", method: "POST", body: body, whole: true, lost: StepWords.lostSaved), lost: StepWords.lostSaved)
+        try done(try await call("/api/auth/security/finish", method: "POST", body: body, as: asked, whole: true, lost: StepWords.lostSaved), lost: StepWords.lostSaved)
         // The device memory names the credential version; remember the account key under the new one.
         let memory = try deviceRemember(userId: userId, accountKey: accountKey, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
-        try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+        // Not if the person signed out while the server was answering: no key of the account comes back then.
+        try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
     }
 
     /* Proves the password once more, then the server removes the account; what is on this phone is the caller's to wipe (`AppModel.deleted`). */
@@ -561,11 +563,9 @@ extension Auth {
      * nothing shows the rotation was made, the words are shown all the same, with "keep both until you
      * have signed in".
      */
-    public static func rotateKeysKit(email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
+    public static func rotateKeysKit(as asked: SharedKeychain.Session, email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        // One session for the whole change: another account can sign in through the Files app while a reply is out.
-        let asked = try session()
         let login = try opaqueStartLogin(password: password)
         let registration = try opaqueStartRegistration(password: password)
         let challenge = try await call("/api/auth/security/start", method: "POST", body: [
@@ -616,31 +616,21 @@ extension Auth {
         let kit = json(recovery.envelope)
         let memory = try? deviceRemember(userId: userId, accountKey: newRoot, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
         // Another account signed in on this phone while the challenge was out: nothing of this one's is changed any more.
-        guard AccountOwner(try session()) == AccountOwner(asked) else { throw AuthError.message(StepWords.signedOutMeanwhile) }
+        try SignInBy.change(asked).require()
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it.
         let sent = try finishSent(try? await request("/api/auth/security/finish", method: "POST", body: body, as: asked))
         let proved: Reset.Proved
         if case .refused = sent { proved = .unknown } else {
             proved = await Reset.prove {
                 await proveReset(origin: asked.origin, email: email, password: password, phrase: phrase,
-                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, keepsSession: true)
+                                 envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, by: .change(asked), keepsSession: true)
             }
         }
         let owner = AccountOwner(userId: userId, origin: asked.origin)
         return try await rotated(owner: owner, email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
                                  settled: Reset.settle(sent: sent, proved: proved)) { memory in
-            try await whileSignedIn(owner) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
-        }
-    }
-
-    /*
-     * `write` in one step with a look at who is signed in, under the lock sign-ins and wipes take (`SessionLock`): not made
-     * once another account has signed in through the Files app, whose own it would replace, or after this one's wipe.
-     */
-    static func whileSignedIn(_ owner: AccountOwner, patience: Duration = .seconds(15), signedIn: () -> SignedInAnswer = { AccountOwner.signedInAnswer },
-                              write: () throws -> Void) async throws {
-        _ = try await SessionLock.hold(patience: patience) { _ in
-            if signedIn() == .account(owner) { try write() }
+            // Never over what the phone remembers of an account signed in since, or after this one's wipe.
+            try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
         }
     }
 

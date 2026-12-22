@@ -117,7 +117,7 @@ final class AppModel {
         AccountStore.shared.adopt(AccountOwner(session))
         guard signedIn(user) else { return false }
         // A session from before devices describes this phone and gets its key.
-        if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+        if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
         return true
     }
 
@@ -157,7 +157,7 @@ final class AppModel {
         if state == .signedIn, vault?.api.session == session {
             AccountStore.shared.adopt(AccountOwner(session))
             confirmed(user, at: session.origin, of: session)
-            if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
+            if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
         } else if state == .signedOut, wiping == nil, pendingStep == nil, !recovering, !signingUp, !creatingAccount {
@@ -196,7 +196,7 @@ final class AppModel {
      */
     @discardableResult
     /* `holding`: new recovery words this phone still has in memory, which answer a second step that names them (`Auth.signInHolding`). */
-    func signIn(email: String, password: String, stepLater: Bool = false, holding: (phrase: String, recoverySalt: String)? = nil) async throws -> Bool {
+    func signIn(email: String, password: String, by: SignInBy, stepLater: Bool = false, holding: (phrase: String, recoverySalt: String)? = nil) async throws -> Bool {
         removedNotice = false
         signInGeneration += 1
         signingIn += 1
@@ -205,9 +205,9 @@ final class AppModel {
         let previous = AccountStore.shared.owner()
         // The session is stored only once signed in; another account's data goes then (AccountStore.claim).
         let taken = if let holding {
-            try await Auth.signInHolding(origin: origin, email: email, password: password, phrase: holding.phrase, recoverySalt: holding.recoverySalt)
+            try await Auth.signInHolding(origin: origin, email: email, password: password, phrase: holding.phrase, recoverySalt: holding.recoverySalt, by: by)
         } else {
-            try await Auth.startSignIn(origin: origin, email: email, password: password)
+            try await Auth.startSignIn(origin: origin, email: email, password: password, by: by)
         }
         switch taken {
         case .signedIn(let user):
@@ -231,7 +231,8 @@ final class AppModel {
             sessionClosed()
             if let email = user?.email, !email.isEmpty { lastEmail = email }
             lastOwner = owner
-            SharedKeychain.delete(SharedKeychain.sessionAccount)
+            // The session on screen, never one that Files stored since.
+            if SharedKeychain.session == vault?.api.session { SharedKeychain.delete(SharedKeychain.sessionAccount) }
             user = nil
             vault = nil
             owner = nil
@@ -597,13 +598,12 @@ final class AppModel {
         let owing = owing || AccountStore.shared.owe(owed)
         func run(_ patience: Duration) async -> AccountWipe.Outcome {
             await AccountWipe.run(owed, patience: patience, locations: { still in await FilesDomain.remove(while: still) }) {
-                SharedKeychain.delete(SharedKeychain.sessionAccount)
                 defer {
                     TransferNotices.shared.clear()
                     // The old session's sync and the ledger keys it held leave memory.
                     FamilySync.forget()
                 }
-                return AccountStore.shared.wipe()
+                return AccountWipe.clear()
             }
         }
         var outcome = await run(.seconds(5))
@@ -773,11 +773,11 @@ final class AppModel {
      * Rotates the account key, and leaves the app signed in under it when the rotation's own sign-in
      * went through (`Auth.rotateKeysKit`, which answers a second step with the new phrase).
      */
-    func rotateKeys(password: String, twoStep: StepAnswer?) async throws -> Auth.RotatedKeys {
+    func rotateKeys(as asked: SharedKeychain.Session, password: String, twoStep: StepAnswer?) async throws -> Auth.RotatedKeys {
         guard let email = user?.email else { throw AuthError.message(ErrorWords.generic) }
         signInGeneration += 1
         let previous = AccountStore.shared.owner()
-        let made = try await Auth.rotateKeysKit(email: email, password: password, twoStep: twoStep)
+        let made = try await Auth.rotateKeysKit(as: asked, email: email, password: password, twoStep: twoStep)
         if let user = made.user {
             await anotherAccount(since: previous)
             signedIn(user)

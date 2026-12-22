@@ -144,7 +144,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         fun of(context: Context) = DraftStore(File(context.noBackupFilesDir, DIR))
 
         /* Sign-out, deletion, removal, another account's sign-in (AccountStore.wipe): under LOCK, so no write lands after. */
-        fun deleteAll(noBackup: File) = synchronized(LOCK) {
+        fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
             val folder = File(noBackup, DIR)
             MOVED[folder.absolutePath] = (MOVED[folder.absolutePath] ?: 0L) + 1
             folder.deleteRecursively()

@@ -108,6 +108,156 @@ class DriveViewModelTest {
     }
 
     /*
+     * The server hangs on the sign-out. Sign-in shows all the same, with nothing of the account on the phone by then; someone
+     * signs in, and the server answers. Fails if sign-in shows while the session, a key or the account's files are still here,
+     * or if the late answer ends the session stored since.
+     */
+    @Test
+    fun signInShowsOnceThePhoneIsClearedAndALateLogoutTouchesNothing() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val held = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path == "auth/logout") { asked.countDown(); held.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        try {
+            model.signOut()
+            var early: String? = null
+            eventually("sign-in shows") {
+                (model.state.value.gate == Gate.SIGNED_OUT).also { shown ->
+                    if (shown) early = listOfNotNull(Shared.session(app)?.let { "session" }, Shared.device(app)?.let { "account key" },
+                        com.hushos.app.data.account.AccountStore.of(app).owner()?.let { "files" }).joinToString()
+                }
+            }
+            assertEquals("still here when sign-in showed", "", early)
+            assertTrue("the server was told", asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            val next = first.copy(token = "next", userId = java.util.UUID.randomUUID().toString())
+            com.hushos.app.data.account.AccountStore.of(app).claim(next.userId)
+            Shared.writeSession(app, next)
+            held.countDown()
+            repeat(50) { main(); Thread.sleep(20) }
+            assertEquals("the late answer ended the next session", "next", Shared.session(app)?.token)
+            assertEquals(next.userId, com.hushos.app.data.account.AccountStore.of(app).owner())
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+        }
+    }
+
+    private fun rotated() = com.hushos.app.data.account.Auth.RotatedKeys("new words", org.json.JSONObject().put("wrappingSalt", "salt").put("recoveryVersion", 2), 2, true, null)
+    private fun signInsAsked() = synchronized(server.requests) { server.requests.filter { "auth/login" in it } }
+    private fun settle() = repeat(30) { main(); Thread.sleep(20) }
+
+    /* The same person signed in again on this phone from a file picker, whose session the server knows. */
+    private fun signedInAgain(first: Shared.Session): Shared.Session {
+        server.renewed.add("again")
+        Shared.writeSession(RuntimeEnvironment.getApplication(), first.copy(token = "again"))
+        return first.copy(token = "again")
+    }
+
+    /*
+     * A rotation is with the server when the person signs out; its answer comes with new words and no session. Fails if the
+     * words are lost (at once, or as a file picker's session opens behind them), or if saving them signs in to the account.
+     */
+    @Test
+    fun aRotationsWordsOutliveASignOutAndLeadNoWayBack() {
+        val app = RuntimeEnvironment.getApplication()
+        val (asked, user) = Shared.session(app)!! to model.state.value.user!!
+        model.signOut()
+        eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+        model.rotated(rotated(), asked, stillOpen = false, user, "a password here", model.foreground.stay)
+        assertEquals("new words", model.heldWords?.kit?.phrase)
+        assertEquals("the password is kept", null, model.heldWords?.password)
+        model.heldWordsSaved()
+        settle()
+        assertEquals(null to Gate.SIGNED_OUT, model.heldWords to model.state.value.gate)
+        assertEquals("signed in again", emptyList<String>(), signInsAsked())
+
+        model.rotated(rotated(), asked, stillOpen = false, user, "a password here", model.foreground.stay)
+        signedInAgain(asked)
+        model.resumed()
+        eventually("the picker's session opens") { model.state.value.gate == Gate.SIGNED_IN }
+        assertEquals("lost to the session behind them", "new words", model.heldWords?.kit?.phrase)
+        model.heldWordsSaved()
+        settle()
+        assertEquals("the picker's session ended", "again" to Gate.SIGNED_IN, Shared.session(app)?.token to model.state.value.gate)
+    }
+
+    /*
+     * The sign-ins the app makes by itself, after a password change and once a rotation's words are saved, while a file
+     * picker's session has taken the place of the one they were asked under. That one stays, and opens. Fails if the app signs
+     * in over it, or clears it.
+     */
+    @Test
+    fun theAppsOwnSignInsLeaveASessionStoredSinceAlone() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val user = model.state.value.user!!
+        fun stays(what: String, asked: Shared.Session, act: () -> Unit) {
+            server.requests.clear()
+            val before = model.currentVault
+            act()
+            eventually("$what: the session stored since opens") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault != null && model.currentVault !== before }
+            settle()
+            assertNotEquals(what, asked.token, Shared.session(app)?.token)
+            assertEquals("$what: the app signed in over it", emptyList<String>(), signInsAsked())
+        }
+        model.rotated(rotated(), first, stillOpen = true, user, "a password here", model.foreground.stay)
+        assertEquals("a password here", model.heldWords?.password)
+        val again = signedInAgain(first)
+        stays("a rotation", first) { model.heldWordsSaved() }
+        val from = model.currentVault
+        Shared.writeSession(app, first)
+        stays("a password change", again) { model.viewModelScope.launch { model.signInAfterChange(again, from, first.origin, "me@example.org", "a password here") {} } }
+    }
+
+    /* A password changed, the account still here: the app signs in again. Signed out meanwhile: it asks for nothing. Fails if either is the other. */
+    @Test
+    fun aPasswordChangeSignsInAgainOnlyWhileTheAccountIsHere() {
+        val asked = Shared.session(RuntimeEnvironment.getApplication())!!
+        val from = model.currentVault
+        fun changed() { model.viewModelScope.launch { model.signInAfterChange(asked, from, asked.origin, "me@example.org", "a password here") {} } }
+        val held = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path == "auth/login/start") held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            changed()
+            Thread.sleep(300)
+            main()
+            model.signOut()
+            held.countDown()
+            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+            settle()
+            assertEquals("asked while the account was here", listOf("POST /api/auth/login/start"), signInsAsked())
+            assertTrue("said that a session ended", !model.state.value.signedOutNotice)
+            changed()
+            settle()
+            assertEquals("asked again after the sign-out", 1, signInsAsked().size)
+            assertEquals(Gate.SIGNED_OUT, model.state.value.gate)
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+        }
+    }
+
+    /* The next account signed in from a file picker and queued an upload while this one's drive was on screen. Fails if signing out here stops it. */
+    @Test
+    fun aSignOutStopsNothingTheNextAccountQueued() {
+        val app = RuntimeEnvironment.getApplication()
+        val next = Shared.session(app)!!.copy(token = "next", userId = java.util.UUID.randomUUID().toString())
+        com.hushos.app.data.account.AccountStore.of(app).claim(next.userId)
+        Shared.writeSession(app, next)
+        val work = androidx.work.WorkManager.getInstance(app)
+        val his = androidx.work.OneTimeWorkRequestBuilder<com.hushos.app.data.UploadWorker>().setInitialDelay(1, java.util.concurrent.TimeUnit.HOURS)
+            .addTag(com.hushos.app.data.TransferQueue.TAG).addTag(com.hushos.app.data.TransferQueue.accountTag(next)).build()
+        work.enqueue(his).result.get()
+        server.renewed.add("next")
+        model.signOut()
+        eventually("the next account's drive opens") { model.state.value.gate == Gate.SIGNED_IN }
+        settle()
+        assertEquals("next", Shared.session(app)?.token)
+        assertEquals(androidx.work.WorkInfo.State.ENQUEUED, work.getWorkInfoById(his.id).get()?.state)
+    }
+
+    /*
      * Requests of the first account are out when it signs out and another sign-in takes its place; each is answered 401 then.
      * The new session stays, signed in: the refresh after a trash, a quiet read, a contact act and an account request alike.
      * And while the first account is still the one open, a sign-in stored by a file picker isn't cleared by that account's end.

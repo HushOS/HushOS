@@ -43,6 +43,8 @@ import java.io.File
  */
 class AccountStore(private val files: File, private val cache: File, private val noBackup: File, private val forgetStores: () -> Unit = {}) {
     private val ownerFile = File(files, "account-owner")
+    /* A sign-out begun and not finished: there from before anything of the account goes until all of it went. Nobody is signed in while it is (Shared.session). */
+    private val leavingFile = File(files, LEAVING)
 
     /* The account whose data is on the phone, or null when none is recorded. */
     fun owner(): String? = ownerFile.takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
@@ -66,8 +68,24 @@ class AccountStore(private val files: File, private val cache: File, private val
         if (owner() == null) { files.mkdirs(); ownerFile.writeText(userId) }
     }
 
-    /* Sign-out and account deletion: every account file, decrypted or not, and the owner. */
-    fun wipe(keepRecoveryFor: String? = null) {
+    /*
+     * The account leaves the phone: its session and keys (`keys`, whether they are gone from disk), then its files, whatever
+     * became of the keys. Whether all of it went; cut short or refused, the mark stays, and the next start tries again.
+     */
+    fun leave(keepRecoveryFor: String? = null, keys: () -> Boolean): Boolean {
+        val marked = mark()
+        val keysGone = keys()
+        val gone = wipe(keepRecoveryFor) && keysGone
+        // Refused before (a full disk), written now that the files went.
+        if (!gone && !marked) mark()
+        return gone && (leavingFile.delete() || !leavingFile.exists())
+    }
+
+    private fun mark(): Boolean = runCatching { files.mkdirs(); leavingFile.writeText("") }.isSuccess
+
+    /* Sign-out and account deletion: every account file, decrypted or not, and the owner. Whether all of them went: the disk can refuse. */
+    fun wipe(keepRecoveryFor: String? = null): Boolean {
+        var gone = true
         // No file tool goes on reading the account's files, and none starts. The results runs
         // handed on are the save path's to drop; the budget they were counted in starts empty.
         ToolRuns.shared.cancelAll()
@@ -82,30 +100,36 @@ class AccountStore(private val files: File, private val cache: File, private val
         // with ACCOUNT_FILES below).
         SaveRuns.abandonAll()
         SaveRunJournal.endAccount(files)
-        for (name in ACCOUNT_FILES) File(files, name).deleteRecursively()
+        for (name in ACCOUNT_FILES) gone = File(files, name).deleteRecursively() && gone
         // What this process held of the account's saves (numbers given, bounds last read) goes with them.
         WriteBacks.forgetHere()
         // The rollback marks, sealed, and the plaintext file earlier versions kept across sign-outs: a phone signed back
         // in trusts the server as a new device does, the cost the web accepted too (docs/integrity-design.md).
-        SettingsMark.deleteAll(noBackup)
+        gone = SettingsMark.deleteAll(noBackup) && gone
         // The contact guard too, under its own lock, so an act's write that waited through the sign-out writes nothing back:
         // signed back in, this phone trusts the settings' contacts as a new device does (docs/optional-verification.md 2.8).
-        ContactGuard.deleteAll(noBackup)
+        gone = ContactGuard.deleteAll(noBackup) && gone
         // The editor's drafts, sealed: nothing typed and not saved outlives the account here.
-        DraftStore.deleteAll(noBackup)
+        gone = DraftStore.deleteAll(noBackup) && gone
         // Sign-out and removal: no recovery waits any more. Another account signing in keeps only its own (claim).
         RecoveryWords.keepOnlyFor(keepRecoveryFor)
         // The cache is all account data (opened files, links, the Files app's copies and
         // thumbnails, staged uploads, photos, the recovery kit) except JNA's native library.
-        cache.listFiles()?.filterNot { it.name.startsWith("jna") }?.forEach { it.deleteRecursively() }
+        cache.listFiles()?.filterNot { it.name.startsWith("jna") }?.forEach { gone = it.deleteRecursively() && gone }
         // The families' device records and joins records after the copies they tie to their families: a stop in between
         // never leaves family copies with nothing that names them. The family guard went with the contact guard's folder.
-        FamilyRecords.deleteAll(noBackup)
+        gone = FamilyRecords.deleteAll(noBackup) && gone
         forgetStores()
-        ownerFile.delete()
+        return (ownerFile.delete() || !ownerFile.exists()) && gone
     }
 
     companion object {
+        private const val LEAVING = "account-leaving"
+
+        /* Whether some of an account that signed out is still here. */
+        fun leaving(context: Context): Boolean = leaving(context.filesDir)
+        internal fun leaving(files: File): Boolean = File(files, LEAVING).exists()
+
         /*
          * Under filesDir: kept files, the upload queue's copies, the node-to-parent index, failed transfers and the ones
          * awaiting a notification, and the upload reservations ledger: another account's session can't settle them (a

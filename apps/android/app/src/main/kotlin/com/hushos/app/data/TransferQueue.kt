@@ -223,6 +223,11 @@ object TransferQueue {
         java.security.MessageDigest.getInstance("SHA-256").digest(("hushos-account|" + session.userId.lowercase()).toByteArray())
             .take(12).joinToString("") { "%02x".format(it) }
 
+    /* `session`'s account leaves the phone: every job it queued stops, and nobody else's. Returns once the stop is recorded, so none starts in the wipe. */
+    fun cancelAccount(context: Context, session: Shared.Session) {
+        runCatching { WorkManager.getInstance(context).cancelAllWorkByTag(accountTag(session)).result.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+    }
+
     /* Whether the job tagged `tags` belongs to the account signed in now (an untagged one: whether anyone is). */
     internal fun sessionCurrent(context: Context, tags: Set<String>): Boolean {
         val now = Shared.session(context) ?: return false
