@@ -1,0 +1,33 @@
+apps/web/src/components/families/family-sharing.test.tsx
+  s_4677cab5ae2f49::t_938f7e11c7c736 83-88,96-99,116
+apps/web/src/components/families/family-sharing.tsx
+  s_4677cab5ae2f49::t_8e050482c904b8 37-38,44,118,124,144
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_a49b4e4b3ad5d9 44
+docs/folder-capabilities.md
+  s_4677cab5ae2f49::t_18cc03af39a28a 36
+docs/groups-design.md
+  s_4677cab5ae2f49::t_e298bf4b01b19a 1586
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_30506e734a7340 587
+e2e/family-share-list.spec.ts
+  s_4677cab5ae2f49::t_ed6efce78c859f 136
+e2e/family-sharing.spec.ts
+  s_4677cab5ae2f49::t_c4875237ad1eba 148-149,151,162,233,240-245,521
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "522abb5e6f2b60a75144c3d707a1eab61d9a0fa8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

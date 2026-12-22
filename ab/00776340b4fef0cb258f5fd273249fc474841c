@@ -1,0 +1,21 @@
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_c641200aac21c1 164-172
+apps/web/src/routes/_authenticated/app/_drive/family/_page/folders/index.tsx
+  s_4677cab5ae2f49::t_952765d0906788 3,37-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ab00776340b4fef0cb258f5fd273249fc474841c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
