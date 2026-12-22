@@ -60,6 +60,12 @@ extension OnFakeDrive {
             }
         }
 
+        private final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func first() -> Bool { lock.withLock { defer { done = true }; return !done } }
+        }
+
         private static func isPending(_ end: RemovalEnd) -> Bool { end == .pending(later) }
 
         private static func answers(_ m: Managed, _ answers: [@Sendable ([String: Any]) -> (Int, Any)?]) {
@@ -300,15 +306,25 @@ extension OnFakeDrive {
         }
 
         /*
-         * The very first read of the family gets no answer: the removal is kept already, and goes on at the next open. While the
-         * server stays silent there it is kept on. Fails if "keeps the change" is said with nothing kept.
+         * The very first read of the family gets no answer: the removal is on disk before that read is asked, and goes on at the
+         * next open. While the server stays silent there it is kept on. Fails if "keeps the change" is said with nothing kept, or
+         * an app stopped on the way forgets it.
          */
         @Test func aRemovalIsKeptBeforeAnythingIsAsked() async throws {
             let m = try await Self.family()
             defer { m.phone.done() }
             let entry = try await Self.entry(m)
-            m.server.lock.withLock { m.server.rostersFail = true }
+            let server = m.server
+            server.lock.withLock { server.rostersFail = true }
+            let (kept, records, me, groupId) = (Once(), m.phone.records, m.me, m.family.groupId)
+            server.lock.withLock {
+                server.manage.beforeAnswer = { _, _ in
+                    if (try? records.removals(userId: me, groupId: groupId))?.isEmpty == true { _ = kept.first() }
+                }
+            }
             #expect(Self.isPending(try await Self.remove(m, as: entry)))
+            server.lock.withLock { server.manage.beforeAnswer = nil }
+            #expect(kept.first(), "asked the server before the removal was on disk")
             #expect(Self.paused(m).isEmpty)
             #expect(try Self.intents(m).map(\.userId) == [Self.grace(m)])
             #expect(try await FamilyManageTests.quickly { try await m.phone.sync.resumeOutbox(m.family.groupId) }.isEmpty)
@@ -404,9 +420,9 @@ extension OnFakeDrive {
         }
 
         /*
-         * Her entry changed since it was confirmed: before a removal goes on at the next open, or right before the call is
-         * signed (as the pause is placed again). Nothing is signed, and she is never said to be gone. Fails if a removal takes
-         * whatever membership she has by then.
+         * Her entry changed since it was confirmed: before a removal goes on at the next open, or after its last look, as the call
+         * is signed. Nothing is signed, and she is never said to be gone. Fails if a removal takes whatever membership she has by
+         * then.
          */
         @Test(arguments: [true, false]) func aRemovalNeverActsOnAMembershipNobodyConfirmed(relaunch: Bool) async throws {
             let m = try await Self.family()
@@ -424,14 +440,13 @@ extension OnFakeDrive {
                 #expect(Self.paused(m).isEmpty)
                 #expect(try await Self.isIn(m, on: next.phone))
             } else {
-                server.lock.withLock {
-                    server.manage.beforeAnswer = { method, path in
-                        guard method == "POST", path.hasSuffix("/hold"), server.lock.withLock({ server.manage.paused.count }) == 1 else { return }
-                        try? server.creatorSetsRoles([grace: [.billing]])
-                    }
+                let signing = Once()
+                server.onRosters = {
+                    guard server.lock.withLock({ server.manage.paused.count }) == 2, signing.first() else { return }
+                    try? server.creatorSetsRoles([grace: [.billing]])
                 }
                 #expect(try await Self.remove(m, as: entry) == .moved)
-                server.lock.withLock { server.manage.beforeAnswer = nil }
+                #expect(!signing.first(), "nothing changed")
                 #expect(try await Self.isIn(m))
             }
             #expect(Self.raw(m).isEmpty)
@@ -440,18 +455,23 @@ extension OnFakeDrive {
 
         /*
          * Taking managing from her landed and nobody heard: in the next process her entry as that left it is still the one
-         * confirmed, and she is removed. Fails if the removal is given up as changed, or known only to the process that began it.
+         * confirmed, and she is removed. What it leaves, and the call, are on disk with the removal before the call is sent.
+         * Fails if the removal is given up as changed, or an app stopped as it is sent would give it up.
          */
         @Test func aRemovalWhoseFirstStepLandedUnheardGoesOn() async throws {
             let m = try await Self.family(managing: true)
             defer { m.phone.done() }
             let (server, grace) = (m.server, Self.grace(m))
+            let (unnoted, records, me, groupId) = (Once(), m.phone.records, m.me, m.family.groupId)
             let lands: @Sendable ([String: Any]) -> (Int, Any)? = { body in
+                let (noted, call) = ((try? records.removals(userId: me, groupId: groupId))?.first, (try? records.outboxList(userId: me, groupId: groupId))?.first)
+                if noted?.demoted == nil || noted?.outboxId != call?.outboxId.lowercased() { _ = unnoted.first() }
                 server.lock.withLock { _ = server.apply(body, userId: grace) }
                 return (503, ["message": "HushOS is temporarily unavailable."])
             }
             server.lock.withLock { server.manage.memberAnswers = [lands, Self.noAnswer, Self.noAnswer] }
             #expect(Self.isPending(try await Self.remove(m, demote: true)))
+            #expect(unnoted.first(), "sent before the removal knew it")
             #expect(Self.raw(m).isEmpty)
             let next = try await Self.relaunched(m)
             defer { next.phone.done() }
