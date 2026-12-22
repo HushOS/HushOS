@@ -4,9 +4,8 @@ export type AuthUser = { id: string; name: string; email: string };
 
 export type SessionUser = AuthUser & { credentialVersion: number; role: 'member' | 'admin' };
 
-/* Carried from a pricing or referral link into the account being created. */
 /*
- * What a signup carries from the page it began on: the plan chosen, a code, where it came from,
+ * What a signup carries from a pricing or referral link: the plan chosen, a code, where it came from,
  * and, for a family tier, the currency it was shown in (three lowercase letters) and for how many
  * people.
  */
