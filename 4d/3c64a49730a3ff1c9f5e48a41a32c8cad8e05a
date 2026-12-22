@@ -1,0 +1,23 @@
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_6c8d6f896124a9 204-209
+packages/groups/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_4afb9271ec066e 12,16-23,48,140-174,320-368
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_5cc071083f7c5a 465-469,471-477,644-646,706-709
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d3c64a49730a3ff1c9f5e48a41a32c8cad8e05a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
