@@ -1445,7 +1445,7 @@ describe('a workspace refused, then asked again while offline', () => {
             ...s.api,
             changes: async () => {
                 throw answer === 'refuse'
-                    ? new DriveApiError('Not found.', 'not-found', 403)
+                    ? new DriveApiError('Not found.', 'not-found', 404)
                     : new Error('Failed to fetch');
             },
         } as DriveApi;
@@ -1583,8 +1583,7 @@ describe('work under way when access is withdrawn or Drive locks', () => {
         const api = {
             ...s.api,
             changes: async (ws: string, since: number, limit?: number) => {
-                if (limit === undefined)
-                    throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+                if (limit === undefined) throw new DriveApiError('Not found.', 'not-found', 404);
                 const page = await changes(ws, since, limit);
                 if (calls++ === 0) await late;
                 return page;
@@ -1595,7 +1594,7 @@ describe('work under way when access is withdrawn or Drive locks', () => {
         await expect.poll(() => calls).toBe(1);
         const polling = client.changesSince(WS, 0);
         answer();
-        await expect(polling).rejects.toThrow('Forbidden.');
+        await expect(polling).rejects.toThrow('Not found.');
         await building;
 
         expect(client.catalogueState.phase).toBe('failed');
@@ -1621,8 +1620,7 @@ describe('a build asked for again while a refusal is withdrawing the copy', () =
         const api = {
             ...s.api,
             changes: async (ws: string, since: number, limit?: number) => {
-                if (limit === undefined)
-                    throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+                if (limit === undefined) throw new DriveApiError('Not found.', 'not-found', 404);
                 if (offline) throw new Error('Failed to fetch');
                 await late;
                 return changes(ws, since, limit);
@@ -2680,9 +2678,9 @@ describe('the write gate', () => {
         // the keys it opened.
         const changes = base.changes.bind(base);
         base.changes = async () => {
-            throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+            throw new DriveApiError('Not found.', 'not-found', 404);
         };
-        await expect(client.changesSince(WS, 0)).rejects.toThrow('Forbidden.');
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Not found.');
         expect(await mirror.cursor(WS)).toBe(0);
         base.changes = changes;
 

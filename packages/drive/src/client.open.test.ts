@@ -332,6 +332,90 @@ describe('a reload with the workspace kept on the device', () => {
     });
 });
 
+/*
+ * A second step falls due while the drive is open: every Drive request answers 403 `forbidden`, which is about the session.
+ * What is drawn stays, and so does the copy the next load draws from. The server's 404 for the drive, and a session that
+ * ended, still take both. Fails if a second step that is due empties the app, or if a refusal no longer does.
+ */
+describe('a second step that falls due while the drive is open', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const due = new DriveApiError('This needs your second step.', 'forbidden', 403);
+    const page: ChangeFeed = {
+        changes: [root, child].map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    };
+    const endings = [
+        ['the drive is gone', new DriveApiError('Not found.', 'not-found', 404)],
+        ['the session ended', new DriveApiError('Sign in again.', 'forbidden', 401)],
+    ] as const;
+
+    async function drawnFrom(mirror: TreeMirror, answer: () => Error | null) {
+        const asked = async <T>(value: T) => {
+            const error = answer();
+            if (error) throw error;
+            return value;
+        };
+        const h = await setup('saved', {
+            mirror,
+            api: { workspace: () => asked(view('saved')), changes: () => asked(page) },
+        });
+        h.identity.resolve();
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        await h.client.buildCatalogue(WS);
+        const drawn = () => h.client.localListing('root')?.children.map((node) => node.id) ?? null;
+        return { ...h, told, drawn };
+    }
+    const onDevice = async (mirror: TreeMirror) => ({
+        workspace: (await mirror.savedWorkspace!(USER))?.workspaceId ?? null,
+        rows: (await mirror.rows(WS)).length,
+    });
+
+    test.each(endings)('heard by the feed: nothing goes, until %s', async (_, ending) => {
+        let error: Error | null = null;
+        const mirror = createMemoryMirror();
+        const h = await drawnFrom(mirror, () => error);
+        await h.client.ready();
+        expect(h.drawn()).toEqual(['notes']);
+
+        error = due;
+        await expect(h.client.changesSince(WS, 2)).rejects.toBe(due);
+        await expect(h.client.catchUp()).rejects.toBe(due);
+        expect(h.drawn()).toEqual(['notes']);
+        expect(h.client.workspace?.workspaceId).toBe(WS);
+        expect(h.told).toEqual([]);
+        expect(await onDevice(mirror)).toEqual({ workspace: WS, rows: 2 });
+
+        error = ending;
+        await expect(h.client.changesSince(WS, 2)).rejects.toBe(ending);
+        expect(h.drawn()).toBeNull();
+        expect(h.told).toEqual([{ error: ending }]);
+        expect(await onDevice(mirror)).toEqual({ workspace: null, rows: 0 });
+    });
+
+    test.each(endings)('heard as the next load opens: it draws, until %s', async (_, ending) => {
+        const mirror = createMemoryMirror();
+        await drawnFrom(mirror, () => null);
+
+        const load = await drawnFrom(mirror, () => due);
+        await expect(load.client.ready()).rejects.toBe(due);
+        expect(load.drawn()).toEqual(['notes']);
+        expect(load.told).toEqual([]);
+        expect(await onDevice(mirror)).toEqual({ workspace: WS, rows: 2 });
+
+        const next = await drawnFrom(mirror, () => ending);
+        await vi.waitFor(async () =>
+            expect(await onDevice(mirror)).toEqual({ workspace: null, rows: 0 }),
+        );
+        expect(next.drawn()).toBeNull();
+    });
+});
+
 describe('a server that refuses what was drawn', () => {
     test('before the identity opens: writes stay shut, though the identity opens after', async () => {
         const h = await setup();
@@ -507,7 +591,7 @@ describe('changes asked of the server', () => {
     test('a refusal on the feed while the workspace is asked for stands over its late answer', async () => {
         let asked = 0;
         const later = deferred<ReturnType<typeof view>>();
-        const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        const refusal = new DriveApiError('Not found.', 'not-found', 404);
         const h = await setup('saved', {
             api: {
                 workspace: () => (++asked === 1 ? later.promise : Promise.reject(refusal)),
@@ -641,7 +725,7 @@ describe('an open the lock overtook, another account’s unlock after it', () =>
 
 describe('an own-drive operation and the drive it was asked of', () => {
     const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
-    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+    const refusal = new DriveApiError('Not found.', 'not-found', 404);
     const ledger = () => {
         const removed: string[] = [];
         return {
@@ -827,7 +911,7 @@ describe('what was asked of a drive the server replaced', () => {
         const later = deferred<ReturnType<typeof view>>();
         const sent: string[] = [];
         let told = 0;
-        const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        const refusal = new DriveApiError('Not found.', 'not-found', 404);
         let client!: ReturnType<typeof createDriveClient>;
         const stop = new AbortController();
         const h = await setup('saved', {
@@ -883,7 +967,7 @@ describe('after a confirmation that failed', () => {
         head: 2,
         droppedThrough: 0,
     });
-    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+    const refusal = new DriveApiError('Not found.', 'not-found', 404);
 
     test('rows whose checks waited on it are checked once it stands, and are found', async () => {
         let reachable = false;
@@ -988,7 +1072,7 @@ describe('readiness coming back, and a refusal heard on the feed', () => {
         head: 2,
         droppedThrough: 0,
     });
-    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+    const refusal = new DriveApiError('Not found.', 'not-found', 404);
 
     test('rows checked again once the identity, failing after the drive confirmed, opens', async () => {
         let opens = false;
