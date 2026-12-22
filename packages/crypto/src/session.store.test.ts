@@ -26,6 +26,7 @@ import { createCryptoSession, type SessionHooks } from './session';
  */
 
 const USER = '11111111-1111-4111-8111-111111111111';
+const RELATIVE = '33333333-3333-4333-8333-333333333333';
 const WS = '22222222-2222-4222-8222-222222222222';
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const FOLDER = uuid(1);
@@ -58,8 +59,11 @@ beforeEach(() => {
             if (signal.aborted) return reject(gone());
             const body = new ReadableStream<Uint8Array>({
                 start(controller) {
-                    const head = () =>
-                        resolve(new Response(body as BodyInit | undefined, { status: 206 }));
+                    let headed = false;
+                    const head = () => {
+                        if (!headed) resolve(new Response(body, { status: 206 }));
+                        headed = true;
+                    };
                     const stream = {
                         push: (bytes: Uint8Array) => (controller.enqueue(bytes.slice()), head()),
                         end: () => controller.close(),
@@ -96,6 +100,8 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+const rows = [FOLDER, FILE, ...PHOTOS];
+
 /* A session with a folder open, a text file and twenty photos in it, sealed as an upload seals them. */
 async function opened() {
     const root = crypto.getRandomValues(new Uint8Array(32));
@@ -123,25 +129,31 @@ async function opened() {
         await call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant });
     };
     await unlock();
+    const openRows = (which: string[]) =>
+        call('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: which.map((node) => {
+                const { keyEnvelope, metadataEnvelope } = nodes[rows.indexOf(node)]!;
+                return {
+                    id: node,
+                    parentId: node === FOLDER ? WS : FOLDER,
+                    parentKeyEpoch: 1,
+                    keyEpoch: 1,
+                    keyEnvelope,
+                    metadataVersion: 1,
+                    metadataEnvelope,
+                };
+            }),
+        });
     const signInAgain = () =>
         // All asked at once, so that nothing asked before finds a gap between them.
         Promise.all([
             call('restore', { deviceKey, bundle }),
             call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant }),
-            call('driveOpenNodes', {
-                workspaceId: WS,
-                nodes: [FOLDER, FILE, PHOTOS[0]!].map((node, at) => ({
-                    id: node,
-                    parentId: at === 0 ? WS : FOLDER,
-                    parentKeyEpoch: 1,
-                    keyEpoch: 1,
-                    keyEnvelope: nodes[at]!.keyEnvelope,
-                    metadataVersion: 1,
-                    metadataEnvelope: nodes[at]!.metadataEnvelope,
-                })),
-            }),
+            openRows([FOLDER, FILE, PHOTOS[0]!]),
         ]);
-    await call('identityOpen', { userId: USER, identity: await createIdentity(root, USER) });
+    const identity = await createIdentity(root, USER);
+    await call('identityOpen', { userId: USER, identity });
     const meta = (name: string) => ({ name, mime: null, size: null, modified: null });
     const { nodes } = (await call('driveCreateNodes', {
         workspaceId: WS,
@@ -169,6 +181,43 @@ async function opened() {
         await openWorkspaceKey(root, USER, grant),
         { workspaceId: WS, nodeId: FOLDER, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
     );
+    /* The folder is shared with a relative, who signs in on this device with nobody having locked it. */
+    const relativeRoot = crypto.getRandomValues(new Uint8Array(32));
+    const relative = await createIdentity(relativeRoot, RELATIVE);
+    const relativeBundle = await rememberAccountKey(relativeRoot, deviceKey, {
+        userId: RELATIVE,
+        keyVersion: 1,
+        credentialVersion: 1,
+        deviceKeyId: 'device',
+    });
+    const { shareEnvelope } = (await call('driveSealShare', {
+        workspaceId: WS,
+        nodeId: FOLDER,
+        keyEpoch: 1,
+        granterUserId: USER,
+        granteeUserId: RELATIVE,
+        granteePublicKey: relative.encryptionPublicKey,
+        granteeKemPublicKey: relative.kem!.publicKey,
+    })) as { shareEnvelope: string };
+    /* `started`: the moment the device becomes theirs. */
+    const relativeSignsIn = (started?: () => void) =>
+        Promise.all([
+            call('restore', { deviceKey, bundle: relativeBundle }, { started }),
+            call('identityOpen', { userId: RELATIVE, identity: relative }),
+            call('driveOpenShare', {
+                workspaceId: WS,
+                nodeId: FOLDER,
+                keyEpoch: 1,
+                granterUserId: USER,
+                granterSigningPublicKey: identity.signingPublicKey,
+                granterMlDsaPublicKey: identity.mlDsa!.publicKey,
+                granteeUserId: RELATIVE,
+                shareEnvelope,
+                prevShareEnvelope: null,
+                prevKeyEpoch: null,
+            }),
+            openRows([FILE, PHOTOS[0]!]),
+        ]);
     async function sealed(nodeId: string, at: number, plaintext: Uint8Array, webp?: Uint8Array) {
         const key = await openNodeKey(decode(nodes[at]!.keyEnvelope, 72), folderKey, {
             workspaceId: WS,
@@ -231,7 +280,18 @@ async function opened() {
     /* Asked of the folder's keys: it answers only when the queue is free. */
     const folderAnswers = () =>
         call('driveDraftSlot', { userId: USER, workspaceId: WS, nodeId: FILE });
-    return { session, call, unlock, signInAgain, file, photo, sealed, chunk, folderAnswers };
+    return {
+        session,
+        call,
+        unlock,
+        signInAgain,
+        relativeSignsIn,
+        file,
+        photo,
+        sealed,
+        chunk,
+        folderAnswers,
+    };
 }
 
 describe('a read from the store', () => {
@@ -268,6 +328,69 @@ describe('a read from the store', () => {
         }
     });
 
+    test('keeps its place until it is opened: at most three chunks of a file wait in memory', async () => {
+        const { call, file, chunk } = await opened();
+        await call('driveDownloadOpen', { reader: 'viewer', ...file.input });
+        // The queue is busy: a chunk of an upload whose bytes have not come yet.
+        await call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: FILE,
+            keyEpoch: 1,
+            versionId: uuid(50),
+            objectId: uuid(51),
+            plaintextSize: 5,
+            thumbnail: null,
+        });
+        const chunks = Array.from({ length: 5 }, () => chunk());
+        await vi.waitFor(() => expect(store).toHaveLength(3));
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        class Slow extends Blob {
+            override slice() {
+                const arrayBuffer = () => gate.then(() => new ArrayBuffer(5));
+                return { arrayBuffer } as unknown as Blob;
+            }
+        }
+        const busy = call('driveUploadEncrypt', {
+            objectId: uuid(51),
+            file: new Slow([new Uint8Array(5)]),
+            index: 0,
+        });
+        for (const request of store) request.answer(file.object);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(store).toHaveLength(3);
+        release();
+        await busy;
+        await vi.waitFor(() => expect(store).toHaveLength(5));
+        for (const request of store.slice(3)) request.answer(file.object);
+        for (const each of chunks) await expect(each).resolves.toMatchObject({ ok: true });
+    });
+
+    test('kept alive a byte at a time is given up all the same, and lets the next one go', async () => {
+        const { call, photo } = await opened();
+        const first = await photo(0);
+        vi.useFakeTimers();
+        const kept = Array.from({ length: 7 }, (_, which) =>
+            call('driveThumbnailFetch', { ...first.input, url: `https://store/t${which}` }).then(
+                () => 'shown',
+                (error: Error) => error.message,
+            ),
+        );
+        await vi.waitFor(() => expect(store).toHaveLength(6));
+        const slow = store.slice();
+        const begun = Date.now();
+        while (store.length === 6 && Date.now() - begun < 10 * 60_000) {
+            for (const [at, { stream, stopped }] of slow.entries())
+                if (!stopped) stream.push(first.object.subarray(at, at + 1));
+            await vi.advanceTimersByTimeAsync(READ_SILENCE_MS - 5000);
+        }
+        expect(store).toHaveLength(7);
+        expect(Date.now() - begun).toBeLessThan(3 * 60_000);
+        store[6]!.answer(first.object);
+        await expect(kept[6]).resolves.toBe('shown');
+        for (const each of kept.slice(0, 6)) await expect(each).resolves.toContain('timed out');
+    });
+
     test('is stopped by a lock, and leaves alone what is signed in after it', async () => {
         const { session, call, unlock, file, photo, chunk, folderAnswers } = await opened();
         const first = await photo(0);
@@ -301,11 +424,12 @@ describe('a read from the store', () => {
 
     /*
      * The narrowest case: every byte is in, and the session ends in the moment before the second
-     * turn is taken. A sign-in right after has the folder open again by the time that turn comes, so
-     * the keys are all there, and only the turn's own check stands between them and what the ended
-     * session asked for. The moment is a few microtasks wide: the end comes after each number of them.
+     * turn is taken. Whoever is there right after (the same person, or a relative the folder is
+     * shared with, whose sign-in comes without a lock) has the folder open by the time that turn
+     * comes, so the keys are all there, and only the turn's own check stands between them and what
+     * the ended session asked for. The moment is a few microtasks wide: the end comes after each number of them.
      */
-    test.each(['a sign-out and a sign-in', 'a lock'])(
+    test.each(['a sign-out and a sign-in', 'another account with the same folder', 'a lock'])(
         'overtaken by %s between its two turns, is not opened with the keys that are there',
         async (end) => {
             const opens = vi.spyOn(sodium, 'crypto_aead_xchacha20poly1305_ietf_decrypt');
@@ -316,7 +440,7 @@ describe('a read from the store', () => {
             let overtaken = 0;
             let ahead = 0;
             for (let ticks = 0; ticks < 24; ticks++) {
-                const { session, call, signInAgain, photo } = await opened();
+                const { session, call, signInAgain, relativeSignsIn, photo } = await opened();
                 const first = await photo(0);
                 store = [];
                 // Each turn begins by reading the wrapped key, which tells here when the second has.
@@ -336,7 +460,7 @@ describe('a read from the store', () => {
                 });
                 const settled = read.catch(() => null);
                 await vi.waitFor(() => expect(store).toHaveLength(1));
-                const before = pictures();
+                let before = pictures();
                 const firstTurn = turns;
                 store[0]!.answer(first.object);
                 for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
@@ -347,9 +471,29 @@ describe('a read from the store', () => {
                     continue;
                 }
                 if (end === 'a lock') session.lockBegins();
-                else {
+                else if (end === 'a sign-out and a sign-in') {
                     session.reset();
                     await signInAgain();
+                } else {
+                    let turnsThen = firstTurn;
+                    await relativeSignsIn(() => (turnsThen = turns));
+                    await settled;
+                    if (turnsThen > firstTurn) {
+                        // Its second turn was already in the queue, before the device was theirs.
+                        ahead++;
+                        continue;
+                    }
+                    expect(pictures(), `opened ${ticks} microtasks after`).toBe(before);
+                    // The folder's key is theirs too: the same picture opens for them, asked anew.
+                    const own = call('driveThumbnailFetch', {
+                        ...first.input,
+                        url: 'https://store/own',
+                    });
+                    await vi.waitFor(() => expect(asked('https://store/own')).toHaveLength(1));
+                    asked('https://store/own')[0]!.answer(first.object);
+                    await expect(own).resolves.toEqual({ plaintext: WEBP });
+                    opens.mockClear();
+                    before = 0;
                 }
                 await expect(read).rejects.toThrow();
                 await new Promise((resolve) => setTimeout(resolve, 5));
@@ -382,7 +526,7 @@ describe('a read from the store', () => {
         const opening = call('driveDownloadOpen', { reader: 'viewer', ...other.input });
         store[1]!.answer(file.object);
         await Promise.all([closing, opening]);
-        await expect(late).resolves.toMatchObject({ ok: false, message: 'Cancelled.' });
+        await expect(late).rejects.toThrow('Cancelled');
     });
 
     test('dropped part-way, or silent for a minute, may be tried again; the page hears it is alive', async () => {

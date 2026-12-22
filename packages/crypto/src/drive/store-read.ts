@@ -7,6 +7,14 @@
 /* A read is given up after this long with no byte of it arriving; the caller may try again. */
 export const READ_SILENCE_MS = 60_000;
 /*
+ * And however it goes, after a minute and the time its bytes take at this many a second: far below
+ * any line that is of use (64 kbit/s, for each of several at once), so only a store that keeps a
+ * read alive byte by byte meets it. A thumbnail has just over a minute, a chunk some eighteen.
+ */
+export const READ_FLOOR_BYTES_PER_SECOND = 8 * 1024;
+export const readLimitMs = (bytes: number) =>
+    READ_SILENCE_MS + (bytes / READ_FLOOR_BYTES_PER_SECOND) * 1000;
+/*
  * From a read's first turn to its answer (a slot waited for, the store, its second turn), the worker
  * tells the page it is still alive this often: well under the 60 s after which the page locks.
  */
@@ -34,6 +42,7 @@ export async function readRange(
     const stop = () => request.abort();
     signal.addEventListener('abort', stop);
     let quiet = setTimeout(stop, READ_SILENCE_MS);
+    const limit = setTimeout(stop, readLimitMs(expected));
     const heard = () => {
         clearTimeout(quiet);
         quiet = setTimeout(stop, READ_SILENCE_MS);
@@ -102,6 +111,7 @@ export async function readRange(
         };
     } finally {
         clearTimeout(quiet);
+        clearTimeout(limit);
         signal.removeEventListener('abort', stop);
     }
 }
