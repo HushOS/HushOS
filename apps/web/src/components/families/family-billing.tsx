@@ -943,6 +943,7 @@ function PlanSection(props: Inner) {
 
     return (
         <SettingsGroup
+            // Keep this word: the Terms say a plan is switched or cancelled "from Billing".
             title="Billing"
             description={
                 access === 'billing' ? 'Only the person who pays can change it.' : undefined

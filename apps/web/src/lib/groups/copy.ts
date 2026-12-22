@@ -128,7 +128,7 @@ export function refusalCopy(
                 case 'cap':
                     return `The plan for ${family} allows no more members.`;
                 case 'canceling':
-                    return `The plan for ${family} is ending, so nobody can join. Resume it first.`;
+                    return 'The plan is set to end, so nobody new can join. Resume it under Plan and storage first.';
                 case 'declined':
                     return 'Your bank declined the charge. Nothing was charged and nobody was let in.';
                 case 'confirm':
@@ -169,12 +169,13 @@ export function refusalCopy(
             return 'Their files don’t fit in the family’s free space. Free up space or choose a bigger plan first.';
         case 'organizer':
             return ORGANIZER_FIRST;
-        // The payer of a live plan can't leave or be removed until it is cancelled, under Billing
-        // on this page (through the billing portal). Removing them names them; leaving doesn't.
+        // The payer of a live plan can't leave or be removed until it is cancelled, under Plan and
+        // storage on the family's page (through the billing portal). Removing them names them;
+        // leaving doesn't.
         case 'payer':
             return ctx.person
                 ? `${ctx.person} pays for the family’s plan. They must cancel it before you can remove them.`
-                : `You pay for the family’s plan. Cancel it first, under Plan and storage.`;
+                : `You pay for the family’s plan. Cancel it under Plan and storage first.`;
         case 'last-holder':
             return MANAGER_FIRST;
         case 'unsupported':

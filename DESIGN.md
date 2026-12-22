@@ -791,7 +791,7 @@ The voice is plain, calm and specific. Sentence case. Contractions are fine. One
         - "Maya Lindqvist (maya@…) pays for the family and can add a place." (a refused Let them in, for anyone else)
         - "The family’s plan ends on 17 Nov" ("After that, nobody can upload to the family folders. Nothing is deleted."), "The family’s plan ended on 3 Oct" ("Until it’s renewed, nobody can join or add to the family folders, and everyone uses their own storage. Nothing has been deleted."), "The family’s last payment didn’t go through" (for `billing` holders only)
         - "Nobody can join Lindqvist family until it has a plan. Then this invitation works again." (accepting an invitation while the family has no plan)
-        - a payer who leaves or is removed is told to cancel it under Billing on the family's page
+        - a payer who leaves or is removed is told to cancel it under Plan and storage
         - The server's refusals (declined, confirm with the bank, the caps, payer) are shown in its own words.
     - Family on the pricing page (public, only where the server serves families and sells plans, following the page's currency and Monthly or Yearly):
         - "Storage for up to 20 people, and folders you share." (the section's heading, at the page's section scale, with no label above it; the most a family can have). The section is the page's own ground, not a box: its tier cards are filled like the personal ones
