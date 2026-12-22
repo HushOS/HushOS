@@ -511,7 +511,7 @@ extension Vault {
         var body: [String: Any] = ["workspaceId": item.node.workspaceId, "keyEpoch": link.keyEpoch]
         if let password {
             guard let nodeKey = linkKey(of: item, at: link.keyEpoch), let sealed = link.secretEnvelope else {
-                throw DriveAPIError.server(400, "This link’s password can’t be changed. Turn it off and make a new one.")
+                throw DriveAPIError.server(400, "This link can’t be changed. Make a new one.")
             }
             try LinkKdf.check(link.kdfVersion)
             let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: link.keyEpoch, linkId: link.id)

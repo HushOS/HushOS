@@ -95,7 +95,7 @@ const OWN_WORKSPACE: &str = "This was refused: it claims to be a folder of your 
 pub(crate) const NO_CHAIN: &str = "Check the family’s member list first.";
 pub(crate) const NOT_THE_FAMILYS: &str = "This folder does not belong to the family.";
 pub(crate) const NOT_LISTED: &str = "This folder is not on the family’s member list.";
-const ITEM_CHANGED: &str = "This item changed. Refresh and try again.";
+const ITEM_CHANGED: &str = "This item changed since it was opened. Refresh and retry.";
 const FAMILY_FOLDER: &str = "This was refused: it is a family folder.";
 /* The web worker's words for a family folder's document that does not open under its current key. */
 pub const DOCUMENT_NOT_CURRENT: &str = "This document is not sealed under the folder’s current key.";

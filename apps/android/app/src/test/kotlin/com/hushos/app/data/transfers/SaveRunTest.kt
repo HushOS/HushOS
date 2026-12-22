@@ -760,7 +760,7 @@ class SaveRunTest {
 
     @Test
     fun aKeyChangeStillWalkingTheFolderIsWaitedOutNotFailed() {
-        val writer = FakeWriter().apply { answers.add { throw ApiError(409, "Updating this folder…", "rotating") } }
+        val writer = FakeWriter().apply { answers.add { throw ApiError(409, "Finishing a key change…", "rotating") } }
         var pauses = 0
         val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = { pauses++ })
         assertEquals("node-2", run.file(byteArrayOf(1), "a", null, own).id)
@@ -995,7 +995,7 @@ class SaveRunTest {
 
     @Test
     fun aResultFolderWaitsOutAKeyChangeAsItsUploadsDo() {
-        val writer = FakeWriter().apply { folderAnswers.add { throw ApiError(409, "Updating this folder…", "rotating") } }
+        val writer = FakeWriter().apply { folderAnswers.add { throw ApiError(409, "Finishing a key change…", "rotating") } }
         val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = {})
         assertEquals("made-Archive", run.folder("Archive", own).id)
         assertEquals(listOf(1uL, 2uL), writer.folderEpochs)
@@ -1542,7 +1542,7 @@ class SaveRunTest {
     @Test
     fun aPauseCutShortStopsTheRunAndCleansUp() {
         val writer = FakeWriter()
-        writer.answers.addLast { throw ApiError(409, "Updating this folder…", "rotating") }
+        writer.answers.addLast { throw ApiError(409, "Finishing a key change…", "rotating") }
         val rows = journal()
         val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), rows, pause = { throw InterruptedException() })
         run.folder("Out", own)
@@ -1937,7 +1937,7 @@ class SaveRunTest {
     @Test
     fun aReListingNamingAnotherFolderNeverBecomesTheDestination() {
         val writer = FakeWriter().apply { refreshedAs = opened("elsewhere") }
-        writer.answers.addLast { throw ApiError(409, "Updating this folder…", "rotating") }
+        writer.answers.addLast { throw ApiError(409, "Finishing a key change…", "rotating") }
         val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = {})
         val stopped = assertThrows(SaveRunStopped::class.java) { run.file(byteArrayOf(1), "a", null, own) }
         assertTrue(stopped.message.orEmpty(), stopped.message.orEmpty().contains(SaveRuns.DESTINATION_CHANGED))
@@ -2056,7 +2056,7 @@ class SaveRunTest {
     @Test
     fun aRefreshTheKeyChangeHoldsUpWaitsAndAnyOtherFailureStopsTheRun() {
         val writer = FakeWriter().apply {
-            answers.add { throw ApiError(409, "Updating this folder…", "rotating") }
+            answers.add { throw ApiError(409, "Finishing a key change…", "rotating") }
             // The ledger hasn't learned the new keys yet: the open through it says so (FamilyUploads.waits).
             refreshAnswers.add { throw FamilyFailure("This item was wrapped under an older folder key.") }
         }
@@ -2065,7 +2065,7 @@ class SaveRunTest {
         assertEquals(2, writer.refreshes)
 
         val broken = FakeWriter().apply {
-            answers.add { throw ApiError(409, "Updating this folder…", "rotating") }
+            answers.add { throw ApiError(409, "Finishing a key change…", "rotating") }
             refreshAnswers.add { throw ApiError(500, "Something went wrong.") }
         }
         val rows = journal()
@@ -2076,7 +2076,7 @@ class SaveRunTest {
         assertThrows(SaveRunStopped::class.java) { failing.file(byteArrayOf(1), "b", null, own) }
 
         val folderBroken = FakeWriter().apply {
-            folderAnswers.add { throw ApiError(409, "Updating this folder…", "rotating") }
+            folderAnswers.add { throw ApiError(409, "Finishing a key change…", "rotating") }
             refreshAnswers.add { throw ApiError(500, "Something went wrong.") }
         }
         val folders = SaveRun.start(folderBroken, listOf(opened("fam")), emptyList(), journal(), pause = {})

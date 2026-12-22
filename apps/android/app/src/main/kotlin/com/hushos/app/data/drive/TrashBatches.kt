@@ -36,7 +36,7 @@ class BatchUnsupported : Exception("This server has no batch route")
 /* A whole batch request refused before anything moved, in the web's words. */
 class BatchRefused(val kind: Kind) : Refused(kind.title, kind.words) {
     enum class Kind(val title: String, val words: String) {
-        BUSY("Too busy right now", "Too much is changing here at once. Try again in a moment."),
+        BUSY("Too busy right now", "Too many changes are being made here at once. Please try again."),
         TOO_MANY("Too many tries", "Too many requests. Please try again shortly."),
         TOO_LARGE("Too many at once", "That’s too many items for one request. Select fewer and try again."),
     }

@@ -146,7 +146,7 @@ class FamilyTrashTest {
         val phone = opened()
         server.rotatingRestores = 1
         val refused = runCatching { phone.vault.restore(phone.trash().row(beach), family.rootId) }.exceptionOrNull()!!
-        assertEquals("This folder is being updated. Try again in a moment.", TrashWords.problem(refused))
+        assertEquals("HushOS is finishing a key change for this folder. Try again in a moment.", TrashWords.problem(refused))
         assertNotNull(phone.trash().row(beach))
         phone.vault.restore(phone.trash().row(beach), family.rootId)
         assertNull(server.node(beach).trashedAt)
@@ -164,7 +164,7 @@ class FamilyTrashTest {
         val list = phone.trash()
         val sent = server.requests.size
         val refused = runCatching { phone.vault.restore(list.row(beach), family.rootId) }.exceptionOrNull()!!
-        assertEquals("This folder is being updated. Try again in a moment.", TrashWords.problem(refused))
+        assertEquals("HushOS is finishing a key change for this folder. Try again in a moment.", TrashWords.problem(refused))
         assertEquals(emptyList<String>(), sentSince(sent))
         phone.vault.restore(list.row(trips).copy(parentTrashed = false))
         phone.vault.restore(list.row(beach).copy(parentTrashed = false))

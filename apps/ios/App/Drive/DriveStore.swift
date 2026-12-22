@@ -2058,13 +2058,13 @@ final class DriveStore {
     }
 
     /* Remove from this phone, for a folder: every file kept with it goes; files kept on their own stay. Said once it is done. */
-    func removeKeptFolder(_ at: Offline.KeptID) {
+    func removeKeptFolder(_ at: Offline.KeptID, name: String) {
         BackgroundTransfers.shared.cancelFolder(at)
         Task {
             let gone = await Offline.apart { Offline.forgetFolder(at) }
             offlineVersion += 1
             signalFiles(folder: at.id)
-            notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
+            notify(gone ? "Removed “\(name)” from this phone. It’s still in HushOS." : ErrorWords.generic)
         }
     }
 
@@ -2074,7 +2074,7 @@ final class DriveStore {
         let gone = await Offline.apart { Offline.forget(at) }
         offlineVersion += 1
         signalFiles(folder: folder)
-        notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
+        notify(gone ? "Removed from this phone. It’s still in HushOS." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
@@ -2956,7 +2956,7 @@ final class DriveStore {
         for item in items {
             let mime = item.file.type?.preferredMIMEType
             // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
-            // the folder hasn't reached yet is waited out there ("Updating this folder…"), not failed.
+            // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
             if let groupId = familyGroup(ofFolder: folder), let workspace = (try? await vault.workspaceId(of: folder)), familyFolderWritable(folder) {
                 // Where Save to HushOS adds next, with its family (which Save to HushOS checks again; the quick actions keep to your own drive).
                 if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: groupId, workspaceId: workspace.lowercased())) }

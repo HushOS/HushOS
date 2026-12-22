@@ -3615,7 +3615,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* What a viewer page says when its file couldn't be read, in the words an open says. */
     fun viewerFailure(error: Throwable): String = when {
         error is com.hushos.app.ui.viewers.ViewerRefused -> error.message ?: com.hushos.core.toolFailedMessage()
-        state.value.unreachable -> "You’re offline. Files kept on this phone still open."
+        state.value.unreachable -> "You’re offline. Files you keep on this phone open without a connection."
         else -> "Check your connection and try again."
     }
 
@@ -5140,7 +5140,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         // A failure is said on a notice, not an alert: the row it came from is still there to try again.
         if (!ok && !quiet && !state.value.unreachable) notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}")
-        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
+        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files you keep on this phone open without a connection.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         return if (ok) FileProvider.getUriForFile(context, "${context.packageName}.shared", file) to item else null
     }
 

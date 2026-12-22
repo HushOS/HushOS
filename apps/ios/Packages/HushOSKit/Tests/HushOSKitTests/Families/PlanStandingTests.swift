@@ -35,6 +35,7 @@ import Testing
         #expect(plan.name == "Free")
         #expect(plan.subscription == nil)
         #expect(plan.lapsed?.line == "Pro’s payment didn’t go through")
+        #expect(plan.lapsed?.room == "Pro’s payment didn’t go through, so you have Free’s storage for now.")
     }
 
     @Test func aPausedPlanReadsFreeAndSaysSo() throws {
@@ -43,6 +44,7 @@ import Testing
         #expect(plan.subscription == nil)
         #expect(plan.lapsed?.paused == true)
         #expect(plan.lapsed?.line == "Pro is paused")
+        #expect(plan.lapsed?.room == "Pro is paused, so you have Free’s storage until it resumes.")
     }
 
     @Test func anEndedPlanIsFreeWhateverItsStatus() throws {

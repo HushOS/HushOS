@@ -34,7 +34,7 @@ private struct UploadFlow: ViewModifier {
     @Binding var showingScanner: Bool
     @State private var photoItems: [PhotosPickerItem] = []
     /* Take photo or Scan document asked for a camera this device doesn't have: which one, for the alert's words. */
-    @State private var noCamera = false
+    @State private var noCamera: NoCamera?
     /* Whether the open document picker is choosing a folder (its answer comes after the flags are reset). */
     @State private var importingFolder = false
     /*
@@ -65,13 +65,13 @@ private struct UploadFlow: ViewModifier {
                 // The simulator and some iPads have no camera: say so rather than open nothing.
                 if on, !UIImagePickerController.isSourceTypeAvailable(.camera) {
                     showingCamera = false
-                    noCamera = true
+                    noCamera = .photo
                 }
             }
             .onChange(of: showingScanner) { _, on in
                 if on, !VNDocumentCameraViewController.isSupported {
                     showingScanner = false
-                    noCamera = true
+                    noCamera = .scan
                 }
             }
             .fullScreenCover(isPresented: $showingCamera) {
@@ -83,13 +83,16 @@ private struct UploadFlow: ViewModifier {
                 }
                 .ignoresSafeArea()
             }
-            .alert("There’s no camera on this device", isPresented: $noCamera) {
+            .alert("There’s no camera on this device", isPresented: Binding(get: { noCamera != nil }, set: { if !$0 { noCamera = nil } }), presenting: noCamera) { _ in
                 Button("OK", role: .cancel) {}
+            } message: { asked in
+                Text(asked == .scan ? "Choose Upload files to add a PDF you already have." : "Choose Upload photos to add pictures you already have.")
             }
             .sheet(item: Binding(get: { questions.asking }, set: { questions.asking = $0 })) { asked in
                 ClashSheet(
                     name: asked.file.name, folderName: asked.folderName,
                     others: questions.clashes.filter { $0.id != asked.id && questions.answers[$0.id] == nil }.map(\.file.name),
+                    free: DriveStore.freeName(asked.file.name, among: questions.claimed[asked.folderId] ?? []),
                     cancel: cancelQuestions
                 ) { choice, same in decide(asked, choice, same: same) }
                 // Each file starts from the defaults, not from the answer given for the one before.
@@ -431,6 +434,7 @@ private struct ClashSheet: View {
     let name: String
     let folderName: String
     let others: [String]
+    let free: String
     let cancel: () -> Void
     let decide: (DriveStore.Conflict, Bool) -> Void
     @State private var choice: DriveStore.Conflict = .replace
@@ -439,10 +443,15 @@ private struct ClashSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {} header: {
+                    Text("A file with this name is already here. What should happen to the one you’re adding?")
+                        .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).textCase(nil)
+                }
                 Section {
                     option(.replace, "Replace", "Keeps the old one as an earlier version")
-                    option(.keepBoth, "Keep both")
-                    option(.skip, "Skip")
+                    option(.keepBoth, "Keep both", "Adds this one as “\(free)”")
+                    option(.skip, "Skip", "Leaves the one here as it is")
                 }
                 if !others.isEmpty {
                     Section {
@@ -465,12 +474,12 @@ private struct ClashSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func option(_ value: DriveStore.Conflict, _ label: String, _ detail: String? = nil) -> some View {
+    private func option(_ value: DriveStore.Conflict, _ label: String, _ detail: String) -> some View {
         Button { choice = value } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label).fontWeight(choice == value ? .semibold : .regular).foregroundStyle(Alpine.ink)
-                    if let detail { Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+                    Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
                 Spacer()
                 if choice == value { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Alpine.primary) }
@@ -537,7 +546,7 @@ struct KeepBothSheet: View {
                     } header: {
                         SectionTitle(folders.count == 1 ? "New names" : "In “\(here.first?.folderName ?? "")”")
                     } footer: {
-                        if folder == folders.last { Text("Files already here don’t change.") }
+                        if folder == folders.last { Text("Each file is added under its new name. The ones already here don’t change.") }
                     }
                 }
             }
@@ -589,6 +598,8 @@ private struct CameraPicker: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
     }
 }
+
+private enum NoCamera { case photo, scan }
 
 /* Scan document: the system's document camera (edges found, pages straightened), every page of one scan kept. A failure is said; Cancel says nothing. */
 private struct DocumentScanner: UIViewControllerRepresentable {

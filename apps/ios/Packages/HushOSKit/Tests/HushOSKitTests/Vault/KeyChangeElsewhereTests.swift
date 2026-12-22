@@ -18,7 +18,7 @@ extension OnFakeDrive {
         server.intercept = { method, parts, _ in
             guard method == "POST", parts.last == "uploads", refused.count == 0 else { return nil }
             refused.add()
-            return (409, ["code": "rotating", "message": "This folder is being updated. Try again in a moment."])
+            return (409, ["code": "rotating", "message": "HushOS is finishing a key change for this folder. Try again in a moment."])
         }
     }
 
@@ -224,7 +224,7 @@ extension OnFakeDrive {
         server.locked { server.unreadableRecord(server.f) }
         let began = server.begins.count
         #expect(try await look(vault, content, in: server.a, replacing: server.f, over: server.fVersion, since: start, now: start.addingTimeInterval(60)) == start)
-        #expect(await refused { try await look(vault, content, in: server.a, replacing: server.f, over: server.fVersion, since: start, now: start.addingTimeInterval(1800)) } == KeyChangeWait.gaveUp)
+        #expect(await refused { try await look(vault, content, in: server.a, replacing: server.f, over: server.fVersion, since: start, now: start.addingTimeInterval(1800)) } == KeyChangeWait.gaveUpOwn)
         #expect(server.begins.count == began)
     }
 
@@ -288,7 +288,7 @@ extension OnFakeDrive {
             _ = try await look(vault, content, in: server.b, since: start, now: start.addingTimeInterval(1800))
             Issue.record("it still waits")
         } catch {
-            #expect(error.localizedDescription == KeyChangeWait.gaveUp)
+            #expect(error.localizedDescription == KeyChangeWait.gaveUpOwn)
         }
         #expect(FileManager.default.fileExists(atPath: content.path))
     }
@@ -299,7 +299,7 @@ extension OnFakeDrive {
         let vault = try await RotationTests().readyVault(server)
         _ = try await vault.listChildren(of: server.root)
         server.intercept = { method, parts, _ in
-            method == "POST" && parts.last == "uploads" ? (409, ["code": "rotating", "message": "This folder is being updated. Try again in a moment."]) : nil
+            method == "POST" && parts.last == "uploads" ? (409, ["code": "rotating", "message": "HushOS is finishing a key change for this folder. Try again in a moment."]) : nil
         }
         let clock = Clock(Date())
         do {
@@ -307,7 +307,7 @@ extension OnFakeDrive {
                                            into: try temporaryFolder(), waiting: KeyChangeWait.Policy(pause: { _ in clock.advance(10 * 60) }, now: { clock.now }))
             Issue.record("it went")
         } catch {
-            #expect(error.localizedDescription == KeyChangeWait.gaveUp)
+            #expect(error.localizedDescription == KeyChangeWait.gaveUpOwn)
         }
     }
 }

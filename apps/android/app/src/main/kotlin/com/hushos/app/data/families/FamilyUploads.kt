@@ -24,9 +24,10 @@ import java.io.File
  */
 object FamilyUploads {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE, iOS's KeyChangeWait.finishing). */
-    const val FINISHING = "Updating this folder…"
-    /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp), into a family's folder or this person's own. */
-    const val GAVE_UP = "This folder is being updated, so this wasn’t uploaded. Retry later."
+    const val FINISHING = "Finishing a key change…"
+    /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp); and one into this person's own drive. */
+    const val GAVE_UP = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    const val GAVE_UP_OWN = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     const val GIVE_UP_MS = 30 * 60 * 1000L
     /* A replacement whose file someone gave a newer version meanwhile (the web's VERSION_MOVED, iOS's KeyChangeWait.versionMoved). */
     const val VERSION_MOVED = "This file changed before it was uploaded. Upload it again to replace the newer version."
@@ -176,10 +177,10 @@ object FamilyUploads {
     /*
      * `attempt` (the family opened and the file uploaded) until it lands, waiting out a key change in the job itself: a
      * look every PAUSE_MS, the family opened again each time, for GIVE_UP_MS from when the wait began (`since`, kept
-     * across runs and process deaths by the caller, `mark` to keep it), then GAVE_UP. Anything else is thrown as it is.
+     * across runs and process deaths by the caller, `mark` to keep it), then `gaveUp`. Anything else is thrown as it is.
      */
     fun <T> waitingOutKeyChanges(since: () -> Long?, mark: (Long) -> Unit, now: () -> Long, pause: (Long) -> Unit, waiting: () -> Unit,
-                                 attempt: () -> T): T {
+                                 gaveUp: () -> Exception = { Refused(TransferQueue.KEY_CHANGE_TITLE, GAVE_UP) }, attempt: () -> T): T {
         while (true) {
             try {
                 return attempt()
@@ -187,7 +188,7 @@ object FamilyUploads {
                 val began = since()
                 if (!waits(error, waited = began != null)) throw error
                 val start = began ?: now().also(mark)
-                if (now() - start >= GIVE_UP_MS) throw Refused(TransferQueue.KEY_CHANGE_TITLE, GAVE_UP)
+                if (now() - start >= GIVE_UP_MS) throw gaveUp()
                 waiting()
                 pause(PAUSE_MS)
             }

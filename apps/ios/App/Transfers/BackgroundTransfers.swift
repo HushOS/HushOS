@@ -23,7 +23,7 @@ import UIKit
  * An upload into a family folder is sealed with the area ledger's keys (the family checked in
  * this process first, which a background launch does from its device record). A key change the
  * folder hasn't reached yet (the ledger's KEY_CHANGE_PENDING, the server's 409 `rotating`) is a
- * wait, not a failure: the row says "Updating this folder…" and the upload is looked up and
+ * wait, not a failure: the row says "Finishing a key change…" and the upload is looked up and
  * sealed again (5 s, doubling to a minute), in a task of its own so the rest of the queue keeps
  * moving, until it goes or half an hour from when it began waiting (kept in the record) has
  * passed. Its plaintext stays until it lands: a key change that reaches the folder while the

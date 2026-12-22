@@ -557,11 +557,11 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
 
     /* What a manager is told of shares a repair left off (the web's endingWords). Fails on any word that differs. */
     @Test func theEndingWordsNameTheItemsOrSaySome() {
-        let again = "Check who still has access."
+        let again = "Share them again if you still need them."
         #expect(FamilySharingWords.ending(folder: "Family", names: []) == nil)
-        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach"]) == "Some shares of “Beach” in “Family” will end. \(again)")
-        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach", "Tax", "Beach"]) == "Some shares of “Beach” and “Tax” in “Family” will end. \(again)")
-        #expect(FamilySharingWords.ending(folder: nil, names: ["A", "B", "C"]) == "Some shares of “A”, “B” and “C” will end. \(again)")
+        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach"]) == "The shares of “Beach” in “Family” will end. \(again)")
+        #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach", "Tax", "Beach"]) == "The shares of “Beach” and “Tax” in “Family” will end. \(again)")
+        #expect(FamilySharingWords.ending(folder: nil, names: ["A", "B", "C"]) == "The shares of “A”, “B” and “C” will end. \(again)")
         #expect(FamilySharingWords.ending(folder: "Family", names: ["A", "B", "C", "D"]) == "Some shares in “Family” will end. \(again)")
         #expect(FamilySharingWords.ending(folder: "Family", names: ["Beach", nil]) == "Some shares in “Family” will end. \(again)")
         #expect(FamilySharingWords.ending(folder: nil, names: [nil]) == "Some shares will end. \(again)")

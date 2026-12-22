@@ -578,11 +578,11 @@ object FamilySharesEnding {
 fun endingWords(folder: String?, names: List<String?>): String? {
     if (names.isEmpty()) return null
     val place = folder?.let { " in “$it”" } ?: ""
-    val again = "Check who still has access."
+    val again = "Share them again if you still need them."
     val known = names.filterNotNull().distinct()
     if (known.isEmpty() || null in names || known.size > 3) return "Some shares$place will end. $again"
     val listed = if (known.size == 1) "“${known[0]}”" else known.dropLast(1).joinToString(", ") { "“$it”" } + " and “${known.last()}”"
-    return "Some shares of $listed$place will end. $again"
+    return "The shares of $listed$place will end. $again"
 }
 
 /* A key change whose items with a share or link wait for the folder's list of shares (the web's RotationWaitsError words). */

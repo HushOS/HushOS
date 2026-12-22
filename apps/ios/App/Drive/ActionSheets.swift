@@ -401,7 +401,7 @@ struct VersionsSheet: View {
                 if loaded {
                     Section {
                         if earlier.isEmpty {
-                            Text("Older versions stay here for 30 days.")
+                            Text("No earlier version. When you replace this file, the old one waits here for 30 days.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.vertical, Alpine.Space.s2).alpineRow()
                         }
                         ForEach(earlier) { version in

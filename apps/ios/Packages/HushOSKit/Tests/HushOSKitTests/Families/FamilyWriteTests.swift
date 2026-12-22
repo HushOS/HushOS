@@ -1437,7 +1437,7 @@ extension OnFakeDrive {
                     try await write()
                     Issue.record("a write under a key the key change replaces was sent")
                 } catch {
-                    #expect(FamilyWords.error(error) == "This folder is being updated. Try again in a moment.")
+                    #expect(FamilyWords.error(error) == "HushOS is finishing a key change for this folder. Try again in a moment.")
                 }
             }
             #expect(server.writes.isEmpty)

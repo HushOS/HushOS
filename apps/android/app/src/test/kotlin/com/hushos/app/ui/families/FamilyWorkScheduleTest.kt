@@ -210,7 +210,7 @@ class FamilyWorkScheduleTest {
         until("said: $said") { said.size == 1 }
         val folder = model.shown.getValue(family.groupId).areas.single().name
         val name = vault.item(family.workspaceId, family.fileId)!!.name
-        assertEquals("Some shares of “$name” in “$folder” will end. Check who still has access." to true, said.single())
+        assertEquals("The shares of “$name” in “$folder” will end. Share them again if you still need them." to true, said.single())
         assertTrue(vault.familyShares.ending(family.member.id).isEmpty())
         runBlocking { model.refreshFamilies(force = true) }
         com.hushos.app.data.families.FamilySharesEnding.tell(family.member.id)

@@ -194,7 +194,7 @@ public enum RotationError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .stuck: "The rotation could not finish. Try again."
-        case .untrusted: "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later."
+        case .untrusted: "HushOS couldn’t check who wrote what’s in it, so its keys weren’t changed yet. It will try again."
         case .blocked: "Another key change in your drive has to finish first."
         }
     }
