@@ -1,3 +1,4 @@
+import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import {
     MAX_TOP_LINKS,
     MAX_TOP_SHARES,
@@ -74,9 +75,18 @@ export const INVITATION_DAYS = 7;
 /* Body caps, before anything is parsed (docs/groups-server.md 4, "Body caps"). */
 export const SMALL_BODY_BYTES = 16 * 1024;
 export const CREATE_BODY_BYTES = 96 * 1024;
-export const SEALS_BODY_BYTES = 1024 * 1024;
-export const GRANTS_BODY_BYTES = 2 * 1024 * 1024;
-export const MAX_ROSTER_BODY_BYTES = 8 * 1024 * 1024;
+/*
+ * A full call of seals and one of grants, in their largest form (both people on identity version 3): each
+ * as base64, with the ids and versions around it. The calls carry little else: with a new group key's seals
+ * comes its succession, under 32 KiB.
+ */
+const ALL_SEALS_BYTES =
+    MAX_SEALS_PER_CALL * (base64urlLength(SIZES.groupV2.keySeal['87-1024']) + 512);
+const ALL_GRANTS_BYTES =
+    MAX_GRANTS_PER_CALL * (base64urlLength(SIZES.groupV2.areaGrant['87-1024']) + 512);
+export const SEALS_BODY_BYTES = ALL_SEALS_BYTES + 64 * 1024;
+export const GRANTS_BODY_BYTES = ALL_GRANTS_BYTES + 64 * 1024;
+export const MAX_ROSTER_BODY_BYTES = 10 * 1024 * 1024;
 /*
  * What one area's re-sealed workspace documents can add to a roster call, at
  * Drive's limits: every byte a workspace may store, as base64, and for each
@@ -118,13 +128,13 @@ export const MAX_ROSTER_BODIES_IN_FLIGHT = 2;
  * A roster route's cap for a group whose head roster is `headStatementBytes`
  * long and which has `areas` areas: the head's base64 with room for the next
  * one to grow by 256 KiB, the signatures and fields, and the seals, grants and
- * rotations a call carries, never more than 8 MiB; then, on top, room for the
+ * rotations a call carries, never more than 10 MiB; then, on top, room for the
  * workspace documents the route's rotations re-seal at Drive's limits (every
  * area, one, or none). Derived from the limits, never from what is stored, and
  * the area count clamped to the most an operator may allow, so it is a hard
- * ceiling: about 48 MiB at the default of ten areas, about 155 MiB at 50 (Bun's
+ * ceiling: about 50 MiB at the default of ten areas, about 156 MiB at 50 (Bun's
  * own limit, 128 MiB, comes first past 40 areas full of documents).
- * Kept outside the 8 MiB on purpose: documents any member may write must never
+ * Kept outside the 10 MiB on purpose: documents any member may write must never
  * be able to crowd out the roster that removes them, nor may the shares and
  * links on the areas' top folders, which those rotations seal again.
  */
@@ -136,12 +146,11 @@ export function rosterBodyLimit(
     const counted = Math.min(Math.max(areas, 0), GROUP_AREA_LIMIT_MAX);
     const statement = Math.ceil(((headStatementBytes + 256 * 1024) * 4) / 3);
     const rotations = counted * 8 * 1024;
-    const sealsAndGrants = (MAX_SEALS_PER_CALL + MAX_GRANTS_PER_CALL) * 6200;
     const resealed = documents === 'all' ? counted : documents === 'one' ? 1 : 0;
     return (
         Math.min(
             MAX_ROSTER_BODY_BYTES,
-            statement + 64 * 1024 + rotations + Math.min(sealsAndGrants, 2 * 1024 * 1024),
+            statement + 64 * 1024 + rotations + ALL_SEALS_BYTES + ALL_GRANTS_BYTES,
         ) +
         resealed * ROTATION_DOCUMENTS_BODY_BYTES +
         (resealed > 0 ? ROTATION_GRANTS_BODY_BYTES : 0)

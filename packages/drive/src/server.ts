@@ -21,7 +21,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
-import { SIZES } from '@hushos/crypto/sizes';
+import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
     KeptConfirmation,
     KeptPage,
@@ -561,10 +561,16 @@ const badRecord = () => new DriveError('invalid', 'This item changed. Refresh an
 /* A family share's or link's record as a client sends it (Base64url), or none. */
 function recordInput(record: ShareRecordView | null | undefined) {
     if (!record) return null;
+    // The maker's key says which signature it goes with; a pair that doesn't fit is refused by its length.
+    const larger =
+        record.granterMlDsaPublicKey.length === base64urlLength(SIZES.mlDsa[87].publicKey);
     return {
         statement: decodeEnvelope(record.statement, undefined, 1024),
-        signature: decodeEnvelope(record.signature, SIZES.identity[2].hybridSignature),
-        mlDsaKey: decodeEnvelope(record.granterMlDsaPublicKey, SIZES.mlDsa[65].publicKey),
+        signature: decodeEnvelope(record.signature, SIZES.identity[larger ? 3 : 2].hybridSignature),
+        mlDsaKey: decodeEnvelope(
+            record.granterMlDsaPublicKey,
+            SIZES.mlDsa[larger ? 87 : 65].publicKey,
+        ),
     };
 }
 function recordView(

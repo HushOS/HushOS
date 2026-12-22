@@ -418,14 +418,23 @@ export const reportEnvelopeSchema = t.Union([
     bytesSchema(SIZES.report[1]),
     bytesSchema(SIZES.report[2]),
 ]);
+/* What a person of either identity version signs in a family, and an ML-DSA key of either set. */
+export const personSignatureSchema = t.Union([
+    bytesSchema(SIZES.identity[2].hybridSignature),
+    bytesSchema(SIZES.identity[3].hybridSignature),
+]);
+export const mlDsaPublicKeySchema = t.Union([
+    bytesSchema(SIZES.mlDsa[65].publicKey),
+    bytesSchema(SIZES.mlDsa[87].publicKey),
+]);
 /*
  * A family share's or link's record (docs/family-sharing-design.md 2): its statement (at most
  * 1024 bytes), the maker's hybrid signature and ML-DSA key, Base64url.
  */
 export const shareRecordSchema = t.Object({
     statement: t.String({ minLength: 1, maxLength: 1366, pattern: '^[A-Za-z0-9_-]+$' }),
-    signature: bytesSchema(SIZES.identity[2].hybridSignature),
-    granterMlDsaPublicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
+    signature: personSignatureSchema,
+    granterMlDsaPublicKey: mlDsaPublicKeySchema,
 });
 /*
  * A share envelope of any suite by length, so a client still sealing an older
@@ -780,14 +789,30 @@ export const signedStatementSchema = t.Object({
     statement: t.String({ minLength: 1, maxLength: 5592406, pattern: '^[A-Za-z0-9_-]+$' }),
     signature: t.Object({
         ed25519: bytesSchema(SIZES.ed25519.signature),
-        mlDsa: bytesSchema(SIZES.mlDsa[65].signature),
+        mlDsa: t.Union([
+            bytesSchema(SIZES.mlDsa[65].signature),
+            bytesSchema(SIZES.mlDsa[87].signature),
+        ]),
     }),
-    signerSignature: hybridSignatureSchema,
+    signerSignature: personSignatureSchema,
 });
 export const groupRoleSchema = t.Union([
     t.Literal('billing'),
     t.Literal('guardian'),
     t.Literal('members'),
+]);
+/* A family's seals, in each form two people's keys may ask for; the domain holds each to its two people. */
+export const keySealSchema = t.Union([
+    bytesSchema(SIZES.group[1].keySeal),
+    bytesSchema(SIZES.groupV2.keySeal['87-1024']),
+    bytesSchema(SIZES.groupV2.keySeal['87-768']),
+    bytesSchema(SIZES.groupV2.keySeal['65-1024']),
+]);
+export const areaGrantSchema = t.Union([
+    bytesSchema(SIZES.group[1].areaGrant),
+    bytesSchema(SIZES.groupV2.areaGrant['87-1024']),
+    bytesSchema(SIZES.groupV2.areaGrant['87-768']),
+    bytesSchema(SIZES.groupV2.areaGrant['65-1024']),
 ]);
 export const sealSchema = t.Object({
     groupKeyVersion: versionSchema,
@@ -795,7 +820,7 @@ export const sealSchema = t.Object({
     holderKeyVersion: versionSchema,
     rosterVersion: versionSchema,
     rosterDigest: digestSchema,
-    envelope: bytesSchema(SIZES.group[1].keySeal),
+    envelope: keySealSchema,
 });
 export const grantSchema = t.Object({
     workspaceId: uuidSchema,
@@ -804,7 +829,7 @@ export const grantSchema = t.Object({
     granteeKeyVersion: versionSchema,
     rosterVersion: versionSchema,
     rosterDigest: digestSchema,
-    envelope: bytesSchema(SIZES.group[1].areaGrant),
+    envelope: areaGrantSchema,
 });
 export const areaRootSchema = t.Object({
     id: uuidSchema,

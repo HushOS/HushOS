@@ -2,7 +2,8 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
 import { maySharePolicy } from '@hushos/crypto/policies';
 import { parseShareRecord, shareRecordStatement } from '@hushos/crypto/family-shares';
-import { verifyHybrid, digest } from '@hushos/crypto/signatures';
+import { digest } from '@hushos/crypto/signatures';
+import { verifyIdentitySignature } from '@hushos/crypto/identity-signatures';
 import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import type { Tx } from './drive';
@@ -175,7 +176,7 @@ export async function checkShareRecord(
     )
         return false;
     try {
-        return await verifyHybrid(
+        return await verifyIdentitySignature(
             new Uint8Array(input.record.statement),
             new Uint8Array(input.record.signature),
             {

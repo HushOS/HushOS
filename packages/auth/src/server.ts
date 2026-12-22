@@ -6,7 +6,7 @@ import type {
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
-import type { IdentityEnvelopeV3, ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
+import { encodeLink, type IdentityEnvelopeV3, type UpgradeLink } from '@hushos/crypto/identity-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
@@ -1120,49 +1120,6 @@ export async function contactSuccession(
     const chain = await authRepository.successionChain(userId, from);
     if (!chain) throw new AuthError('No HushOS account with that id has finished setup.', 404);
     return { links: chain.flatMap(encodeLink) };
-}
-
-/*
- * A link as it is served, as many as one: only hybrid ones, because a chain
- * through a link signed with Ed25519 alone is not followed anywhere, and the gap
- * shows as the changed-key warning. A succession between version 2 keys has no
- * `kind`, as it always had none.
- */
-export function encodeLink(link: authRepository.IdentityLinkRow): ServedLink[] {
-    const b64 = (bytes: Buffer) => bytes.toString('base64url');
-    if (!link.oldMlDsaPublicKey || !link.newMlDsaPublicKey) return [];
-    if (link.signature.length === SIZES.identity[3].upgrade)
-        return [
-            {
-                kind: 'upgrade',
-                oldKeyVersion: link.oldKeyVersion,
-                newKeyVersion: link.newKeyVersion,
-                signingPublicKey: b64(link.oldSigningPublicKey),
-                oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
-                oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey),
-                newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
-                newMlDsaPublicKey: b64(link.newMlDsaPublicKey),
-                newKemPublicKey: b64(link.newKemPublicKey),
-                signature: b64(link.signature),
-            },
-        ];
-    const succession = {
-        oldKeyVersion: link.oldKeyVersion,
-        newKeyVersion: link.newKeyVersion,
-        oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
-        oldSigningPublicKey: b64(link.oldSigningPublicKey),
-        oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey),
-        newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
-        newSigningPublicKey: b64(link.newSigningPublicKey),
-        newMlDsaPublicKey: b64(link.newMlDsaPublicKey),
-        newKemPublicKey: b64(link.newKemPublicKey),
-        signature: b64(link.signature),
-    };
-    return link.signature.length === SIZES.identity[3].replacement
-        ? [{ kind: 'replacement', ...succession }]
-        : // The successor's consent, which the group walk asks of links from a member's first keys;
-          // null on links made without it.
-          [{ ...succession, consent: link.consent ? b64(link.consent) : null }];
 }
 
 /*

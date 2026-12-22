@@ -677,10 +677,67 @@ export async function verifyReplacementLink(
     }
 }
 
+/* An account's replaced keys and the ones after them, as the server keeps them. */
+export type StoredLink = {
+    oldKeyVersion: number;
+    newKeyVersion: number;
+    oldEncryptionPublicKey: Uint8Array;
+    oldSigningPublicKey: Uint8Array;
+    /* Null on either side of a link from before the hybrid identity. */
+    oldMlDsaPublicKey: Uint8Array | null;
+    newEncryptionPublicKey: Uint8Array;
+    newSigningPublicKey: Uint8Array;
+    newMlDsaPublicKey: Uint8Array | null;
+    newKemPublicKey: Uint8Array;
+    signature: Uint8Array;
+    consent: Uint8Array | null;
+};
 /* What the server serves of a link. */
 export type ServedLink =
     | (Omit<SuccessionLink, 'consent'> & { consent: string | null })
     | Exclude<IdentityLink, { kind: 'succession' }>;
+/*
+ * A link as it is served, as many as one: only hybrid ones, because a chain
+ * through a link signed with Ed25519 alone is not followed anywhere, and the gap
+ * shows as the changed-key warning. A succession between version 2 keys has no
+ * `kind`, as it always had none.
+ */
+export function encodeLink(link: StoredLink): ServedLink[] {
+    if (!link.oldMlDsaPublicKey || !link.newMlDsaPublicKey) return [];
+    if (link.signature.length === SIZES.identity[3].upgrade)
+        return [
+            {
+                kind: 'upgrade',
+                oldKeyVersion: link.oldKeyVersion,
+                newKeyVersion: link.newKeyVersion,
+                signingPublicKey: encode(link.oldSigningPublicKey),
+                oldEncryptionPublicKey: encode(link.oldEncryptionPublicKey),
+                oldMlDsaPublicKey: encode(link.oldMlDsaPublicKey),
+                newEncryptionPublicKey: encode(link.newEncryptionPublicKey),
+                newMlDsaPublicKey: encode(link.newMlDsaPublicKey),
+                newKemPublicKey: encode(link.newKemPublicKey),
+                signature: encode(link.signature),
+            },
+        ];
+    const succession = {
+        oldKeyVersion: link.oldKeyVersion,
+        newKeyVersion: link.newKeyVersion,
+        oldEncryptionPublicKey: encode(link.oldEncryptionPublicKey),
+        oldSigningPublicKey: encode(link.oldSigningPublicKey),
+        oldMlDsaPublicKey: encode(link.oldMlDsaPublicKey),
+        newEncryptionPublicKey: encode(link.newEncryptionPublicKey),
+        newSigningPublicKey: encode(link.newSigningPublicKey),
+        newMlDsaPublicKey: encode(link.newMlDsaPublicKey),
+        newKemPublicKey: encode(link.newKemPublicKey),
+        signature: encode(link.signature),
+    };
+    return link.signature.length === SIZES.identity[3].replacement
+        ? [{ kind: 'replacement', ...succession }]
+        : // The successor's consent, which the group walk asks of links from a member's first keys;
+          // null on links made without it.
+          [{ ...succession, consent: link.consent ? encode(link.consent) : null }];
+}
+
 /* Each kind of link read as the same thing: the keys before it, and the keys after. */
 export function linkEnds(link: MemberLink) {
     const upgrade = link.kind === 'upgrade';

@@ -4,7 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 import { rosterDigest, rosterStatement } from '@hushos/crypto/groups';
 import type { RosterPolicy } from '@hushos/crypto/policies';
 import { granteeKeysDigest, shareRecordStatement } from '@hushos/crypto/family-shares';
+import { signIdentity } from '@hushos/crypto/identity-signatures';
 import { signHybrid } from '@hushos/crypto/signatures';
+import { upgrade } from '../../crypto/src/groups/family-v3-testkit';
 import { person, type Person } from '../../crypto/src/groups/group-testkit';
 import {
     addLinkInput,
@@ -80,7 +82,7 @@ type Family = Awaited<ReturnType<typeof familyOf>>;
  * admitted at roster 2 under `sharing`, a folder with a root in it, and an
  * outsider to share with. `next` writes the next roster with these policies.
  */
-async function familyOf(sharing: string) {
+async function familyOf(sharing: string, { plainUpgraded = false } = {}) {
     const [creator, member, outsider] = [
         await createTestAccount(),
         await createTestAccount(),
@@ -88,7 +90,8 @@ async function familyOf(sharing: string) {
     ];
     for (const account of [creator, member, outsider]) await createTestIdentity(account.userId);
     const manager = await keysOf(1, creator.userId);
-    const plain = await keysOf(2, member.userId);
+    const before = await keysOf(2, member.userId);
+    const plain = plainUpgraded ? (await upgrade(before)).next : before;
     const idSeed = seed();
     const groupId = scopedId('group', creator.userId, idSeed)!;
     const areaSeed = seed();
@@ -274,12 +277,12 @@ async function familyOf(sharing: string) {
                   }),
             role: over.role ?? 'viewer',
             granterUserId: who.userId,
-            granterKeyVersion: 1,
+            granterKeyVersion: who.keyVersion,
             rosterVersion: version,
         });
         return {
             statement: Buffer.from(statement),
-            signature: Buffer.from(await signHybrid(statement, who.signer)),
+            signature: Buffer.from(await signIdentity(statement, who.signer)),
             mlDsaKey: Buffer.from(who.mlDsaPublicKey),
         };
     };
@@ -454,6 +457,32 @@ describe('who may share from a family folder', () => {
             status: 'family-sharing',
         });
         expect((await f.share(f.manager, await f.record(f.manager, 2))).status).toBe('ok');
+    });
+
+    test('someone on version 3 keys shares with a record under them, and never one of another size', async () => {
+        const f = await familyOf('everyone', { plainUpgraded: true });
+        const theirs = await f.record(f.plain, 2);
+        expect(theirs.signature).toHaveLength(4691);
+        const older = await keysOf(9, f.member.userId);
+        const statement = new Uint8Array(theirs.statement);
+        for (const over of [
+            { signature: Buffer.from(await signHybrid(statement, older.signer)) },
+            { mlDsaKey: Buffer.from(older.mlDsaPublicKey) },
+        ])
+            expect(await f.share(f.plain, { ...theirs, ...over })).toEqual({ status: 'invalid' });
+        const made = await f.share(f.plain, theirs);
+        if (made.status !== 'ok') throw new Error(made.status);
+        // The table holds the two to one version by itself.
+        for (const over of [
+            { recordSignature: randomBytes(3373) },
+            { recordMlDsaKey: randomBytes(1952) },
+        ])
+            await expect(
+                db.update(driveShares).set(over).where(eq(driveShares.id, made.share.id)),
+            ).rejects.toThrow();
+        expect(
+            (await db.select().from(driveShares).where(eq(driveShares.id, made.share.id)))[0],
+        ).toMatchObject({ recordSignature: theirs.signature, recordMlDsaKey: theirs.mlDsaKey });
     });
 
     test('anyone under “Everyone”, but only with a record that is theirs, for this item and grantee', async () => {
