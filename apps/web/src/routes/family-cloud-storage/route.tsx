@@ -220,9 +220,7 @@ function FamilyPage() {
                     </div>
                 </section>
 
-                <LastCall title="Start with one account.">
-                    Make your own free, then start a family from it and invite everyone.
-                </LastCall>
+                <LastCall title="Start with one account." />
 
                 <nav
                     aria-label="Compared one by one"

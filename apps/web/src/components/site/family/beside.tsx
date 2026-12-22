@@ -62,7 +62,11 @@ function Rows({ rows, ours }: { rows: (Row & { vs?: string })[]; ours?: boolean 
                         )}
                     >
                         {row.year ? (
-                            <b className="font-bold text-foreground">{row.year}</b>
+                            <>
+                                <b className="font-bold text-foreground">{row.year}</b>
+                                {/* The column’s heading isn’t on a phone. */}
+                                <span className="md:hidden"> a year</span>
+                            </>
                         ) : (
                             `Up to ${row.people} people`
                         )}
