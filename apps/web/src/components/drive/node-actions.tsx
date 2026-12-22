@@ -52,7 +52,7 @@ import { pdfable } from '@/lib/images-pdf/limits';
 import { isPdf } from '@/lib/pdf-tools/names';
 import { isExtractable } from '@/lib/extract/entry';
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 /*
  * What every list of items shares beyond selection itself: what a row's size
@@ -402,11 +402,18 @@ export function NodeMoreMenu({
 }: {
     name: string;
     entries: MenuEntry[][];
-    /* For a page whose own shortcuts rest while the menu is open. */
+    /* For a page whose own shortcuts rest while the menu is open. The same function on every render. */
     onOpenChange?: (open: boolean) => void;
 }) {
+    const [open, setOpen] = useState(false);
+    useEffect(() => {
+        if (!open) return;
+        onOpenChange?.(true);
+        // Closed, or gone with its row, which closes it without a word.
+        return () => onOpenChange?.(false);
+    }, [open, onOpenChange]);
     return (
-        <DropdownMenu onOpenChange={onOpenChange}>
+        <DropdownMenu open={open} onOpenChange={setOpen}>
             <DropdownMenuTrigger render={<RowMenuButton aria-label={`More for ${name}`} />}>
                 <EllipsisIcon className="size-5" aria-hidden="true" />
             </DropdownMenuTrigger>
