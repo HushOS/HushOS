@@ -1,0 +1,24 @@
+name: Probe block
+on:
+    pull_request:
+        types: [synchronize]
+permissions:
+    checks: write
+    contents: read
+jobs:
+    ci-ok:
+        name: CI ok
+        runs-on: ubuntu-latest
+        steps:
+            - run: "true"
+    look:
+        needs: ci-ok
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            SHA: ${{ github.event.pull_request.head.sha }}
+        steps:
+            - run: sleep 60
+            - run: >-
+                  gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name='CI ok' -f head_sha="$SHA" -f status=completed
+                  -f conclusion=action_required -f 'output[title]=Labelled full-ci, but not every suite has run' -f 'output[summary]=Trial.' --jq .html_url
