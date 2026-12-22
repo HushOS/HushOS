@@ -1,0 +1,262 @@
+import Foundation
+import HushOSCore
+
+/*
+ * The items a key change couldn't re-key, looked at with everything kept for them (docs/drive-design.md, "Items that don't open in
+ * a key change"). An item whose key opens gets new keys, with what opens with nothing taken along as it is, or an earlier name put
+ * back; one whose key opens with nothing is set aside, and the change closes around it. What is decided is decided in the core
+ * (`WalkLooks`), held to the web by look-cases.json; here is what is asked, sent and opened. Only the owner's device, or in a family
+ * folder a manager's, is served a look: anyone else's walk goes past such items, for theirs to finish.
+ */
+struct WalkLook {
+    let workspaceId: String
+    let rootId: String
+    /* Which change this is of: a walk that goes on in a later turn keeps what its looks said, another change begins afresh. */
+    let targetEpoch: UInt64
+    let walk: WalkLooks
+    /* Items given a key again: no work, so asked for by themselves and sent first, the one above before what is in it. */
+    var extra: [RotationWorkNode] = []
+    /* The change's own item was set aside. */
+    var ownAside = false
+
+    init(in workspaceId: String, of rootId: String, to targetEpoch: UInt64) {
+        (self.workspaceId, self.rootId, self.targetEpoch) = (workspaceId.lowercased(), rootId.lowercased(), targetEpoch)
+        walk = WalkLooks(workspaceId: self.workspaceId, rootId: self.rootId, targetEpoch: targetEpoch)
+    }
+
+    func isOf(_ rootId: String, _ targetEpoch: UInt64) -> Bool { self.rootId == rootId.lowercased() && self.targetEpoch == targetEpoch }
+
+    /* The walk couldn't re-key it. Whether a look at it is still to come. */
+    @discardableResult
+    func failed(_ node: NodeView) -> Bool { walk.failed(id: node.id, changeSeq: UInt64(node.changeSeq ?? 0)) }
+
+    /* A folder nothing here opens, of which the walk has no row. */
+    func shut(_ folderId: String) { _ = walk.failed(id: folderId, changeSeq: nil) }
+
+    func parts(of node: NodeView) -> LookedParts? { walk.parts(id: node.id, changeSeq: UInt64(node.changeSeq ?? 0)) }
+}
+
+/* A look as the server sent it, beside what judges it. */
+private struct LookRows: Decodable, Sendable {
+    let items: [KeptRows.Item]
+    let above: [KeptRows.Item]
+}
+
+struct FreezeOutcome: Decodable, Sendable {
+    let id: String
+    let status: String
+    var changeSeq: UInt64? = nil
+}
+
+extension DriveAPI {
+    /* Named items with all that is kept for them and the folders above, as the server sent it. */
+    func lookAt(workspaceId: String, _ ask: LookAsk) async throws -> Data {
+        let had = ask.had.map { ["nodeId": $0.nodeId, "keyEpoch": $0.keyEpoch, "changeSeq": $0.changeSeq] as [String: Any] }
+        return try await performDataPublic(try mutationPublic("/workspaces/\(workspaceId)/kept/look", body: ["items": ask.items, "had": had]))
+    }
+
+    /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
+    func rotationItems(workspaceId: String, nodeId: String, items: [String]) async throws -> [RotationWorkNode] {
+        struct Answer: Decodable { let nodes: [RotationWorkNode] }
+        var nodes: [RotationWorkNode] = []
+        for start in stride(from: 0, to: items.count, by: 200) {
+            let some = Array(items[start ..< min(start + 200, items.count)])
+            nodes += try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/items", body: ["workspaceId": workspaceId, "items": some]), as: Answer.self).nodes
+        }
+        return nodes
+    }
+
+    /* Sets items of the running change aside, each as it was at the change number given. */
+    func freezeNodes(workspaceId: String, nodeId: String, items: [ItemAt]) async throws -> [FreezeOutcome] {
+        struct Answer: Decodable { let results: [FreezeOutcome] }
+        let nodes = items.map { ["id": $0.id, "changeSeq": $0.changeSeq] as [String: Any] }
+        return try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/freeze", body: ["workspaceId": workspaceId, "nodes": nodes]), as: Answer.self).results
+    }
+}
+
+/* What a set-aside item's Try again came to. */
+public enum TriedAgain: Sendable, Equatable {
+    /* It opens, and has new keys. */
+    case opened
+    /* Nothing opens it, for certain. */
+    case shut
+    /* Something was out of reach, or isn't this app's to read. */
+    case unsure
+    /* Another key change is in the way. */
+    case busy
+}
+
+extension Vault {
+    /*
+     * Every look the walk is waiting for, and what follows from each. Whether they found a way through, so that the work is read
+     * from its top again. In a write's turn, let go of while anything is asked, judged or rested for: the caller takes nothing it
+     * knew of the drive's keys from before.
+     */
+    func takeLooks(_ look: inout WalkLook) async throws -> Bool {
+        let (ws, root) = (look.workspaceId, look.rootId)
+        while let ask = look.walk.ask() {
+            let (rows, step): (LookRows, LookStep)
+            do {
+                let walk = look.walk
+                (rows, step) = try await outsideWriteTurn { try await askLook(ask, for: walk, in: ws) }
+            } catch where Self.cannotLook(error) {
+                look.walk.refuse()
+                break
+            } catch DriveAPIError.server(429, _) {
+                let rest = lookRest
+                try await outsideWriteTurn { try await Task.sleep(for: rest) }
+                continue
+            }
+            _ = try familyTarget(ws)
+            // The folders above as they are now, opened as a listing would: one in the Trash is listed by nothing, and what is in it
+            // takes its key from it all the same.
+            for row in parentsFirst(rows.above.map(\.node)).ordered { _ = try? open(row, replacing: true) }
+            for name in step.names {
+                guard let item = rows.items.first(where: { $0.node.id == name.id }),
+                      let kept = item.names.first(where: { $0.metadataVersion == name.version && $0.keyEpoch == item.node.keyEpoch }) else { continue }
+                look.walk.checked(id: name.id, prior: try await priorMetadata(of: item.node.named(kept), family: isFamilyWorkspace(ws)))
+            }
+            if !step.again.isEmpty {
+                let from = try await api.allocateEpochs(workspaceId: ws, count: step.again.count).from
+                look.walk.givenAgain(ids: step.again, from: UInt64(from))
+                look.extra += try await api.rotationItems(workspaceId: ws, nodeId: root, items: step.again)
+            }
+            if !step.freeze.isEmpty {
+                let results = try await setAside(step.freeze, of: root, in: ws)
+                look.ownAside = look.ownAside || results.contains { $0.done && $0.id.lowercased() == root }
+                opensNowhere(look.walk.setAside(results: results), in: ws)
+            }
+        }
+        return look.walk.settle()
+    }
+
+    private func setAside(_ items: [ItemAt], of root: String, in ws: String) async throws -> [SetAsideResult] {
+        try await api.freezeNodes(workspaceId: ws, nodeId: root, items: items).map { SetAsideResult(id: $0.id, done: $0.status == "ok", changeSeq: $0.changeSeq) }
+    }
+
+    /*
+     * At the end of a walk that leaves something, where a folder above the change's own item is why: the item set aside as it is.
+     * That folder opens for nobody, or only new keys of its own put it right, and those wait for this change to end. Only while the
+     * item has its old key, so that nothing can have been sealed under a new one.
+     */
+    func setOwnItemAside(_ look: inout WalkLook) async throws -> Bool {
+        guard look.walk.takeShutAbove() else { return false }
+        let own = try await api.rotationItems(workspaceId: look.workspaceId, nodeId: look.rootId, items: [look.rootId]).first?.node
+        guard let own, own.keyEpoch < look.targetEpoch else { return false }
+        look.ownAside = try await setAside([ItemAt(id: own.id, changeSeq: UInt64(own.changeSeq ?? 0))], of: look.rootId, in: look.workspaceId).first?.done == true
+        return look.ownAside
+    }
+
+    /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
+    private static func cannotLook(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(403, _), DriveAPIError.server(404, _), is KeptUnjudged: true
+        default: false
+        }
+    }
+
+    /* The keys that open the own drive's envelopes, or none for a family folder's, which its ledger has. */
+    private func lookKey(_ ws: String) async throws -> KeptWorkspaceKey? {
+        if isFamilyWorkspace(ws) { return nil }
+        let own = try await loadWorkspace()
+        guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw CatchingUp() }
+        return KeptWorkspaceKey(version: own.grant?.workspaceKeyVersion ?? own.root?.parentKeyEpoch ?? 1, key: held)
+    }
+
+    /* Judged away from this actor, as a page of what is kept is (`keptPage`). */
+    private func askLook(_ ask: LookAsk, for walk: WalkLooks, in ws: String) async throws -> (LookRows, LookStep) {
+        let key = try await lookKey(ws)
+        let body = try await api.lookAt(workspaceId: ws, ask)
+        if let ended = sessionEnded() { throw ended }
+        return try await Task.detached(priority: .userInitiated) { [areaLedger] in
+            let rows = try Self.lookRows(body)
+            let page = String(decoding: body, as: UTF8.self)
+            return try Self.judging {
+                (rows, try key.map { try walk.answered(workspaceKeys: [$0], page: page) } ?? areaLedger.lookAnswered(workspaceId: ws, looks: walk, page: page))
+            }
+        }.value
+    }
+
+    private static func lookRows(_ body: Data) throws -> LookRows {
+        do { return try JSONDecoder().decode(LookRows.self, from: body) } catch { throw KeptUnjudged(reason: error) }
+    }
+
+    /* The judge's own refusal of a page, told from one that passes by itself. */
+    private static func judging<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch let refused as CoreError where FamilyWords.message(of: refused) == keptPageRefusal() {
+            throw KeptUnjudged(reason: refused)
+        }
+    }
+
+    // MARK: Set aside
+
+    /* Items a look here found nothing opens, at the change number each had then. */
+    private func opensNowhere(_ items: [ItemAt], in ws: String) {
+        for item in items { shutHere[NodeRef(workspaceId: ws, nodeId: item.id)] = item.changeSeq }
+    }
+
+    /*
+     * Whether this device found that nothing opens the item as it is now: only then may it be deleted forever from where it is said
+     * not to open. A server's word is not enough.
+     */
+    func opensNowhere(_ node: NodeView) -> Bool { node.frozen == true && opensNowhere(node.ref, at: node.changeSeq) }
+
+    private func opensNowhere(_ ref: NodeRef, at changeSeq: Int?) -> Bool { changeSeq.map { shutHere[ref] == UInt64($0) } ?? false }
+
+    /* Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. */
+    public func deleteForever(_ item: UnreadableItem) async throws {
+        guard item.isAside, opensNowhere(item.id, at: item.changeSeq) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
+        do { try await trash(item) } catch where TrashBatch.failure(of: error) == .alreadyTrashed {}
+        try await writing {
+            _ = try familyTarget(item.id.workspaceId)
+            try sendingIntoFamily(item.id.workspaceId)
+            try await api.purge(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
+            remove(item.id)
+        }
+        shutHere[item.id] = nil
+    }
+
+    /*
+     * Try again, for an item set aside: a look first, and new keys only if it opens now. `rekey` makes the own drive's key change with
+     * the lists that follow it, as a stopped share's.
+     */
+    public func tryAgain(_ item: UnreadableItem, rekey: @Sendable (RekeyRoot) async -> KeyChange) async throws -> TriedAgain {
+        let (ws, id) = (item.id.workspaceId.lowercased(), item.id.nodeId.lowercased())
+        let family = isFamilyWorkspace(ws)
+        _ = try familyTarget(ws)
+        let key = try await lookKey(ws)
+        let body = try await api.lookAt(workspaceId: ws, LookAsk(items: [id], had: []))
+        if let ended = sessionEnded() { throw ended }
+        let verdict = try await Task.detached(priority: .userInitiated) { [areaLedger] in
+            let page = String(decoding: body, as: UTF8.self)
+            return try Self.judging {
+                try key.map { try judgeLook(workspaceId: ws, workspaceKeys: [$0], page: page, paths: LookPaths(), tries: nil) }
+                    ?? areaLedger.judgeLook(workspaceId: ws, page: page)
+            }.looks().first
+        }.value
+        guard let verdict else { return .unsure }
+        switch verdict.answer {
+        case .wait: return .unsure
+        case .freeze(let sure):
+            if sure { opensNowhere([ItemAt(id: verdict.id, changeSeq: verdict.changeSeq)], in: ws) }
+            return sure ? .shut : .unsure
+        case .rekey: break
+        }
+        if family {
+            switch try await rekeyFamilyItem(id, in: ws, thawing: true) {
+            case .rekeyed(let totals): return totals.aside ? .unsure : .opened
+            case .busy: return .busy
+            case .left, .top: return .unsure
+            }
+        }
+        _ = rotationsOwed.add(id, in: ws, quietly: true, thawing: true)
+        switch await rekey(root(of: id, in: ws)) {
+        case .done(let outcome): return outcome.aside ? .unsure : .opened
+        case .nothing: return .opened
+        case .stopped(RotationError.blocked, _, _): return .busy
+        case .stopped(let error, _, _):
+            if FamilySync.transient(error) { throw error }
+            return .unsure
+        }
+    }
+}

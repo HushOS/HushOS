@@ -17,9 +17,14 @@ final class RotationStub: @unchecked Sendable {
         let target: UInt64
         var applied: Set<String>
         var finished = false
+        /* Begun for an item that was set aside. */
+        var frozen = false
     }
 
     var runs: [String: Run] = [:]
+    /* What each request to set aside named, in order, and how many fresh epochs were drawn for items given a key again. */
+    var freezes: [[String]] = []
+    var fresh = 0
     /* The feed by change sequence, as the server keeps it, so a row changed since a cursor comes again; its tombstones; and no answer. */
     var feedBySequence = false
     var tombstones: [(id: String, changeSeq: Int)] = []
@@ -63,6 +68,8 @@ final class RotationStub: @unchecked Sendable {
     /* Links the work route serves on a node (a family item's, with its record), by node id. */
     var workLinks: [String: [[String: Any]]] = [:]
     var workShares: [String: [[String: Any]]] = [:]
+    /* An item as it was before a batch of a member who doesn't manage the family: the server keeps the name it replaced. */
+    var namesBefore: [String: NodeView] = [:]
     /* Runs as each page of work is asked for (counted from 1), before it is answered. */
     var beforeWork: (@Sendable (Int) -> Void)?
     var workRequests = 0
@@ -213,12 +220,13 @@ extension FamilyServer {
      * batch would: a fresh key wrapped under its parent's key at the target, its name sealed again
      * under it and signed by the creator. Its children stay under its key before.
      */
-    func rekeyedElsewhere(_ runRoot: String, _ id: String) {
+    func rekeyedElsewhere(_ runRoot: String, _ id: String, member: Bool = false) {
         lock.withLock {
             let run = rotations.runs[runRoot]!
             let node = tree[id]!
             let old = keyOf(id)!
             rotations.previousKeys["\(id)@\(node.keyEpoch)"] = old
+            if member { rotations.namesBefore[id] = node }
             let fresh = try! randomBytes(length: 32)
             let parentEpoch = id == runRoot ? node.parentKeyEpoch : run.target
             let parentKey = (node.parentId.map { keyAt($0, parentEpoch) } ?? rotations.areaKeys[parentEpoch])!
@@ -270,6 +278,35 @@ extension FamilyServer {
             cursor = node.parentId
         }
         return false
+    }
+
+    /* Whether `id`, or a folder above it, is set aside. Under the lock. */
+    func setAside(_ id: String, but: String? = nil) -> Bool {
+        var cursor: String? = id
+        while let current = cursor, let node = tree[current] {
+            if node.frozen == true, current != but { return true }
+            cursor = node.parentId
+        }
+        return false
+    }
+
+    /* An item as a key change's work has it. Under the lock. */
+    func work(_ node: NodeView) -> [String: Any] {
+        var json = self.node(json: node)
+        json["depth"] = 0
+        json["versions"] = node.currentVersion.map { version -> [[String: Any]] in
+            var row: [String: Any] = ["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
+                                      "plaintextSize": NSNull(), "signer": version.signer.map { ["id": $0.id] } ?? NSNull(), "signature": version.signature ?? NSNull(),
+                                      "rekey": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(version.rekey))) ?? NSNull()]
+            if version.unopened == true { row["unopened"] = true }
+            return [row]
+        } ?? []
+        json["shares"] = rotations.workShares[node.id] ?? [Any]()
+        json["links"] = rotations.workLinks[node.id] ?? [Any]()
+        if let before = rotations.namesBefore[node.id] {
+            json["nameBefore"] = self.node(json: before).filter { ["metadataVersion", "metadataEnvelope", "metadataSigner", "metadataSignature", "metadataRekey"].contains($0.key) }
+        }
+        return json
     }
 
     /* The rotation, change-feed and leave routes; nil for anything else. */
@@ -335,7 +372,11 @@ extension FamilyServer {
             hook?(request)
             return lock.withLock {
                 guard var run = rotations.runs[runRoot], !run.finished else { return (404, ["code": "not-found", "message": "No rotation is running here."]) }
-                let todo = subtree(runRoot).filter { !run.applied.contains($0.id) }
+                // One wrapped under a key its folder has no more (given another again) is work once more; what is set aside, and in it, is none.
+                let todo = subtree(runRoot).filter { node in
+                    let behind = node.id != runRoot && node.parentId.flatMap { tree[$0] }.map { node.parentKeyEpoch < $0.keyEpoch } == true
+                    return (!run.applied.contains(node.id) || behind) && !setAside(node.id, but: run.frozen ? runRoot : nil)
+                }
                 if todo.isEmpty {
                     run.finished = true
                     rotations.runs[runRoot] = run
@@ -345,18 +386,7 @@ extension FamilyServer {
                 let order = subtree(runRoot)
                 let rest = after.flatMap { last in order.firstIndex { $0.id == last } }.map { at in order[(at + 1)...].filter { !run.applied.contains($0.id) } } ?? todo
                 let batch = rotations.rotationBatch.map { Array(rest.prefix($0)) } ?? rest
-                let work = batch.map { node -> [String: Any] in
-                    var json = self.node(json: node)
-                    json["depth"] = 0
-                    json["versions"] = node.currentVersion.map { version -> [[String: Any]] in
-                        [["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
-                          "plaintextSize": NSNull(), "signer": version.signer.map { ["id": $0.id] } ?? NSNull(),
-                          "signature": version.signature ?? NSNull(), "rekey": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(version.rekey))) ?? NSNull()]]
-                    } ?? []
-                    json["shares"] = rotations.workShares[node.id] ?? [Any]()
-                    json["links"] = rotations.workLinks[node.id] ?? [Any]()
-                    return json
-                }
+                let work = batch.map(work)
                 return (200, ["rotation": ["nodeId": runRoot, "targetEpoch": run.target], "nodes": work,
                               "nextCursor": batch.count < rest.count ? (batch.last.map { $0.id as Any } ?? NSNull()) : NSNull(), "done": todo.isEmpty])
             }
@@ -395,18 +425,28 @@ extension FamilyServer {
                         continue
                     }
                 }
+                if setAside(id, but: run.frozen ? runRoot : nil) {
+                    results.append(["id": id, "status": "stale"])
+                    continue
+                }
                 let rotated = wire["rotated"] as? [String: Any]
+                let again = (rotated?["againAt"] as? NSNumber)?.uint64Value
+                if let again, node.keyEpoch < run.target || again <= node.keyEpoch || node.prevKeyEnvelope == nil {
+                    results.append(["id": id, "status": "unsupported"])
+                    continue
+                }
                 if rotated != nil { rotations.previousKeys["\(id)@\(node.keyEpoch)"] = keyOf(id) }
                 change(id) { json in
                     if rotated != nil, json["prevKeyEnvelope"] == nil || json["prevKeyEnvelope"] is NSNull {
-                        json["prevKeyEnvelope"] = node.keyEnvelope
+                        json["prevKeyEnvelope"] = rotated?["prevKeyEnvelope"] as? String ?? node.keyEnvelope
                         json["prevKeyEpoch"] = node.keyEpoch
                         json["prevParentKeyEpoch"] = node.parentKeyEpoch
                     }
                     json["parentKeyEpoch"] = wire["parentKeyEpoch"]
                     json["keyEnvelope"] = wire["keyEnvelope"]
                     guard let rotated else { return }
-                    json["keyEpoch"] = run.target
+                    json["keyEpoch"] = again ?? run.target
+                    json["frozen"] = nil
                     // A re-keyed record keeps its writer's origin (carried from an earlier walk, or the record as it was).
                     func origin(_ kept: RekeyView?, envelope: String, signer: String?, signature: String?, sent: [String: Any]) -> Any {
                         let origin: [String: Any] = kept.map { ["envelope": $0.origin.envelope, "signer": $0.origin.signer.map { ["id": $0.id] } ?? NSNull(),
@@ -416,17 +456,32 @@ extension FamilyServer {
                         out["keyEnvelope"] = sent["originKeyEnvelope"]
                         return ["origin": out, "signature": sent["signature"] ?? ""]
                     }
-                    if let sent = rotated["metadataRekey"] as? [String: Any] {
-                        json["metadataRekey"] = origin(node.metadataRekey, envelope: node.metadataEnvelope, signer: node.metadataSigner?.id,
-                                                       signature: node.metadataSignature, sent: sent)
+                    if let envelope = rotated["metadataEnvelope"] as? String {
+                        if let sent = rotated["metadataRekey"] as? [String: Any] {
+                            // Given a key again: sealed from the name the member's batch replaced, so its origin is that one's.
+                            let named = again == nil ? node : rotations.namesBefore[id] ?? node
+                            json["metadataRekey"] = origin(named.metadataRekey, envelope: named.metadataEnvelope, signer: named.metadataSigner?.id,
+                                                           signature: named.metadataSignature, sent: sent)
+                        } else {
+                            json["metadataRekey"] = NSNull()
+                        }
+                        if rotated["metadataFromKept"] is NSNumber { json["metadataVersion"] = node.metadataVersion + 1 }
+                        json["metadataUnopened"] = nil
+                        json["metadataEnvelope"] = envelope
+                        json["metadataSignature"] = rotated["metadataSignature"] is NSNull ? NSNull() : rotated["metadataSignature"]
+                        json["metadataSigner"] = ["id": family.member.userId]
                     } else {
-                        json["metadataRekey"] = NSNull()
+                        // No envelope: it goes along as it is, its writer's, and is marked.
+                        json["metadataUnopened"] = true
                     }
-                    json["metadataEnvelope"] = rotated["metadataEnvelope"]
-                    json["metadataSignature"] = rotated["metadataSignature"] is NSNull ? NSNull() : rotated["metadataSignature"]
-                    json["metadataSigner"] = ["id": family.member.userId]
                     if let version = node.currentVersion, var current = json["currentVersion"] as? [String: Any],
                        let sentVersion = (rotated["versions"] as? [[String: Any]])?.first(where: { $0["id"] as? String == version.id }) {
+                        guard sentVersion["contentKeyEnvelope"] is String else {
+                            current["unopened"] = true
+                            json["currentVersion"] = current
+                            return
+                        }
+                        current["unopened"] = nil
                         if let rekey = sentVersion["rekey"] as? [String: Any] {
                             current["rekey"] = origin(version.rekey, envelope: version.contentKeyEnvelope, signer: version.signer?.id,
                                                       signature: version.signature, sent: rekey)

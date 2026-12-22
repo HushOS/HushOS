@@ -425,6 +425,50 @@ final class FakeDrive: @unchecked Sendable {
     var previousKeys: [String: [UInt64: Data]] = [:]
     /* A rotation still running keeps its target: starting it again resumes it, as the server does. */
     private(set) var running: [String: UInt64] = [:]
+    /* Changes begun for an item set aside; and every one begun, whether it was, in order. */
+    private var thawing: Set<String> = []
+    private(set) var starts: [(id: String, frozen: Bool)] = []
+    /* The items each look asked for, and what each request to set aside named, in order; and whether the account may do either (the drive's owner). */
+    var looks: [[String]] = []
+    private(set) var freezes: [[String]] = []
+    var holds = true
+    private func inFrozen(_ id: String, but: String? = nil) -> Bool { id != but && nodes[id]?.frozen == true || ancestors(of: id).contains { $0.frozen == true && $0.id != but } }
+
+    /* An item as a key change's work has it. */
+    private func work(_ node: NodeView) throws -> [String: Any] {
+        var entry = try json(node) as? [String: Any] ?? [:]
+        entry["depth"] = ancestors(of: node.id).count
+        if let version = node.currentVersion {
+            var row: [String: Any] = ["id": version.id, "objectId": version.objectId, "contentKeyEnvelope": version.contentKeyEnvelope,
+                                      "contentSuite": version.contentSuite, "plaintextSize": NSNull()]
+            if let signer = version.signer { row["signer"] = ["id": signer.id] }
+            if let signature = version.signature { row["signature"] = signature }
+            if version.unopened == true { row["unopened"] = true }
+            entry["versions"] = [row]
+        }
+        if let links = rotationLinks[node.id] { entry["links"] = links }
+        return entry
+    }
+
+    /* Sets an item of a running change aside, as packages/db's freezeNodeIn: what it had before a batch gave it a key goes back. */
+    private func freeze(_ id: String, in root: String, seen: Int?) -> (String, Int?) {
+        guard let shelf, var node = nodes[id], id == root || ancestors(of: id).contains(where: { $0.id == root }) else { return ("not-found", nil) }
+        guard let parent = node.parentId.flatMap({ nodes[$0] }) else { return ("forbidden", nil) }
+        if node.changeSeq != seen { return ("stale", nil) }
+        if id != root, parent.keyEpoch < target { return ("parent-not-ready", nil) }
+        if inFrozen(id, but: id) { return ("stale", nil) }
+        if id == root { thawing.remove(id) }
+        if node.frozen == true { return ("ok", seen) }
+        if let envelope = node.prevKeyEnvelope, let epoch = node.prevKeyEpoch, let under = node.prevParentKeyEpoch {
+            shelf.keepSteps(ancestors(of: id) + [node])
+            node = node.at(epoch: epoch, parentKeyEpoch: under, keyEnvelope: envelope)
+        }
+        shelf.keepFrozen(node, above: ancestors(of: id))
+        node = node.placed(node.parentId, parentKeyEpoch: node.parentKeyEpoch, keyEnvelope: node.keyEnvelope, changeSeq: shelf.next())
+        node.frozen = true
+        nodes[id] = node
+        return ("ok", node.changeSeq)
+    }
     /* Every client-chosen id a create sent, with its kind and seed, in order: what the server derived and compared. */
     var minted: [(kind: IdKind, id: String, seed: String)] = []
     /* Upload begins as sent, and the uploads they started. */
@@ -1051,40 +1095,44 @@ final class FakeDrive: @unchecked Sendable {
         case ("POST", ["rotation"]):
             guard nodes[id] != nil else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             rotationStarted = true
+            let frozen = (try? JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["frozen"] as? Bool == true
+            starts.append((id, frozen))
+            if running[id] == nil, frozen { thawing.insert(id) }
             target = running[id] ?? (nodes[id]?.keyEpoch ?? 1) + 1
             running[id] = target
             return (200, ["rotation": ["nodeId": id, "targetEpoch": target]])
         case ("GET", ["rotation", "work"]):
             // What was set aside, and what is in it, is no work of a change that wasn't started for it.
-            let due = subtree(id).filter { $0.keyEpoch < target && ($0.frozen != true && !ancestors(of: $0.id).contains { $0.frozen == true }) }.sorted { (ancestors(of: $0.id).count, $0.id) < (ancestors(of: $1.id).count, $1.id) }
+            let thawed = thawing.contains(id) ? id : nil
+            let due = subtree(id).filter { $0.keyEpoch < target && !inFrozen($0.id, but: thawed) }.sorted { (ancestors(of: $0.id).count, $0.id) < (ancestors(of: $1.id).count, $1.id) }
             if due.isEmpty {
                 running[id] = nil
-                // Finished: the keys before are dropped, as finishRotation does.
-                for node in subtree(id) where node.prevKeyEnvelope != nil { nodes[node.id] = shelf == nil ? node.with(prev: .some(nil)) : node.unchained }
-                for node in subtree(id) { shelf?.rekeyed(node) }
+                thawing.remove(id)
+                // Finished: the keys before are dropped, as finishRotation does. Not of what is set aside.
+                for node in subtree(id) where node.prevKeyEnvelope != nil && !inFrozen(node.id) { nodes[node.id] = shelf == nil ? node.with(prev: .some(nil)) : node.unchained }
+                for node in subtree(id) where !inFrozen(node.id) { shelf?.rekeyed(node) }
             }
             // Past a node a walk couldn't apply, as packages/db's listRotationWork takes `after`: by depth, then id.
             func place(_ node: NodeView) -> String { String(format: "%03d:", ancestors(of: node.id).count) + node.id }
             let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
             let left = due.filter { node in after.map { place(node) > $0 } ?? true }
             let batch = batchSize.map { Array(left.prefix($0)) } ?? left
-            var work: [Any] = []
-            for node in batch {
-                var entry = try json(node) as? [String: Any] ?? [:]
-                entry["depth"] = ancestors(of: node.id).count
-                if let version = node.currentVersion {
-                    var row: [String: Any] = ["id": version.id, "objectId": version.objectId, "contentKeyEnvelope": version.contentKeyEnvelope,
-                                              "contentSuite": version.contentSuite, "plaintextSize": NSNull()]
-                    if let signer = version.signer { row["signer"] = ["id": signer.id] }
-                    if let signature = version.signature { row["signature"] = signature }
-                    if version.unopened == true { row["unopened"] = true }
-                    entry["versions"] = [row]
-                }
-                if let links = rotationLinks[node.id] { entry["links"] = links }
-                work.append(entry)
-            }
             let next: Any = batch.count < left.count ? batch.last.map(place) as Any : NSNull()
-            return (200, ["rotation": ["nodeId": id, "targetEpoch": target], "nodes": work, "nextCursor": next, "done": due.isEmpty])
+            return (200, ["rotation": ["nodeId": id, "targetEpoch": target], "nodes": try batch.map(work), "nextCursor": next, "done": due.isEmpty])
+        case ("POST", ["rotation", "items"]):
+            let asked = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["items"] as? [String] ?? []
+            return (200, ["nodes": try asked.compactMap { nodes[$0] }.filter { !inFrozen($0.id) }.map(work)])
+        case ("POST", ["rotation", "freeze"]):
+            let sent = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
+            freezes.append(sent.compactMap { $0["id"] as? String })
+            if !holds { return (403, ["code": "forbidden", "message": "Only the owner can do this."]) }
+            return (200, ["results": sent.map { item -> [String: Any] in
+                let itemId = item["id"] as? String ?? ""
+                let (status, changeSeq) = freeze(itemId, in: id, seen: (item["changeSeq"] as? NSNumber)?.intValue)
+                var result: [String: Any] = ["id": itemId, "status": status]
+                result["changeSeq"] = changeSeq
+                return result
+            }])
         case ("POST", ["rotation", "nodes"]):
             rotationSends += 1
             let sent = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
@@ -1111,20 +1159,44 @@ final class FakeDrive: @unchecked Sendable {
                         continue
                     }
                 }
+                if inFrozen(nodeId, but: thawing.contains(id) ? id : nil) {
+                    results.append(["id": nodeId, "status": "stale"])
+                    continue
+                }
                 let rotated = wire["rotated"] as? [String: Any]
+                let fromKept = (rotated?["metadataFromKept"] as? NSNumber)?.uint64Value
+                let carriesName = rotated != nil && rotated?["metadataEnvelope"] is NSNull
+                let carried = Set((rotated?["versions"] as? [[String: Any]] ?? []).filter { $0["contentKeyEnvelope"] is NSNull }.compactMap { $0["id"] as? String })
+                // Only the owner says that something new doesn't open, or puts an earlier name back; and only one that is kept.
+                if !holds, fromKept != nil || rotated?["hold"] as? Bool == true || carriesName && old.metadataUnopened != true
+                    || !carried.isEmpty && old.currentVersion?.unopened != true {
+                    results.append(["id": nodeId, "status": "unsupported"])
+                    continue
+                }
+                if let fromKept, shelf?.names[nodeId]?.contains(where: { $0.metadataVersion == fromKept && $0.keyEpoch == old.keyEpoch && $0.metadataUnopened != true }) != true {
+                    results.append(["id": nodeId, "status": "stale"])
+                    continue
+                }
+                let metadataVersion = old.metadataVersion + (fromKept == nil ? 0 : 1)
                 // As the server does: a re-sealed envelope is stored only under its writer's valid signature, ordinary or re-sealed.
                 var signature: String?
                 var version = old.currentVersion
                 if let rotated {
                     signature = rotated["metadataSignature"] as? String
-                    guard let kind = try statement(metadata: rotated["metadataEnvelope"] as? String ?? "", signature: signature,
-                                                   node: (old.workspaceId, old.id, old.kind, old.metadataVersion)) else {
-                        results.append(["id": nodeId, "status": "bad-signature"])
-                        continue
+                    if !carriesName {
+                        guard let kind = try statement(metadata: rotated["metadataEnvelope"] as? String ?? "", signature: signature,
+                                                       node: (old.workspaceId, old.id, old.kind, metadataVersion)) else {
+                            results.append(["id": nodeId, "status": "bad-signature"])
+                            continue
+                        }
+                        statements[nodeId] = kind
                     }
-                    statements[nodeId] = kind
                     var refused = false
                     for sent in rotated["versions"] as? [[String: Any]] ?? [] {
+                        if let taken = sent["id"] as? String, carried.contains(taken) {
+                            if version?.id == taken { version?.unopened = true }
+                            continue
+                        }
                         guard let current = version, sent["id"] as? String == current.id, let envelope = sent["contentKeyEnvelope"] as? String,
                               let kind = try statement(version: envelope, signature: sent["signature"] as? String,
                                                        statement: VersionStatement(workspaceId: old.workspaceId, nodeId: old.id, versionId: current.id,
@@ -1147,17 +1219,18 @@ final class FakeDrive: @unchecked Sendable {
                 // One whose envelope opens for nobody under its label has no key before to keep (the real server opens nothing).
                 if rotated != nil {
                     if let before = planted.contains(nodeId) || shelf != nil ? try? serverKey(nodeId) : try serverKey(nodeId) { previousKeys[nodeId, default: [:]][old.keyEpoch] = before }
-                    shelf?.names[nodeId] = nil
+                    if rotated?["hold"] as? Bool != true { shelf?.names[nodeId] = nil }
                 }
                 nodes[nodeId] = NodeView(
                     id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind,
                     keyEpoch: rotated == nil ? old.keyEpoch : target, parentKeyEpoch: (wire["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? old.parentKeyEpoch,
-                    keyEnvelope: wire["keyEnvelope"] as? String ?? old.keyEnvelope, metadataVersion: old.metadataVersion,
+                    keyEnvelope: wire["keyEnvelope"] as? String ?? old.keyEnvelope, metadataVersion: metadataVersion,
                     metadataEnvelope: rotated?["metadataEnvelope"] as? String ?? old.metadataEnvelope,
                     currentVersion: version, trashedAt: nil, changeSeq: bump(old), createdAt: nil, updatedAt: nil
                 )
                 // Served beside the new key until the run finishes, as rotateNodeIn stores it.
-                nodes[nodeId]?.prevKeyEnvelope = rotated == nil ? old.prevKeyEnvelope : old.prevKeyEnvelope ?? old.keyEnvelope
+                nodes[nodeId]?.prevKeyEnvelope = rotated == nil ? old.prevKeyEnvelope : old.prevKeyEnvelope ?? rotated?["prevKeyEnvelope"] as? String ?? old.keyEnvelope
+                nodes[nodeId]?.metadataUnopened = rotated == nil ? old.metadataUnopened : carriesName ? true : nil
                 nodes[nodeId]?.prevKeyEpoch = rotated == nil ? old.prevKeyEpoch : old.prevKeyEpoch ?? old.keyEpoch
                 nodes[nodeId]?.prevParentKeyEpoch = rotated == nil ? old.prevParentKeyEpoch : old.prevParentKeyEpoch ?? old.parentKeyEpoch
                 if let signature {

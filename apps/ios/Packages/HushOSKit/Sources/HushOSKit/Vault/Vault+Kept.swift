@@ -81,8 +81,10 @@ struct KeptPage: Sendable {
     /* The newest change number among an item and the folders above it. */
     func stamp(of id: String) -> UInt64 { path(of: id).map { UInt64($0.changeSeq ?? 0) }.max() ?? 0 }
 
-    /* Whether a key change went by it, or by a folder it is in, since nothing opened its key. */
-    func isFrozen(_ id: String) -> Bool { path(of: id).contains { $0.frozen == true } }
+    /* Whether a key change went by it, since nothing opened its key. */
+    func isFrozen(_ id: String) -> Bool { path(of: id).first?.frozen == true }
+    /* A folder above it is. */
+    func inFrozen(_ id: String) -> Bool { path(of: id).dropFirst().contains { $0.frozen == true } }
 }
 
 /* A refusal while judging that passes by itself (a family's keys changing, a folder not open yet): asked for again after a rest. */
@@ -495,37 +497,30 @@ extension Vault {
 
     private func repair(_ verdict: KeptVerdict, on page: KeptPage, in ws: String, walk: @Sendable (RekeyRoot) async -> KeyChange,
                         restored: @Sendable (RestoredItem) async -> Void) async throws -> Repaired {
-        guard case .repair(let key, let name, let asksNewKeys, let carries, let by) = verdict.answer,
+        guard case .repair(let key, let name, let newKeys, let by) = verdict.answer,
               let item = page.rows.items.first(where: { $0.node.id.lowercased() == verdict.id.lowercased() }),
               item.node.workspaceId.lowercased() == ws else { return .left }
         // With no key put back, only the key change makes it whole: said once that is done.
         let whole = key.map(\.back) ?? true
         let stamp = page.stamp(of: verdict.id)
-        // Its new keys come from a change started for that, which this app has none of: the server ends any other at once with
-        // nothing done, and that would be taken for new keys. The web gives it its keys, or another device of this person's.
-        if page.isFrozen(verdict.id) {
+        // In a folder that is set aside: nothing in it changes keys before the folder does, and that takes this one along.
+        if page.inFrozen(verdict.id) {
             keptLooks.leave(verdict.id, at: stamp, in: ws, for: KeptLooks.setAside)
             return .left
         }
-        // Nor can this app's take a name along that nothing opens: such a change would never finish, and hold up every other. What
-        // can go back still does, so that the item can be renamed.
-        // The page says nothing of a file's versions, and one that nothing opens holds its change open just the same.
-        let newKeys: Bool
-        do { newKeys = if asksNewKeys, !carries { try await versionsOpen(item.node, with: page.judged, in: ws) } else { false } } catch {
-            try setAside(verdict.id, at: stamp, after: error, in: ws)
-            return .left
-        }
+        // Set aside itself, and it opens after all: its new keys come from a change begun for that.
+        let thawing = page.isFrozen(verdict.id)
         let id = verdict.id.lowercased()
         let family = isFamilyWorkspace(ws)
         let ref = NodeRef(workspaceId: ws, nodeId: id)
         // Already owed: changed at its own pace, with what else is (`OwedKeyChanges`).
-        let owedBefore = !family && rotationsOwed.entries(in: ws).contains { $0.nodeId == id }
+        let owedBefore = !family && rotationsOwed.entries(in: ws).contains { $0.nodeId == id && (!thawing || $0.thaws == true) }
         var owed: UUID?
         if key?.back == true || name != nil {
             var landed = false
             do {
                 try await writing {
-                    if newKeys, !family, !owedBefore { owed = rotationsOwed.add(id, in: ws, quietly: true) }
+                    if newKeys, !family, !owedBefore { owed = rotationsOwed.add(id, in: ws, quietly: true, thawing: thawing) }
                     _ = try familyTarget(ws)
                     var node = item.node
                     if let key, key.back {
@@ -545,7 +540,7 @@ extension Vault {
             }
             if whole { await restored(RestoredItem(ref: ref, by: by)) }
         } else if newKeys, !family, !owedBefore {
-            owed = rotationsOwed.add(id, in: ws, quietly: true)
+            owed = rotationsOwed.add(id, in: ws, quietly: true, thawing: thawing)
         }
         guard newKeys else {
             if landedAny(key, name) { return .look }
@@ -554,7 +549,7 @@ extension Vault {
         }
         if family {
             do {
-                switch try await rekeyFamilyItem(id, in: ws) {
+                switch try await rekeyFamilyItem(id, in: ws, thawing: thawing) {
                 case .rekeyed:
                     if !whole, landedAny(key, name) { await restored(RestoredItem(ref: ref, by: by)) }
                     return .done
@@ -568,17 +563,6 @@ extension Vault {
         if case .stopped = await walk(root(of: id, in: ws)) { return notRekeyed(verdict.id, at: stamp, landed: landedAny(key, name), in: ws) }
         if !whole, landedAny(key, name) { await restored(RestoredItem(ref: ref, by: by)) }
         return .done
-    }
-
-    /* Whether a file's versions each open with a key it has or had: one marked, or that none opens, is no work for this app's key changes. */
-    private func versionsOpen(_ node: NodeView, with kept: KeptKeys, in ws: String) async throws -> Bool {
-        if node.isFolder { return true }
-        return try await api.versions(of: node.id, workspaceId: ws).allSatisfy { version in
-            guard version.unopened != true, let envelope = try? base64urlDecode(value: version.contentKeyEnvelope) else { return false }
-            let ctx = VersionContext(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId)
-            return (try? kept.openVersion(ctx: ctx, keyEpoch: node.keyEpoch, suite: version.contentSuite, envelope: envelope,
-                                          rowSize: version.plaintextSize.flatMap { UInt64($0) })) != nil
-        }
     }
 
     private func landedAny(_ key: KeptKeyRepair?, _ name: UInt64?) -> Bool { key?.back == true || name != nil }

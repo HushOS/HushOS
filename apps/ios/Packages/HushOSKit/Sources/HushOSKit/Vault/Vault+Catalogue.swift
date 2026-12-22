@@ -822,7 +822,7 @@ extension Vault {
     func catalogueUnreadable(of folderId: String) -> [UnreadableItem] {
         guard let feed = listingFeed, let ws = shownWorkspace?.workspaceId else { return [] }
         return (feed.children(folder: folderId) ?? []).filter { own($0) == nil }
-            .compactMap { catalogueClosed[NodeRef(workspaceId: ws, nodeId: $0)] }.map { UnreadableItem($0) }.sorted(by: UnreadableItem.inOrder)
+            .compactMap { catalogueClosed[NodeRef(workspaceId: ws, nodeId: $0)] }.map { UnreadableItem($0, opensNowhere: opensNowhere($0)) }.sorted(by: UnreadableItem.inOrder)
     }
 
     /* One opened item by id, when this device knows it (the catalogue opens the whole drive). */

@@ -5,7 +5,8 @@ import HushOSCore
  * A listed item that doesn't open on this phone: its envelope is damaged, or was sealed by a changed
  * client. It is one row's problem. The folder lists it under the web's name for it, so nothing looks
  * missing, and it is nothing else: not an `Opened`, so no key or write can take it, and what the server
- * says of it is only ever shown. Move to Trash alone takes one, by its id (Vault.trash).
+ * says of it is only ever shown. Move to Trash takes one, by its id (Vault.trash); and one a key change
+ * set aside is tried again, or deleted forever where a look here found nothing opens it (Vault+Looks).
  */
 public struct UnreadableItem: Sendable, Identifiable, Hashable {
     /* The web's name for an item whose own doesn't open (packages/drive client.ts). */
@@ -14,9 +15,16 @@ public struct UnreadableItem: Sendable, Identifiable, Hashable {
     public let id: NodeRef
     public let isFolder: Bool
     public let changed: Date?
+    /* A key change went by it, since nothing opened its key (docs/drive-design.md, "Items that don't open in a key change"). */
+    public let isAside: Bool
+    /* A look on this phone found that nothing opens it as it is now. */
+    public let opensNowhere: Bool
+    /* What a look that found nothing goes by: the item as it was then. */
+    let changeSeq: Int?
 
-    init(_ node: NodeView) {
+    init(_ node: NodeView, opensNowhere: Bool = false) {
         (id, isFolder, changed) = (node.ref, node.isFolder, parseDate(node.updatedAt))
+        (isAside, self.opensNowhere, changeSeq) = (node.frozen == true, opensNowhere, node.changeSeq)
     }
 
     /* Folders first, as a list has them, then the newest; the id breaks ties so the order holds between loads. */

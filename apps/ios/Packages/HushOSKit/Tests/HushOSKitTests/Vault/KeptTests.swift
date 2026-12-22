@@ -145,11 +145,11 @@ extension OnFakeDrive {
                                    page: String(decoding: body, as: UTF8.self))
         let answers = Dictionary(uniqueKeysWithValues: judged.verdicts().map { ($0.id, $0.answer) })
         #expect(answers[try #require(real.items["honest"])] == .confirm)
-        guard case .repair(let key, _, _, _, let by) = answers[try #require(real.items["lost"])] else { Issue.record("not repaired"); return }
+        guard case .repair(let key, _, _, let by) = answers[try #require(real.items["lost"])] else { Issue.record("not repaired"); return }
         #expect(try key?.from == [#require(real.items["from"])] && by == real.items["by"])
         #expect(judged.nameOf(nodeId: try #require(real.items["renamed"]))?.name == "renamed.txt")
         // A name nothing opens is taken along by a key change, and once one has done that, marked, there is no more to do.
-        guard case .repair(nil, nil, newKeys: true, carries: true, _) = answers[try #require(real.items["unnamed"])] else { Issue.record("not to be carried"); return }
+        guard case .repair(nil, nil, newKeys: true, _) = answers[try #require(real.items["unnamed"])] else { Issue.record("not to be carried"); return }
         #expect(answers[try #require(real.items["marked"])] == .confirm)
         let page = KeptPage(text: String(decoding: body, as: UTF8.self), rows: rows, judged: judged)
         #expect(Set(real.items.filter { page.isFrozen($0.value) }.keys) == ["frozen"])
@@ -358,18 +358,18 @@ extension OnFakeDrive {
         func up() { lock.withLock { state = 3 } }
     }
 
-    // MARK: What this app can't do yet
+    // MARK: What a key change set aside
 
     /*
-     * An item a key change went by, or one in such a folder, whose key opens for nobody: left as it is. A key change of the
-     * ordinary kind would end at once with nothing done, and the item be taken for put right. Fails if one is begun, anything is
-     * sent about the item, or it is told of as restored.
+     * An item in a folder a key change set aside, whose key opens for nobody: left as it is. A key change of it would end at once
+     * with nothing done, and the item be taken for put right. Fails if one is begun, anything is sent about the item, or it is
+     * told of as restored.
      */
-    @Test(arguments: [false, true]) func whatAKeyChangeWentByIsLeftAlone(folder: Bool) async throws {
+    @Test func anItemInAFolderAKeyChangeSetAsideIsLeftAlone() async throws {
         let b = try await bench()
         let (server, shelf) = (b.server, b.shelf)
         try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
-        try server.mark(folder ? server.b : server.f) { $0.frozen = true }
+        try server.mark(server.b) { $0.frozen = true }
         #expect(await look(b.vault, shelf, in: server.workspace).isEmpty)
         #expect(b.sent.all.isEmpty, "\(b.sent.all.map(\.path))")
         #expect(await b.vault.rotationsOwed.entries(in: server.workspace).isEmpty)
@@ -383,36 +383,46 @@ extension OnFakeDrive {
     }
 
     /*
-     * An item with a name nothing opens, moved so that its key doesn't either: the key goes back, and its key change, which this
-     * app couldn't finish, isn't begun or owed. What is beside it gets new keys. Fails if the item's change is begun: it would hold
-     * up every other in the drive.
+     * One set aside itself, a key kept for it opening: it gets that key and then new ones, by a change begun for a set-aside
+     * item. Fails if an ordinary one is begun, which ends at once with the item as it was.
      */
-    @Test func anItemWithNoNameThatOpensGetsItsKeyBackAndWaits() async throws {
+    @Test func anItemAKeyChangeSetAsideIsPutRight() async throws {
         let b = try await bench()
         let (server, shelf) = (b.server, b.shelf)
-        let key = try server.serverKeyForTests(server.f)
-        try server.nameless(server.f)
         try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
-        try server.movedBy(Self.carol, server.g, to: server.a, .garbage)
-        await look(b.vault, shelf, in: server.workspace)
-        #expect(try server.serverKeyForTests(server.f) == key)
-        #expect(server.nodes[server.f]?.keyEpoch == 1 && shelf.keys[server.f]?.isEmpty == false)
-        #expect(!b.sent.all.contains { $0.path.contains(server.f) && $0.path.contains("rotation") })
+        try server.mark(server.f) { $0.frozen = true }
+        for _ in 0 ..< 2 { await look(b.vault, shelf, in: server.workspace) }
+        #expect(server.starts.map(\.id) == [server.f] && server.starts.allSatisfy(\.frozen))
+        #expect(server.nodes[server.f]?.frozen != true && server.nodes[server.f]?.keyEpoch == 2)
         #expect(await b.vault.rotationsOwed.entries(in: server.workspace).isEmpty)
-        #expect(try server.record(server.g) == "g.txt" && server.nodes[server.g]?.keyEpoch == 2)
-        #expect(server.running.isEmpty)
-        // Its key is back, so nothing more is sent about it.
-        let sent = b.sent.all.count
-        await look(b.vault, shelf, in: server.workspace, after: KeptLooks.setAside)
-        #expect(b.sent.all.count == sent)
+        try isWhole(server, shelf)
     }
 
     /*
-     * A folder's key change meets a file whose name, or version, an earlier change took along since nothing opened it. It waits,
-     * even where this app's key happens to open what is marked: sealed again it would be someone else's, taken for the file's own.
-     * The change stays open for an app that can finish it. Fails if the file is sent, or the change is called done.
+     * An item with a name nothing opens, moved so that its key doesn't either: the key goes back, and its key change takes the
+     * name along as it is. Fails if the name holds up the item's change, and with it every other in the drive.
      */
-    @Test(arguments: [false, true]) func aKeyChangeLeavesWhatWasTakenAlongUnopened(version: Bool) async throws {
+    @Test func anItemWithNoNameThatOpensGetsItsKeyBackAndNewOnes() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        try server.nameless(server.f)
+        let name = server.nodes[server.f]?.metadataEnvelope
+        try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
+        try server.movedBy(Self.carol, server.g, to: server.a, .garbage)
+        for _ in 0 ..< 2 { await look(b.vault, shelf, in: server.workspace) }
+        #expect(server.nodes[server.f]?.keyEpoch == 2 && server.currentKey(server.f) != nil)
+        #expect(server.nodes[server.f]?.metadataUnopened == true && server.nodes[server.f]?.metadataEnvelope == name)
+        #expect(try server.record(server.g) == "g.txt" && server.nodes[server.g]?.keyEpoch == 2)
+        #expect(server.running.isEmpty && shelf.isEmpty)
+        #expect(await b.vault.rotationsOwed.entries(in: server.workspace).isEmpty)
+    }
+
+    /*
+     * A folder's key change meets a file whose name, or version, an earlier change took along since nothing opened it. It goes
+     * along again, byte for byte, even where this app's key happens to open what is marked: sealed again it would be someone
+     * else's, taken for the file's own.
+     */
+    @Test(arguments: [false, true]) func aKeyChangeTakesAlongWhatIsMarked(version: Bool) async throws {
         let b = try await bench()
         let server = b.server
         try server.mark(server.f) { row in
@@ -422,11 +432,12 @@ extension OnFakeDrive {
                 row = row.with(version: .some(current))
             }
         }
+        func envelope() -> String? { version ? server.nodes[server.f]?.currentVersion?.contentKeyEnvelope : server.nodes[server.f]?.metadataEnvelope }
+        let before = envelope()
         _ = try await b.vault.listChildren(of: server.root)
-        await #expect(throws: (any Error).self) { try await b.vault.rotate(try await b.vault.resolve(server.a)) }
-        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 1)
-        #expect(!server.rotationBatches.contains { $0.contains(server.f) } && server.running[server.a] == 2)
-        #expect(!b.sent.all.contains { !$0.path.contains("rotation") }, "\(b.sent.all.map(\.path))")
+        _ = try await b.vault.rotate(try await b.vault.resolve(server.a))
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(envelope() == before && server.running.isEmpty && server.looks.isEmpty)
     }
 
     /*
@@ -543,6 +554,8 @@ extension OnFakeDrive {
         await b.vault.restAfterTooMany(.milliseconds(1))
         var refused = false
         server.intercept = { _, path, _ in
+            // A server from before looks: what is kept is all there is to go by.
+            if path.last == "look" { return (404, ["message": "Not found"]) }
             guard !refused, path.last == "kept", !shelf.asked.isEmpty else { return nil }
             refused = true
             return (429, ["message": "Too many requests"])
@@ -575,20 +588,19 @@ extension OnFakeDrive {
 
     /*
      * A file whose key opens for nobody, and with it a version nothing opens any more, or that an earlier change marked as one.
-     * Its key goes back; no key change is begun, which could never end and would keep every other in the drive from beginning.
+     * Its key goes back and it gets new ones, the version taken along and marked. Fails if the change stops at the version: it would
+     * run for good, and keep every other in the drive from beginning.
      */
-    @Test(arguments: [false, true]) func noChangeBeginsOverAVersionNothingOpens(marked: Bool) async throws {
+    @Test(arguments: [false, true]) func aVersionNothingOpensGoesAlongWithItsFilesNewKeys(marked: Bool) async throws {
         let b = try await bench()
         let (server, shelf) = (b.server, b.shelf)
         try server.spoil(server.f, unopened: marked)
         try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
         try server.movedBy(Self.carol, server.g, to: server.a, .garbage)
         await look(b.vault, shelf, in: server.workspace)
-        #expect(try server.record(server.f) == "f.txt" && server.nodes[server.f]?.keyEpoch == 1)
-        #expect(!b.sent.all.contains { $0.path.contains(server.f) && $0.path.contains("rotation") })
-        #expect(await b.vault.rotationsOwed.entries(in: server.workspace).isEmpty)
-        // The other's went through, and its keys are new.
-        #expect(try server.record(server.g) == "g.txt" && server.nodes[server.g]?.keyEpoch == 2)
+        #expect(try [server.f, server.g].map(server.record) == ["f.txt", "g.txt"])
+        #expect([server.f, server.g].map { server.nodes[$0]?.keyEpoch } == [2, 2])
+        #expect([server.f, server.g].map { server.nodes[$0]?.currentVersion?.unopened == true } == [true, false])
         #expect(server.running.isEmpty)
     }
 
