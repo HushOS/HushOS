@@ -604,7 +604,8 @@ for (const [what, opens] of [
 ] as const)
     await add(`the same, ${what}: nothing is carried for it`, async (drive) => {
         const { item } = await relabeled(drive, opens);
-        return [[item, frozen]];
+        // Its key is there all the same, so it is never said that nothing opens it.
+        return [[item, { do: 'freeze', sure: false }]];
     });
 await add('the same, its folder’s keys all from an earlier look', async (drive) => {
     const { item, folder, former } = await relabeled(drive, { name: true, version: true });

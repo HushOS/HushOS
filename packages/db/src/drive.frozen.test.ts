@@ -1387,6 +1387,49 @@ describe('a look', () => {
         expect(await kept([before!, present!])).toBe(0);
     });
 
+    test('200 known items on 200 deep paths of their own are more than one look', async () => {
+        const [paths, deep] = [200, 62];
+        // One folder and item as an app makes them, and their rows again: each path its own, to the item.
+        const folder = await my.folder(shared, 'Folder');
+        const seq = await seqOf(folder.id);
+        const id = (path: string, level: string) =>
+            sql.raw(`md5('${folder.id}' || ${path} || '-' || ${level})::uuid`);
+        await db.execute(sql`
+            insert into drive_nodes
+            select (jsonb_populate_record(n, jsonb_build_object(
+                'id', ${id('p', 'l')}, 'change_seq', ${seq}::bigint + (p - 1) * ${deep} + l,
+                'parent_id', case when l = 1 then n.parent_id else ${id('p', '(l - 1)')} end))).*
+            from drive_nodes n, generate_series(1, ${paths}::int) p, generate_series(1, ${deep}::int) l
+            where n.id = ${folder.id} order by p, l
+        `);
+        await db
+            .update(workspaces)
+            .set({ changeSeq: seq + paths * deep })
+            .where(eq(workspaces.id, my.workspaceId));
+        const found = await db.execute<{ id: string; parent_id: string; seq: string }>(sql`
+            select ${id('p', String(deep))} as id, ${id('p', String(deep - 1))} as parent_id,
+                   ${seq}::bigint + p * ${deep} - 1 as seq
+            from generate_series(1, ${paths}::int) p`);
+        const page = await keptRepair.lookAt({
+            workspaceId: my.workspaceId,
+            userId: owner.userId,
+            items: found.rows.map((row) => row.id),
+            had: found.rows.map((row) => ({
+                nodeId: row.parent_id,
+                keyEpoch: folder.epoch,
+                changeSeq: Number(row.seq),
+            })),
+        });
+        if (page.status !== 'ok') throw new Error(page.status);
+        expect(page.above.length).toBeLessThanOrEqual(keptRepair.KEPT_PAGE_AROUND);
+        expect(page.cut).toBe(false);
+        // None forgotten: what isn't on the page is to be asked for again.
+        expect(page.items.length).toBeGreaterThan(0);
+        expect([...page.items.map(({ node }) => node.id), ...page.left].sort()).toEqual(
+            found.rows.map((row) => row.id).sort(),
+        );
+    });
+
     test('200 garbage items under one buried path are one look, and say nothing is certain', async () => {
         const deep = await my.folder(shared, 'Deep');
         const items = await plantedMany(my, deep, carol.userId, 200);
