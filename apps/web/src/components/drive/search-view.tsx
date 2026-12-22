@@ -116,8 +116,9 @@ export function SearchView({
     useHotkey(
         'Enter',
         (event) => {
-            // A row's open menu takes its own Enter.
-            if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
+            // A link, a button or a menu that has the keys takes its own Enter.
+            const at = event.target instanceof Element ? event.target : null;
+            if (at !== box.current && at?.closest('a, button, input, [tabindex]')) return;
             // Enter that ends a composed word (Japanese, say) is the keyboard's own.
             if (event.isComposing) return;
             const hit = hits[focused];
