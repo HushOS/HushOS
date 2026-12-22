@@ -59,8 +59,8 @@ export function startFamilyWork(
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
             // A removal confirmed here that stopped part way goes on, now that what was due is done.
-            const removed =
-                options.manager && (await continueRemovals(ctx, groupId, options.family));
+            // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
+            const removed = await continueRemovals(ctx, groupId, options.family);
             if (report.done.length > 0 || removed) options.onChanged();
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it

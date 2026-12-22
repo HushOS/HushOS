@@ -151,6 +151,13 @@ extension DriveStore {
         await reloadManaged(groupId, session: session)
     }
 
+    /* The page of a family this account doesn't manage: removals it kept as a manager are let go of, and said. */
+    func letGoOfRemovals(_ summary: GroupSummary) async {
+        guard let session = beginSession() else { return }
+        _ = try? await inFamily(session) { try await $0.letGoOfRemovals(summary) }
+        await sayKeptEnds(session)
+    }
+
     /* A pin Let them in made or moved, for the session it began in: signers and shares loaded again, as Contacts does. */
     private func trustMovedByLetIn(_ session: Session) {
         guard current(session) else { return }

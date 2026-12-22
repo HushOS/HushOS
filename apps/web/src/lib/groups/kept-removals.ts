@@ -20,6 +20,8 @@ export type KeptRemoval = {
     /* Their first name and the family's, for the sentence it ends with. */
     first: string;
     family: string;
+    /* When the manager confirmed it (ms), or when one kept without a time was first seen. */
+    at?: number;
     endsLapsed: string[];
     demote: boolean;
     /*
@@ -128,6 +130,24 @@ export const removedWords = (first: string, family: string) =>
 export function sayRemoved(ctx: GroupContext, ended: readonly KeptRemoval[], view: GroupView) {
     for (const { userId, first, family } of ended)
         if (!activeEntry(view, userId)) ctx.removalEnded?.(removedWords(first, family), true);
+}
+
+/* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */
+const GOES_ON_MS = 3 * 24 * 60 * 60_000;
+
+/* Said once of a removal let go of before it was made; `again` where the manager can still ask for it. */
+const notRemoved = ({ first, family }: KeptRemoval, again: boolean) =>
+    `${first} wasn’t removed from ${family}.${again ? ' Remove them again if you still want to.' : ''}`;
+
+/*
+ * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't
+ * manage the family any more, or confirmed it too long ago. Null while it may.
+ */
+export function lapsedWords(ctx: GroupContext, removal: KeptRemoval, view: GroupView) {
+    if (!activeEntry(view, ctx.userId)?.roles.includes('members'))
+        return notRemoved(removal, false);
+    const now = ctx.now().getTime();
+    return now - (removal.at ?? now) > GOES_ON_MS ? notRemoved(removal, true) : null;
 }
 
 /* Why a removal nobody was waiting on stopped for good, in the words its sheet would have used. */

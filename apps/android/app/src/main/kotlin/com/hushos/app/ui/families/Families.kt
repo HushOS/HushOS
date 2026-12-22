@@ -241,11 +241,11 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     val manages = families.manages(groupId)
     LaunchedEffect(groupId, manages, view?.rosterDigest) {
         val session = families.begin() ?: return@LaunchedEffect
-        // Anyone else's: only what the outbox kept to say (a manager demoted since a call of theirs ended). A tapped notice's
+        // Anyone else's: what a manager demoted since kept is let go of or said. A tapped notice's
         // Let them in for a family this account doesn't manage (as route 2 lists it) is let go of.
         if (!manages) {
             if (families.list != null) families.dropOpening(groupId)
-            return@LaunchedEffect families.sayKept(session)
+            return@LaunchedEffect families.letGoOfRemovals(groupId, session)
         }
         families.loadManaged(groupId, session)
     }

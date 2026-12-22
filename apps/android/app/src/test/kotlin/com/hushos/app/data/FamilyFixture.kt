@@ -650,6 +650,13 @@ class FamilyFixture(val server: FakeDrive) {
         chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
     }
 
+    /* Sam, on his own device, takes managing the family from Maya. */
+    fun samTakesManaging() {
+        val accepted = creatorChain()
+        val members = accepted.roster().members.map { if (it.userId.equals(member.id, ignoreCase = true)) it.copy(roles = emptyList()) else it }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
+    }
+
     /* Sam, on his own device, takes managing from Maya and lets only managers share: what her phone hasn't checked yet. */
     fun samKeepsSharingToManagers() {
         val accepted = creatorChain()

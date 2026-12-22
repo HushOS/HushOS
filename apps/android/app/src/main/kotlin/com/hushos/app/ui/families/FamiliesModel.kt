@@ -8,6 +8,7 @@ import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
+import com.hushos.app.data.families.letGoOfRemovals
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
 import com.hushos.app.data.families.FamilyState
@@ -431,8 +432,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* The kept ends said in this session (family, outbox id): each is said once until its notice is closed and dropped. */
     private val saidEnds = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
 
-    /* What the outbox kept to say, said on any family page: a manager demoted since still hears what their calls came to. */
-    fun sayKept(s: FamilySession) = sayCleared(s)
+    /*
+     * The page of a family this account doesn't manage: removals it kept as a manager are let go of (letGoOfRemovals), and
+     * what the outbox kept to say is said. A manager demoted since still hears what their calls came to.
+     */
+    suspend fun letGoOfRemovals(groupId: String, s: FamilySession) {
+        val summary = list?.firstOrNull { it.id == groupId }
+        if (summary != null && gate.run(s) { s.owner.families.letGoOfRemovals(summary) } == null) return
+        sayCleared(s)
+    }
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
     val dueRunning = mutableStateMapOf<String, Boolean>()

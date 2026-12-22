@@ -37,7 +37,13 @@ vi.setConfig({ testTimeout: 30_000 });
 type Server = Awaited<ReturnType<typeof familyServer>>;
 
 /* Alice's family with Bob (and Carol when asked) let in, all synced on Alice's device. */
-async function family(options: { bobRoles?: ('members' | 'billing')[]; carol?: boolean } = {}) {
+async function family(
+    options: {
+        bobRoles?: ('members' | 'billing')[];
+        carol?: boolean;
+        carolRoles?: ('members' | 'billing')[];
+    } = {},
+) {
     const server = await familyServer();
     const ctx = await server.device();
     const { groupId, outcome } = await createFamily(ctx, 'Lindqvist');
@@ -62,7 +68,7 @@ async function family(options: { bobRoles?: ('members' | 'billing')[]; carol?: b
             );
     };
     await admit(BOB, options.bobRoles);
-    if (options.carol) await admit(CAROL);
+    if (options.carol) await admit(CAROL, options.carolRoles);
     return { server, ctx, groupId, workspaceId: server.workspaceId() };
 }
 
@@ -557,6 +563,141 @@ describe('a removal kept on this device', () => {
         expect(said).toHaveLength(1);
     });
 
+    /* Kept where nothing was signed yet: the pause got no answer. */
+    async function keptUnsigned(options: Parameters<typeof family>[0] = {}) {
+        const made = await family({ carol: true, ...options });
+        made.server.answer('hold', noAnswer());
+        expect(await remove(made.ctx, made.groupId, BOB)).toEqual(LATER);
+        return { ...made, said: hears(made.ctx) };
+    }
+    const DAY = 24 * 60 * 60_000;
+    /* This device's clock, `ms` after the removal was confirmed. */
+    const START = Date.parse('2026-10-17T12:00:00.000Z');
+    const later = (ctx: GroupContext, ms: number) => {
+        ctx.now = () => new Date(START + ms);
+    };
+
+    test('one nobody finished in three days is let go of, and said once', async () => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        later(ctx, 3 * DAY + 60_000);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([
+            ['Bob wasn’t removed from Lindqvist. Remove them again if you still want to.', false],
+        ]);
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(server.sent('remove')).toEqual([]);
+        expect(await ctx.store.removals(ALICE, groupId)).toEqual([]);
+        // Asked for again, it is a new confirmation.
+        expect(await remove(ctx, groupId, BOB)).toEqual({ status: 'removed' });
+    });
+
+    test('until then it goes on, however often it stopped on the way', async () => {
+        const { server, ctx, groupId } = await keptUnsigned();
+        later(ctx, 3 * DAY - 60_000);
+        server.answer('hold', noAnswer());
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test('stopping again doesn’t start the three days anew', async () => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        later(ctx, 2 * DAY);
+        server.answer('hold', noAnswer());
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        later(ctx, 4 * DAY);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toHaveLength(1);
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+    });
+
+    test('pressed again, the three days start from that press', async () => {
+        const { server, ctx, groupId } = await keptUnsigned();
+        later(ctx, 2 * DAY);
+        server.answer('hold', noAnswer());
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        later(ctx, 4 * DAY);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test('so do they where the plans it ends were confirmed on a sheet left open', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const pro = { id: 'sub_pro', name: 'Family Pro', standing: 'paused' as const };
+        server.answer('remove', refusal(409, 'ends-lapsed', { plans: [pro] }));
+        const confirmed = await entryOf(ctx, groupId, BOB);
+        const asked = await remove(ctx, groupId, BOB);
+        if (asked.status !== 'ends-lapsed') throw new Error(asked.status);
+        later(ctx, 4 * DAY);
+        server.answer('hold', noAnswer());
+        expect(
+            await remove(ctx, groupId, BOB, {
+                confirmed,
+                endsLapsed: [pro.id],
+                carried: asked.carried,
+            }),
+        ).toEqual(LATER);
+        later(ctx, 5 * DAY);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test('a signed removal without an answer is asked about however old it is', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const said = hears(ctx);
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        later(ctx, 30 * DAY);
+        // Still no answer: kept, and nothing said.
+        silent(server, 'remove');
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([]);
+        expect(await ctx.store.removals(ALICE, groupId)).toHaveLength(1);
+        for (let at = 0; at < 4 && !said.length; at++) await syncGroup(ctx, groupId);
+        expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
+        expect(signedRemovals(server)).toBe(1);
+    });
+
+    test('refused for now after three days, that old removal isn’t signed anew', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const said = hears(ctx);
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        later(ctx, 4 * DAY);
+        server.answer('remove', refusal(409, 'busy'));
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(signedRemovals(server)).toBe(1);
+        expect(said).toHaveLength(1);
+    });
+
+    test('whoever confirmed it stops managing the family: let go of, said once, and not made when they manage it again', async () => {
+        const { server, ctx, groupId, said } = await keptUnsigned({ carolRoles: ['members'] });
+        const carol = await server.deviceOf(CAROL);
+        server.as(CAROL);
+        expect((await joinStatus(carol, groupId)).status).toBe('joined');
+        const roles = async (change: string[]) => {
+            server.as(CAROL);
+            expect(
+                await stageChange(carol, groupId, {
+                    kind: 'roles',
+                    userId: ALICE,
+                    roles: change as never,
+                }),
+            ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
+            server.as(ALICE);
+        };
+        await roles(['billing']);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([['Bob wasn’t removed from Lindqvist.', false]]);
+        await roles(['billing', 'members']);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(said).toHaveLength(1);
+    });
+
     /* Each on its own makes it a membership nobody confirmed: other roles, let in again, or other keys. */
     test.each([
         ['roles', { roles: ['members'] as FamilyEntry['roles'] }],
@@ -648,7 +789,8 @@ describe('a removal kept on this device', () => {
         server.api.removeMember = async () => ({ ...landed, replayed: true });
         await syncGroup(ctx, groupId);
         await continueRemovals(ctx, groupId, 'Lindqvist');
-        expect(said.filter(([, removed]) => removed)).toEqual([]);
+        // Nor that it stopped: it ended with its landing.
+        expect(said).toEqual([]);
         expect(await stateOf(ctx, groupId, BOB)).toBe('active');
     });
 

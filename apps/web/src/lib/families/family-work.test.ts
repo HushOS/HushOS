@@ -56,7 +56,7 @@ test('every check sees every folder’s list, a manager’s and a member’s', a
     }
 });
 
-test('a removal that stopped part way goes on after what was due, on a manager’s device only, and the page reads the family again', async () => {
+test('a removal that stopped part way goes on after what was due, and the page reads the family again; a former manager’s device is asked too, to let go of its own', async () => {
     continueRemovals.mockImplementationOnce(async () => {
         expect(runDue).toHaveBeenCalledTimes(1);
         return true;
@@ -67,7 +67,7 @@ test('a removal that stopped part way goes on after what was due, on a manager�
     expect(onChanged).toHaveBeenCalledTimes(1);
     continueRemovals.mockClear();
     await check(false, onChanged);
-    expect(continueRemovals).not.toHaveBeenCalled();
+    expect(continueRemovals).toHaveBeenCalledTimes(1);
 });
 
 test('a check that comes while a list is still being read is not dropped: its own work runs next, once, from the latest', async () => {

@@ -9,6 +9,7 @@ import {
     goesOn,
     holdsTo,
     keepRemoval,
+    lapsedWords,
     loadRemovals,
     removedWords,
     sameEntry,
@@ -190,7 +191,7 @@ type RemovalOptions = {
 };
 
 /* One removal's turn: it as it was last kept, and whether it failed with nothing said for good. */
-type Turn = { removal: KeptRemoval; undecided: boolean };
+type Turn = { removal: KeptRemoval; pressed: boolean; undecided: boolean };
 
 /* One removal of a family at a time in this browser, whether pressed or going on by itself. */
 const inRemovalTurn = <T>(ctx: GroupContext, groupId: string, work: () => Promise<T>) =>
@@ -234,7 +235,8 @@ export function removeMember(
  * One removal, kept from before its first question until it ended for good. It stays only where there
  * was no answer, or while a call of it is unresolved, and is then `pending`, which the sheet says. Any
  * other end lets go of it: after a "Try again" only a new press removes anyone (`pressed`). One that
- * went on by itself was said to be kept, so a family that can't be checked leaves it for the next time.
+ * went on by itself was said to be kept, so a family that can't be checked leaves it for the next time,
+ * but never for ever: it lapses (lapsedWords), and is said to have been let go of.
  * An account locked, or a tab closed, part way leaves it too.
  */
 async function removeKept(
@@ -244,8 +246,11 @@ async function removeKept(
     { pressed, onStep }: { pressed: boolean; onStep?: (step: RemovalStep) => void },
 ): Promise<RemovalOutcome> {
     const began = ctx.session?.();
-    const turn: Turn = { removal: asked, undecided: false };
-    await keepRemoval(ctx, groupId, asked);
+    // Counted from the press; one kept without a time from now, as one a clock set back since put ahead.
+    const now = ctx.now().getTime();
+    const at = pressed ? now : Math.min(asked.at ?? now, now);
+    const turn: Turn = { removal: { ...asked, at }, pressed, undecided: false };
+    await keepRemoval(ctx, groupId, turn.removal);
     const later: RemovalOutcome = { status: 'pending', message: carriesOn(asked.family) };
     let outcome: RemovalOutcome;
     try {
@@ -283,8 +288,9 @@ async function unresolved(ctx: GroupContext, groupId: string, removal: KeptRemov
 }
 
 /*
- * The removals that stopped part way, each as it was confirmed, on a manager's device after a sync
- * (lib/families/family-work.ts). True when one ended, so the family is read again.
+ * The removals that stopped part way, each as it was confirmed, after a sync on the device that kept
+ * them (lib/families/family-work.ts), a manager's still or not: one of someone who isn't any more is
+ * let go of there. True when one ended, so the family is read again.
  */
 export async function continueRemovals(
     ctx: GroupContext,
@@ -373,9 +379,14 @@ async function removeInTurn(
     if (synced.status !== 'accepted') return couldntCheck();
     // A call kept for an earlier press went with that sync: its landing is this removal's too.
     if (earlier && !activeEntry(synced.view, userId)) return { status: 'removed' };
+    const waiting = await unresolved(ctx, groupId, turn.removal);
+    if (!turn.pressed && !waiting && activeEntry(synced.view, userId)) {
+        const lapsed = lapsedWords(ctx, turn.removal, synced.view);
+        if (lapsed) return { status: 'failed', message: lapsed };
+    }
     requireConfirmed(synced.view);
     // Still no answer to it: nothing new is signed beside it.
-    if (await unresolved(ctx, groupId, turn.removal)) return later;
+    if (waiting) return later;
 
     // Asked first, before anything changes (a demotion, a hold, a walk): the plans they pay for
     // that give nothing, which removing them ends. One not yet confirmed stops here; a plan that
