@@ -1,0 +1,39 @@
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_0ec7eafcc7a660 137,430,444,476,495,499,503-507,509-513,515-528
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_46ee3ccbc34f58 33,337-339,341-343,345,348,350-351,579,637,761,1054,1068,1152,1319,1329-1330,1446,1664,1679-1680,1704
+apps/web/src/lib/drive/backup-here.test.ts
+  s_4677cab5ae2f49::t_4ba771c39c4280 1-26
+apps/web/src/lib/drive/backup-here.ts
+  s_4677cab5ae2f49::t_59af17103701a7 80-90
+crates/hushos-core/fixtures/backup-record-cases.json
+  s_4677cab5ae2f49::t_95b74dd607615d 2973-3058
+crates/hushos-core/fixtures/backup-record-cases.md
+  s_4677cab5ae2f49::t_d69bc5fe713e2e 49-50
+crates/hushos-core/src/drive/backup_record.rs
+  s_4677cab5ae2f49::t_82c6e760a39739 71-75,122-123
+packages/crypto/scripts/backup-record-cases.ts
+  s_4677cab5ae2f49::t_80632dcdee28a7 482-487
+packages/crypto/src/drive/backup-record.ts
+  s_4677cab5ae2f49::t_aa755b68fc083e 52-56,91-94,165-166
+packages/drive/src/backup.test.ts
+  s_4677cab5ae2f49::t_adebe84325b550 22-27,47-48,55-57,87,188,195,206,215,225,237,247,250-286
+packages/drive/src/backup.ts
+  s_4677cab5ae2f49::t_a997764c9d3dcf 7,32,57-70,83-85,103,163,186,194-196,200-202,204-205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "adfc4c92eb6abf1bcf2b53061fd97d625bca81dc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
