@@ -257,11 +257,8 @@ jobs:
               continue-on-error: true
               timeout-minutes: 30
               run: bun run fuzz rust ${{ matrix.target }} --time "$SECONDS_PER_TARGET"
-            # The archive comparison is paused here while its runner's report is reworked. Pull
-            # requests still run its stored cases (replay, above).
             - name: Fuzz (TypeScript)
               id: js
-              if: matrix.target != 'archive'
               continue-on-error: true
               timeout-minutes: 30
               run: bun run fuzz js ${{ matrix.target }} --time "$SECONDS_PER_TARGET"
