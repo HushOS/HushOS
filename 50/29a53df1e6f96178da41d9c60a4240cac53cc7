@@ -1,0 +1,99 @@
+apps/web/src/components/account/notifications-ask.tsx
+  s_4677cab5ae2f49::t_054f6ac4c587b8 14-15,69,71-72,74-75
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_f2ef7c725dcce5 93-99
+apps/web/src/components/drive/add-menu.tsx
+  s_4677cab5ae2f49::t_ff85ac3cf856e6 50-77
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_7df58f8bcdb654 222,317,319,322-323,365,605
+apps/web/src/components/drive/file-list.tsx
+  s_4677cab5ae2f49::t_8c599baa45ae84 396-401,413,421,438-444,787-789,807,811-816,868,870-872,880,889,894-910,934
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_0b80bfddd02e70 47,72-73,146,149,352,365,369-370,433,605,874-879,888,891,1528-1545,1547-1556,1611,1615,1621,1623,1625-1626,1629-1632,1711,1767,2089,2456-2457
+apps/web/src/components/drive/from-others.test.tsx
+  s_4677cab5ae2f49::t_31ec56a6d7e62f 1-172
+apps/web/src/components/drive/from-others.tsx
+  s_4677cab5ae2f49::t_09f931375a3740 1-313
+apps/web/src/components/drive/home-view.test.tsx
+  s_4677cab5ae2f49::t_dba11752ec9a0f 1,4,8-9,25-29,49,56,59-64,104-114,116,122,124,142,144-148,152,173,178,206-207,304-309,311,329-342,344-350,352-364,366-384,387-395,397-418,420-425,428-480,484-485,487,489-492,494-504,507,509,511-513,515-517
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_c03cb77c97032a 1-7,12,15,30,33,42-48,50,61,85-89,93,113-121,125-126,128-145,153-161,163,182,189-190,194-219,240,243,275,279,299,303,316,335-337,352-356,381-385,424-435,457-477,481,483-484,486,491,510-550,552,568,673,728,740-742,745-746,768-770,801,810-814,850,855,860,882,910-914,916,918
+apps/web/src/components/drive/node-actions.tsx
+  s_4677cab5ae2f49::t_09f44a620e114b 55,398-414,416
+apps/web/src/components/drive/node-face.tsx
+  s_4677cab5ae2f49::t_209230fc74a578 1-24
+apps/web/src/components/drive/recent-tiles.tsx
+  s_4677cab5ae2f49::t_cd65fe7dd89235 1-214
+apps/web/src/components/drive/search-view.test.tsx
+  s_4677cab5ae2f49::t_6cf64496ec3076 3,29-39,47-53,62-63,65-66,70-71,76-78
+apps/web/src/components/drive/search-view.tsx
+  s_4677cab5ae2f49::t_3e6c1a1aef07d2 4,6,9,20,27,41,44,51-52,57-84,104-106,110,114,119-123,129,138-163,170-180,184,187-196,228,337-338,343
+apps/web/src/components/drive/section-title.tsx
+  s_4677cab5ae2f49::t_0790073295ef4f 1-24
+apps/web/src/components/drive/shortcuts.ts
+  s_4677cab5ae2f49::t_9503940b3c4ed8 54-64
+apps/web/src/components/drive/tags/tag-stamp.tsx
+  s_4677cab5ae2f49::t_1d5eadf6aed4a5 8-10,34-37,56-60,62-66,72-73,105
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_f3e37f1c948ec7 476,490-494,534,538,544-545
+apps/web/src/components/shared/access-cell.tsx
+  s_4677cab5ae2f49::t_cf8870dd5f6395 1,6,13-18,20-21,24-25,27-31,37,42-45,48-62,64-65,74-78,92-96,105-113
+apps/web/src/components/site/access-demo.tsx
+  s_4677cab5ae2f49::t_f8998b348d8156 128
+apps/web/src/dev/demos/app.tsx
+  s_4677cab5ae2f49::t_ccc76876477793 4,131,141,219,221,227,265-266
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_1fe8c0c247e22d 41,572-595,691-694
+apps/web/src/lib/drive/everywhere.test.ts
+  s_4677cab5ae2f49::t_16c519eb67b5ad 46
+apps/web/src/lib/drive/everywhere.ts
+  s_4677cab5ae2f49::t_47f353dfd0fbb8 22-28,133-187
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_be2a498b18d240 532-552
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_a826e49edfb420 65,372-377,622,703,790,878,959,1045,1493-1499,1857,1877
+apps/web/src/routes/_authenticated/app/_drive/recent.tsx
+  s_4677cab5ae2f49::t_fe9bdeec0008e3 1-13
+apps/web/src/routes/_authenticated/app/_drive/search.tsx
+  s_4677cab5ae2f49::t_bfd7db1f53e93a 1,3,12,14-25
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_1d6226caa72b18 42-43,581,592
+docs/devices-design.md
+  s_4677cab5ae2f49::t_e6d823e92df26b 289
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_fb8a1a58893103 84
+docs/folder-capabilities.md
+  s_4677cab5ae2f49::t_90a8bab8fc31fa 29
+e2e/create-flicker.spec.ts
+  s_4677cab5ae2f49::t_8ac8158aff1911 227-230
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_ecba3a223ed8e5 972-975
+e2e/family-sharing.spec.ts
+  s_4677cab5ae2f49::t_bd9122d6a90dd5 287,289
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_8de7fb1b08d1c7 237,239-246
+e2e/links.spec.ts
+  s_4677cab5ae2f49::t_f059efe5491575 112,275
+e2e/screenshots.spec.ts
+  s_4677cab5ae2f49::t_e3613e78be20f5 94-99,574,577-578
+e2e/sealed-copy.spec.ts
+  s_4677cab5ae2f49::t_4fd4cee0d1d9ef 24
+e2e/sharing.spec.ts
+  s_4677cab5ae2f49::t_6a2dfa7a337c37 237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5029a53df1e6f96178da41d9c60a4240cac53cc7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
