@@ -154,8 +154,13 @@ function RecentView({ page }: { page: RecentPage }) {
     // Home draws only its tiles; the viewer open over it goes through everything recent.
     const limit = home ? MOST_TILES : LIMIT;
     const asked = search.preview;
+    const viewing = asked !== undefined;
+    // What the viewer has been on since it opened: each stays in its list until it closes.
+    const [visited, setVisited] = useState<readonly string[]>([]);
+    if (asked === undefined ? visited.length > 0 : !visited.includes(asked))
+        setVisited(asked === undefined ? [] : [...visited, asked]);
     // Recent's rows open first in every catalogue, family folders' as they come.
-    useEffect(() => wantRecent(asked ? LIMIT : limit), [catalogues, limit, asked]);
+    useEffect(() => wantRecent(viewing ? LIMIT : limit), [catalogues, limit, viewing]);
     const top = useQuery(folderQueryOptions(rootId));
     // Folders being made in the top folder and files on their way into it, drawn at once and
     // never acted on (lib/drive/pending-rows.ts).
@@ -174,7 +179,7 @@ function RecentView({ page }: { page: RecentPage }) {
     // The catalogue knows every folder; the top folder's own listing is fresher right after
     // something is added here, and a row put back is ahead of it until the refresh, so both win
     // for the items they hold. A folder stands in for what it holds, after the tag.
-    const [recent, viewable] = useMemo(() => {
+    const latest = useMemo(() => {
         const keep = (node: DriveNode) =>
             !gone.has(node.id) &&
             // What was inside a folder trashed from here goes with it, not into the folder's place:
@@ -182,19 +187,27 @@ function RecentView({ page }: { page: RecentPage }) {
             (gone.size === 0 || !ancestorsOf(node).some((folder) => gone.has(folder.id))) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
         const fresher = [...pendingRows, ...back.values(), ...(top.data?.children ?? [])];
-        const shown = recentEverywhere(limit, keep, fresher);
-        if (!asked) return [shown, shown];
-        // More rows is another list, not a longer one: a folder that comes into it stands in for a
-        // file shown here (collapseRecent). The viewer keeps those shown, and goes on to the rest.
-        const known = new Set(shown.map((row) => row.id));
-        const rest = recentEverywhere(LIMIT, keep, fresher).filter((row) => !known.has(row.id));
-        const files = [...shown, ...rest];
-        // The file asked for opens even where its folder stands in for it, or it is older.
-        const file = files.some((row) => row.id === asked) ? null : ownFile(asked);
-        return [shown, file && !gone.has(file.id) ? [...files, file] : files];
+        return (count: number) => recentEverywhere(count, keep, fresher);
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows, limit, asked]);
+    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows]);
+    // Each sorts every catalogue, so neither is worked out again as the viewer goes from file to file.
+    const recent = useMemo(() => latest(limit), [latest, limit]);
+    const listed = useMemo(() => {
+        if (!viewing || limit === LIMIT) return recent;
+        // More rows is another list, not a longer one: a folder that comes into it stands in for a
+        // file shown here (collapseRecent). The viewer keeps those shown, and goes on to the rest.
+        const known = new Set(recent.map((row) => row.id));
+        return [...recent, ...latest(LIMIT).filter((row) => !known.has(row.id))];
+    }, [recent, latest, limit, viewing]);
+    // A file asked for opens even where its folder stands in for it, or it is older.
+    const viewable = useMemo(() => {
+        const known = new Set(listed.map((row) => row.id));
+        const others = visited.flatMap((id) =>
+            known.has(id) || gone.has(id) ? [] : (ownFile(id) ?? []),
+        );
+        return others.length > 0 ? [...listed, ...others] : listed;
+    }, [listed, visited, gone]);
     const [pane, setPane] = useState<HTMLElement | null>(null);
     const layout = tileLayout(useWidthInRem(pane));
     const [detailsOpen, setDetailsOpen] = useState(false);
