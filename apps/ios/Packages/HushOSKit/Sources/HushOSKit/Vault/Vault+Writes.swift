@@ -200,18 +200,21 @@ extension Vault {
      * replaced, so a row read since can have another. Nil then, and what is replaced is kept for a look. Nil in someone's share:
      * only a drive's own people are told what changed there, and the server refuses a number from anyone else.
      */
-    func seen(_ node: NodeView, under key: Data?) -> Int? {
-        guard let changeSeq = node.changeSeq, changeSeq > 0 else { return nil }
+    func seen(_ node: NodeView, under key: Data) -> Int? {
+        guard let changeSeq = node.changeSeq, changeSeq > 0, rowKey(node) == key else { return nil }
+        return isFamilyWorkspace(node.workspaceId) || node.workspaceId.lowercased() == workspace?.workspaceId.lowercased() ? changeSeq : nil
+    }
+
+    /* The key this very row's envelope opens to; nil where that can't be told here. In a family folder, the ledger's, while it is this row's. */
+    private func rowKey(_ node: NodeView) -> Data? {
         if isFamilyWorkspace(node.workspaceId) {
             guard let served = try? node.servedKey(), areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) else { return nil }
-            return changeSeq
+            return areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key
         }
-        guard node.workspaceId.lowercased() == workspace?.workspaceId.lowercased(), let key else { return nil }
         let ctx = NodeKeyContext(workspaceId: node.workspaceId, nodeId: node.id, parentId: node.parentId ?? node.workspaceId,
                                  parentKeyEpoch: node.parentKeyEpoch, keyEpoch: node.keyEpoch)
-        guard let under = try? parentKey(for: node), let envelope = try? base64urlDecode(value: node.keyEnvelope),
-              (try? nodeOpen(ctx: ctx, parentKey: under, keyEnvelope: envelope)) == key else { return nil }
-        return changeSeq
+        guard let under = try? parentKey(for: node), let envelope = try? base64urlDecode(value: node.keyEnvelope) else { return nil }
+        return try? nodeOpen(ctx: ctx, parentKey: under, keyEnvelope: envelope)
     }
 
     private func sealRecord(_ item: Opened, _ metadata: NodeMetadata, named: Bool = true) async throws -> Opened {
@@ -246,7 +249,9 @@ extension Vault {
     private func rewrap(_ item: Opened, under parent: Opened, named: Bool = true) async throws -> DriveAPI.Rewrapped {
         func wrapped(_ envelope: Data) -> DriveAPI.Rewrapped {
             // The key this row's own envelope holds, under another folder: the same key, and said so. Otherwise neither is.
-            let seen = named ? seen(item.node, under: nodeKey(of: item)) : nil
+            // In a family folder that is the key the ledger wraps.
+            let held = isFamilyWorkspace(item.node.workspaceId) ? areaLedger.nodeKey(workspaceId: item.node.workspaceId, nodeId: item.id)?.key : nodeKey(of: item)
+            let seen = named ? held.flatMap { seen(item.node, under: $0) } : nil
             return DriveAPI.Rewrapped(parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: envelope), keyEpoch: item.node.keyEpoch,
                                       changeSeq: seen, sameKey: seen != nil)
         }
@@ -1338,10 +1343,11 @@ extension Vault {
                 // Here and now there is no queue to come back: the name is repaired once if it can be, and the item is
                 // answered as the server holds it (a caller such as Files must never take a landed version for a failure and
                 // send it again). Only a row that can't be looked up at all is thrown, still as landed.
+                // Looked up first: what is held here is the file from before, and a key change since may be why its name was refused.
+                try? await lookAgain(begun.parentId, in: begun.workspaceId)
                 if let published = landed.published {
                     _ = try? await repairLanded(nodeId: begun.nodeId, workspaceId: begun.workspaceId, final: begun.final, published: published)
                 }
-                try? await lookAgain(begun.parentId, in: begun.workspaceId)
                 guard let item = opened[NodeRef(workspaceId: begun.workspaceId, nodeId: begun.nodeId)] else { throw landed }
                 return item
             } catch {
@@ -1705,6 +1711,10 @@ extension Vault {
 
     /* A new version's name record sealed again with its size and date, after the record it carries over. */
     private func resignLanded(_ node: NodeView, nodeKey: Data, prior: Integrity, final: NodeMetadata) async throws -> Opened {
+        // An answer that took its time (the first one lost) can name the file after a key change: a name under the key from before it
+        // would open for nobody. It is left as it is, to be sealed again under the key the file has now (`repairLanded`).
+        let now = rowKey(node)
+        if now.map({ $0 != nodeKey }) ?? isFamilyWorkspace(node.workspaceId) { throw DriveAPIError.stale(Self.changedSinceOpened) }
         let sealed = try metadataSeal(
             ctx: MetadataContext(workspaceId: node.workspaceId, nodeId: node.id, metadataVersion: node.metadataVersion + 1),
             nodeKey: nodeKey, metadata: final

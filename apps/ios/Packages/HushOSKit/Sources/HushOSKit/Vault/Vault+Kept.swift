@@ -335,6 +335,10 @@ extension Vault {
                 pass.tried.remove(verdict.id.lowercased())
                 pass.moved = true
                 return false
+            } catch {
+                // Nor when its confirmation got no answer: the pass ends there, and the next asks again.
+                pass.tried.remove(verdict.id.lowercased())
+                throw error
             }
         }
         return true
@@ -680,7 +684,7 @@ extension Vault {
  */
 struct KeptSpares {
     private var drive: [KeptKeys]?
-    /* Every page of the drive's was read, so no item's own has more. */
+    /* Every page of the drive's was read, and judged to its end, so no item's own has more. */
     private var whole = false
     /*
      * An item as a row of it was, and nil for one whose row isn't at hand. What was read of it before someone changed it says
@@ -701,6 +705,10 @@ struct KeptSpares {
     var wanted: Bool { wantsDrive || !wantsOwn.isEmpty }
 
     private static let most = 25
+    /* The items read by themselves between two batches; the server answers 120 such questions a minute. */
+    private static let atOnce = 40
+    /* With `keptRest`, longer than the minute the server counts in. */
+    private static let rests = 8
 
     /* What may open `node`, which doesn't by itself, or nil when it has to be read first (`load`). */
     mutating func around(_ node: NodeView) -> [KeptKeys]? {
@@ -708,7 +716,8 @@ struct KeptSpares {
             wantsDrive = true
             return nil
         }
-        return whole ? drive : pages(of: [Asked(node)] + (node.parentId.map { [Asked(id: $0)] } ?? []))
+        let items = [Asked(node)] + (node.parentId.map { [Asked(id: $0)] } ?? [])
+        return whole ? read(items) + drive : pages(of: items)
     }
 
     /* The item's own page first, and what else was read, or nil when that page has to be read first. */
@@ -720,7 +729,12 @@ struct KeptSpares {
             wantsOwn.formUnion(unread)
             return nil
         }
-        return items.flatMap { own[$0] ?? [] } + (drive ?? [])
+        return read(items) + (drive ?? [])
+    }
+
+    /* What was read of these by themselves, as they are first: judged with the larger allowance, so it can hold a key the drive's pages don't. */
+    private func read(_ items: [Asked]) -> [KeptKeys] {
+        items.flatMap { item in (own[item] ?? []) + own.filter { $0.key.id == item.id && $0.key != item }.flatMap(\.value) }
     }
 
     mutating func load(_ vault: isolated Vault, in workspaceId: String, root: String) async throws {
@@ -732,12 +746,15 @@ struct KeptSpares {
             var found: [KeptKeys] = []
             do {
                 var after: String?
+                // A page of several items the judge had too few tries for says so of each: one of them may have a key left on it.
+                var judged = true
                 for _ in 0 ..< Self.most {
-                    let page = try await vault.keptPage(in: ws, after: after)
+                    let page = try await Self.page(vault, in: ws, after: after)
                     if !page.rows.items.isEmpty { found.append(page.judged) }
+                    if page.judged.verdicts().contains(where: { if case .wait(.alone) = $0.answer { true } else { false } }) { judged = false }
                     after = page.rows.nextCursor
                     if after == nil {
-                        whole = true
+                        whole = judged
                         break
                     }
                 }
@@ -747,16 +764,26 @@ struct KeptSpares {
             }
             drive = found
         }
-        for item in wantsOwn { try await readOwn(item, vault, in: ws) }
+        // Some at a time: what they open goes out before more is asked for, and the walk asks again for the rest.
+        for item in wantsOwn.prefix(Self.atOnce) { try await readOwn(item, vault, in: ws) }
         (wantsDrive, wantsOwn) = (false, [])
     }
 
     private mutating func readOwn(_ item: Asked, _ vault: isolated Vault, in ws: String) async throws {
         guard own[item] == nil else { return }
         do {
-            let page = try await vault.keptPage(in: ws, item: item.id)
+            let page = try await Self.page(vault, in: ws, item: item.id)
             own[item] = page.rows.items.isEmpty ? [] : [page.judged]
         } catch where Self.nothingThere(error) { own[item] = [] }
+    }
+
+    /* A page, after a rest where too many were asked for in a minute: what was read before it stays, so the walk gets through however many there are. */
+    private static func page(_ vault: isolated Vault, in ws: String, after: String? = nil, item: String? = nil) async throws -> KeptPage {
+        for _ in 0 ..< rests {
+            do { return try await vault.keptPage(in: ws, after: after, item: item) } catch DriveAPIError.server(429, _) {}
+            try await Task.sleep(for: vault.keptRest)
+        }
+        return try await vault.keptPage(in: ws, after: after, item: item)
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */

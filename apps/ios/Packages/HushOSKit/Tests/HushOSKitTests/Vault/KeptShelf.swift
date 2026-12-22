@@ -22,6 +22,8 @@ final class KeptShelf {
     var page = 200
     /* Every answer is said to leave something out. */
     var cut = false
+    /* Pages of several items have no room for the keys kept of them: each has to be asked for by itself. */
+    var crowded = false
     /* Pages asked for and confirms sent, in order: what each named. */
     var asked: [String] = []
     var confirmed: [[(id: String, changeSeq: Int)]] = []
@@ -87,7 +89,9 @@ final class KeptShelf {
             let former = (keys[id] ?? []).compactMap { key in key.node.parentId.flatMap { nodes[$0] }.flatMap { $0.keyEpoch == key.node.parentKeyEpoch ? $0 : nil } }
             for folder in Self.ancestors(of: id, in: nodes) + former.flatMap({ Self.ancestors(of: $0.id, in: nodes) + [$0] }) where !ids.contains(folder.id) { above[folder.id] = folder }
         }
-        return ["items": try ids.map { try view(nodes[$0]!) }, "above": try above.values.map(view), "steps": ids.isEmpty ? [] : Array(steps.values), "cut": cut,
+        let short = crowded && item == nil
+        let items = try ids.map { id in try view(nodes[id]!).merging(short ? ["keys": [Any]()] : [:]) { $1 } }
+        return ["items": items, "above": try above.values.map(view), "steps": ids.isEmpty ? [] : Array(steps.values), "cut": cut || short,
                 "nextCursor": next.map { $0 as Any } ?? NSNull()]
     }
 
@@ -212,6 +216,23 @@ extension FakeDrive {
             made.metadataSigner = Signer(id: who)
             nodes[id] = made
             return id
+        }
+    }
+
+    /* `id` given new keys by another device's key change, its name with them. */
+    func rekeyedBy(_ who: String, _ id: String) throws {
+        try locked {
+            guard let old = nodes[id], let folder = old.parentId, let parent = nodes[folder], let shelf else { return }
+            let (named, fresh) = (MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: old.metadataVersion), try randomBytes(length: 32))
+            let name = try metadataOpen(ctx: named, nodeKey: try serverKey(id), envelope: try base64urlDecode(value: old.metadataEnvelope))
+            let wrap = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: folder, parentKeyEpoch: parent.keyEpoch, keyEpoch: old.keyEpoch + 1),
+                                    parentKey: try serverKey(folder), nodeKey: fresh)
+            var row = NodeView(id: id, workspaceId: workspace, parentId: folder, kind: old.kind, keyEpoch: old.keyEpoch + 1, parentKeyEpoch: parent.keyEpoch,
+                               keyEnvelope: base64urlEncode(bytes: wrap), metadataVersion: old.metadataVersion,
+                               metadataEnvelope: base64urlEncode(bytes: try metadataSeal(ctx: named, nodeKey: fresh, metadata: name)), currentVersion: old.currentVersion,
+                               trashedAt: nil, changeSeq: shelf.next(), createdAt: old.createdAt, updatedAt: old.updatedAt)
+            row.metadataSigner = Signer(id: who)
+            nodes[id] = row
         }
     }
 

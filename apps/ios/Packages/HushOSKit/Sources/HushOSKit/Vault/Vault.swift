@@ -234,6 +234,8 @@ public actor Vault {
     var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
     /* A test's own place for them. */
     var keptLooksStore: KeptLooks?
+    /* How long a key change rests when the server has answered too many questions about what is kept. */
+    var keptRest: Duration = .seconds(10)
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle {

@@ -529,6 +529,31 @@ extension OnFakeDrive {
     }
 
     /*
+     * A file whose right key wasn't on the page of several items, which said it stops short, in its folder's key change; and the
+     * server says once that too many questions were asked. The file's own page is read after a rest, and opens it. Fails if a page
+     * that stops short counts as all there is, or if the change ends at the refusal.
+     */
+    @Test func whatThePageOfSeveralHadNoRoomForIsReadByItself() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        _ = try await b.vault.listChildren(of: server.root)
+        try server.movedBy(Self.carol, server.f, to: server.a, .garbage)
+        try server.movedBy(Self.carol, server.g, to: server.b)
+        shelf.crowded = true
+        await b.vault.restAfterTooMany(.milliseconds(1))
+        var refused = false
+        server.intercept = { _, path, _ in
+            guard !refused, path.last == "kept", !shelf.asked.isEmpty else { return nil }
+            refused = true
+            return (429, ["message": "Too many requests"])
+        }
+        _ = try await b.vault.rotate(try await b.vault.resolve(server.a))
+        #expect(refused && shelf.asked.filter { $0 != "item:" + server.a } == ["page:", "item:" + server.f])
+        #expect(server.running.isEmpty)
+        #expect(try [server.a, server.f].map(server.record) == ["A", "f.txt"])
+    }
+
+    /*
      * A name with a field this app can't show (a later app's, or a careless one's): the judge and the web read it, so a key change
      * goes through it, and it says word for word what it did. Fails if the change stops at a name it can't show, for good, or
      * writes it again in its own words.
@@ -697,6 +722,21 @@ extension OnFakeDrive {
         #expect(shelf.isEmpty)
     }
 
+    /* The same for an item read by itself. Fails if it counts as tried before its confirm was answered: the next look goes by it. */
+    @Test func aConfirmThatFailsForAnItemReadAloneIsAskedAgain() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        try server.movedBy(Self.carol, server.f, to: server.b)
+        try server.movedBy(Self.carol, server.g, to: server.a)
+        shelf.crowded = true
+        server.intercept = { _, path, _ in path.last == "confirm" ? (500, ["message": "Broken"]) : nil }
+        await look(b.vault, shelf, in: server.workspace)
+        #expect(!shelf.isEmpty)
+        server.intercept = nil
+        await look(b.vault, shelf, in: server.workspace)
+        #expect(shelf.isEmpty)
+    }
+
     /*
      * More items to read by themselves than one pass may (a page too much to judge at once, each item a repair): the pass puts
      * right only so many, and the next goes on. Fails if what is read alone escapes the pass's limit.
@@ -791,8 +831,14 @@ extension OnFakeDrive {
         let (server, shelf) = (b.server, b.shelf)
         for _ in 0 ..< 143 { try server.movedBy(Self.carol, server.f, to: server.a, .garbage) }
         for _ in 0 ..< 143 { try server.movedBy(Self.carol, server.a, to: server.b, .swapped(try randomBytes(length: 32))) }
+        // Up to the folder's key change, which reads for itself.
+        var asked: [String]?
+        server.intercept = { _, path, _ in
+            if asked == nil, path.last == "rotation" { asked = shelf.asked }
+            return nil
+        }
         await look(b.vault, shelf, in: server.workspace)
-        #expect(shelf.asked.first == "page:" && !shelf.asked.contains("item:" + server.f))
+        #expect(asked?.first == "page:" && asked?.contains("item:" + server.f) == false)
         #expect(try server.record(server.a) == "A")
         for _ in 0 ..< 2 { await look(b.vault, shelf, in: server.workspace) }
         #expect(try server.record(server.f) == "f.txt")
@@ -893,6 +939,37 @@ extension OnFakeDrive {
         _ = try await b.vault.upload(fileURL: file, name: g.name, mime: nil, in: server.b, replacing: g)
         #expect(b.sent.bodies("metadata").count == 1 && b.sent.bodies("metadata").first?["changeSeq"] != nil)
         #expect(b.shelf.isEmpty)
+    }
+
+    /*
+     * A new version's completion is answered late: another device gave the file new keys in between. The name goes with the new
+     * version under the key the file has by then. Fails if it goes under the one the version was begun with: the file would have
+     * no name anyone can open.
+     */
+    @Test func aVersionAnsweredAfterAKeyChangeIsNamedUnderTheKeyTheFileHasNow() async throws {
+        let b = try await bench()
+        let server = b.server
+        for folder in [server.root, server.b] { _ = try await b.vault.listChildren(of: folder) }
+        let g = try #require(await b.vault.item(server.g))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("saved-" + UUID().uuidString)
+        try Data(repeating: 1, count: 10).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var late = false
+        server.intercept = { [unowned server] _, path, body in
+            guard !late, path.last == "complete" else { return nil }
+            late = true
+            var request = URLRequest(url: URL(string: "https://drive.test/" + path.joined(separator: "/"))!)
+            request.httpMethod = "POST"
+            _ = try server.answer(request, body: try JSONSerialization.data(withJSONObject: body))
+            try server.rekeyedBy(Self.carol, server.g)
+            return (200, ["status": "ready", "node": try KeptShelf.row(try #require(server.nodes[server.g]))])
+        }
+        let saved = try await b.vault.upload(fileURL: file, name: g.name, mime: nil, in: server.b, replacing: g)
+        #expect(late && saved.metadata.size == 10)
+        let row = try #require(server.nodes[server.g])
+        let named = try metadataOpen(ctx: MetadataContext(workspaceId: server.workspace, nodeId: server.g, metadataVersion: row.metadataVersion),
+                                     nodeKey: try #require(server.currentKey(server.g)), envelope: try base64urlDecode(value: row.metadataEnvelope))
+        #expect(named.name == "g.txt" && named.size == 10)
     }
 
     /* A move and a rename name the number of the row whose key was opened, the move as the same key: the server keeps nothing. */
@@ -1010,6 +1087,8 @@ extension OnFakeDrive {
 }
 
 extension Vault {
+    func restAfterTooMany(_ rest: Duration) { keptRest = rest }
+
     /* As a sign-out on this phone ends its session. */
     nonisolated func signOutHere() { TemporaryCopies.forgetLock.withLock { copySession.account.value += 1 } }
 

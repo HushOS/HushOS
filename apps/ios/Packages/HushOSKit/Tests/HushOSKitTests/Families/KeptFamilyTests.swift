@@ -164,6 +164,54 @@ extension OnFakeDrive {
         }
 
         /*
+         * A new version's completion is answered late: another member's phone gave the file new keys in between. Its name goes under
+         * those, and a key that isn't the row's is never said to be. Fails if the name goes under the key from before: with the row's
+         * number the server would drop the last name that opens.
+         */
+        @Test func aVersionAnsweredAfterAKeyChangeIsNamedUnderTheKeyTheFileHasNow() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, vault, id, workspace) = (b.server, b.phone.vault, b.family.photo.id, b.family.workspaceId)
+            let folder = try #require(b.family.photo.parentId)
+            for listed in Set([b.family.rootId, folder]) { _ = try await vault.children(of: listed) }
+            let held = try #require(await vault.item(b.family.photo.ref))
+            let key = try #require(server.lock.withLock { server.keyOf(id) })
+            #expect(await vault.seen(held.node, under: key) == held.node.changeSeq)
+            #expect(await vault.seen(held.node, under: try randomBytes(length: 32)) == nil)
+            let late = Flag()
+            let route = server.keptRoute
+            server.keptRoute = { [unowned server] method, rest, sent, query in
+                guard !late.value, rest.last == "complete" else { return route?(method, rest, sent, query) }
+                late.set(true)
+                var request = URLRequest(url: URL(string: "https://family.test/api/drive/" + rest.joined(separator: "/"))!)
+                request.httpMethod = method
+                _ = server.answer(request, body: try? JSONSerialization.data(withJSONObject: sent))
+                return server.lock.withLock {
+                    let old = server.tree[id]!
+                    let (fresh, under) = (Data((0 ..< 32).map { _ in UInt8.random(in: 0 ... 255) }), server.tree[folder]!)
+                    let named = MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: old.metadataVersion)
+                    let name = try! metadataOpen(ctx: named, nodeKey: server.keyOf(id)!, envelope: base64urlDecode(value: old.metadataEnvelope))
+                    let wrap = try! nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: folder, parentKeyEpoch: under.keyEpoch, keyEpoch: old.keyEpoch + 1),
+                                             parentKey: server.keyOf(folder)!, nodeKey: fresh)
+                    server.change(id) {
+                        ($0["keyEpoch"], $0["parentKeyEpoch"], $0["keyEnvelope"]) = (old.keyEpoch + 1, under.keyEpoch, base64urlEncode(bytes: wrap))
+                        ($0["metadataEnvelope"], $0["metadataSignature"]) = (base64urlEncode(bytes: try! metadataSeal(ctx: named, nodeKey: fresh, metadata: name)), NSNull())
+                    }
+                    return (200, ["status": "complete", "node": server.node(json: server.tree[id]!)])
+                }
+            }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("saved-" + UUID().uuidString)
+            try Data(repeating: 1, count: 10).write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            _ = try await vault.upload(fileURL: file, name: held.name, mime: held.metadata.mime, in: folder, replacing: held)
+            #expect(late.value)
+            let (row, now) = try server.lock.withLock { (try #require(server.tree[id]), try #require(server.keyOf(id))) }
+            let named = try metadataOpen(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: row.metadataVersion), nodeKey: now,
+                                         envelope: try base64urlDecode(value: row.metadataEnvelope))
+            #expect(named.name == held.name && named.size == 10)
+        }
+
+        /*
          * A folder nothing says the right key of, its row held here from before: its first name never opened, its key was swapped and
          * it was renamed under that, then moved with a key that opens for nobody. Its key change goes to its end with what is kept,
          * and another item's after it. Fails if the walk stops at its row once the change has begun: no other of the family's could.
