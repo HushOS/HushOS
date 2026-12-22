@@ -115,6 +115,27 @@ describe('the upgrade to version 3', () => {
         expect(await auth.listIdentityHistory(user.id)).toHaveLength(1);
     });
 
+    test('never says done to keys that aren’t the ones stored', async () => {
+        const { user, as, made } = await account();
+        await auth.upgradeToV3({ ...as, ...made });
+        // Each on its own, at the version that is stored: a device told "done" would go on using it.
+        for (const other of [
+            { mlDsaPublicKey: randomBytes(2592) },
+            { kemPublicKey: randomBytes(1568) },
+            { encryptionPublicKey: randomBytes(32) },
+            { signingPublicKey: randomBytes(32) },
+            { keyVersion: 3 },
+        ])
+            expect(
+                await auth.upgradeToV3({
+                    ...as,
+                    signature: made.signature,
+                    identity: { ...made.identity, ...other },
+                }),
+            ).toEqual({ status: 'stale' });
+        expect(await stored(user.id)).toMatchObject(made.identity);
+    });
+
     test('lets one of two devices in when both ask at once', async () => {
         const { user, as, made, device } = await account();
         const second = await device();
