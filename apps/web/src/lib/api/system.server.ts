@@ -73,6 +73,19 @@ function settleDeviceApprovals() {
     );
 }
 
+/*
+ * At the first of them it says when accounts are sealed under an OPAQUE setup it does not have, or
+ * when the setup in its environment is in the database too (docs/self-hosting.md).
+ */
+function reportServerSetup() {
+    auth.afterReply(auth.reportServerSetup(), (error: unknown) =>
+        serverLog.error({
+            message: 'The server setup could not be looked at.',
+            failure: error instanceof Error ? error.name : typeof error,
+        }),
+    );
+}
+
 /* Health and readiness (/api/health, /api/ready). */
 export const systemApi = new Elysia()
     .use(requestContext)
@@ -90,6 +103,7 @@ export const systemApi = new Elysia()
                 await db.execute('select 1');
                 reportTwoStepKeys();
                 settleDeviceApprovals();
+                reportServerSetup();
                 return { status: 'ok' as const };
             } catch (error) {
                 if (error instanceof Error) log.error(error);

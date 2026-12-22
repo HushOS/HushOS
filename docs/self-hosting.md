@@ -411,12 +411,32 @@ The repository does not configure DNS, certificates, or Tailscale.
 - Either way, preserve it and never regenerate it on restart: existing credentials depend on it.
 - Prefer the environment. Kept in the database, the setup sits beside the password records, and a copy of the database is then all an offline password guess needs.
 - A production instance without it in the environment warns at start.
-- To move one the database made, copy the `value` of its `server_secrets` row (`opaque-setup:<OPAQUE_SERVER_SETUP_ID>`) into `OPAQUE_SERVER_SETUP`.
+- In the environment, it also seals the stored account keys, so a copy of the database without it opens no sealed key, not even with the account's password. Kept in the database, the seal adds nothing: the copy holds both. See [the protocol](opaque-auth-design.md#the-password-envelope-at-rest). Each account's key is sealed at its next password sign-in or password change on a server that has been up for 30 minutes. The key of an account nobody signs in to stays as it was.
+- To move one the database made:
+    1. Copy the `value` of its `server_secrets` row (`opaque-setup:<OPAQUE_SERVER_SETUP_ID>`) into `OPAQUE_SERVER_SETUP`, on the web service and the worker, and restart both. Keep a copy of it somewhere safe that isn't a database backup.
+    2. Sign in with a password on an account made before the move.
+    3. Only once that worked, delete the row. While it is there, a copy of the database still holds the setup. The web service warns of it at its first readiness check (`/api/ready`) after each start.
+
+        ```sql
+        delete from server_secrets where name = 'opaque-setup:primary'; -- or your OPAQUE_SERVER_SETUP_ID
+        ```
+
+    4. Database backups and WAL from before that still hold the setup, and it can't be changed. Delete them when you no longer need them.
 - **Sign-up codes need it in the environment to outlive a restart.** The email for a web sign-up has a six-digit code and a link. The code is kept under a key that is never in the database: made from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise made at random by each web process when it starts.
     - Without it, a code asked for before a restart, or from another web process, can't be checked. The person sees "Codes don’t work right now. Open the link in the email instead.", loses no try, and the link in the same email works. So does Send a new code.
     - The limits on wrong codes are then counted by each process on its own, and start over with it.
     - To make codes work across restarts and processes, set `OPAQUE_SERVER_SETUP`. An instance that already has accounts moves the one the database made, as above; never put a new one in its place.
 - **Behind a proxy, sign-up codes need `TRUSTED_PROXY_HEADER` too.** Without it every person has the proxy's address, and wrong codes are limited to 20 a day for each client: 20 typos in a day, all together, and emails go out with the link alone until the day is over.
+
+If it is lost, wrong or changed:
+
+- **Every password stops working**, and no sealed account key opens. Nothing is deleted or overwritten: put the right value back and restart, and everything works again.
+- **Wrong value:** sign-ins fail as a wrong password would, because the server can't tell the two apart. The web service's log says how many accounts are sealed under another setup, at its first readiness check. Accounts made, or passwords reset, under the wrong one stop working when the right one is back: those people reset their password.
+- **No value:** with accounts in the database and no setup in the environment or the database, sign-in answers 503 and the log says `OPAQUE_SERVER_SETUP is missing`. The server makes no new one.
+- **Lost for good:** set a new one. Each person then resets their password with their email and recovery phrase, and keeps their files. Someone without the phrase can't get back in.
+- **It can't be rotated.** Changing it has the same effect as losing it.
+
+To back up and restore, keep the setup and the database backup apart but both: a backup restores only with the setup it was made under. A backup from before the account keys were sealed restores as it is, and each is sealed again when its person next signs in.
 
 The startup plugin validates server environment with T3 Env and Zod. An invalid email adapter fails startup.
 
@@ -517,7 +537,7 @@ Unset, `OPAQUE_SERVER_SETUP` is made on first start and kept in the database (`s
 ### Recovery and deletion
 
 - The server cannot recover lost encryption keys from email alone. Users must retain their recovery kit.
-- Keep database and OPAQUE setup backups together, encrypted and access controlled.
+- Back up the OPAQUE setup as well as the database, encrypted and access controlled. Keep the two in different places: whoever has both can guess passwords offline.
 - A reset replaces the recovery phrase for future reset authorization. An old recovery kit plus its old wrapped-key bundle can still recover the unchanged root key offline.
 - Deleting an account removes live database records. Operator backups and mail-provider retention follow your separate retention policy.
 
@@ -2584,6 +2604,18 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Stored account keys sealed (`20261222053518_account_key_seal`)
+
+- Replaces the check on `account_keys` so that a row may hold a sealed key, and adds a nullable `seal_key_id` to `opaque_login_attempts`, `account_recovery_attempts` and `account_enrollments`. No row changes. It takes an exclusive lock on all four (`account_enrollments`, `account_recovery_attempts`, `opaque_login_attempts`, `account_keys`) while it reads `account_keys`, one small row an account, and waits at most five seconds for each (`lock_timeout`). Not had in time, it fails with nothing applied. Run it again.
+- The web service then seals each account's stored key at its next password sign-in or password change, once the process has been up for 30 minutes. Finish the rollout within them. An account nobody signs in to keeps its key as it was.
+- If you moved the setup from the database to the environment, delete the row it was in, or the seal adds nothing: [The OPAQUE server setup](#the-opaque-server-setup).
+- Backups and WAL from before a key was sealed hold it unsealed until they expire.
+- To roll back within those 30 minutes, nothing needs doing. After keys were sealed, the previous release answers a sign-in to a sealed account with 503 until you upgrade again. No key is lost, and a session already open keeps working. The check can stay. A password changed or reset on the previous release is stored plain, and that account can't sign in there either until its row says so:
+
+    ```sql
+    update account_keys set envelope_version = 1 where envelope_version = 2 and octet_length(encrypted_key) = 48;
+    ```
 
 #### What a link allows (`20261222021246_link_roles`)
 

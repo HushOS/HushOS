@@ -1238,3 +1238,13 @@ fun freshMirror() {
     com.hushos.app.data.drive.Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
     org.robolectric.RuntimeEnvironment.getApplication().deleteDatabase("mirror.db")
 }
+
+/*
+ * Whether a sign-out is over. The model shows it at once and clears the phone behind it: the session, the device's keys, then
+ * the account's files, their owner last. A test that signs in again, or ends, before that has the rest of it land on the next
+ * session or the next test.
+ */
+fun signOutEnded(): Boolean {
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    return com.hushos.app.data.drive.Shared.session(app) == null && com.hushos.app.data.account.AccountStore.of(app).owner() == null
+}

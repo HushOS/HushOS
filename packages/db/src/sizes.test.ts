@@ -1,3 +1,7 @@
+import {
+    SEALED_ACCOUNT_KEY_BYTES,
+    WRAPPED_ACCOUNT_KEY_BYTES,
+} from '@hushos/crypto/account-key-seal/server';
 import { SIZES } from '@hushos/crypto/sizes';
 import { sql } from 'drizzle-orm';
 import { expect, it } from 'vitest';
@@ -25,6 +29,8 @@ const EXPECTED: Record<string, readonly number[]> = {
     'account_identities.ml_dsa_public_key': [mlDsa.publicKey],
     'account_identities.encrypted_ml_dsa_seed': [mlDsa.wrappedSeed],
     'account_identities.keys_signature': hybrid,
+    // The server's own seal over the client's envelope, which no client sees.
+    'account_keys.encrypted_key': [WRAPPED_ACCOUNT_KEY_BYTES, SEALED_ACCOUNT_KEY_BYTES],
     'account_identity_history.kem_public_key': [kem.publicKey],
     'account_identity_history.encrypted_kem_seed': [kem.wrappedSeed],
     'account_identity_history.kem_signature': ed25519,

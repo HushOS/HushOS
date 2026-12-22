@@ -26,7 +26,8 @@ import type {
 import { sendSecurityNotice, type SecurityNoticeKind } from '@hushos/emails/server';
 import { authEnv } from '@hushos/env/auth';
 import { log as serverLog } from '@hushos/logging';
-import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
+import { hash, noticeWhen, randomToken, serverSetup } from './internal';
+import { envelopeFromStore } from './account-key-seal';
 import { requestLocation } from './location';
 import { afterReply } from './after-reply';
 import { notify } from './notifications';
@@ -937,14 +938,7 @@ export async function finishLoginStep(input: StepInput) {
     });
     return {
         user,
-        envelope: {
-            envelopeVersion: supportedEnvelope(key.envelopeVersion),
-            keyVersion: key.keyVersion,
-            credentialVersion: key.credentialVersion,
-            wrappingSalt: key.wrappingSalt.toString('base64url'),
-            wrappingNonce: key.wrappingNonce.toString('base64url'),
-            encryptedKey: key.encryptedKey.toString('base64url'),
-        },
+        envelope: await envelopeFromStore(key),
         device: { id: device.id, attached: device.attached, registered: device.registered },
         // Every new device but the one the account was made on, however its step was passed.
         newDevice: device.created === 'password' || device.created === 'device',

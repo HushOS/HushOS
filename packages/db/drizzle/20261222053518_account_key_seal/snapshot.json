@@ -1,0 +1,114 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "5323c090-1717-4d33-bda8-0c65cf7be046",
+    "prevIds": ["b82ecac3-5c21-4263-962d-eb55e523e6d8"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "account_enrollments", "seal_key_id"],
+            "writes": [
+                "s|col|public.account_enrollments.seal_key_id",
+                "n|col|public.account_enrollments.seal_key_id",
+                "e|col|public.account_enrollments.seal_key_id"
+            ],
+            "reads": ["n|tbl|public.account_enrollments", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "account_recovery_attempts", "seal_key_id"],
+            "writes": [
+                "s|col|public.account_recovery_attempts.seal_key_id",
+                "n|col|public.account_recovery_attempts.seal_key_id",
+                "e|col|public.account_recovery_attempts.seal_key_id"
+            ],
+            "reads": ["n|tbl|public.account_recovery_attempts", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "opaque_login_attempts", "seal_key_id"],
+            "writes": [
+                "s|col|public.opaque_login_attempts.seal_key_id",
+                "n|col|public.opaque_login_attempts.seal_key_id",
+                "e|col|public.opaque_login_attempts.seal_key_id"
+            ],
+            "reads": ["n|tbl|public.opaque_login_attempts", "n|sch|public"]
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "account_keys"],
+            "writes": ["s|ck|public.account_keys.account_keys_envelope_supported"],
+            "reads": [
+                "n|tbl|public.account_keys",
+                "n|sch|public",
+                "n|col|public.account_keys.wrapping_salt",
+                "n|col|public.account_keys.wrapping_nonce",
+                "n|col|public.account_keys.envelope_version",
+                "n|col|public.account_keys.encrypted_key",
+                "e|col|public.account_keys.envelope_version",
+                "e|col|public.account_keys.wrapping_salt",
+                "e|col|public.account_keys.wrapping_nonce",
+                "e|col|public.account_keys.encrypted_key"
+            ],
+            "sqlHash": "6cb8779e05260274"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_enrollments",
+                "name": "seal_key_id",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_recovery_attempts",
+                "name": "seal_key_id",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "opaque_login_attempts",
+                "name": "seal_key_id",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"account_keys\",\"account_keys_envelope_supported\"]",
+            "set": {
+                "value": "octet_length(\"wrapping_salt\") = 32 and octet_length(\"wrapping_nonce\") = 24 and ((\"envelope_version\" in (1, 2) and octet_length(\"encrypted_key\") = 48) or (\"envelope_version\" = 2 and octet_length(\"encrypted_key\") = 97))"
+            }
+        }
+    ]
+}
