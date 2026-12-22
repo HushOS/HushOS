@@ -2413,6 +2413,39 @@ class FamilySharingTest {
         val row = mark()!!.seen.single { it.rosterVersion == before }
         assertTrue("read again under the new hold", com.hushos.core.shareRecordDigest(bobs) in row.records.orEmpty())
     }
+
+    /*
+     * Every read of the lists outlasts its hold: Bob is removed all the same, and what he listed by then doesn't count as seen
+     * while he was in. Fails if a slow server keeps him in the family, or a list he could write again by then vouches for itself.
+     */
+    @Test
+    fun listsReadPastEveryHoldCountForNothingAndKeepNobodyIn() {
+        var clock = java.time.Instant.parse("2026-12-02T10:00:00Z")
+        val (_, file, grace) = sharing()
+        val phone = family.phone(now = { clock })
+        accepted(phone)
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        val bob = bobIn(phone)
+        phone.vault.share(file, grace, "viewer")
+        val bobs = bobsShare(phone, bob, family.rootId)
+        val confirmed = accepted(phone)
+        val before = family.chain.size.toULong()
+        lateEntry = entryFor(bobs, family.rootId)
+        val served = server.extraRoutes
+        var reads = 0
+        server.extraRoutes = { method, segments, query, body ->
+            val answer = served?.invoke(method, segments, query, body)
+            if (family.rotatingCalls.isEmpty() && family.holdsAsked.size >= 2 && method == "GET" && segments.lastOrNull() == FAMILY_SHARES_KIND) { reads++; clock = clock.plusSeconds(16 * 60) }
+            answer
+        }
+        server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/hold")) lateEntry?.let { lateEntry = null; listedElsewhere(phone, it) } }
+        family.rotatingCalls.clear()
+        assertEquals(RemovalEnd.Removed, phone.sync.removeMember(family.summary, bob.id.lowercase(), "Bob", confirmed.members.single { it.userId.equals(bob.id, ignoreCase = true) }))
+        server.beforeAnswer = null
+        assertTrue("every read was slow: $reads", reads >= 3)
+        assertEquals("the hold, then one before each read", 4, family.holdsAsked.size)
+        assertFalse("nothing read past a hold counts", mark()?.seen.orEmpty().any { it.rosterVersion == before && com.hushos.core.shareRecordDigest(bobs) in it.records.orEmpty() })
+    }
     @Volatile private var lateEntry: com.hushos.core.FamilyListEntry? = null
 
     private fun row(id: String, workspaceId: String) = JSONObject().put("id", id).put("workspaceId", workspaceId).put("nodeId", family.fileId)

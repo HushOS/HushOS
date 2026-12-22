@@ -30,6 +30,8 @@ export async function seeSharesWith(
                 workspaceId: string,
             ): Promise<{ rosterVersion: number | null; keep: () => void }>;
         } | null;
+        /* Whether what keeps the lists still (a removal's hold) is still in force. */
+        holds?: () => boolean;
     },
 ): Promise<'seen' | 'left'> {
     const left = async () => someoneLeft(view, await deps.group());
@@ -46,6 +48,8 @@ export async function seeSharesWith(
         }
     }
     if (seen.length > 0 && (await left())) return 'left';
+    // Outlasted, what was read may be from after it: nothing counts, as with no second look.
+    if (deps.holds?.() === false) return 'seen';
     for (const list of seen) list.keep();
     return 'seen';
 }

@@ -452,8 +452,8 @@ extension FamilySync {
         var entry = kept
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
         // first, then its entry goes: a crash in between says it once (one per outbox id), and a relaunch loses nothing.
-        // `goesOn`: a refusal that ends this call but not the removal it belongs to (removalGoesOn), which makes it again and says
-        // how it ended itself.
+        // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalGoesOn, or another change
+        // landing first while the removal's own turn waits on it), which makes it again and says how it ended itself.
         func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false) async throws {
             // A call that landed changed the family: a pass's folder listing from before it is asked for again.
             if end == .landed {
@@ -527,7 +527,7 @@ extension FamilySync {
                 // Landed before (an answer lost): whatever it left owed goes now, as after a send.
                 return try await fillDueGrants(groupId) ?? .landed
             case .superseded:
-                try await drop(.stale, route)
+                try await drop(.stale, route, goesOn: !saysLater)
                 return .stale
             case .send(_, _, let body):
                 if case .admit(let person) = route, let confirmed = try records.confirmedRoles(userId: userId, groupId: groupId, person: person),
@@ -574,7 +574,7 @@ extension FamilySync {
                     if fixes > Self.fixesPerCall { return .pending(ManageWords.grantsDue) }
                     if let end = try await sendGrants(groupId, answer) { return end }
                 case .stale:
-                    try await drop(.stale, route)
+                    try await drop(.stale, route, goesOn: !saysLater)
                     await syncInTurn(groupId)
                     return .stale
                 case .membershipMoved where answer.code == "left-due":
@@ -590,8 +590,11 @@ extension FamilySync {
                     switch try await finishDepartures(groupId) {
                     case nil: return .stale
                     case .wiped?: return .wiped
-                    // This call is gone, so neither is said as kept.
-                    case .pending(let words)?, .refused(let words)?: return .refused(words)
+                    // This call is gone, so neither is said as kept; a removal it was a step of waits for the leaving.
+                    case .pending(let words)?:
+                        refusals[groupId] = .notYet
+                        return .refused(words)
+                    case .refused(let words)?: return .refused(words)
                     default: return .stale
                     }
                 case .membershipMoved:
@@ -1144,16 +1147,13 @@ public struct NoticeQueue: Sendable, Equatable {
 /*
  * Whose role change runs on the family page (one at a time), as the session's: a change begun
  * before a reset (sign-out, another account, the same account's session adopted in place) never
- * leaves the next session's menus disabled, and its late end never clears the next one's.
+ * leaves the next session's menus disabled, and its late end never clears the next one's, nor a later change of the same person's.
  */
 public struct RoleChanges: Sendable, Equatable {
-    public struct Token: Sendable, Equatable {
-        let generation: UInt64
-        let member: String
-    }
+    public struct Token: Sendable, Equatable { let number: UInt64 }
 
     public private(set) var busy: String?
-    private var generation: UInt64 = 0
+    private var began: UInt64 = 0
 
     public init() {}
 
@@ -1161,18 +1161,19 @@ public struct RoleChanges: Sendable, Equatable {
     public mutating func begin(_ member: String) -> Token? {
         guard busy == nil else { return nil }
         busy = member.lowercased()
-        return Token(generation: generation, member: member.lowercased())
+        began &+= 1
+        return Token(number: began)
     }
 
-    /* The change `token` began ended: only its own session's, only its own. */
+    /* The change `token` began ended: only its own. */
     public mutating func end(_ token: Token) {
-        if token.generation == generation, busy == token.member { busy = nil }
+        if token.number == began { busy = nil }
     }
 
     /* The session ended or was replaced: nothing runs any more as far as the page goes. */
     public mutating func reset() {
         busy = nil
-        generation &+= 1
+        began &+= 1
     }
 }
 

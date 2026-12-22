@@ -11,7 +11,13 @@ import Testing
 extension OnFakeDrive {
     @Suite struct FamilyRemovalTests {
         typealias Managed = FamilyManageTests.Managed
-        private static let later = "HushOS couldn’t finish this yet. This device keeps the change and sends it the next time you open Lindqvist family."
+        private static let later = "This isn’t finished. HushOS carries on the next time you open Lindqvist family."
+        private static let stale: @Sendable (FamilyServer) -> @Sendable ([String: Any]) -> (Int, Any)? = { server in
+            { _ in
+                try? server.creatorChangesTheList()
+                return (409, ["code": "stale", "message": "Another change to the family landed first."])
+            }
+        }
         private static let noAnswer = answering(503, ["message": "HushOS is temporarily unavailable."])
 
         /* Grace let in, and the server landing new keys with a member list. */
@@ -58,6 +64,13 @@ extension OnFakeDrive {
             return try await FamilyManageTests.quickly {
                 try await m.phone.sync.removeMember(m.summary, entry, first: "Grace", demoteFirst: demote, endsLapsed: plans, carried: carried) { steps?.add($0) }
             }
+        }
+
+        private final class Late: @unchecked Sendable {
+            private let lock = NSLock()
+            private var by: TimeInterval = 0
+            func pass(_ seconds: TimeInterval) { lock.withLock { by += seconds } }
+            var now: Date { lock.withLock { Date().addingTimeInterval(by) } }
         }
 
         private final class Once: @unchecked Sendable {
@@ -209,12 +222,6 @@ extension OnFakeDrive {
             let m = try await Self.family()
             defer { m.phone.done() }
             _ = try await FamilySharingTests.sharedFile(m)
-            final class Late: @unchecked Sendable {
-                private let lock = NSLock()
-                private var by: TimeInterval = 0
-                func pass(_ seconds: TimeInterval) { lock.withLock { by += seconds } }
-                var now: Date { lock.withLock { Date().addingTimeInterval(by) } }
-            }
             let (late, server, entry) = (Late(), m.server, try await Self.entry(m))
             server.lock.withLock {
                 server.manage.beforeDocumentGet = { kind, _ in
@@ -225,6 +232,31 @@ extension OnFakeDrive {
             }
             #expect(try await FamilySync.$clock.withValue({ late.now }) { try await Self.remove(m, as: entry) } == .removed)
             #expect(Self.paused(m).count == 3)
+        }
+
+        /*
+         * Every read of the lists outlasts its pause: she is taken out all the same, and nothing read then counts as seen while
+         * she was in. Fails if a slow server keeps her in, or a list she could write again by then vouches for what is on it.
+         */
+        @Test func readsThatOutlastEveryPauseCountForNothing() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            _ = try await FamilySharingTests.sharedFile(m)
+            let (late, server, entry) = (Late(), m.server, try await Self.entry(m))
+            try FamilySharingTests.forgetMarks(m)
+            let (me, workspace, counted) = (m.me, m.family.workspaceId, Steps())
+            server.lock.withLock {
+                server.manage.beforeDocumentGet = { kind, _ in
+                    if kind == "family-shares", server.lock.withLock({ server.manage.paused.count }) >= 2 { late.pass(FamilySync.holdLasts + 1) }
+                }
+            }
+            Self.answers(m, [{ _ in
+                if ((try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil) != nil { counted.add(.remove) }
+                return nil
+            }])
+            #expect(try await FamilySync.$clock.withValue({ late.now }) { try await Self.remove(m, as: entry) } == .removed)
+            #expect(Self.paused(m).count == 1 + FamilySync.removalLooks)
+            #expect(counted.all.isEmpty, "a list read past the pause counted as seen")
         }
 
         /*
@@ -617,6 +649,141 @@ extension OnFakeDrive {
             defer { next.phone.done() }
             #expect(next.said == ["Grace is no longer in Lindqvist family."])
             #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * The server said no, or the family kept changing under it, and no call is left unresolved: the sheet says it failed, and
+         * the next opening removes nobody. Fails if someone is removed later with nobody pressing again.
+         */
+        @Test(arguments: ["refused", "signed out", "kept changing"]) func aFailedRemovalNeverGoesOnByItself(how: String) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            let said: RemovalEnd
+            switch how {
+            case "kept changing":
+                Self.answers(m, Array(repeating: Self.stale(server), count: FamilySync.removalRounds))
+                said = try await Self.remove(m)
+                #expect(said == .failed("Lindqvist family kept changing. Try again in a moment."))
+            case "refused":
+                server.lock.withLock { server.manage.previewAnswer = (403, ["code": "forbidden", "message": "Only a manager can do that."]) }
+                said = try await Self.remove(m)
+            default:
+                server.lock.withLock { server.manage.previewAnswer = (401, ["message": "Sign in again."]) }
+                do {
+                    said = try await Self.remove(m)
+                    Issue.record("a lost session wasn't thrown on")
+                } catch {
+                    #expect(endsSession(error))
+                    said = await m.phone.sync.removalStopped(m.family.groupId, userId: Self.grace(m), family: "Lindqvist family", error)
+                }
+            }
+            guard case .failed = said else { Issue.record("\(said)"); return }
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
+            server.lock.withLock { server.manage.previewAnswer = nil }
+            let before = Self.raw(m).count
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said.isEmpty && Self.raw(m).count == before)
+            #expect(try await Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * Pressed again while the first call is unresolved, and the session is refused: that call may have landed and is sent
+         * again, so the sheet says it goes on. Fails if it reads as a failure while the removal is still on its way.
+         */
+        @Test func aCallLeftUnresolvedIsNeverSaidToHaveFailed() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let entry = try await Self.entry(m)
+            Self.answers(m, Array(repeating: Self.noAnswer, count: 3))
+            #expect(Self.isPending(try await Self.remove(m, as: entry)))
+            Self.answers(m, [answering(401, ["message": "Sign in again."])])
+            do {
+                _ = try await Self.remove(m, as: entry)
+                Issue.record("a lost session wasn't thrown on")
+            } catch {
+                #expect(endsSession(error))
+                #expect(await m.phone.sync.removalStopped(m.family.groupId, userId: Self.grace(m), family: "Lindqvist family", error) == .pending(Self.later))
+            }
+            #expect(try m.kept.count == 1 && Self.intents(m).count == 1)
+        }
+
+        /*
+         * Another change landed first and the removal is made again: it is on disk at every request until then. Fails if an app
+         * stopped in between forgets what was confirmed.
+         */
+        @Test func anOvertakenRemovalStaysOnDiskWhileItIsMadeAgain() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, records, me, groupId) = (m.server, m.phone.records, m.me, m.family.groupId)
+            let gone = Steps()
+            Self.answers(m, [{ body in
+                server.lock.withLock {
+                    server.manage.beforeAnswer = { _, _ in
+                        if (try? records.removals(userId: me, groupId: groupId))?.count != 1 { gone.add(.remove) }
+                    }
+                }
+                return Self.stale(server)(body)
+            }, { _ in
+                server.lock.withLock { server.manage.beforeAnswer = nil }
+                return nil
+            }])
+            #expect(try await Self.remove(m) == .removed)
+            #expect(Self.raw(m).count == 2)
+            #expect(gone.all.isEmpty, "not on disk while it was made again")
+        }
+
+        /*
+         * Stopping her managing the family meets someone who left, and marking them gets no answer: the removal waits for that
+         * and goes on. Fails if a step nobody refused ends it.
+         */
+        @Test func aFirstStepWaitingOnALeavingKeepsTheRemoval() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            let server = m.server
+            server.lock.withLock {
+                server.manage.memberAnswers = [{ _ in
+                    server.lock.withLock { server.departed = [ada]; server.dueMarkLeft = [ada] }
+                    return (409, ["code": "left-due", "message": "Someone left.", "data": ["userIds": [ada]]])
+                }]
+                server.manage.rosterAnswers = Array(repeating: { (503, ["message": "HushOS is temporarily unavailable."]) }, count: 3)
+            }
+            #expect(Self.isPending(try await Self.remove(m, demote: true)))
+            #expect(try Self.intents(m).count == 1)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
+            #expect(try await Self.stillIn(m, [Self.grace(m), ada], on: next.phone).isEmpty)
+        }
+
+        /*
+         * The removal landed unheard, Sam let her in again, and the manager presses once more. On the page from before, she is
+         * never said to be gone, nor removed again; pressed on her entry as it is now, she is. Fails if an old landing speaks
+         * for today, or a press on what the page shows does nothing.
+         */
+        @Test(arguments: [true, false]) func anOldLandingNeverSpeaksForToday(before: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            let entry = try await Self.entry(m)
+            let lands: @Sendable ([String: Any]) -> (Int, Any)? = { body in
+                server.lock.withLock { _ = server.apply(body, userId: "") }
+                return (503, ["message": "HushOS is temporarily unavailable."])
+            }
+            Self.answers(m, [lands, Self.noAnswer, Self.noAnswer])
+            #expect(Self.isPending(try await Self.remove(m, as: entry)))
+            try server.creatorEdits(Self.grace(m)) { $0.status = .active; $0.roles = [] }
+            if before {
+                #expect(try await Self.remove(m, as: entry) == .moved)
+                #expect(Set(Self.raw(m)).count == 1, "a second removal was signed")
+                #expect(try await Self.isIn(m))
+            } else {
+                #expect(try await Self.remove(m) == .removed)
+                #expect(try await !Self.isIn(m))
+            }
+            #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
         }
 
         /*

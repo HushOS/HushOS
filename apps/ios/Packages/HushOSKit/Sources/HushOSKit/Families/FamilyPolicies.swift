@@ -254,9 +254,10 @@ extension FamilySync {
      * held to the one `view` accepted, as is each list: someone who left meanwhile, or left and came
      * back, has moved it, whatever another check accepted since. No mark is kept unless all agree. A list
      * that can't be read waits for the next check. What it says is for a removal, which reads the family again when it moved.
+     * `while`: whether what holds the lists still is still in force (a removal's pause); once it isn't, no mark is kept.
      */
     @discardableResult
-    func seeShares(_ view: FamilyView) async throws -> Looked {
+    func seeShares(_ view: FamilyView, while holds: () -> Bool = { true }) async throws -> Looked {
         let before = try await standing(view)
         guard before == .stood else { return before }
         var seen: [(workspaceId: String, mark: FamilySharesMark)] = []
@@ -273,6 +274,7 @@ extension FamilySync {
         if seen.isEmpty { return .stood }
         let after = try await standing(view)
         guard after == .stood else { return after }
+        guard holds() else { return .unknown }
         for (workspaceId, mark) in seen { try? await vault.keepSeen(workspaceId, mark) }
         return .stood
     }

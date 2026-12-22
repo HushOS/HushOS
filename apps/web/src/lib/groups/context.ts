@@ -164,9 +164,14 @@ export type RotationSource = {
      * removal holds them, when they can list nothing more. Nothing counts as seen while someone has
      * left and the member list (`view`) doesn't say so yet (`left`): they still hold the folders'
      * keys, and a record they added since would get the next key. A folder whose list can't be read
-     * now is left out; a removal never waits on it.
+     * now is left out; a removal never waits on it. `holds`: whether that hold is still counted on;
+     * once it isn't, nothing read counts as seen.
      */
-    seeShares?(groupId: string, view: GroupView): Promise<'seen' | 'left'>;
+    seeShares?(
+        groupId: string,
+        view: GroupView,
+        holds?: () => boolean,
+    ): Promise<'seen' | 'left'>;
     /*
      * A sync opened the family's folders (their keys in the worker, their roots
      * listed): what `finish` walks them with follows the latest of them.

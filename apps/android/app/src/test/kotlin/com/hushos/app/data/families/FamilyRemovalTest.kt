@@ -896,4 +896,101 @@ class FamilyRemovalTest {
         assertEquals(listOf(clearedWords("tags")), first.sync.takeCleared(family.groupId))
         assertTrue(kept(first).isEmpty())
     }
+
+    private fun intents(phone: FamilyFixture.Phone) = phone.sync.outbox.removals(family.member.id, family.groupId)
+    private fun stale(): Pair<Int, JSONObject> {
+        family.samChangesTheList()
+        return 409 to JSONObject().put("code", "stale").put("message", "Another change to the family landed first.")
+    }
+    /* The next process opens the family's page: what the removals kept there came to. */
+    private fun reopened(first: FamilyFixture.Phone): Pair<FamilyFixture.Phone, List<RemovalEnd>> {
+        val next = phone(first.folder)
+        val ended = ArrayList<RemovalEnd>()
+        next.sync.resumeOutbox(summary, continued = { _, end -> ended.add(end) })
+        return next to ended
+    }
+
+    /*
+     * The server refuses before anything is signed, or the family keeps changing under the removal, and no call is left
+     * unresolved: it is said as failed, and the next open removes nobody. Fails if someone is removed later with nobody
+     * pressing again.
+     */
+    @Test
+    fun aFailedRemovalNeverGoesOnByItself() {
+        val first = phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "remove-preview") 403 to JSONObject().put("code", "forbidden").put("message", "Only a manager can do that.")
+            else served?.invoke(method, segments, query, body)
+        }
+        val refused = remove(first)
+        assertTrue("$refused", refused is RemovalEnd.Failed)
+        assertTrue(intents(first).isEmpty())
+        server.extraRoutes = served
+        repeat(3) { family.rotatingAnswers.add { _, _ -> stale() } }
+        assertEquals(RemovalEnd.Failed("${summary.name} kept changing. Try again in a moment."), remove(first))
+        assertTrue(intents(first).isEmpty() && kept(first).isEmpty())
+        val sent = bodies("remove").size
+        val (next, ended) = reopened(first)
+        assertTrue("$ended", ended.isEmpty())
+        assertEquals(sent, bodies("remove").size)
+        assertTrue(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
+     * Another change landed first and the removal is made again: its intent is on the phone at every read until then. Fails if
+     * an app stopped in between forgets what was confirmed.
+     */
+    @Test
+    fun anOvertakenRemovalStaysOnThePhoneWhileItIsMadeAgain() {
+        val phone = phone()
+        var missing = 0
+        var overtaken = false
+        family.rotatingAnswers.add { _, _ -> overtaken = true; stale() }
+        family.rotatingAnswers.add { _, _ -> overtaken = false; null }
+        family.onRosters = { if (overtaken && intents(phone).isEmpty()) missing++ }
+        assertEquals(RemovalEnd.Removed, remove(phone))
+        family.onRosters = null
+        assertEquals("forgotten while it was made again", 0, missing)
+        assertTrue(intents(phone).isEmpty())
+    }
+
+    /*
+     * Stopping Grace managing the family is answered "someone left first": nobody refused it, so the removal waits and goes on
+     * at the next open. Fails if a step that may pass next time ends the removal.
+     */
+    @Test
+    fun aFirstStepWaitingOnALeavingKeepsTheRemoval() {
+        val first = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, first.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.memberAnswers.add { _ -> refuse("left-due") }
+        val end = first.sync.removeMember(summary, graceId, "Grace", graceEntry(first), demoteFirst = true)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertEquals(listOf(graceId), intents(first).map { it.userId })
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
+     * The removal landed unheard, Sam let Grace in again, and Maya presses once more. On the page from before, Grace is never
+     * said to be gone, nor removed again; pressed on her entry as it is now, she is. Fails if an old landing speaks for today,
+     * or a press on what the page shows does nothing.
+     */
+    @Test
+    fun anOldLandingNeverSpeaksForToday() {
+        val phone = phone()
+        val before = graceEntry(phone)
+        family.repliesLost = 4
+        assertTrue(phone.sync.removeMember(summary, graceId, "Grace", before) is RemovalEnd.Pending)
+        family.repliesLost = 0
+        family.samLetsInAgain(server.grace)
+        val signed = bodies("remove").size
+        assertEquals(RemovalEnd.Moved, phone.sync.removeMember(summary, graceId, "Grace", before))
+        assertEquals("no second removal", signed, bodies("remove").size)
+        assertTrue(kept(phone).isEmpty() && intents(phone).isEmpty())
+        assertTrue(view(phone).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        assertEquals(RemovalEnd.Removed, remove(phone))
+    }
 }

@@ -671,8 +671,10 @@ export function seeFamilyShares(
     userId: string,
     groupId: string,
     view: Pick<GroupView, 'members' | 'rosterVersion'>,
+    holds?: () => boolean,
 ): Promise<'seen' | 'left'> {
     return seeSharesWith(view, {
+        holds,
         group: () => groupsApi.group(groupId),
         folders: () => [...areas.keys()],
         folder: (workspaceId) => {
@@ -717,7 +719,7 @@ provideRotations({
             },
         },
     }),
-    seeShares: (groupId, view) => seeFamilyShares(unlockedUser(), groupId, view),
+    seeShares: (groupId, view, holds) => seeFamilyShares(unlockedUser(), groupId, view, holds),
     opened: (groupId, states) => {
         const userId = authClient.store.getState().unlockedUserId;
         if (!userId) return;

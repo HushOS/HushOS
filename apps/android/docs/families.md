@@ -559,7 +559,7 @@ Ordered so a crash between them is safe:
     - Never the chain's revision, which a standalone succession moves past it.
 - Every entry a removal stages (its demotion, a mark-left, the removal) is linked to its intent before it is written (`stageCall`'s `beforeKept`, `Removal.outboxId`).
 - `sendKept`'s `finish` retires the intent with the entry's end when that end is the removal's own:
-    - its removal call landed, refused or overtaken;
+    - its removal call landed, refused or, outside the removal's own turn (`goesOn`), overtaken;
     - any of its entries refused or lost unopened.
 - A step that landed or was overtaken keeps the intent: the removal goes on, bound.
 - So does a refusal that only means "not yet" (`removalGoesOn`: `left-due`, `busy`).
@@ -577,11 +577,13 @@ Ordered so a crash between them is safe:
 - An intent without a binding (kept before bindings existed) is never acted on.
 - Every failure that may pass is Pending and keeps the intent:
     - a sync or hold with no answer, or the server's "for now";
-    - a fork, or a family that couldn't be checked;
     - `Staged.Refused(retry)`, a demotion's `RoleEnd.Refused(retry)` or `RoleEnd.Waiting`;
-    - a stale mark-left, or kept changing;
-    - a thrown failure that is `FamilySync.transient`.
-- Any other thrown failure is said as it is and keeps the intent too: the call may be kept already, and the next open tries again.
+    - a stale mark-left;
+    - a thrown failure that is `FamilySync.transient`, or any while a call of the removal is still in the outbox (`unresolved`).
+- Every pending end says "This isn’t finished. HushOS carries on the next time you open {family}."
+- Any other failure is said as it is and drops the intent: after "Try again" only a new press removes anyone.
+    - A fork, a family that couldn't be checked, or one that kept changing (`RemovalTurn.unsure`), and a lost session, do so only for a press (`pressed`). One going on by itself was said to be kept, and stays.
+- A kept removal found landed is never said from that alone: the family is read, and someone let in again since is removed only by a press on their entry as it is now.
 - `resumeOutbox` continues it once nothing is kept (`continueRemovals`, `continued`). The model reads the family again after any continued end.
 
 ### Removal tests

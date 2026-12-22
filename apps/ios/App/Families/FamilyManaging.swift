@@ -101,24 +101,13 @@ struct RoleAsk: Identifiable, Equatable {
 
 /* Remove from family on screen: who, their entry as the page showed it (all the removal is held to), and how far it is. */
 struct RemovalSheet: Identifiable, Equatable {
-    enum Phase: Equatable {
-        case asking
-        /* Asked once more, for the plans it ends: the sentence, their ids, and the removal that goes on once confirmed. */
-        case askingPlans(String, ids: [String], carried: KeptRemoval)
-        case running(RemovalStep)
-        case done(RemovalEnd)
-        case failed(String)
-    }
-
     let groupId: String
     let member: FamilyMemberRef
     let confirmed: FamilyMember
-    var phase = Phase.asking
-    /* Managing the family is taken from them first, and a key change already running was finished: steps shown only then. */
-    var demote = false
-    var finished = false
+    var run = RemovalRun()
     var id: String { "\(groupId)|\(member.userId.lowercased())" }
-    var running: Bool { if case .running = phase { true } else { false } }
+    var phase: RemovalRun.Phase { run.phase }
+    var running: Bool { run.running }
 }
 
 struct CancelInvitationAsk: Identifiable, Equatable {
@@ -304,7 +293,8 @@ extension DriveStore {
     func dismissRemove() {
         guard let sheet = removing, !sheet.running else { return }
         removing = nil
-        guard case .done = sheet.phase, let session = beginSession() else { return }
+        if sheet.phase == .asking { return }
+        guard let session = beginSession() else { return }
         Task { await sayKeptEnds(session) }
     }
 
@@ -317,44 +307,40 @@ extension DriveStore {
               let summary = familyList?.first(where: { $0.id == sheet.groupId }), let session = beginSession(),
               let token = roleChanges.begin(sheet.member.userId) else { return }
         _ = managedLoads.begin(sheet.groupId)
-        removing?.demote = demote
-        removing?.finished = false
-        removing?.phase = .running(demote ? .demote : .hold)
+        removing?.run.begin(demote: demote)
         let who = HushOS.firstName(sheet.member.name)
         Task {
+            // Ended below, before the sheet offers what comes next; here for a session replaced meanwhile.
             defer { roleChanges.end(token) }
-            let answer: Answered<RemovalEnd>
+            var end = RemovalEnd.failed("Something went wrong. Try again in a moment.")
+            var lost: Error?
             do {
-                answer = try await familyAnswer(session) { sync in
+                let answer = try await familyAnswer(session) { sync in
                     try await sync.removeMember(summary, sheet.confirmed, first: who, demoteFirst: demote, endsLapsed: endsLapsed, carried: carried) { step in
                         Task { @MainActor in self.removalReached(step, of: sheet.id, session: session) }
                     }
                 }
+                if case .answered(let answered) = answer { end = answered }
             } catch {
-                guard current(session) else { return }
-                if endsSession(error) {
-                    report(error)
-                    return
-                }
-                removing?.phase = .failed(FamilyWords.error(error))
-                await refreshFamily(summary, session: session)
-                return
+                if endsSession(error) { lost = error }
+                end = .failed(FamilyWords.error(error))
+                let stopped = try? await familyAnswer(session) { await $0.removalStopped(summary.id, userId: sheet.member.userId, family: summary.name, error) }
+                if case .answered(let said)? = stopped { end = said }
             }
-            guard current(session), case .answered(let end) = answer else { return }
-            if case .endsLapsed(let plans, let carried) = end {
-                removing?.phase = .askingPlans(FamilyLapsedPlan.endsWhenRemoved(family: summary.name, plans: plans, who: who), ids: plans.map(\.id), carried: carried)
-            } else {
-                removing?.phase = .done(end)
+            guard current(session) else { return }
+            removing?.run.ended(end, who: who, family: summary.name, token, in: &roleChanges)
+            // The session is asked about then, and may well stand: the sheet was let go of first.
+            if let lost {
+                report(lost)
+                return
             }
             if end == .wiped { await refreshFamilies(force: true, session: session) } else { await refreshFamily(summary, session: session) }
         }
     }
 
-    /* A step that arrives once it ended never covers what it came to. */
     private func removalReached(_ step: RemovalStep, of id: RemovalSheet.ID, session: Session) {
-        guard current(session), removing?.id == id, removing?.running == true else { return }
-        if step == .finish { removing?.finished = true }
-        removing?.phase = .running(step)
+        guard current(session), removing?.id == id else { return }
+        removing?.run.reached(step)
     }
 
     /* A resume's end, the session's: the family checked again after a call landed or was overtaken; a failure said. */
@@ -1267,8 +1253,8 @@ struct RemoveMemberSheet: View {
 
     private func steps(at step: RemovalStep) -> some View {
         var steps: [(step: RemovalStep, label: String)] = [(.hold, "Pausing \(who)’s changes"), (.remove, "Removing \(who)")]
-        if sheet.finished { steps.insert((.finish, "Finishing an earlier key change"), at: 1) }
-        if sheet.demote { steps.insert((.demote, "Stopping \(who) managing the family"), at: 0) }
+        if sheet.run.finished { steps.insert((.finish, "Finishing an earlier key change"), at: 1) }
+        if sheet.run.demote { steps.insert((.demote, "Stopping \(who) managing the family"), at: 0) }
         let at = steps.firstIndex { $0.step == step } ?? 0
         return VStack(alignment: .leading, spacing: Alpine.Space.s2) {
             ForEach(Array(steps.enumerated()), id: \.element.step) { index, row in
@@ -1317,12 +1303,12 @@ struct RemoveMemberSheet: View {
             action("Remove from family") { store.removeMember(demote: false) }
             close("Cancel")
         case .askingPlans(_, let ids, let carried):
-            action("Remove and end the plan") { store.removeMember(demote: sheet.demote, endsLapsed: ids, carried: carried) }
+            action("Remove and end the plan") { store.removeMember(demote: sheet.run.demote, endsLapsed: ids, carried: carried) }
             close("Cancel")
         case .running:
             close("Close")
         case .failed:
-            Button { store.removeMember(demote: sheet.demote) } label: { Text("Try again").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
+            Button { store.removeMember(demote: sheet.run.demote) } label: { Text("Try again").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
             close("Close")
         case .done(let end):
             if heldByThem { action("Stop managing, then remove") { store.removeMember(demote: true) } }
