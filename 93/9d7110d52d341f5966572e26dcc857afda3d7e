@@ -1,0 +1,23 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6a48adf9fb5bec 1979-1980,1984,2000-2006
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_0d04cfea0a1ccb 525-526,2351
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_d4fb491ee62063 235-237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "939d7110d52d341f5966572e26dcc857afda3d7e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
