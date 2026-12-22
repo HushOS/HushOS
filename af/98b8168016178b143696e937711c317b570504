@@ -1,0 +1,41 @@
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_f56ba72f3f5a2a 586
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_2a5598304e23d2 304,381,387
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_eb843d044c23a5 2614-2615
+packages/db/drizzle/20261222203957_taken_in/migration.sql
+  s_4677cab5ae2f49::t_7222491bc8155d 5
+packages/db/src/drive.moves.test.ts
+  s_4677cab5ae2f49::t_030109cdc9dc6c 6,149,155-168,170-182,184-185,200,202,955,957-958,966-981,983-984,998-1010
+packages/db/src/drive.rekeyed.test.ts
+  s_4677cab5ae2f49::t_43f3bdb003b2a4 773-775,782-789
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_730efed90e7c06 54,1030-1128,1450-1457,1464-1465,2615-2617,2898-2900,2902,2904,2907-2912,3692-3696,4266-4268,4272-4274,4283-4294,4395-4400
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_81253f0d6b8ce8 29,750-752,759-760,778-784,1025,1085-1093,1107-1129,1214
+packages/db/src/signatures.ts
+  s_4677cab5ae2f49::t_3b18beb93c9db9 33-34
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_7f12c15c5b61ea 25,266-424,488-499,501-502
+packages/db/src/take-in.ts
+  s_4677cab5ae2f49::t_1790091696aec6 14,129-130
+packages/db/test/signed.ts
+  s_4677cab5ae2f49::t_1097e507bb3a59 20,41,46-55,60-70,113,122-131,150,162-163,171-182,192,201-210,220,233-234,239-250,262,270-278,282-293,313-318,325-336,347-357,520-521,575,615
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "af98b8168016178b143696e937711c317b570504",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
