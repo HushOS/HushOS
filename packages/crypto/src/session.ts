@@ -3088,7 +3088,7 @@ export function createCryptoSession() {
                     report.replacement = {
                         document: fresh.document,
                         version: family.served?.version ?? 0,
-                        mark: markAfterRead(family.mark, family.chain.roster, fresh.verified),
+                        mark: fresh.mark,
                     };
                 } else if (family) {
                     // The mark after this read; a list it refuses refuses each node below.

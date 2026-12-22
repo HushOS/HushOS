@@ -116,7 +116,7 @@ fn main() {
         item("late", OTHER_NODE, &outsider.user_id, true, &late),
         item("leaver", NODE, &outsider.user_id, true, &by_leaver),
     ];
-    let verified = verify_family_shares(&head, &rosters, AREA, &document).unwrap();
+    let verified = verify_family_shares(&head, &rosters, AREA, &document, Some(1)).unwrap();
     assert_eq!(verified, list);
     let report = carry_shares(&head, &rosters, AREA, Some(&verified), Some(&mark), &items).unwrap();
     let mut carried = report.carried.clone();
@@ -491,7 +491,7 @@ fn main() {
         let rosters = rosters_on_chain(chain, &served);
         let items: Vec<CarryItem> = case.items.iter().map(|(item, _)| item.clone()).collect();
         let outcome = (|| -> CoreResult<Value> {
-            let list = read_family_shares(chain, &rosters, AREA, Some(&case.document.to_string()));
+            let list = read_family_shares(chain, &rosters, AREA, Some(&case.document.to_string()), None);
             let report = carry_read(chain, &rosters, AREA, &list, case.mark.as_ref(), &items)?;
             let mut carried = report.carried.clone();
             carried.sort();
@@ -554,7 +554,7 @@ fn main() {
         ("past a served version beyond the newest seen", Some(&saw_seen_rows), Some(5), 6),
         ("no mark, a document served", None, Some(4), 5),
     ] {
-        let (text, verified) = replace_family_shares(
+        let (text, verified, _) = replace_family_shares(
             &head,
             AREA,
             case_mark,
@@ -564,7 +564,7 @@ fn main() {
         )
         .unwrap();
         assert_eq!(verified.list.list_version, expected_version, "{name}");
-        match read_family_shares(&head, &rosters, AREA, Some(&text)) {
+        match read_family_shares(&head, &rosters, AREA, Some(&text), None) {
             FamilyListRead::Verified(read) => assert!(read.list.entries.is_empty()),
             other => panic!("{name}: {other:?}"),
         }

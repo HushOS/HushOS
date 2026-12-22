@@ -119,6 +119,7 @@ fn mark_of(value: &Value) -> Option<FamilySharesMark> {
                     .map(|records| records.iter().map(|r| r.as_str().unwrap().to_string()).collect()),
             })
             .collect(),
+        document_version: value["documentVersion"].as_u64(),
     })
 }
 
@@ -244,11 +245,13 @@ fn every_list_is_read_or_refused_as_the_web_decided() {
         let name = s(case, "chain");
         let chain = accepted(&fixture, &name, Some(n(case, "head")));
         let rosters = rosters_on_chain(&chain, &served(&fixture, &name));
-        let outcome = match verify_family_shares(&chain, &rosters, &s(case, "workspaceId"), &case["document"])
-        {
-            Ok(verified) => json!({ "listVersion": verified.list.list_version, "digest": verified.digest }),
-            Err(error) => json!({ "refused": error.to_string() }),
-        };
+        let outcome =
+            match verify_family_shares(&chain, &rosters, &s(case, "workspaceId"), &case["document"], None) {
+                Ok(verified) => {
+                    json!({ "listVersion": verified.list.list_version, "digest": verified.digest })
+                }
+                Err(error) => json!({ "refused": error.to_string() }),
+            };
         assert_eq!(outcome, case["expected"], "{}", s(case, "name"));
     }
 }
@@ -287,7 +290,7 @@ fn every_key_change_carries_and_ends_what_the_web_s_does() {
                 Value::Null => None,
                 document => Some(document.to_string()),
             };
-            let list = read_family_shares(&chain, &rosters, &area, text.as_deref());
+            let list = read_family_shares(&chain, &rosters, &area, text.as_deref(), None);
             let report = carry_read(&chain, &rosters, &area, &list, mark_of(&case["mark"]).as_ref(), &items)?;
             let mut carried = report.carried.clone();
             carried.sort();
@@ -346,7 +349,7 @@ fn a_list_written_in_place_of_an_unreadable_one_has_the_web_s_version_and_previo
             )
         });
         let manager = &people[&1];
-        let (document, verified) = replace_family_shares(
+        let (document, verified, _) = replace_family_shares(
             &chain,
             &area,
             mark_of(&case["mark"]).as_ref(),
@@ -359,7 +362,7 @@ fn a_list_written_in_place_of_an_unreadable_one_has_the_web_s_version_and_previo
         assert_eq!(said, case["expected"], "{}", s(case, "name"));
         // Ours reads here, and the web's too, as an empty list at that version.
         for text in [document, case["document"].to_string()] {
-            match read_family_shares(&chain, &rosters, &area, Some(&text)) {
+            match read_family_shares(&chain, &rosters, &area, Some(&text), None) {
                 FamilyListRead::Verified(read) => {
                     assert_eq!(read.list.list_version, verified.list.list_version, "{}", s(case, "name"));
                     assert!(read.list.entries.is_empty());

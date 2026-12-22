@@ -163,11 +163,25 @@ The core's `policies_body`, staged through the gate and sent on route 7, manager
 - **Only a family check's read counts what a list holds as seen.** Every other read and write moves the version and digest alone, because it may have read the list while someone who left was still on the member list.
 - Every member's device reads each writable folder's list at each family check, since any of them may walk the folder's key change. Marks are kept only when nobody has left unmarked, asked before the lists and again after, at the same member list version. Shares outlive their maker only where they were seen listed while the maker was in the family.
 - Marks and owed removals are written only while their session stands, so late work puts nothing back after a wipe.
+- Every read passes the document's number (the version it opened under) to the core, and the mark keeps the highest one it took a list at. That number is kept apart from the rows, where a build from before it can't drop it, and only ever raised. Merging marks drops rows more than 2^32 versions above it.
+
+### A list written out of turn
+
+The rules are `docs/family-sharing-design.md`'s ("A list written out of turn").
+
+- A list the core refuses as out of turn (`UNLINKED_LIST`, `GAP_WRITER_LEFT`) is repaired on a manager's device: `family_shares_repair` over the managers' live shares (`GET /groups/:id/shares`) and the removals this device still owes, sealed at the next number, PUT over the one read, the mark kept once it lands. Then the list is read again, at most three repairs a read. A member's device gets 403 and repairs nothing. An older copy (`OLDER_LIST`) is never repaired.
+- **An answer with something missing is no answer.** "Nothing shared" has to be said: a document read holds `document` (null: none yet), and the managers' list holds `shares` and `links`, each row its item and its `record` (null where it has none). Anything less stops the walk, the edit or the repair with nothing signed, since a list signed from it would drop live shares. A record that is there has its statement. Every release's server sends them all. What the device keeps itself is held to the same: its mark or the removals it owes, there but unreadable, and it repairs nothing; the shared items wait.
+- A key change met during a repair is this device's to catch up with: an edit checks the family again and tries once more, a walk waits, to finish here.
+- A walk is judged by its starting mark less the rows no list at the served number could have, once the newest mark took the list. A repair lets go of those rows, and they would refuse every list it writes.
+- It runs in every list update, at each family check's read, in a walk's batch, and before a roster call gathers the folder.
+- In a walk, while the list waits, items with a share or link wait, with everything below them, and the rest get their new keys. None of those is tried, so none counts as an item that can’t take the new keys. So do they wait on a device whose mark has no number and meets `OLDER_LIST`. The walk ends as a wait, not a failure: no attempt counted, tried again in two minutes while the app is open (by the background work too, when it runs then) and at the next hourly check with it closed, and said with the key change: "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device." (a manager's device whose repairs kept losing: "HushOS finishes it on this device the next time it checks the family."). An item's own key change answers busy.
+- A walk a removal has to finish walks again on a wait, ending what the list can't vouch for and leaving the list as it is.
+- Shares still live that a repair left off are said once to that manager: "The shares of “Beach” in “Family” will end. Share them again if you still need them.", or "Some shares in “Family” will end. …" when an item can't be named or there are more than three. Nothing when none. Said once the edit the repair was part of is through, without the shares that edit lists: one just made is live before the list names it. The phones keep them on disk until the family is on screen, since a check with the app closed may do the repair, and wipe them with the account.
 
 ### Shares in a walk
 
 - The list is read again for every batch, after that batch's page of work, so a share listed meanwhile is carried.
-- Every batch is judged by the mark as the walk began: one that moved with each batch would let a list read twice pass what its first reading refused. The list must still follow the newest mark kept. A refusal stops the walk and ends nothing.
+- Every batch is judged by the mark as the walk began: one that moved with each batch would let a list read twice pass what its first reading refused. The list must still follow the newest mark kept: an older one stops the walk and ends nothing; one written out of turn is repaired or waits (above).
 - A list that can't be opened ends the grants it judges. It is written again once, empty, and its mark kept once that PUT lands.
 - A link the core couldn't seal again counts as ended, never as one of those left by someone who left.
 

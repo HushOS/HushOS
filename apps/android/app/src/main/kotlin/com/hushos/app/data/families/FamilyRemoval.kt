@@ -48,6 +48,9 @@ internal fun Vault.drawFamilyEpoch(workspaceId: String): ULong = writing {
  */
 internal fun FamilySync.gather(groupId: String, workspaceId: String, kinds: FolderKinds): AreaRotation {
     val ws = workspaceId.lowercase()
+    // The list first: one written out of turn is written again now, so the call vouches for the top folder's shares by it,
+    // and its mark is read after. The core never refuses the call over the list: what it can't vouch for ends.
+    vault.settleFamilyList(ws, groupId)
     val served = api.areaRoot(groupId, ws)
     val target = vault.drawFamilyEpoch(ws)
     val documents = kinds.kinds.mapNotNull { kind ->
@@ -114,7 +117,7 @@ internal fun FamilySync.rebuildKept(summary: GroupSummary, kept: FamilyOutbox.Ke
             val nodeId = data.optString("nodeId").takeIf(FamilyRecords::valid) ?: return Rebuilt.Unsent(pending)
             val target = data.optLong("targetEpoch", -1L).takeIf { it > 0 } ?: return Rebuilt.Unsent(pending)
             holdAgain(summary, route)?.let { return it }
-            walk(groupId, WalkTarget(ws, data.optString("rotationId").ifEmpty { null }, nodeId, target.toULong()))
+            walkToFinish(groupId, WalkTarget(ws, data.optString("rotationId").ifEmpty { null }, nodeId, target.toULong()))
             mapOf(ws to emptyList())
         }
         "epoch-stale", "root-moved" -> rotated.associateWith { emptyList() }
@@ -452,7 +455,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             finishing = true
             // Placed again before each folder's walk: walks of large folders add up past the hold's 15 minutes.
             placeHold(summary, userId, view!!)?.let { return it }
-            walk(groupId, WalkTarget(area.workspaceId, running.id, running.nodeId, running.targetEpoch))
+            walkToFinish(groupId, WalkTarget(area.workspaceId, running.id, running.nodeId, running.targetEpoch))
         }
         return null
     }

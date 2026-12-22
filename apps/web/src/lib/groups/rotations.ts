@@ -4,7 +4,7 @@ import type {
     GroupWriter,
     RotatedDocumentWire,
 } from '@hushos/crypto';
-import type { DriveApi, RekeyView } from '@hushos/drive/api';
+import { servedDocument, type DriveApi, type RekeyView } from '@hushos/drive/api';
 import { DOCUMENT_KINDS } from '@hushos/drive/protocol';
 import type { GroupsApi } from './api';
 import type { RotationSource } from './context';
@@ -133,7 +133,7 @@ export function createRotationSource(deps: RotationDeps): RotationSource {
         const { from } = await deps.allocateEpochs(workspaceId, 1);
         const documents: RotatedDocumentWire[] = [];
         for (const kind of [...new Set([...DOCUMENT_KINDS, ...named])].sort()) {
-            const { document } = await deps.document(workspaceId, kind);
+            const document = servedDocument(await deps.document(workspaceId, kind));
             if (document)
                 documents.push({
                     kind: document.kind,

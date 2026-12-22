@@ -29,7 +29,7 @@ use crate::groups::area_ledger::SHARED_IN_FAMILY;
 use crate::groups::area_open::self_grant_seal;
 use crate::groups::family_shares::{
     carry_read, check_mark, mark_after_read, read_family_shares, replace_family_shares, rosters_on_chain,
-    EndedShare, FamilyListRead, FamilySharesMark, FAMILY_SHARES_DOCUMENT,
+    CarryReason, CarryReport, EndedShare, FamilyListRead, FamilySharesMark, FAMILY_SHARES_DOCUMENT,
 };
 use crate::groups::rotation_records::{
     carried_only, carry_items, rekey_node_records, reseal_grants, RotatedRecord, RotatingNode,
@@ -245,9 +245,13 @@ pub(super) fn rotation_wire(
     // their next version under the new key: they move with the roster, never after it.
     let mut documents = vec![];
     let mut kinds = std::collections::HashSet::new();
-    let premark = rotation.family_shares.as_ref().and_then(|shares| shares.mark.clone());
-    if let Some(mark) = &premark {
-        check_mark(mark)?;
+    // The call is never refused over the folder's list of shares: a person being removed would keep
+    // the keys. What can't be judged by it (`unjudged`) ends with the old key instead.
+    let mut unjudged = false;
+    let mut premark = rotation.family_shares.as_ref().and_then(|shares| shares.mark.clone());
+    if premark.as_ref().is_some_and(|mark| check_mark(mark).is_err()) {
+        premark = None;
+        unjudged = true;
     }
     let rosters =
         rosters_on_chain(carry.chain, rotation.family_shares.as_ref().map_or(&[][..], |s| &s.rosters));
@@ -273,14 +277,18 @@ pub(super) fn rotation_wire(
                 .filter(|text| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok());
             list = match &opened {
                 None => FamilyListRead::Unreadable,
-                Some(text) if rotation.family_shares.is_some() => {
-                    read_family_shares(carry.chain, &rosters, workspace_id, Some(text))
-                }
+                Some(text) if rotation.family_shares.is_some() => read_family_shares(
+                    carry.chain,
+                    &rosters,
+                    workspace_id,
+                    Some(text),
+                    Some(document.version),
+                ),
                 Some(_) => FamilyListRead::None,
             };
             match (&list, opened) {
                 (FamilyListRead::Unreadable, _) => {
-                    let (text, fresh) = replace_family_shares(
+                    let (text, _, fresh) = replace_family_shares(
                         carry.chain,
                         workspace_id,
                         premark.as_ref(),
@@ -288,7 +296,7 @@ pub(super) fn rotation_wire(
                         carry.granter_user_id,
                         carry.granter,
                     )?;
-                    mark = Some(mark_after_read(premark.as_ref(), &carry.chain.roster, Some(&fresh))?);
+                    mark = Some(fresh);
                     (text, true)
                 }
                 (read, Some(text)) => {
@@ -297,8 +305,10 @@ pub(super) fn rotation_wire(
                             FamilyListRead::Verified(verified) => Some(verified),
                             _ => None,
                         };
-                        // An older list than the mark: refused below if the root carries any.
+                        // Older than the mark, or not following it: sealed again as it is, for a
+                        // manager's device to put right, and believed about none of the root's.
                         mark = mark_after_read(premark.as_ref(), &carry.chain.roster, verified).ok();
+                        unjudged |= mark.is_none();
                     }
                     (text, false)
                 }
@@ -333,7 +343,17 @@ pub(super) fn rotation_wire(
             return Err(input(SHARED_IN_FAMILY));
         }
         let items = carry_items(root)?;
-        let judged = carry_read(carry.chain, &rosters, workspace_id, &list, premark.as_ref(), &items)?;
+        let read = if unjudged { &FamilyListRead::Unreadable } else { &list };
+        // A list the server left out, or one share named twice: nothing it can vouch for.
+        let judged = carry_read(carry.chain, &rosters, workspace_id, read, premark.as_ref(), &items)
+            .unwrap_or_else(|_| CarryReport {
+                carried: vec![],
+                ended: items
+                    .iter()
+                    .map(|item| EndedShare { id: item.id.clone(), reason: CarryReason::ListUnreadable })
+                    .collect(),
+                from_removed: 0,
+            });
         sent = carried_only(root, &judged.carried);
         carry.carries.push(FamilyCarryReport {
             workspace_id: workspace_id.into(),

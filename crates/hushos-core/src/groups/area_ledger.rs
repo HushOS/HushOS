@@ -4346,11 +4346,12 @@ mod tests {
         };
         let me = f.people[0].keys.clone();
         let one = ledger
-            .family_shares_sign(AREA.into(), None, vec![], vec![ended.clone()], me.clone(), None)
+            .family_shares_sign(AREA.into(), None, None, vec![], vec![ended.clone()], me.clone(), None)
             .unwrap();
         // The mark is what this device's own check of the stored version would keep.
-        let checked =
-            ledger.family_shares_check(AREA.into(), Some(one.document.clone()), vec![], None).unwrap();
+        let checked = ledger
+            .family_shares_check(AREA.into(), Some(one.document.clone()), Some(1), vec![], None)
+            .unwrap();
         assert_eq!(one.mark, checked.mark);
         // Ending the share signs version 2; kept once stored, the list from before the edit, which
         // still names it, is refused if the server replays it, and nothing is signed over it.
@@ -4358,6 +4359,7 @@ mod tests {
             .family_shares_sign(
                 AREA.into(),
                 Some(one.document.clone()),
+                Some(1),
                 vec![],
                 vec![],
                 me.clone(),
@@ -4368,6 +4370,7 @@ mod tests {
         let replayed = ledger.family_shares_check(
             AREA.into(),
             Some(one.document.clone()),
+            Some(1),
             vec![],
             Some(two.mark.clone()),
         );
@@ -4375,12 +4378,74 @@ mod tests {
         let over = ledger.family_shares_sign(
             AREA.into(),
             Some(one.document),
+            Some(1),
             vec![],
             vec![ended],
             me,
             Some(two.mark),
         );
         assert_eq!(message(over), OLDER_LIST);
+    }
+
+    #[test]
+    fn a_list_written_out_of_turn_is_repaired_to_what_this_device_saw() {
+        use crate::groups::family_shares::{FamilySharesMark, OLDER_LIST, UNLINKED_LIST};
+        let f = family();
+        let ledger = f.ledger(1);
+        let me = f.people[0].keys.clone();
+        let entry = crate::groups::family_shares::FamilyListEntry {
+            digest: crate::primitives::bytes::encode(&[7u8; 32]),
+            node_id: node(FILE),
+            grantee: "c1c1c1c1-0000-4000-8000-000000000009".into(),
+        };
+        let one = ledger
+            .family_shares_sign(AREA.into(), None, None, vec![], vec![entry.clone()], me.clone(), None)
+            .unwrap();
+        // Another version 1, stored over it as document 2: out of turn, not an older copy.
+        let rival =
+            ledger.family_shares_sign(AREA.into(), None, None, vec![], vec![], me.clone(), None).unwrap();
+        let check = |number: u64, mark: Option<FamilySharesMark>| {
+            ledger.family_shares_check(AREA.into(), Some(rival.document.clone()), Some(number), vec![], mark)
+        };
+        assert_eq!(message(check(2, Some(one.mark.clone()))), UNLINKED_LIST);
+        // At the number this device took its list at, it is an older copy, and never repaired.
+        assert_eq!(message(check(1, Some(one.mark.clone()))), OLDER_LIST);
+        // A document stored, whatever it opened to, is never "no list yet": told by its number.
+        assert_eq!(
+            message(ledger.family_shares_check(AREA.into(), None, Some(2), vec![], Some(one.mark.clone()))),
+            crate::groups::family_shares::FAMILY_SHARES_UNCHECKED
+        );
+        let repair = |number: u64, live: Vec<String>| {
+            ledger.family_shares_repair(
+                AREA.into(),
+                rival.document.clone(),
+                number,
+                vec![],
+                Some(one.mark.clone()),
+                live,
+                vec![],
+                me.clone(),
+            )
+        };
+        assert_eq!(message(repair(1, vec![entry.digest.clone()])), OLDER_LIST);
+        let repaired = repair(2, vec![entry.digest.clone()]).unwrap().unwrap();
+        // The rival listed nothing, so nothing of what this device saw stays on it.
+        assert!(repaired.kept.is_empty());
+        // Every device goes on from it: this one, and one that took the rival.
+        let after = ledger
+            .family_shares_check(
+                AREA.into(),
+                Some(repaired.document.clone()),
+                Some(3),
+                vec![],
+                Some(one.mark),
+            )
+            .unwrap();
+        assert_eq!(after.mark, repaired.mark);
+        let took = check(2, None).unwrap().mark;
+        ledger
+            .family_shares_check(AREA.into(), Some(repaired.document), Some(3), vec![], Some(took))
+            .unwrap();
     }
 
     #[test]
@@ -4465,7 +4530,7 @@ mod tests {
         );
         // A list that does not verify never stalls the walk: it carries none of them, and the app
         // puts back an empty one this account signs, past the served version.
-        let unread = ledger.family_carry(AREA.into(), Some(forged), vec![], None).unwrap();
+        let unread = ledger.family_carry(AREA.into(), Some(forged), Some(1), vec![], None).unwrap();
         assert!(unread.unreadable() && unread.mark().is_none());
         let walked = ledger
             .rotate_node_carrying(
@@ -4486,20 +4551,40 @@ mod tests {
             .family_shares_replace(AREA.into(), Arc::clone(&unread), Some(served), f.people[0].keys.clone())
             .unwrap()
             .unwrap();
-        let checked =
-            ledger.family_shares_check(AREA.into(), Some(fresh.document.clone()), vec![], None).unwrap();
+        let checked = ledger
+            .family_shares_check(AREA.into(), Some(fresh.document.clone()), Some(4), vec![], None)
+            .unwrap();
         assert_eq!(checked.list.as_ref().map(|list| (list.list_version, list.entries.len())), Some((4, 0)));
         assert_eq!(checked.mark, fresh.mark);
+        // A mark that holds a version no list could have goes with the new list, never in its way.
+        let out_of_reach = crate::groups::family_shares::FamilySharesMark {
+            seen: vec![crate::groups::family_shares::SeenList {
+                roster_version: 1,
+                list_version: (1 << 52) - 1,
+                digest: crate::primitives::bytes::encode(&[9u8; 32]),
+                records: Some(vec![]),
+            }],
+            document_version: Some(3),
+        };
+        let unread =
+            ledger.family_carry(AREA.into(), Some("{}".into()), Some(3), vec![], Some(out_of_reach)).unwrap();
+        let served =
+            crate::groups::family_shares::FamilyDocumentServed { version: 3, envelope: b"junk".to_vec() };
+        let past = ledger
+            .family_shares_replace(AREA.into(), unread, Some(served), f.people[0].keys.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(past.mark.seen.iter().map(|row| row.list_version).collect::<Vec<_>>(), [4]);
         // Outside a key change, an unreadable list is still refused.
         let forged_again = document.replace(
             &f.people[1].keys.ml_dsa_public_key.clone().unwrap(),
             &f.people[0].keys.ml_dsa_public_key.clone().unwrap(),
         );
         assert_eq!(
-            message(ledger.family_shares_check(AREA.into(), Some(forged_again), vec![], None)),
+            message(ledger.family_shares_check(AREA.into(), Some(forged_again), Some(1), vec![], None)),
             FAMILY_SHARES_UNCHECKED
         );
-        let carry = ledger.family_carry(AREA.into(), Some(document), vec![], None).unwrap();
+        let carry = ledger.family_carry(AREA.into(), Some(document), Some(1), vec![], None).unwrap();
         // A list that reads needs no replacement, and the walk's mark moves to it.
         assert!(ledger
             .family_shares_replace(AREA.into(), Arc::clone(&carry), None, f.people[0].keys.clone())

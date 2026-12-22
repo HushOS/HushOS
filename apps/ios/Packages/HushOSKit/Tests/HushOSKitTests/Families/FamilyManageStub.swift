@@ -83,6 +83,12 @@ final class ManageStub: @unchecked Sendable {
     var recordHistory: [String: [[String: Any]]] = [:]
     /* Route 24 calls (Replace keys), their bodies. */
     var areaRotationCalls: [Data] = []
+    /* GET /groups/:id/shares (the managers' list of every share and link): its answer; none set, an empty list. */
+    var familyListing: (Int, Any)?
+    /* What a read of any of a folder's documents answers in place of what is stored: a body with something missing. */
+    var documentAnswer: Any?
+    /* Links route 29 serves on the top folder, as the rotation work route serves them. */
+    var rootLinks: [[String: Any]] = []
 }
 
 /*
@@ -264,6 +270,8 @@ extension FamilyServer {
                 manage.callBodies.append(body ?? Data())
                 return apply(sent, userId: "")
             }
+        case ("GET", ["shares"]):
+            return lock.withLock { manage.familyListing ?? (200, ["shares": [Any](), "links": [Any]()]) }
         case ("GET", ["key-seal"]):
             return lock.withLock { manage.keySeal.map { (200, $0 as Any) } ?? (409, ["code": "no-seal", "message": "No seal."] as Any) }
         case ("GET", ["pending"]):
@@ -420,7 +428,7 @@ extension FamilyServer {
                     var json = node(json: root)
                     json["depth"] = 0
                     json["shares"] = [Any]()
-                    json["links"] = [Any]()
+                    json["links"] = manage.rootLinks
                     return (200, json)
                 }
             }

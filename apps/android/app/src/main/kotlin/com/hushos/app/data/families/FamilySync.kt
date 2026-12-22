@@ -207,6 +207,8 @@ class FamilySync(
     // Bound to this vault's session: once it is closed, nothing it does writes or deletes a record.
     internal val records: FamilyRecords = records.whileOpen { !vault.closed }
     private val turns = ConcurrentHashMap<String, ReentrantLock>()
+    /* Key changes waiting for a folder's list of shares, each left alone for two minutes (FamilyWalks.kt). */
+    internal val listWaits = ListWaits()
     /* Families accepted in this process (and not refused, forked or wiped since): whose proven folders' copies may stay. */
     private val accepted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val details = ConcurrentHashMap<String, GroupDetail>()

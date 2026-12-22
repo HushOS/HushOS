@@ -48,6 +48,18 @@ pub const UNLINKED_LIST: &str =
     "The server sent a list of this folder’s shares that does not follow the one this device saw.";
 /// A list after versions this device never saw, written by someone the family's head marks as left.
 pub const GAP_WRITER_LEFT: &str = "This folder’s list of shares was last written by someone no longer in the family, after versions this device never saw.";
+/// What a manager's device repairs ([`repair_family_shares`]): a list someone with the folder's key
+/// wrote that doesn't follow what this device saw. Never [`OLDER_LIST`], which a server can bring
+/// about alone by serving an earlier copy.
+pub const REPAIRABLE_LISTS: [&str; 2] = [UNLINKED_LIST, GAP_WRITER_LEFT];
+/// A repair asked of someone who doesn't manage the family.
+pub const ONLY_MANAGERS_REPAIR: &str = "A manager’s device puts this folder’s list of shares right.";
+/// How far a list's version may be above its document's number (the web's `LIST_VERSIONS_AHEAD`).
+/// Both go up by one at each write of the list, and the number alone when a key change seals it
+/// again, so a list is above only where a server went back to a backup, by the writes since it. A
+/// version from further out is one its writer made up, to leave none for a next list. Measured from
+/// the number, the room is never used up.
+pub const LIST_VERSIONS_AHEAD: u64 = 1 << 32;
 /// One id named for two shares or links of an item: a carried id must name one only.
 pub const DUPLICATE_GRANT: &str = "The server named one share or link twice on this item.";
 const NOT_YOUR_KEYS: &str = "These are not your keys on the family’s member list.";
@@ -520,11 +532,15 @@ fn grantee_of(grantee: &str) -> CoreResult<&str> {
     }
 }
 
-/// A verified list, with its statement's digest (the next version's previous digest).
+/// A verified list, with its statement's digest (the next version's previous digest) and the
+/// number of the document it was opened as: what the envelope is sealed to, so nobody without the
+/// folder's key gives a list another, and the server adds one at every write of it. None only where
+/// no document was opened (the key-change rules on their own).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedFamilyShares {
     pub list: FamilySharesList,
     pub digest: String,
+    pub document_version: Option<u64>,
 }
 
 pub(crate) fn family_shares_statement(list: &FamilySharesList) -> CoreResult<Vec<u8>> {
@@ -606,6 +622,7 @@ pub fn verify_family_shares(
     rosters: &BTreeMap<u64, Roster>,
     workspace_id: &str,
     document: &Value,
+    document_version: Option<u64>,
 ) -> CoreResult<VerifiedFamilyShares> {
     let bad = || input(FAMILY_SHARES_UNCHECKED);
     let field = |key: &str| document.get(key).and_then(Value::as_str);
@@ -631,7 +648,10 @@ pub fn verify_family_shares(
     {
         return Err(bad());
     }
-    Ok(VerifiedFamilyShares { list, digest: digest(&statement) })
+    if let Some(number) = document_version {
+        integer(number, "document version")?;
+    }
+    Ok(VerifiedFamilyShares { list, digest: digest(&statement), document_version })
 }
 
 /// The list's next version by `writer_user_id`, signed (the web's
@@ -693,7 +713,12 @@ pub fn write_family_shares(
         return Err(input(NOT_YOUR_KEYS));
     }
     let document = json!({ "format": 1, "statement": encode(&statement), "signature": signature, "mlDsaPublicKey": ml_dsa });
-    Ok((document.to_string(), VerifiedFamilyShares { list, digest: digest(&statement) }))
+    // Stored over the document `current` was opened as, or as the folder's first.
+    let document_version = match current {
+        None => Some(1),
+        Some(current) => current.document_version.map(|number| number + 1),
+    };
+    Ok((document.to_string(), VerifiedFamilyShares { list, digest: digest(&statement), document_version }))
 }
 
 /// Three ways, as the tag list merges (design 3), on entries by digest: what
@@ -753,10 +778,11 @@ pub fn read_family_shares(
     rosters: &BTreeMap<u64, Roster>,
     workspace_id: &str,
     document: Option<&str>,
+    document_version: Option<u64>,
 ) -> FamilyListRead {
     let Some(text) = document else { return FamilyListRead::None };
     let Ok(value) = serde_json::from_str::<Value>(text) else { return FamilyListRead::Unreadable };
-    match verify_family_shares(chain, rosters, workspace_id, &value) {
+    match verify_family_shares(chain, rosters, workspace_id, &value, document_version) {
         Ok(verified) => FamilyListRead::Verified(verified),
         Err(_) => FamilyListRead::Unreadable,
     }
@@ -805,8 +831,10 @@ pub fn carry_read(
 /// that list's very next version; otherwise the SHA-256 of the served
 /// envelope's bytes, naming what it replaced, and other devices read it across
 /// versions they never saw (its writer active at the head, so it is taken).
-/// Version 1 when there is neither a mark nor a served document. The document
-/// as JSON text and what it verifies as. Not exported to the apps.
+/// Version 1 when there is neither a mark nor a served document. Of the mark
+/// only rows a list could have count ([`rows_in_reach`]), for the version and
+/// for the mark alike. The document as JSON text, what it verifies as, and the
+/// mark once it is stored. Not exported to the apps.
 #[doc(hidden)]
 pub fn replace_family_shares(
     chain: &AcceptedRosters,
@@ -815,13 +843,10 @@ pub fn replace_family_shares(
     served: Option<(u64, &[u8])>,
     writer_user_id: &str,
     signer: &IdentityKeys,
-) -> CoreResult<(String, VerifiedFamilyShares)> {
-    let mut newest: Option<&SeenList> = None;
-    for row in mark.map(|mark| mark.seen.as_slice()).unwrap_or_default() {
-        if newest.is_none_or(|best| row.list_version > best.list_version) {
-            newest = Some(row);
-        }
-    }
+) -> CoreResult<(String, VerifiedFamilyShares, FamilySharesMark)> {
+    let at = served.map(|(version, _)| version);
+    let reachable = rows_in_reach(mark, at);
+    let newest = highest(&reachable);
     let version = served.map_or(0, |(version, _)| version).max(newest.map_or(0, |row| row.list_version)) + 1;
     let previous_digest = match newest {
         _ if version == 1 => String::new(),
@@ -841,8 +866,12 @@ pub fn replace_family_shares(
             entries: vec![],
         },
         digest: previous_digest,
+        document_version: Some(served.map_or(0, |(version, _)| version)),
     });
-    write_family_shares(chain, workspace_id, before.as_ref(), &[], writer_user_id, signer)
+    let (document, verified) =
+        write_family_shares(chain, workspace_id, before.as_ref(), &[], writer_user_id, signer)?;
+    let after = mark_after_read(mark_in_reach(mark, at).as_ref(), &chain.roster, Some(&verified))?;
+    Ok((document, verified, after))
 }
 
 /* The device's mark (design 3) ---------------------------------------------- */
@@ -874,6 +903,14 @@ pub struct SeenList {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FamilySharesMark {
     pub seen: Vec<SeenList>,
+    /// The highest document number a list was taken at, moved with the rows. What is written
+    /// later has a higher one, whatever version its writer gives the list: so a list behind the
+    /// newest seen, under a higher number than this, is no replay but a list someone with the
+    /// folder's key wrote out of turn ([`REPAIRABLE_LISTS`]). None in a mark kept before it was,
+    /// which can't tell the two apart and takes neither. Keep it where a build from before it
+    /// can't drop it (the web keeps it under a key of its own).
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub document_version: Option<u64>,
 }
 
 /// A mark as the app kept it, checked (the web's `checkMark`). Not exported to the apps.
@@ -903,37 +940,114 @@ pub fn check_mark(mark: &FamilySharesMark) -> CoreResult<()> {
     if total > MARK_RECORDS {
         return Err(input(BAD_MARK));
     }
+    if let Some(number) = mark.document_version {
+        integer(number, "document version")?;
+    }
     Ok(())
+}
+
+/// Whether a list version is one no list at this document number has ([`LIST_VERSIONS_AHEAD`]).
+fn out_of_reach(list_version: u64, document_version: Option<u64>) -> bool {
+    document_version.is_some_and(|number| list_version > number.saturating_add(LIST_VERSIONS_AHEAD))
+}
+
+/* The first row with the highest list version, as the web's reduce keeps it. */
+fn highest<'a>(rows: &[&'a SeenList]) -> Option<&'a SeenList> {
+    let mut best: Option<&SeenList> = None;
+    for row in rows {
+        if best.is_none_or(|at| row.list_version > at.list_version) {
+            best = Some(row);
+        }
+    }
+    best
+}
+
+/*
+ * The rows of a mark that name a list a device could have seen (the web's `rowsInReach`): within
+ * reach of the number the mark was kept at, and of the document read now. One beyond was taken
+ * before such lists were refused. Only reach drops a row: the server chooses which document it
+ * serves, and an older one's lower number must never take away the rows that would refuse it.
+ */
+fn rows_in_reach(mark: Option<&FamilySharesMark>, document_version: Option<u64>) -> Vec<&SeenList> {
+    let Some(mark) = mark else { return vec![] };
+    mark.seen
+        .iter()
+        .filter(|row| {
+            !out_of_reach(row.list_version, mark.document_version)
+                && !out_of_reach(row.list_version, document_version)
+        })
+        .collect()
+}
+
+/*
+ * The mark a list written over the document at `document_version` is taken by: its rows in reach. Those
+ * beyond would refuse every list this device could write, so they go with the write.
+ */
+fn mark_in_reach(mark: Option<&FamilySharesMark>, document_version: Option<u64>) -> Option<FamilySharesMark> {
+    mark.map(|kept| FamilySharesMark {
+        seen: rows_in_reach(mark, document_version).into_iter().cloned().collect(),
+        document_version: kept.document_version,
+    })
+}
+
+/*
+ * The records of the list `row` names (the web's `recordsOf`), from the newest row for that very list
+ * that kept any. One list seen at two roster versions has two rows: an edit may have moved the older one
+ * with fewer than a family check saw since, and only the newer one's fit a full mark.
+ */
+fn records_of<'a>(mark: Option<&'a FamilySharesMark>, row: &SeenList) -> Option<&'a Vec<String>> {
+    mark?
+        .seen
+        .iter()
+        .filter(|at| at.list_version == row.list_version && at.digest == row.digest && at.records.is_some())
+        .max_by_key(|at| at.roster_version)
+        .and_then(|at| at.records.as_ref())
 }
 
 /*
  * How `verified` stands against the newest list this device has seen (the
  * web's `freshness`; design 3, "Older copies"):
- * - older, none at all, or another list at that version: refused (OLDER_LIST);
+ * - none at all, or older, or another list at that version: refused. As OLDER_LIST, unless its
+ *   document's number is above every one this device took a list at: then someone with the
+ *   folder's key wrote it out of turn (UNLINKED_LIST);
+ * - at a version out of reach (LIST_VERSIONS_AHEAD): refused the same two ways;
+ * - any row of the mark out of reach: refused the same two ways, never taken (the server chooses
+ *   the document, and with it the number rows are measured from);
  * - the very next version: it must name the one seen as its previous
  *   (UNLINKED_LIST), so the chain from what this device saw is unbroken;
  * - further on (versions this device never saw, so no path to check): the
  *   list's writer must be active at the chain's head (GAP_WRITER_LEFT), and
  *   the caller carries no record by someone the head marks as left unless
  *   the newest list seen held it (Some, with that list's records).
+ * A manager's device repairs what is UNLINKED_LIST or GAP_WRITER_LEFT (repair_family_shares).
  */
 fn freshness<'a>(
     mark: Option<&'a FamilySharesMark>,
     head: &Roster,
     verified: Option<&VerifiedFamilyShares>,
 ) -> CoreResult<Option<BTreeSet<&'a str>>> {
-    // The first row with the highest list version, as the web's reduce keeps it.
-    let mut newest: Option<&SeenList> = None;
-    for row in mark.map(|mark| mark.seen.as_slice()).unwrap_or_default() {
-        if newest.is_none_or(|best| row.list_version > best.list_version) {
-            newest = Some(row);
-        }
+    let at = verified.and_then(|verified| verified.document_version);
+    let reachable = rows_in_reach(mark, at);
+    let newest = highest(&reachable);
+    let Some(verified) = verified else {
+        return if newest.is_some() { Err(input(OLDER_LIST)) } else { Ok(None) };
+    };
+    let numbered = mark.and_then(|mark| mark.document_version);
+    let later = matches!((at, numbered), (Some(at), Some(number)) if at > number);
+    let out_of_turn = || input(if later || numbered.is_none() { UNLINKED_LIST } else { OLDER_LIST });
+    if out_of_reach(verified.list.list_version, at) {
+        return Err(out_of_turn());
+    }
+    let all: Vec<&SeenList> = mark.map(|mark| mark.seen.iter().collect()).unwrap_or_default();
+    let top = highest(&all);
+    // A row out of reach is never what lets a list in.
+    if top.map(std::ptr::from_ref) != newest.map(std::ptr::from_ref) {
+        return Err(out_of_turn());
     }
     let Some(newest) = newest else { return Ok(None) };
-    let Some(verified) = verified else { return Err(input(OLDER_LIST)) };
     let version = verified.list.list_version;
     if version < newest.list_version || (version == newest.list_version && verified.digest != newest.digest) {
-        return Err(input(OLDER_LIST));
+        return Err(input(if later { UNLINKED_LIST } else { OLDER_LIST }));
     }
     if version == newest.list_version {
         return Ok(None);
@@ -947,7 +1061,7 @@ fn freshness<'a>(
     if head.entry(&verified.list.writer_user_id).map(|entry| entry.status) != Some(MemberStatus::Active) {
         return Err(input(GAP_WRITER_LEFT));
     }
-    Ok(Some(newest.records.iter().flatten().map(String::as_str).collect()))
+    Ok(Some(records_of(mark, newest).into_iter().flatten().map(String::as_str).collect()))
 }
 
 /// The mark after a read of `verified` with the chain's head at `head` (the
@@ -962,8 +1076,14 @@ pub fn mark_after_read(
     verified: Option<&VerifiedFamilyShares>,
 ) -> CoreResult<FamilySharesMark> {
     freshness(mark, head, verified)?;
-    let mut seen = mark.map(|mark| mark.seen.clone()).unwrap_or_default();
-    let Some(verified) = verified else { return Ok(FamilySharesMark { seen }) };
+    let mut seen: Vec<SeenList> = match verified {
+        Some(verified) => rows_in_reach(mark, verified.document_version).into_iter().cloned().collect(),
+        None => mark.map(|mark| mark.seen.clone()).unwrap_or_default(),
+    };
+    let number = mark
+        .and_then(|mark| mark.document_version)
+        .max(verified.and_then(|verified| verified.document_version));
+    let Some(verified) = verified else { return Ok(FamilySharesMark { seen, document_version: number }) };
     let row = SeenList {
         roster_version: head.roster_version,
         list_version: verified.list.list_version,
@@ -988,7 +1108,91 @@ pub fn mark_after_read(
             total += records.len();
         }
     }
-    Ok(FamilySharesMark { seen: kept })
+    Ok(FamilySharesMark { seen: kept, document_version: number })
+}
+
+/// The next version of a list refused as one to repair, written by a manager's device so everyone's
+/// goes on (the web's `repairFamilyShares`). An entry stays only when the served list holds it, the
+/// newest list this device saw held it (by the mark's record digests; a device that never saw one
+/// takes the served list's), and `live` (the record digests of the folder's shares and links the
+/// server lists now) holds it, less what this device ended and still owes the list (`ended`, item
+/// and recipient). Its version is one past the largest of the document's number, the newest
+/// version seen and the served list's, the last two only where in reach of that number, so it is
+/// in reach of its own; it names the served list as its previous (the newest seen, where it is that
+/// one's very next). None when the list is fine as it is, or the mark kept no record digests; one an
+/// older copy would explain is refused still. The document as JSON text, what it verifies as, and
+/// the mark once it is stored. Not exported to the apps ([`AreaLedger::family_shares_repair`]).
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn repair_family_shares(
+    chain: &AcceptedRosters,
+    workspace_id: &str,
+    served: &VerifiedFamilyShares,
+    mark: Option<&FamilySharesMark>,
+    live: &HashSet<String>,
+    ended: &[FamilyListEntry],
+    writer_user_id: &str,
+    signer: &IdentityKeys,
+) -> CoreResult<Option<(String, VerifiedFamilyShares, FamilySharesMark)>> {
+    let head = &chain.roster;
+    let manages = head.entry(writer_user_id).is_some_and(|entry| {
+        entry.status == MemberStatus::Active
+            && entry.roles.contains(&crate::groups::groups::GroupRole::Members)
+    });
+    if !manages {
+        return Err(input(ONLY_MANAGERS_REPAIR));
+    }
+    match freshness(mark, head, Some(served)) {
+        Ok(_) => return Ok(None),
+        Err(error) if REPAIRABLE_LISTS.contains(&error.to_string().as_str()) => {}
+        Err(error) => return Err(error),
+    }
+    // The newest row, one out of reach included: what a device that took a planted list saw then.
+    // The live check bounds what it keeps.
+    let all: Vec<&SeenList> = mark.map(|mark| mark.seen.iter().collect()).unwrap_or_default();
+    let seen = highest(&all);
+    let held: Option<HashSet<&str>> = match seen {
+        None => None,
+        Some(row) => match records_of(mark, row) {
+            None => return Ok(None),
+            Some(records) => Some(records.iter().map(String::as_str).collect()),
+        },
+    };
+    let entries: Vec<FamilyListEntry> = served
+        .list
+        .entries
+        .iter()
+        .filter(|at| {
+            held.as_ref().is_none_or(|held| held.contains(at.digest.as_str()))
+                && live.contains(&at.digest)
+                && !ended.iter().any(|pair| pair.node_id == at.node_id && pair.grantee == at.grantee)
+        })
+        .map(|at| FamilyListEntry {
+            digest: at.digest.clone(),
+            node_id: at.node_id.clone(),
+            grantee: at.grantee.clone(),
+        })
+        .collect();
+    let at = served.document_version;
+    let reachable = rows_in_reach(mark, at);
+    let newest = highest(&reachable);
+    let before = at
+        .unwrap_or(0)
+        .max(newest.map_or(0, |row| row.list_version))
+        .max(if out_of_reach(served.list.list_version, at) { 0 } else { served.list.list_version });
+    let current = VerifiedFamilyShares {
+        list: FamilySharesList { list_version: before, entries: vec![], ..served.list.clone() },
+        digest: match newest {
+            Some(row) if row.list_version == before => row.digest.clone(),
+            _ => served.digest.clone(),
+        },
+        document_version: at,
+    };
+    let (document, verified) =
+        write_family_shares(chain, workspace_id, Some(&current), &entries, writer_user_id, signer)?;
+    // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
+    let after = mark_after_read(mark_in_reach(mark, at).as_ref(), head, Some(&verified))?;
+    Ok(Some((document, verified, after)))
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */
@@ -1227,6 +1431,16 @@ pub struct FamilyDocumentServed {
     pub envelope: Vec<u8>,
 }
 
+/// What [`AreaLedger::family_shares_repair`] wrote: the document's JSON text to seal, this
+/// device's mark once it is stored, and the record digests still on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FamilySharesRepaired {
+    pub document: String,
+    pub mark: FamilySharesMark,
+    pub kept: Vec<String>,
+}
+
 /// What [`AreaLedger::family_shares_sign`] made: the document's JSON text to
 /// seal, and this device's mark once it is stored (kept only after the write
 /// succeeds).
@@ -1285,15 +1499,22 @@ impl FamilyCarry {
         chain: Arc<AcceptedRosters>,
         workspace_id: &str,
         document: Option<&str>,
+        document_version: Option<u64>,
         rosters: &[String],
         mark: Option<FamilySharesMark>,
     ) -> CoreResult<FamilyCarry> {
         let rosters = rosters_on_chain(&chain, rosters);
-        let (list, unreadable) = match read_family_shares(&chain, &rosters, workspace_id, document) {
-            FamilyListRead::None => (None, false),
-            FamilyListRead::Verified(verified) => (Some(verified), false),
-            FamilyListRead::Unreadable => (None, true),
+        // A document stored is never "no list yet", whatever it opened to: told by its number.
+        let document = match (document, document_version) {
+            (None, Some(_)) => Some("null"),
+            (document, _) => document,
         };
+        let (list, unreadable) =
+            match read_family_shares(&chain, &rosters, workspace_id, document, document_version) {
+                FamilyListRead::None => (None, false),
+                FamilyListRead::Verified(verified) => (Some(verified), false),
+                FamilyListRead::Unreadable => (None, true),
+            };
         if let Some(mark) = &mark {
             check_mark(mark)?;
         }
@@ -1386,11 +1607,19 @@ impl AreaLedger {
         &self,
         workspace_id: String,
         document: Option<String>,
+        document_version: Option<u64>,
         rosters: Vec<String>,
         mark: Option<FamilySharesMark>,
     ) -> CoreResult<FamilySharesChecked> {
         let chain = self.family_chain_of(&workspace_id)?;
-        let carry = FamilyCarry::of(Arc::clone(&chain), &workspace_id, document.as_deref(), &rosters, mark)?;
+        let carry = FamilyCarry::of(
+            Arc::clone(&chain),
+            &workspace_id,
+            document.as_deref(),
+            document_version,
+            &rosters,
+            mark,
+        )?;
         let mark = mark_after_read(carry.mark.as_ref(), &chain.roster, carry.readable()?)?;
         Ok(FamilySharesChecked {
             list: carry.list.map(|verified| FamilySharesView {
@@ -1419,10 +1648,12 @@ impl AreaLedger {
     /// at the next key change. Refused unless the folder is writable here and
     /// this account is active on the family's committed member list. The twin
     /// of the worker's `familySharesSign`.
+    #[allow(clippy::too_many_arguments)]
     pub fn family_shares_sign(
         &self,
         workspace_id: String,
         current: Option<String>,
+        document_version: Option<u64>,
         rosters: Vec<String>,
         entries: Vec<FamilyListEntry>,
         writer: IdentityKeys,
@@ -1431,7 +1662,14 @@ impl AreaLedger {
         self.require_writable(workspace_id.clone())?;
         let user_id = self.signer_of(&writer)?;
         let chain = self.family_chain_of(&workspace_id)?;
-        let carry = FamilyCarry::of(Arc::clone(&chain), &workspace_id, current.as_deref(), &rosters, mark)?;
+        let carry = FamilyCarry::of(
+            Arc::clone(&chain),
+            &workspace_id,
+            current.as_deref(),
+            document_version,
+            &rosters,
+            mark,
+        )?;
         let seen = mark_after_read(carry.mark.as_ref(), &chain.roster, carry.readable()?)?;
         let (document, written) =
             write_family_shares(&chain, &workspace_id, carry.list.as_ref(), &entries, &user_id, &writer)?;
@@ -1452,11 +1690,71 @@ impl AreaLedger {
         &self,
         workspace_id: String,
         document: Option<String>,
+        document_version: Option<u64>,
         rosters: Vec<String>,
         mark: Option<FamilySharesMark>,
     ) -> CoreResult<Arc<FamilyCarry>> {
         let chain = self.family_chain_of(&workspace_id)?;
-        Ok(Arc::new(FamilyCarry::of(chain, &workspace_id, document.as_deref(), &rosters, mark)?))
+        Ok(Arc::new(FamilyCarry::of(
+            chain,
+            &workspace_id,
+            document.as_deref(),
+            document_version,
+            &rosters,
+            mark,
+        )?))
+    }
+
+    /// The next version of a list [`AreaLedger::family_shares_check`] refused as one to repair
+    /// ([`REPAIRABLE_LISTS`]), written and signed by the unlocked account with `writer`, who must
+    /// manage the family ([`ONLY_MANAGERS_REPAIR`]): what `current` (the document as opened, at
+    /// `document_version`, the number it opened under), this device's `mark` and `live` (the record
+    /// digests of the folder's shares and links the managers' list serves now) all hold, less
+    /// `ended` (shares and links this device ended and still owes the list, by item and recipient;
+    /// their digests are not read). None when there is nothing to repair it by; refused as older
+    /// when only an older copy explains it. The JSON text to seal at `document_version + 1` and put
+    /// at `document_version`, the mark to keep once stored, and the record digests it kept (what
+    /// else is live will end). The twin of the worker's `familySharesRepair`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn family_shares_repair(
+        &self,
+        workspace_id: String,
+        current: String,
+        document_version: u64,
+        rosters: Vec<String>,
+        mark: Option<FamilySharesMark>,
+        live: Vec<String>,
+        ended: Vec<FamilyListEntry>,
+        writer: IdentityKeys,
+    ) -> CoreResult<Option<FamilySharesRepaired>> {
+        self.require_writable(workspace_id.clone())?;
+        let user_id = self.signer_of(&writer)?;
+        let chain = self.family_chain_of(&workspace_id)?;
+        let carry = FamilyCarry::of(
+            Arc::clone(&chain),
+            &workspace_id,
+            Some(&current),
+            Some(document_version),
+            &rosters,
+            mark,
+        )?;
+        let served = carry.readable()?.ok_or_else(|| input(FAMILY_SHARES_UNCHECKED))?;
+        let live: HashSet<String> = live.into_iter().collect();
+        let repaired = repair_family_shares(
+            &chain,
+            &workspace_id,
+            served,
+            carry.mark.as_ref(),
+            &live,
+            &ended,
+            &user_id,
+            &writer,
+        )?;
+        Ok(repaired.map(|(document, verified, mark)| FamilySharesRepaired {
+            document,
+            mark,
+            kept: verified.list.entries.into_iter().map(|at| at.digest).collect(),
+        }))
     }
 
     /// When the walk's `carry` found the folder's list unreadable
@@ -1483,7 +1781,7 @@ impl AreaLedger {
         }
         self.require_writable(workspace_id.clone())?;
         let user_id = self.signer_of(&writer)?;
-        let (document, verified) = replace_family_shares(
+        let (document, _, mark) = replace_family_shares(
             &carry.chain,
             &workspace_id,
             carry.mark.as_ref(),
@@ -1491,7 +1789,6 @@ impl AreaLedger {
             &user_id,
             &writer,
         )?;
-        let mark = mark_after_read(carry.mark.as_ref(), &carry.chain.roster, Some(&verified))?;
         Ok(Some(FamilySharesSigned { document, mark }))
     }
 }
@@ -1919,7 +2216,7 @@ mod tests {
         let (_, two) = list(&chain, &f.member, Some(&one), &[]);
         let mark = mark_after_read(None, &chain.roster, Some(&two)).unwrap();
         let items = [f.item("ended", NODE, Some(&ended))];
-        let replayed = verify_family_shares(&chain, &rosters, AREA, &first).unwrap();
+        let replayed = verify_family_shares(&chain, &rosters, AREA, &first, None).unwrap();
         for list in [Some(&replayed), None] {
             let refused = carry_shares(&chain, &rosters, AREA, list, Some(&mark), &items).unwrap_err();
             assert_eq!(refused.to_string(), OLDER_LIST);
@@ -2042,7 +2339,7 @@ mod tests {
         let statement = family_shares_statement(&forged).unwrap();
         let (signature, ml_dsa) = sign_with(&f.leaver.keys, &statement).unwrap();
         let document = json!({ "format": 1, "statement": encode(&statement), "signature": signature, "mlDsaPublicKey": ml_dsa });
-        let read = verify_family_shares(&head, &rosters, AREA, &document).unwrap();
+        let read = verify_family_shares(&head, &rosters, AREA, &document, None).unwrap();
         let items = [f.item("theirs", NODE, Some(&theirs))];
         let report = carry_shares(&head, &rosters, AREA, Some(&read), Some(&mark), &items).unwrap();
         assert_eq!(
@@ -2190,12 +2487,17 @@ mod tests {
         digests.sort();
         let mut backwards = digests.clone();
         backwards.reverse();
-        assert!(check_mark(&FamilySharesMark { seen: vec![row(1, backwards)] }).is_err());
-        let over = FamilySharesMark { seen: vec![row(1, digests.clone()), row(2, digests.clone())] };
+        assert!(
+            check_mark(&FamilySharesMark { seen: vec![row(1, backwards)], document_version: None }).is_err()
+        );
+        let over = FamilySharesMark {
+            seen: vec![row(1, digests.clone()), row(2, digests.clone())],
+            document_version: None,
+        };
         assert_eq!(check_mark(&over).unwrap_err().to_string(), BAD_MARK);
         // Reading past the bound drops the oldest row's set, never the newest: two lists of
         // 2,049 records do not fit together.
-        let full = FamilySharesMark { seen: vec![row(1, digests.clone())] };
+        let full = FamilySharesMark { seen: vec![row(1, digests.clone())], document_version: None };
         check_mark(&full).unwrap();
         let mut big = one.clone();
         big.list.list_version = 2;
@@ -2226,9 +2528,9 @@ mod tests {
         let rosters = rosters_on_chain(&chain, &Family::served(&h));
         let record = f.record(&chain, &f.member, NODE).unwrap();
         let (document, verified) = list(&chain, &f.member, None, &[&record]);
-        assert_eq!(verify_family_shares(&chain, &rosters, AREA, &document).unwrap(), verified);
+        assert_eq!(verify_family_shares(&chain, &rosters, AREA, &document, Some(1)).unwrap(), verified);
         let refused = |document: &Value, workspace_id: &str| {
-            verify_family_shares(&chain, &rosters, workspace_id, document).unwrap_err().to_string()
+            verify_family_shares(&chain, &rosters, workspace_id, document, None).unwrap_err().to_string()
         };
         assert_eq!(refused(&document, OTHER_NODE), FAMILY_SHARES_UNCHECKED);
         let mut other_key = document.clone();

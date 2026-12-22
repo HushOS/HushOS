@@ -2510,12 +2510,60 @@ fn a_removal_carries_the_root_s_listed_shares_and_ends_the_rest() {
     let at = junk[0].documents.iter().position(|doc| doc.kind == FAMILY_SHARES_DOCUMENT).unwrap();
     junk[0].documents[at].envelope = vec![7; 96];
     junk[0].family_shares = None;
-    let unopened = staged(f.remove(&ledger, 2, junk)).unwrap();
+    let unopened = staged(f.remove(&ledger, 2, junk.clone())).unwrap();
     assert_eq!(
         unopened.carries[0].ended.iter().map(|end| end.reason).collect::<Vec<_>>(),
         [CarryReason::ListUnreadable; 3]
     );
     assert!(unopened.carries[0].mark.is_some(), "the mark of the list it wrote in its place");
+    // Nor for a device whose mark holds a version no list could have: that row goes with it.
+    let planted = crate::groups::family_shares::FamilySharesMark {
+        seen: vec![crate::groups::family_shares::SeenList {
+            roster_version: 1,
+            list_version: (1 << 52) - 1,
+            digest: crate::primitives::bytes::encode(&[9u8; 32]),
+            records: Some(vec![]),
+        }],
+        document_version: Some(1),
+    };
+    junk[0].family_shares = Some(FamilySharesRotation { rosters: vec![], mark: Some(planted) });
+    let past = staged(f.remove(&ledger, 2, junk)).unwrap();
+    let mark = past.carries[0].mark.as_ref().unwrap();
+    assert_eq!(mark.seen.iter().map(|row| row.list_version).collect::<Vec<_>>(), [2]);
+    // A list this device can't vouch for by its mark (one behind it) never stops the removal: the
+    // root's shares end with the old key instead, and the list goes on sealed as it is.
+    let behind = crate::groups::family_shares::FamilySharesMark {
+        seen: vec![crate::groups::family_shares::SeenList {
+            roster_version: 2,
+            list_version: 9,
+            digest: crate::primitives::bytes::encode(&[9u8; 32]),
+            records: Some(vec![]),
+        }],
+        document_version: Some(9),
+    };
+    let mut refused = all.clone();
+    refused[0].family_shares =
+        Some(FamilySharesRotation { rosters: served.clone(), mark: Some(behind.clone()) });
+    let unvouched = staged(f.remove(&ledger, 2, refused)).unwrap();
+    assert_eq!(
+        unvouched.carries[0].ended.iter().map(|end| end.reason).collect::<Vec<_>>(),
+        [CarryReason::ListUnreadable; 3]
+    );
+    assert!(unvouched.carries[0].mark.is_none());
+    assert!(!unvouched.replaced.iter().any(|doc| doc.kind == FAMILY_SHARES_DOCUMENT));
+    // Nor does a mark this device can't read, nor a list it has seen and the server left out.
+    let mut damaged = behind.clone();
+    damaged.seen[0].digest = "not a digest".into();
+    let mut left_out = all.clone();
+    left_out[0].documents.retain(|doc| doc.kind != FAMILY_SHARES_DOCUMENT);
+    for (mut rotations, mark) in [(all.clone(), damaged), (left_out, behind)] {
+        rotations[0].family_shares = Some(FamilySharesRotation { rosters: served.clone(), mark: Some(mark) });
+        let ended = staged(f.remove(&ledger, 2, rotations)).unwrap();
+        assert_eq!(
+            ended.carries[0].ended.iter().map(|end| end.reason).collect::<Vec<_>>(),
+            [CarryReason::ListUnreadable; 3]
+        );
+    }
     all[0].family_shares = Some(FamilySharesRotation { rosters: served, mark: None });
     let call = staged(f.remove(&ledger, 2, all)).unwrap();
     let mark = call.carries[0].mark.clone();

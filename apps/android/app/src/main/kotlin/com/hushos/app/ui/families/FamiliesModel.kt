@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hushos.app.data.families.FamilyRemovedNow
+import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
 import com.hushos.app.data.families.removeMember
@@ -245,7 +246,8 @@ data class NewFolderAsk(val groupId: String, val name: String = "", val busy: Bo
 data class LeaveAsk(val groupId: String, val busy: Boolean = false, val plans: List<com.hushos.app.data.families.FamilyLapsedPlan> = emptyList(), val error: String? = null)
 
 /* A family folder's key change as its family's page shows it: how many items this phone re-keyed, and why it stopped. */
-data class WalkShown(val groupId: String, val done: Int, val error: String?)
+/* `waiting`: no failure, but items with a share or link wait for the folder's list of shares, said as what comes next. */
+data class WalkShown(val groupId: String, val done: Int, val error: String?, val waiting: String? = null)
 
 /* Sharing on the family page: the setting being changed (and, narrowing it, asked first), and a share or link being ended. */
 data class SharingAsk(val groupId: String, val to: com.hushos.core.SharingPolicy, val busy: Boolean = false)
@@ -264,6 +266,12 @@ typealias FamilySession = SessionToken<Vault>
  */
 class FamiliesModel(private val model: FamilyHost, private val now: () -> Long = System::currentTimeMillis) {
     private val gate = SessionGate { model.currentVault }
+    init {
+        // What this session's repairs of a folder's list of shares left off, told to the manager whose device did it. Heard for
+        // as long as the screens' scope lasts: the object that tells outlives every model.
+        val stop = com.hushos.app.data.families.FamilySharesEnding.listen { sayEnding() }
+        model.familyScope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { stop() }
+    }
     var list by mutableStateOf<List<GroupSummary>?>(null)
         private set
     /* Whether this server serves families: null until route 2 answers, false once it said it has none (404/501). */
@@ -1144,6 +1152,23 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var endAsk by mutableStateOf<EndAsk?>(null)
         private set
 
+    /*
+     * Shares this device left off a folder's list as it wrote it again, still live (FamilySharesEnding): said once, until
+     * read, to the manager of this session whose device did it, by item name where this device can open them. Those of a
+     * folder not shown yet (the background check ran with the app closed) wait on disk until it is (`show`).
+     */
+    private fun sayEnding() = model.familyScope.launch {
+        val s = begin() ?: return@launch
+        val user = s.owner.api.session.userId
+        val left = gate.run(s) { s.owner.familyShares.ending(user) }?.getOrNull().orEmpty()
+        for ((ws, nodeIds) in left) {
+            val folder = shown.values.flatMap { it.areas }.firstOrNull { it.workspaceId.equals(ws, ignoreCase = true) } ?: continue
+            val names = gate.run(s) { nodeIds.map { runCatching { s.owner.familyItemNamed(ws, it)?.name }.getOrNull() } }?.getOrNull() ?: return@launch
+            if (gate.run(s) { s.owner.familyShares.told(user, ws, nodeIds) }?.getOrNull() != true || !gate.current(s)) continue
+            com.hushos.app.data.families.endingWords(folder.name, names)?.let { model.notice(it, untilRead = true) }
+        }
+    }
+
     fun loadOutside(groupId: String, session: FamilySession? = null) = model.familyScope.launch {
         val s = session ?: begin() ?: return@launch
         if (!manages(groupId)) return@launch
@@ -1861,6 +1886,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 if (!gate.current(s)) return true
                 rejudge(summary.id, s)
                 startWalks(summary, state.view, s)
+                sayEnding()
             }
             // No answer: what this phone opened before stays on screen, read only.
             state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> {}
@@ -1884,14 +1910,14 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val running = view.areas.filter { it.rotating }.map { it.workspaceId.lowercase() }.toSet()
         walks.keys.filter { walks[it]?.groupId == summary.id && it !in running && it !in walking }.forEach { walks.remove(it) }
         val due = view.areas.mapNotNull { it.walkTarget() }
-        if (due.isEmpty()) return
-        model.walkSoon()
         for (target in due) {
             val ws = target.workspaceId.lowercase()
             val key = "$ws:" + (target.rotationId ?: "${target.nodeId}@${target.targetEpoch}")
             if (ws in walking || now() < (walkEnded[key]?.second ?: 0L)) continue
+            // Handed to the background work as well, in case the app goes. Not while one waits: each check would scan its folder again.
+            model.walkSoon()
             walking.add(ws)
-            walks[ws] = WalkShown(summary.id, 0, walks[ws]?.error)
+            walks[ws] = WalkShown(summary.id, 0, walks[ws]?.error, walks[ws]?.waiting)
             model.familyScope.launch {
                 var done = 0
                 var tally = com.hushos.app.data.families.CarryTally()
@@ -1913,6 +1939,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 }.onFailure { error ->
                     error.rethrowIfCancelled()
                     if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                    if (error is com.hushos.app.data.families.WalkWaits) {
+                        // Nothing failed: its shared items wait for the folder's list. Two minutes, no attempt counted (the web's walks.ts).
+                        walkEnded[key] = (attempts - 1) to now() + LIST_WAIT_MS
+                        walks[ws] = WalkShown(summary.id, done, null, error.message)
+                        return@launch
+                    }
                     walks[ws] = WalkShown(summary.id, done, walkWords(error))
                     model.walkSoon()
                 }

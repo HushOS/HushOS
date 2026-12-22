@@ -141,11 +141,15 @@ object FamilyWalkWork {
                 for (target in view?.areas.orEmpty().mapNotNull { it.walkTarget() }) {
                     if (!current(context, session)) return Outcome.SIGNED_OUT
                     try {
-                        families.walk(summary.id, target, checkStop = checkStop)
+                        families.walk(summary.id, target, checkStop = checkStop, byItself = true)
                     } catch (error: NotAuthenticated) {
                         throw error
                     } catch (stopped: JobStopped) {
                         throw stopped
+                    } catch (_: com.hushos.app.data.families.WalkWaits) {
+                        // The shared items wait for the folder's list to be written again: no failure, and nothing a retry
+                        // would find changed. The hourly check asks again (the app, while it is open, sooner), and what is
+                        // due in the family's other folders goes on.
                     } catch (_: Exception) {
                         again = true
                         rekeys = false
