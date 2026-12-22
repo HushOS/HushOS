@@ -1,0 +1,49 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_3f4d885429f033 342-343,368,374,822
+apps/web/src/components/account/notifications-ask.tsx
+  s_4677cab5ae2f49::t_a864999334722d 14-15,69,71-72,74-75
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_4dcc763e1f0fa3 93-99
+apps/web/src/components/drive/from-others.tsx
+  s_4677cab5ae2f49::t_e2b3c3dc7b87df 1-268
+apps/web/src/components/drive/home-view.test.tsx
+  s_4677cab5ae2f49::t_a3e9643e127594 3,7-8,50,96-101,103,130-134,138,159,164,288-293,295,313-326,328-334,336-348,350-368,371-379,381-402,405-410,412-425,427-434,436-441,444-464
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_a7bc7853c7fa8c 6,9,24,27,36-42,55,79-83,87,110-111,113-130,138-141,143,162,169,176-178,184,206,209,241,245,265,269,342-346,385-396,418-438,442,444-445,447,452,471-509,511,527,632,698-700,703-704,726-728,759,768-772,808,813,818,840,868-872,874,876
+apps/web/src/components/drive/recent-tiles.tsx
+  s_4677cab5ae2f49::t_4aca7b48ee6035 1-209
+apps/web/src/components/drive/section-title.tsx
+  s_4677cab5ae2f49::t_b6a904b902fdbf 1-24
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_c0d134213c0c6c 41,572-595,691-694
+apps/web/src/lib/drive/everywhere.ts
+  s_4677cab5ae2f49::t_834cb2f4bb41d3 127-152
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_33eca2ab60ba17 532-552
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_fc918f535b8c94 65,371-376,615,695,781,868,948,1033,1480-1486,1834,1854
+apps/web/src/routes/_authenticated/app/_drive/recent.tsx
+  s_4677cab5ae2f49::t_80cfef6a2bdc76 1-13
+docs/devices-design.md
+  s_4677cab5ae2f49::t_3f0a778954f5b5 289
+e2e/create-flicker.spec.ts
+  s_4677cab5ae2f49::t_cc719a1615fe23 227-228
+e2e/screenshots.spec.ts
+  s_4677cab5ae2f49::t_5576e5d108112c 568,571
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dba0fdefc690d8ae887168fff1eaa0c5dbc89d30",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
