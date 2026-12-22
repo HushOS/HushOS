@@ -12,7 +12,7 @@ import {
 import { endAddLinks } from './add-links-end';
 import { familySharing, mayEnd } from './family-shares';
 import { inFrozen } from './kept';
-import { driveAddLinks } from './schema';
+import { driveAddLinks, users } from './schema';
 
 /*
  * Links that let whoever has them add files to a folder (docs/editable-links-design.md 3, 6, 11 and
@@ -211,9 +211,11 @@ export async function stopAddLink(workspaceId: string, linkId: string, userId: s
 }
 
 /*
- * What a token opens: the link, while it is live and its folder is there and outside the Trash.
- * Null for anything else, and nothing says which: a token that never was, one of a link that ended
- * (whose row no longer holds it) and one past its date are one query that finds no row.
+ * What a token opens: the link, while it is live, its maker's account isn't suspended, and its
+ * folder is there and outside the Trash. Null for anything else, and nothing says which: a token
+ * that never was, one of a link that ended (whose row no longer holds it), one past its date and one
+ * of a suspended maker are one query that finds no row. A suspension ends no link, so its links open
+ * again when it is lifted.
  */
 export async function resolveAddLink(tokenHash: Buffer) {
     return db.transaction(async (tx) => {
@@ -230,7 +232,8 @@ export async function resolveAddLink(tokenHash: Buffer) {
                 passHash: sql<Buffer>`${driveAddLinks.passHash}`,
             })
             .from(driveAddLinks)
-            .where(and(eq(driveAddLinks.tokenHash, tokenHash), live()));
+            .innerJoin(users, eq(users.id, driveAddLinks.makerUserId))
+            .where(and(eq(driveAddLinks.tokenHash, tokenHash), live(), isNull(users.suspendedAt)));
         if (!link) return null;
         const chain = await walk(tx, link.nodeId);
         return chain && !chain.purged && !chain.trashed ? link : null;

@@ -215,9 +215,12 @@ test('a new password keeps the address, and the old one opens nothing more', asy
     expect((await visitor(token).visit(after.pass)).status).toBe(200);
 });
 
-test('a token that never was, one of a stopped link and one past its date get the same answer', async () => {
+test('a token that never was, a stopped link’s, one past its date and a suspended account’s get the same answer', async () => {
     const who = await someone();
     const [stopped, past] = [await madeBy(who), await madeBy(who)];
+    const suspended = await someone();
+    const theirs = await madeBy(suspended);
+    expect((await visitor(theirs.token).open()).status).toBe(200);
     const pass = (await page(await visitor(stopped.token).open(), stopped.secret, PASSWORD)).pass;
     const body = { workspaceId: who.workspaceId };
     expect((await who.call('DELETE', `/add-links/${stopped.link.id}`, body)).body).toEqual({
@@ -231,14 +234,16 @@ test('a token that never was, one of a stopped link and one past its date get th
         `update drive_add_links set expires_at = now() - interval '1 second' where id = '${past.link.id}'`,
     );
 
+    await edge.db.execute(`update users set suspended_at = now() where id = '${suspended.userId}'`);
+
     for (const ask of ['open', 'visit'] as const) {
-        const answers = [];
-        for (const token of [b64(randomBytes(32)), stopped.token, past.token]) {
+        const answers: { status: number; said: unknown }[] = [];
+        for (const token of [b64(randomBytes(32)), stopped.token, past.token, theirs.token]) {
             const { status, body: said } = await visitor(token)[ask](pass);
             answers.push({ status, said });
         }
         expect(answers[0]).toMatchObject({ status: 404, said: { code: 'not-found' } });
-        expect(answers).toEqual([answers[0], answers[0], answers[0]]);
+        expect(answers).toEqual(answers.map(() => answers[0]));
     }
 });
 

@@ -218,8 +218,8 @@ export async function stopAddLink(userId: string, workspaceId: string, linkId: s
 
 /*
  * The first of the two things a stranger can ask: what a token names. Limited per address, then per
- * link, by the counts view links have (limitLink). A token that never was, one of a link that ended
- * and one past its date get one answer, from the same single query.
+ * link, by the counts view links have (limitLink). A token that never was, one of a link that ended,
+ * one past its date and one of a suspended account get one answer, from the same single query.
  *
  * All of it is sealed or says nothing: the token alone, from a proxy's log say, shows only that a
  * link is there and has a password.

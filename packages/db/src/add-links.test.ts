@@ -13,6 +13,7 @@ import {
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import * as links from './add-links';
+import { setUserSuspended } from './auth';
 import { endExpiredAddLinks } from './add-links-end';
 import { db } from './client';
 import * as drive from './drive';
@@ -252,6 +253,14 @@ describe('what a token opens', () => {
         await links.touchAddLink(link.id);
         const [row] = await db.select().from(driveAddLinks).where(eq(driveAddLinks.id, link.id));
         expect(row!.useCount).toBe(0);
+    });
+
+    test('nothing while its maker’s account is suspended; when that ends, it opens again', async () => {
+        const link = await made(await folder());
+        await setUserSuspended(owner.userId, true);
+        expect(await opens(link)).toBe(false);
+        await setUserSuspended(owner.userId, false);
+        expect(await opens(link)).toBe(true);
     });
 
     test('its opens are counted, once a minute at most', async () => {
