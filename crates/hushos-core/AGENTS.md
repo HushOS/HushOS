@@ -119,7 +119,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `groups/area_open.rs`            | The worker's `groupOpenArea`, `grantAreaKey`/`openAreaSelfGrant`, `rewrapAreaSelfGrant`                                        | Opening a family folder, self-grants                                                                                        |
 | `tools/images_pdf.rs`            | `apps/web/src/lib/images-pdf/jpeg.ts`, `geometry.ts` (held to `e2e/fixtures/images`)                                           | The JPEG segment cutter, page geometry, `ImagesPdfWriter` for the phones                                                    |
 | `account/drafts.rs`              | `packages/crypto/src/account/drafts.ts` (held to `fixtures/drafts.json`, from `packages/crypto/scripts/draft-fixtures.ts`)     | The editor's sealed drafts: key, slot, record, restore decision, caps                                                       |
-| `drive/device_copies.rs`         | None: the web keeps no files                                                                                                   | A phone's kept files, sealed: the copies key, the cards, sealing on the phone, the comparison before a readable copy goes   |
+| `drive/device_copies.rs`         | None: the web keeps no files                                                                                                   | A phone's kept files, sealed: the kept key, the cards, sealing on the phone, the comparison before a readable copy goes     |
 | `tools/tar.rs`                   | `apps/web/src/lib/archives/tar-format.ts`, `tar-archive.ts` (held to `e2e/fixtures/archives/tar/tar.json`, from `make-tar.ts`) | Tar and tar.gz listing, the gzip stream, its ratio and caps                                                                 |
 
 - `tools/tar.rs` and its web twin give one verdict on the same bytes: every path, kind, size and refusal in `tar.json`, the same name for bytes that are not UTF-8 (each byte as its ISO-8859-1 character, in both), and the same refusal code where a stream breaks and is a bomb at once (both feed it in 16 KiB pieces at fixed places, each charged before the decoder has it; both read the stream to its end before refusing the tar inside). A change to one is made in the other in the same PR, with a case in `make-tar.ts` both tests read. `tar` (below) compares them on fuzzed bytes.
@@ -212,13 +212,14 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 ### Files kept on a phone (`device_copies.rs`)
 
 - Design: docs/phone-lock-design.md, section 3. No app calls it yet. It reads and writes no file: the apps do, whole and in the order the design gives.
-- The **copies key** is one random key per account and phone, sealed under the account's settings key. Not under the account key: one changed on another device would lose every kept file.
-    - `copies_key_open` has three answers. `NeedsSettingsKey` (the account key changed) asks the server for the envelope and goes to `copies_key_renew`; `Newer` is a later app's file. Neither lets anything be deleted or written over. Only an error is a damaged file.
-    - It stays in the core as `CopiesKey`.
+- The **kept key** (`KeptFileKey`) is one random key per account and phone, sealed under the account's settings key. Not under the account key: one changed on another device would lose every kept file. It has nothing to do with the server's kept keys (`kept.rs`), which is why the names say `KeptFileKey`. The labels in the seals still say `copies`; they stay.
+    - **Its file is never replaced while any card exists, whatever opening it answered**, an error included, and a new key is made only where there is neither a file nor a card. `kept_file_key_renew`'s file may be written: it holds the same key.
+    - `kept_file_key_open` has four answers. `NeedsSettingsKey` (the account key changed) asks the server for the envelope and goes to `kept_file_key_renew`. `DoesNotOpen` is a kept key that isn't under the settings key beside it: damaged, or sealed under a first settings key the server didn't keep, and nobody can tell which. `Newer` is a later app's file.
+    - It stays in the core.
 - A **card** opens only for its account, drive, item and version. `seal_card` refuses what could not open its object, since the readable copy goes afterwards.
 - `content_new` is for one file, sealed once. Never seal a local copy with the content its version came with: one changed byte would put two contents under one key and nonce.
-- `VersionReader::over_file` (and `ZipArchiveSession::open_sealed`, `open_sealed_tar`) reads the object from its file. It has no fetch limit and leaves the padding alone; a file of another length is refused at once. Every byte that holds the file is checked as it is read, so a changed byte in the padding is not noticed.
-- `copy_matches` is what lets a readable copy go. It opens an empty file too, and doesn't look at the thumbnail.
+- `VersionReader::over_file` (and `ZipArchiveSession::open_sealed`, `open_sealed_tar`) reads the object from its file. It has no fetch limit and leaves the padding alone; a file of another length is refused at once. A read that comes back short is a `CoreError::Input`, not `Sealed`: an app replacing the file must not take its own for damaged. Every byte that holds the file is checked as it is read, so a changed byte in the padding is not noticed.
+- `copy_matches` is what lets a readable copy go. It opens an empty file too, and the thumbnail when there is one.
 - The formats are held to known answers another library made. A change to a label or a layout needs a new version byte, and the old one still opened.
 
 ### Re-keyed records

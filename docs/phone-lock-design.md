@@ -72,6 +72,8 @@ For each kept file, two files in a **new** folder, `kept/<drive>/<item id>/<vers
 - **`object`**: the server's own ciphertext, byte for byte, thumbnail and padding included. When the identity upgrade adds a signed hash of the stored bytes, the same hash checks this file.
 - **`card`**: what opening it needs. The content key and nonce, the suite, the sizes, the object id, and the name, type and date shown offline. The core seals it and binds it to the account, workspace, item and version, so a card moved to another item doesn't open.
 
+**What a card can't notice is going back in time.** An older version's folder, put back whole by whoever can write to the phone's storage, opens as it did then. Which version is the kept one is said only by the kept list, so the list is sealed under the kept key like the lists of names. Unlike those it is no cache: one that can't be opened counts as "can't tell", and nothing is deleted for it. Sealing it doesn't stop an old list put back together with an old folder, and the security page must not claim that it does.
+
 The folder is new on purpose. Today's `offline/` keeps each file under its own name (`Offline.swift` 363-380, `Offline.kt` 219-235), and `object`, `card` and `anything.new` are names a person can give a file. Nothing the new code writes, looks for or cleans up is ever in `offline/`. The rules that delete a family's copies learn the second folder.
 
 ### The kept key
@@ -85,6 +87,17 @@ One small file, `kept-key`, holds the sealed kept key together with the settings
 
 - **One settings key, also beside a rotation.** Today the server checks the session and stores the first settings key in two separate steps (`packages/auth/src/server.ts` 1011-1013, `packages/db/src/auth.ts` 2181-2187). A rotation can slip between them, and the key stored is then sealed under an account key that is gone. The store has to happen in one transaction that holds the account's row, as the rotation does, and checks the session inside it. The phone reads the stored key back and opens it before it relies on it.
 - **One kept key, also with two writers.** The app and the share sheet are two processes and can both find none. It is made under the lock all parts already share for the kept list (`Offline.changing`), which looks again inside the lock. Whoever comes second uses what is there.
+- **Never replaced while any card exists**, whatever opening it answered, an error included. A new kept key is made only where there is neither a `kept-key` nor a card. The one file written over it holds the same key, with the settings key's envelope as it is now.
+- **It can fail to open with nothing damaged.** Two devices can each make a first settings key. The server keeps one, and a phone that sealed its kept key under the other finds that out at the next change of the account key. The core can't tell this from damage, so it says neither: the kept key doesn't open, and nothing is deleted.
+
+### A way out by hand
+
+A card or a `kept-key` written by a later HushOS answers "newer", and a kept key can fail to open for good. Neither is ever cleared by itself, so without a way out those files would hold their space for ever. The person has two:
+
+- **Stop keeping the file.** That deletes its object and card without opening either, also while they can't be opened. When the last card is gone, a `kept-key` that doesn't open may go too, and the next file kept makes a new one.
+- **Sign out**, which deletes everything kept, as today.
+
+The row says that the file can't be opened here, and to update HushOS when the answer was "newer". A waiting upload's source (below) is not a kept file: it may be the only copy, so it goes only when the person removes that upload.
 
 ### Opening one
 
@@ -138,7 +151,7 @@ Lists of names (recent searches, last folder, folder and family names) are seale
 Files kept today are readable, and may be the only copy left anywhere: the version may have been cleared on the server, or the share taken back. Each is converted on the phone, one at a time, with no download. **First only those the server says it still has** in that version, so a mistake costs a download. The others wait until the person turns App lock on, and are converted then, the same way:
 
 1. Seal the readable file into the new folder's `object.part` with a **fresh** key, nonce and object id. Write its card as `card.part`, marked "sealed on this phone". Flush both.
-2. Open them **as a later start would**: read `kept-key`, the card and the object back from disk, and compare every byte with the original.
+2. Open them **as a later start would**: read `kept-key`, the card and the object back from disk, and compare every byte with the original. The thumbnail has to open too.
 3. Rename the object, then the card, and flush the folder. **The card's own name is the commit.**
 4. Mark the entry as moved in the kept list.
 5. Delete the readable file.
@@ -419,7 +432,8 @@ Apple's and Google's documentation doesn't settle these. Each is a throwaway bui
 
 Each fails without its change. "Stopped after each step" means the tables in sections 3, 4 and 7, row by row.
 
-- **Core:** a card opens only for its own account, workspace, item and version. One changed byte in a card, or in the part of an object that holds the file, is refused. (A changed byte in the padding is not noticed by the reader, and holds nothing.) The reader over a kept file gives the same bytes as over the network, across pieces and padding, and doesn't stop at a limit made for the network.
+- **Core:** a card opens only for its own account, workspace, item and version. One changed byte in a card, or in the part of an object that holds the file, is refused. (A changed byte in the padding is not noticed by the reader, and holds nothing.) A read that comes back short is not called damage. A readable copy is let go only when the sealed file and its thumbnail both open. The reader over a kept file gives the same bytes as over the network, across pieces and padding, and doesn't stop at a limit made for the network.
+- **The kept key, sealed under another settings key** than the server's: it is said not to open, never to be damaged. With a card on the phone, no answer and no error replaces `kept-key`. Stop keeping and signing out both work when nothing opens.
 - **The kept key:** the account key replaced **on another device**, then the lock key lost, then a sign-in: kept files and waiting uploads open. The same with the rotating phone stopped right after the server's answer.
 - **Two at once:** two processes making the kept key end with one, and both their files open. A first settings key stored beside a rotation is refused, or opens under the new account key.
 - **Moving kept files:** stopped after each step, the file opens with the same bytes. Files named `object`, `card`, `object.part` and `x.new` come through. An entry without a drive, a full disk, a family removed in the middle.
@@ -461,17 +475,17 @@ Answered on 2026-12-22: 1 to 11 as recommended, except 10. The reviews change on
 
 Each PR covers the iPhone and Android together unless it says why not, can ship alone, and gets its own review against the code. The rows of the crash tables in sections 3, 4, 5 and 7 are its tests. The order puts first what costs least if it is wrong: kept downloads the server still has. "Answers" names the findings of section 14 a PR has to settle.
 
-| PR  | What                                                                                                                                                                                 | Answers                             | Waits for          |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- | ------------------ |
-| 1   | Ask before the recovery phrase. Nothing on disk changes                                                                                                                              | 18                                  |                    |
-| 2   | Core: the kept key, cards, sealing on the phone, the reader over a file. Rust only, no app calls it yet                                                                              | 17                                  |                    |
-| 3   | **Kept downloads sealed.** New ones, and those already kept that the server still has. With the server's fix for the first settings key. Android 10 is dropped just before it, below | 4, 5, 16, C, F, G                   |                    |
-| 4   | Short-lived copies in one folder, gone at close and at start; PDFs, video and Open with without a whole copy                                                                         | 14, H                               | E5, E6             |
-| 5   | Android's stored sign-in read by our own code, nothing moved; on both phones a sign-in replaces a pair that doesn't open                                                             | 1, 2, 15, L, M                      |                    |
-| 6   | **App lock**, with HushOS refusing in Files; the last kept files converted; editors' drafts at the lock; searches and folder names sealed. The security page and the roadmap with it | 3, 6, 11, 12, 13, 19, B, D, I, J, N | E1, E3, E4, E7, E8 |
-| 7   | **Waiting uploads and other apps' saves sealed** until the server has them; their names too; records that say "can't tell"                                                           | 8, 9, 10, E, K                      |                    |
-| 8   | **HushOS in Files:** leaving it on the iPhone, and Ask first                                                                                                                         | 7, A                                | E2, E9             |
-| 9   | The web asks for the password before the phrase. Any time after 1                                                                                                                    |                                     |                    |
+| PR  | What                                                                                                                                                                                                                             | Answers                             | Waits for          |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ------------------ |
+| 1   | Ask before the recovery phrase. Nothing on disk changes                                                                                                                                                                          | 18                                  |                    |
+| 2   | Core: the kept key, cards, sealing on the phone, the reader over a file. Rust only, no app calls it yet                                                                                                                          | 17                                  |                    |
+| 3   | **Kept downloads sealed.** New ones, and those already kept that the server still has. The kept list too, and the way out by hand. With the server's fix for the first settings key. Android 10 is dropped just before it, below | 4, 5, 16, C, F, G                   |                    |
+| 4   | Short-lived copies in one folder, gone at close and at start; PDFs, video and Open with without a whole copy                                                                                                                     | 14, H                               | E5, E6             |
+| 5   | Android's stored sign-in read by our own code, nothing moved; on both phones a sign-in replaces a pair that doesn't open                                                                                                         | 1, 2, 15, L, M                      |                    |
+| 6   | **App lock**, with HushOS refusing in Files; the last kept files converted; editors' drafts at the lock; searches and folder names sealed. The security page and the roadmap with it                                             | 3, 6, 11, 12, 13, 19, B, D, I, J, N | E1, E3, E4, E7, E8 |
+| 7   | **Waiting uploads and other apps' saves sealed** until the server has them; their names too; records that say "can't tell"                                                                                                       | 8, 9, 10, E, K                      |                    |
+| 8   | **HushOS in Files:** leaving it on the iPhone, and Ask first                                                                                                                                                                     | 7, A                                | E2, E9             |
+| 9   | The web asks for the password before the phrase. Any time after 1                                                                                                                                                                |                                     |                    |
 
 **What people have after each.** After 3: files kept on the phone are sealed. After 6: the lock. It closes the app, kept files, names and Files. What waits to upload is still readable on the phone's storage, as today, and the security page says so until 7.
 

@@ -5,12 +5,18 @@
 //! byte (or one sealed on the phone, [`content_new`]), and the **card**, what
 //! opening it needs. The app reads and writes both; nothing here touches a disk.
 //!
-//! Copies key: 32 random bytes, one per account and phone, sealed under
+//! Kept key: 32 random bytes, one per account and phone, sealed under
 //! HKDF-SHA-256 of the account's settings key (salt 32 zero bytes, info
 //! `hushos/copies-key/v1`). The settings key exists once per account and every
 //! change of the account key seals the same one again, so whoever can open the
-//! account can open the copies key. Under the account key itself, a change made
+//! account can open the kept key. Under the account key itself, a change made
 //! on another device would lose every kept file.
+//!
+//! **Its file is never replaced while there is any card, whatever opening it
+//! answered**, an error included: the key in it is the only one those cards open
+//! with. [`kept_file_key_renew`]'s file is no exception, since it holds the same key.
+//!
+//! The labels say "copies": they are part of every seal, so they stay.
 //!
 //! Its file: the compact JSON
 //! `["hushos/copies-key",1,settingsNonce,settingsCiphertext,sealed]`: the settings
@@ -18,7 +24,7 @@
 //! key (base64url of nonce, ciphertext and tag), bound to
 //! `["hushos/copies-key",1,userId]`.
 //!
-//! Card: `[1][24-byte nonce][XChaCha20-Poly1305]`, under HKDF of the copies key
+//! Card: `[1][24-byte nonce][XChaCha20-Poly1305]`, under HKDF of the kept key
 //! with the info `["hushos/copies-card/v1",userId,workspaceId,nodeId,versionId]`
 //! and bound to `["hushos/copies-card",1,userId,workspaceId,nodeId,versionId]`, so
 //! one moved to another item or version doesn't open. Plaintext: the content key
@@ -51,7 +57,6 @@ const CARD_STEP: usize = 512;
 const CARD_MAX_BYTES: usize = 16 * 1024;
 const COMPARE_STEP: u64 = 1024 * 1024;
 const UNREADABLE: &str = "This kept file could not be opened. It may be damaged.";
-const NEWER: &str = "This was made by a newer version of HushOS. Update the app to open it.";
 
 fn refused() -> CoreError {
     CoreError::Sealed(UNREADABLE.into())
@@ -66,37 +71,56 @@ fn lower(value: &str, what: &str) -> CoreResult<String> {
 /// The one key a phone's kept files are under, for one account. It stays in the core: an app holds
 /// this, and seals and opens cards with it. Wiped when the last holder lets go.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
-pub struct CopiesKey {
+pub struct KeptFileKey {
     user: String,
     key: SecretBytes,
 }
 
-impl std::fmt::Debug for CopiesKey {
+impl std::fmt::Debug for KeptFileKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CopiesKey").field("user", &self.user).field("key", &Redacted).finish()
+        f.debug_struct("KeptFileKey").field("user", &self.user).field("key", &Redacted).finish()
     }
 }
 
-/// A copies key and the file to keep it in.
+/// A kept key and the file to keep it in.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SealedCopiesKey {
-    pub key: Arc<CopiesKey>,
-    /// Replaces the file whole. Read back from disk and opened before anything is sealed under the key.
+pub struct SealedKeptFileKey {
+    pub key: Arc<KeptFileKey>,
+    /// Written whole. Read back from disk and opened before anything is sealed under the key.
     pub file: Vec<u8>,
 }
 
-/// What a copies key's file gave.
+/// What a kept key's file gave. None of these, nor an error, lets it be replaced while there is a card.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum CopiesKeyOpening {
+pub enum KeptFileKeyOpening {
     Opened {
-        key: Arc<CopiesKey>,
+        key: Arc<KeptFileKey>,
     },
     /// The account key was changed since the file was written: ask the server for the settings key's
-    /// envelope, then [`copies_key_renew`]. Nothing kept is lost, and nothing may be deleted.
+    /// envelope, then [`kept_file_key_renew`]. Nothing kept is lost, and nothing may be deleted.
     NeedsSettingsKey,
+    /// The settings key opened and the kept key under it did not. Either the file is damaged, or the
+    /// kept key was sealed under another settings key than the one beside it: two devices each made
+    /// a first one and the server kept the other's. The two can't be told apart, so nothing may be
+    /// deleted or written over.
+    DoesNotOpen,
     /// A later app wrote it. Nothing may be written over it.
+    Newer,
+}
+
+/// What [`kept_file_key_renew`] gave.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum KeptFileKeyRenewal {
+    Renewed {
+        sealed: SealedKeptFileKey,
+    },
+    /// As [`KeptFileKeyOpening::DoesNotOpen`]: the settings key is right for the account and the kept
+    /// key isn't under it. The file stays as it is.
+    DoesNotOpen,
+    /// As [`KeptFileKeyOpening::Newer`].
     Newer,
 }
 
@@ -114,9 +138,9 @@ fn key_file(settings: &SettingsKeyEnvelope, sealed: &str) -> CoreResult<Vec<u8>>
     ])
 }
 
-/* The settings key's envelope and the sealed copies key; none when a later app wrote the file.
+/* The settings key's envelope and the sealed kept key; none when a later app wrote the file.
  * The version is read before this version's grammar and size are asked for: a later file may keep to
- * neither, and called damaged it would be replaced, with every kept file lost. */
+ * neither, and is not to be called damaged. */
 fn read_key_file(file: &[u8]) -> CoreResult<Option<(SettingsKeyEnvelope, String)>> {
     let made: Vec<Value> = serde_json::from_slice(file).map_err(|_| refused())?;
     let [domain, version, ..] = made.as_slice() else { return Err(refused()) };
@@ -136,35 +160,35 @@ fn read_key_file(file: &[u8]) -> CoreResult<Option<(SettingsKeyEnvelope, String)
     Ok(Some((SettingsKeyEnvelope { nonce: part(nonce)?, ciphertext: part(ciphertext)? }, part(sealed)?)))
 }
 
-fn open_copies_key(user: String, settings_key: &[u8], sealed: &str) -> CoreResult<Arc<CopiesKey>> {
+/* None when it isn't under this settings key, or is damaged. */
+fn open_kept_key(user: &str, settings_key: &[u8], sealed: &str) -> CoreResult<Option<Arc<KeptFileKey>>> {
     let sealed = decode("key", sealed, Some(NONCE_BYTES + KEY_BYTES + TAG_BYTES)).map_err(|_| refused())?;
     let wrap = hkdf(settings_key, KEY_LABEL)?;
-    let key =
-        open_key(wrap.as_slice(), &sealed, &key_context(&user)?, "kept file key").map_err(|_| refused())?;
-    Ok(Arc::new(CopiesKey { user, key: key.into() }))
+    let key = open_key(wrap.as_slice(), &sealed, &key_context(user)?, "kept file key").ok();
+    Ok(key.map(|key| Arc::new(KeptFileKey { user: user.to_string(), key: key.into() })))
 }
 
-/// A fresh copies key, for a phone that has none: `settings_key` is the envelope the server stores
-/// (an account without one gets one first, `settingsKeyCreate`). Made under the lock that keeps the
-/// app and its share sheet to one, which looks for the file again inside it.
+/// A fresh kept key, for a phone that has neither its file nor any card: `settings_key` is the
+/// envelope the server stores (an account without one gets one first, `settingsKeyCreate`). Made
+/// under the lock that keeps the app and its share sheet to one, which looks again inside it.
 ///
 /// ```
-/// use hushos_core::{copies_key_create, copies_key_open, random_bytes, settings_key_create, CopiesKeyOpening};
+/// use hushos_core::{kept_file_key_create, kept_file_key_open, random_bytes, settings_key_create, KeptFileKeyOpening};
 /// let user = "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b".to_string();
 /// let account_key = random_bytes(32)?;
 /// let settings = settings_key_create(user.clone(), account_key.clone())?;
-/// let made = copies_key_create(user.clone(), account_key.clone(), settings.envelope)?;
-/// assert!(matches!(copies_key_open(user.clone(), account_key, made.file.clone())?, CopiesKeyOpening::Opened { .. }));
+/// let made = kept_file_key_create(user.clone(), account_key.clone(), settings.envelope)?;
+/// assert!(matches!(kept_file_key_open(user.clone(), account_key, made.file.clone())?, KeptFileKeyOpening::Opened { .. }));
 /// let other = random_bytes(32)?;
-/// assert!(matches!(copies_key_open(user, other, made.file)?, CopiesKeyOpening::NeedsSettingsKey));
+/// assert!(matches!(kept_file_key_open(user, other, made.file)?, KeptFileKeyOpening::NeedsSettingsKey));
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn copies_key_create(
+pub fn kept_file_key_create(
     user_id: String,
     account_key: Vec<u8>,
     settings_key: SettingsKeyEnvelope,
-) -> CoreResult<SealedCopiesKey> {
+) -> CoreResult<SealedKeptFileKey> {
     let account_key = Zeroizing::new(account_key);
     let user = lower(&user_id, "user id")?;
     let settings = settings_key_opened(&user, &account_key, &settings_key)?;
@@ -172,7 +196,7 @@ pub fn copies_key_create(
     let wrap = hkdf(&settings, KEY_LABEL)?;
     let sealed = encode(&seal(wrap.as_slice(), &key, &key_context(&user)?)?);
     let file = key_file(&settings_key, &sealed)?;
-    Ok(SealedCopiesKey { key: Arc::new(CopiesKey { user, key }), file })
+    Ok(SealedKeptFileKey { key: Arc::new(KeptFileKey { user, key }), file })
 }
 
 fn settings_key_opened(
@@ -183,47 +207,60 @@ fn settings_key_opened(
     settings_key_open(user.to_string(), account_key.to_vec(), envelope.clone()).map(Zeroizing::new)
 }
 
-/// The copies key out of its file, without a connection. An error is a file that is damaged.
+/// The kept key out of its file, without a connection. An error is a file that is damaged.
+/// It isn't replaced either while there is a card.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn copies_key_open(user_id: String, account_key: Vec<u8>, file: Vec<u8>) -> CoreResult<CopiesKeyOpening> {
+pub fn kept_file_key_open(
+    user_id: String,
+    account_key: Vec<u8>,
+    file: Vec<u8>,
+) -> CoreResult<KeptFileKeyOpening> {
     let account_key = Zeroizing::new(account_key);
     expect_len("accountKey", &account_key, KEY_BYTES)?;
     let user = lower(&user_id, "user id")?;
-    let Some((envelope, sealed)) = read_key_file(&file)? else { return Ok(CopiesKeyOpening::Newer) };
-    match settings_key_opened(&user, &account_key, &envelope) {
-        Ok(settings) => Ok(CopiesKeyOpening::Opened { key: open_copies_key(user, &settings, &sealed)? }),
-        Err(_) => Ok(CopiesKeyOpening::NeedsSettingsKey),
-    }
+    let Some((envelope, sealed)) = read_key_file(&file)? else { return Ok(KeptFileKeyOpening::Newer) };
+    let Ok(settings) = settings_key_opened(&user, &account_key, &envelope) else {
+        return Ok(KeptFileKeyOpening::NeedsSettingsKey);
+    };
+    Ok(match open_kept_key(&user, &settings, &sealed)? {
+        Some(key) => KeptFileKeyOpening::Opened { key },
+        None => KeptFileKeyOpening::DoesNotOpen,
+    })
 }
 
-/// The same copies key with the settings key's envelope as the server has it now: after
-/// [`CopiesKeyOpening::NeedsSettingsKey`], and when this phone changes the account key itself.
+/// The same kept key with the settings key's envelope as the server has it now: after
+/// [`KeptFileKeyOpening::NeedsSettingsKey`], and when this phone changes the account key itself.
+/// An error is a file that is damaged, or an envelope that isn't under this account key. The file
+/// stays as it is then too.
 ///
 /// ```
-/// use hushos_core::{copies_key_create, copies_key_open, copies_key_renew, random_bytes, settings_key_create, settings_key_rewrap, CopiesKeyOpening};
+/// use hushos_core::{kept_file_key_create, kept_file_key_open, kept_file_key_renew, random_bytes, settings_key_create, settings_key_rewrap, KeptFileKeyOpening, KeptFileKeyRenewal};
 /// let user = "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b".to_string();
 /// let (before, after) = (random_bytes(32)?, random_bytes(32)?);
 /// let settings = settings_key_create(user.clone(), before.clone())?.envelope;
-/// let made = copies_key_create(user.clone(), before.clone(), settings.clone())?;
+/// let made = kept_file_key_create(user.clone(), before.clone(), settings.clone())?;
 /// // Another device changed the account key.
 /// let now = settings_key_rewrap(user.clone(), before, after.clone(), settings)?;
-/// let renewed = copies_key_renew(user.clone(), after.clone(), now, made.file)?;
-/// assert!(matches!(copies_key_open(user, after, renewed.file)?, CopiesKeyOpening::Opened { .. }));
+/// let KeptFileKeyRenewal::Renewed { sealed } = kept_file_key_renew(user.clone(), after.clone(), now, made.file)? else { panic!() };
+/// assert!(matches!(kept_file_key_open(user, after, sealed.file)?, KeptFileKeyOpening::Opened { .. }));
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn copies_key_renew(
+pub fn kept_file_key_renew(
     user_id: String,
     account_key: Vec<u8>,
     settings_key: SettingsKeyEnvelope,
     file: Vec<u8>,
-) -> CoreResult<SealedCopiesKey> {
+) -> CoreResult<KeptFileKeyRenewal> {
     let account_key = Zeroizing::new(account_key);
     let user = lower(&user_id, "user id")?;
-    let Some((_, sealed)) = read_key_file(&file)? else { return Err(input(NEWER)) };
+    let Some((_, sealed)) = read_key_file(&file)? else { return Ok(KeptFileKeyRenewal::Newer) };
     let settings = settings_key_opened(&user, &account_key, &settings_key)?;
-    let key = open_copies_key(user, &settings, &sealed)?;
-    Ok(SealedCopiesKey { key, file: key_file(&settings_key, &sealed)? })
+    let Some(key) = open_kept_key(&user, &settings, &sealed)? else {
+        return Ok(KeptFileKeyRenewal::DoesNotOpen);
+    };
+    let file = key_file(&settings_key, &sealed)?;
+    Ok(KeptFileKeyRenewal::Renewed { sealed: SealedKeptFileKey { key, file } })
 }
 
 /// Which version of which item a card is for. `workspace_id` is the drive it was kept from: two
@@ -282,7 +319,7 @@ struct Place {
     workspace: String,
 }
 
-impl CopiesKey {
+impl KeptFileKey {
     fn place(&self, at: &CopyPlace) -> CoreResult<Place> {
         let workspace = lower(&at.workspace_id, "workspace id")?;
         let node = lower(&at.node_id, "node id")?;
@@ -304,15 +341,15 @@ fn check_content(content: &Content) -> CoreResult<()> {
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-impl CopiesKey {
+impl KeptFileKey {
     /// A kept file's card, sealed for its own account, drive, item and version.
     ///
     /// ```
-    /// use hushos_core::{content_new, copies_key_create, random_bytes, settings_key_create, CopyCard, CopyCardOpening, CopyPlace};
+    /// use hushos_core::{content_new, kept_file_key_create, random_bytes, settings_key_create, CopyCard, CopyCardOpening, CopyPlace};
     /// let user = "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b".to_string();
     /// let account_key = random_bytes(32)?;
     /// let settings = settings_key_create(user.clone(), account_key.clone())?.envelope;
-    /// let key = copies_key_create(user, account_key, settings)?.key;
+    /// let key = kept_file_key_create(user, account_key, settings)?.key;
     /// let place = CopyPlace { workspace_id: "11111111-1111-4111-8111-111111111111".into(), node_id: "22222222-2222-4222-8222-222222222222".into(), version_id: "44444444-4444-4444-8444-444444444444".into() };
     /// let content = content_new(place.workspace_id.clone(), 1000, 0)?;
     /// let card = CopyCard { content, name: "Passport.pdf".into(), mime: None, modified: None, sealed_here: true };
@@ -417,7 +454,8 @@ pub fn content_new(workspace_id: String, plaintext_size: u64, thumbnail_bytes: u
 
 /// Whether a sealed copy holds the file `original` does, byte for byte, reading both from disk:
 /// what lets the readable one go. An error is a sealed copy that doesn't open, or a read that
-/// failed. The thumbnail is not looked at.
+/// failed. The thumbnail has to open too, when there is one: nothing on the phone could make up for
+/// it later, and the sealed copy of a waiting upload is the one the server gets.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn copy_matches(
     sealed: Arc<VersionReader>,
@@ -444,6 +482,7 @@ pub fn copy_matches(
         at += length;
         control.progress()?;
     }
+    sealed.check_thumbnail()?;
     control.check()?;
     Ok(true)
 }
@@ -453,14 +492,14 @@ mod tests {
     use super::*;
     use crate::primitives::bytes::shows;
     use crate::tools::tools::FetchError;
-    use crate::{chunk_encrypt, chunk_length, settings_key_create, settings_key_rewrap};
+    use crate::{chunk_encrypt, chunk_length, settings_key_create, settings_key_rewrap, thumbnail_encrypt};
 
     const USER: &str = "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b";
     const OTHER: &str = "7b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b";
     const CHUNK: u64 = 8 * 1024 * 1024;
 
     /* Sealed by libsodium and node:crypto from this module's description: account key 32 bytes of 1,
-     * settings key of 2, copies key of 3, nonces of 4, 5 and 6, content key of 7 and its nonce of 8. */
+     * settings key of 2, kept key of 3, nonces of 4, 5 and 6, content key of 7 and its nonce of 8. */
     const KEY_FILE: &str = concat!(
         "[\"hushos/copies-key\",1,\"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"Kp7-LJU_srJID803iqWMbmy7F4BZGA4pU4U8X",
         "JJ4h5CqaGonomqDVuploOruDi9Z\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFrKM18iqDSIb7vArocUAOYzKbfGYVGcz_KJ",
@@ -485,9 +524,9 @@ mod tests {
         }
     }
 
-    fn opened(opening: CopiesKeyOpening) -> Arc<CopiesKey> {
+    fn opened(opening: KeptFileKeyOpening) -> Arc<KeptFileKey> {
         match opening {
-            CopiesKeyOpening::Opened { key } => key,
+            KeptFileKeyOpening::Opened { key } => key,
             other => panic!("{other:?}"),
         }
     }
@@ -499,8 +538,8 @@ mod tests {
         }
     }
 
-    fn a_key() -> Arc<CopiesKey> {
-        opened(copies_key_open(USER.into(), vec![1; 32], KEY_FILE.into()).unwrap())
+    fn a_key() -> Arc<KeptFileKey> {
+        opened(kept_file_key_open(USER.into(), vec![1; 32], KEY_FILE.into()).unwrap())
     }
 
     fn a_card(name: &str) -> CopyCard {
@@ -536,52 +575,66 @@ mod tests {
     fn what_was_kept_before_the_account_key_changed_opens_after() {
         let (before, after) = (random(32), random(32));
         let settings = settings_key_create(USER.into(), before.clone()).unwrap().envelope;
-        let made = copies_key_create(USER.into(), before.clone(), settings.clone()).unwrap();
+        let made = kept_file_key_create(USER.into(), before.clone(), settings.clone()).unwrap();
         let sealed = made.key.seal_card(place(), a_card("Passport.pdf")).unwrap();
 
-        let opening = copies_key_open(USER.into(), after.clone(), made.file.clone()).unwrap();
-        assert!(matches!(opening, CopiesKeyOpening::NeedsSettingsKey), "{opening:?}");
+        let opening = kept_file_key_open(USER.into(), after.clone(), made.file.clone()).unwrap();
+        assert!(matches!(opening, KeptFileKeyOpening::NeedsSettingsKey), "{opening:?}");
         let now = settings_key_rewrap(USER.into(), before.clone(), after.clone(), settings.clone()).unwrap();
         // The old envelope again, as a server that hasn't heard of the change serves it: nothing is written.
-        assert!(copies_key_renew(USER.into(), after.clone(), settings, made.file.clone()).is_err());
-        let renewed = copies_key_renew(USER.into(), after.clone(), now, made.file).unwrap();
-        let key = opened(copies_key_open(USER.into(), after, renewed.file.clone()).unwrap());
+        assert!(kept_file_key_renew(USER.into(), after.clone(), settings, made.file.clone()).is_err());
+        let renewal = kept_file_key_renew(USER.into(), after.clone(), now, made.file).unwrap();
+        let KeptFileKeyRenewal::Renewed { sealed: renewed } = renewal else { panic!("{renewal:?}") };
+        let key = opened(kept_file_key_open(USER.into(), after, renewed.file.clone()).unwrap());
         assert_eq!(card_of(key.open_card(place(), sealed).unwrap()).name, "Passport.pdf");
         assert!(matches!(
-            copies_key_open(USER.into(), before, renewed.file).unwrap(),
-            CopiesKeyOpening::NeedsSettingsKey
+            kept_file_key_open(USER.into(), before, renewed.file).unwrap(),
+            KeptFileKeyOpening::NeedsSettingsKey
         ));
     }
 
     #[test]
     fn a_key_file_opens_for_its_own_account_and_not_once_changed() {
-        let other = copies_key_open(OTHER.into(), vec![1; 32], KEY_FILE.into()).unwrap();
-        assert!(matches!(other, CopiesKeyOpening::NeedsSettingsKey));
-        // The settings key of another account, put beside this one's kept key by the server.
-        let theirs = settings_key_create(USER.into(), vec![1; 32]).unwrap().envelope;
-        assert!(copies_key_renew(USER.into(), vec![1; 32], theirs, KEY_FILE.into()).is_err());
+        let other = kept_file_key_open(OTHER.into(), vec![1; 32], KEY_FILE.into()).unwrap();
+        assert!(matches!(other, KeptFileKeyOpening::NeedsSettingsKey));
         for index in 0..KEY_FILE.len() {
             let mut changed = KEY_FILE.as_bytes().to_vec();
             changed[index] ^= 1;
-            let opening = copies_key_open(USER.into(), vec![1; 32], changed);
-            assert!(!matches!(opening, Ok(CopiesKeyOpening::Opened { .. })), "byte {index}");
+            let opening = kept_file_key_open(USER.into(), vec![1; 32], changed);
+            assert!(!matches!(opening, Ok(KeptFileKeyOpening::Opened { .. })), "byte {index}");
             changed = KEY_FILE.as_bytes()[..index].to_vec();
-            assert!(copies_key_open(USER.into(), vec![1; 32], changed).is_err(), "{index} bytes");
+            assert!(kept_file_key_open(USER.into(), vec![1; 32], changed).is_err(), "{index} bytes");
         }
-        let error = copies_key_open(USER.into(), vec![1; 31], KEY_FILE.into()).unwrap_err();
+        let error = kept_file_key_open(USER.into(), vec![1; 31], KEY_FILE.into()).unwrap_err();
         assert!(matches!(error, CoreError::Input(_)), "a short key asks the server for nothing");
     }
 
-    /* "Newer" is what keeps an older app from replacing it: a damaged one may be. */
+    /* Two devices each made a first settings key, and the server kept the one this phone didn't seal
+     * under. Nothing is damaged, and said to be, the file would be replaced and every kept file lost. */
+    #[test]
+    fn a_kept_key_under_another_settings_key_than_the_server_s_is_not_called_damaged() {
+        let mine = settings_key_create(USER.into(), vec![1; 32]).unwrap().envelope;
+        let made = kept_file_key_create(USER.into(), vec![1; 32], mine).unwrap();
+        let theirs = settings_key_create(USER.into(), vec![1; 32]).unwrap().envelope;
+        let renewal = kept_file_key_renew(USER.into(), vec![1; 32], theirs.clone(), made.file.clone());
+        assert!(matches!(renewal, Ok(KeptFileKeyRenewal::DoesNotOpen)), "{renewal:?}");
+        let (_, sealed) = read_key_file(&made.file).unwrap().unwrap();
+        let beside = key_file(&theirs, &sealed).unwrap();
+        let opening = kept_file_key_open(USER.into(), vec![1; 32], beside);
+        assert!(matches!(opening, Ok(KeptFileKeyOpening::DoesNotOpen)), "{opening:?}");
+    }
+
+    /* "Newer" is what an older app can say of it; "damaged" would be a guess. */
     #[test]
     fn a_later_app_s_key_file_and_card_are_said_to_be_that() {
         let later = br#"["hushos/copies-key",2,{"x":1}]"#.to_vec();
         let long = format!("[\"hushos/copies-key\",2,\"{}\"]", "A".repeat(256 * 1024)).into_bytes();
         for file in [later, long, KEY_FILE.replace(",1,", ",2,").into_bytes()] {
-            let opening = copies_key_open(USER.into(), vec![1; 32], file.clone()).unwrap();
-            assert!(matches!(opening, CopiesKeyOpening::Newer));
+            let opening = kept_file_key_open(USER.into(), vec![1; 32], file.clone()).unwrap();
+            assert!(matches!(opening, KeptFileKeyOpening::Newer));
             let settings = settings_key_create(USER.into(), vec![1; 32]).unwrap().envelope;
-            assert!(copies_key_renew(USER.into(), vec![1; 32], settings, file).is_err());
+            let renewal = kept_file_key_renew(USER.into(), vec![1; 32], settings, file);
+            assert!(matches!(renewal, Ok(KeptFileKeyRenewal::Newer)));
         }
         let mut card = decode("card", CARD, None).unwrap();
         card[0] = 2;
@@ -605,7 +658,7 @@ mod tests {
                 "{at:?}"
             );
         }
-        let theirs = CopiesKey { user: OTHER.into(), key: vec![3; 32].into() };
+        let theirs = KeptFileKey { user: OTHER.into(), key: vec![3; 32].into() };
         assert!(theirs.open_card(place(), sealed.clone()).is_err(), "the same key under another account");
         let upper = CopyPlace { node_id: place().node_id.to_uppercase(), ..place() };
         assert!(a_key().open_card(upper, sealed).is_ok(), "an id is one id in either case");
@@ -672,9 +725,10 @@ mod tests {
     }
 
     /* A file sealed on the phone, as an app does it: its chunks one after another. */
-    fn sealed(plain: &[u8]) -> (Content, Vec<u8>) {
-        let content = content_new(place().workspace_id, plain.len() as u64, 0).unwrap();
-        let layout = content_layout(content.suite, content.plaintext_size, 0).unwrap();
+    fn sealed(plain: &[u8], thumbnail: &[u8]) -> (Content, Vec<u8>) {
+        let bytes = thumbnail.len() as u32;
+        let content = content_new(place().workspace_id, plain.len() as u64, bytes).unwrap();
+        let layout = content_layout(content.suite, content.plaintext_size, bytes).unwrap();
         let mut object = Vec::new();
         for index in 0..layout.chunk_count {
             let start = ((index * layout.chunk_bytes) as usize).min(plain.len());
@@ -682,6 +736,9 @@ mod tests {
             object.extend(
                 chunk_encrypt(content.clone(), index, plain[start..start + length].to_vec()).unwrap(),
             );
+        }
+        if !thumbnail.is_empty() {
+            object.extend(thumbnail_encrypt(content.clone(), thumbnail.to_vec()).unwrap());
         }
         (content, object)
     }
@@ -694,7 +751,7 @@ mod tests {
     #[test]
     fn a_readable_copy_goes_only_for_a_sealed_one_that_opens_to_the_same_bytes() {
         let plain: Vec<u8> = (0..CHUNK + 1000).map(|i| ((i * 31) >> 3) as u8).collect();
-        let (content, object) = sealed(&plain);
+        let (content, object) = sealed(&plain, &[]);
         assert_eq!(matches(&content, &object, &plain), Ok(true));
         for index in [0, CHUNK as usize, plain.len() - 1] {
             let mut other = plain.clone();
@@ -707,16 +764,32 @@ mod tests {
         damaged[CHUNK as usize + 16 + 5] ^= 1;
         assert!(matches!(matches(&content, &damaged, &plain), Err(CoreError::Sealed(_))));
         // An empty file has nothing to compare, and must still open.
-        let (content, object) = sealed(&[]);
+        let (content, object) = sealed(&[], &[]);
         assert_eq!(matches(&content, &object, &[]), Ok(true));
         let mut damaged = object;
         damaged[0] ^= 1;
         assert!(matches!(matches(&content, &damaged, &[]), Err(CoreError::Sealed(_))));
     }
 
+    /* The readable copy goes afterwards: a thumbnail damaged on its way to the disk is seen now or never. */
+    #[test]
+    fn a_readable_copy_goes_only_once_the_thumbnail_opens_too() {
+        for plain in [&b"a photo"[..], &[]] {
+            let (content, object) = sealed(plain, &[9; 300]);
+            assert_eq!(matches(&content, &object, plain), Ok(true));
+            for from_the_end in [1, 16 + 300] {
+                let mut damaged = object.clone();
+                let at = damaged.len() - from_the_end;
+                damaged[at] ^= 1;
+                let answer = matches(&content, &damaged, plain);
+                assert!(matches!(answer, Err(CoreError::Sealed(_))), "{from_the_end} from the end");
+            }
+        }
+    }
+
     #[test]
     fn a_comparison_cut_short_never_says_the_two_are_the_same() {
-        let (content, object) = sealed(b"minutes");
+        let (content, object) = sealed(b"minutes", &[]);
         let control = RunControl::new(30_000, None);
         control.cancel();
         let reader = VersionReader::over_file(Arc::new(File(object)), content, None).unwrap();

@@ -23,8 +23,8 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{
-    chunk_decrypt, chunk_length, chunk_range, content_layout, input, ByteRange, Content, CoreError,
-    CoreResult, SecretBytes,
+    chunk_decrypt, chunk_length, chunk_range, content_layout, input, thumbnail_decrypt, thumbnail_range,
+    ByteRange, Content, CoreError, CoreResult, SecretBytes,
 };
 
 /// Produced plaintext waiting for upload, across every run of the process,
@@ -37,6 +37,7 @@ pub const TOOL_WATCHDOG_MILLIS: u64 = 30_000;
 pub const TOOL_FAILED: &str = "This file couldn't be processed.";
 const CANCELLED: &str = "Cancelled.";
 const DAMAGED: &str = "This file could not be decrypted. It may be damaged.";
+const READ_SHORT: &str = "This file couldn't be read. Try again.";
 /// The most one [`VersionReader::read_at`] hands back at once: a range bigger
 /// than any tool asks for (the zip listing cap) is refused, not allocated.
 const READ_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -626,6 +627,10 @@ impl VersionReader {
             self.content.thumbnail_bytes,
             index,
         )?;
+        self.fetch_range(range, drain)
+    }
+
+    fn fetch_range(&self, range: ByteRange, drain: bool) -> CoreResult<Vec<u8>> {
         let length = range.end - range.start + 1;
         if !drain
             && self.fetched.fetch_add(length, Ordering::SeqCst).saturating_add(length) > self.fetch_limit
@@ -642,9 +647,26 @@ impl VersionReader {
             .map_err(|FetchError::Failed { reason }| input(reason))?
         };
         if ciphertext.len() as u64 != length {
-            return Err(CoreError::Sealed(DAMAGED.into()));
+            return Err(match &self.source {
+                Stored::Store(_) => CoreError::Sealed(DAMAGED.into()),
+                // Its length was right when the reader was made: the app is replacing the file, or
+                // the disk failed. Nothing says that its bytes are wrong.
+                Stored::File(_) => input(READ_SHORT),
+            });
         }
         Ok(ciphertext)
+    }
+
+    /* Refused unless the thumbnail opens, when the object has one. */
+    pub(crate) fn check_thumbnail(&self) -> CoreResult<()> {
+        let Content { suite, plaintext_size, thumbnail_bytes, .. } = self.content;
+        if thumbnail_bytes == 0 {
+            return Ok(());
+        }
+        let sealed = self.fetch_range(thumbnail_range(suite, plaintext_size, thumbnail_bytes)?, false)?;
+        let key = lock(&self.key).clone().ok_or_else(|| input(CANCELLED))?;
+        Zeroizing::new(thumbnail_decrypt(Content { key, ..self.content.clone() }, sealed)?);
+        Ok(())
     }
 
     fn open_chunk(&self, index: u64, ciphertext: Vec<u8>) -> CoreResult<Plain> {
@@ -825,7 +847,8 @@ impl VersionReader {
 
     /// A reader over the same object kept sealed in a file on this phone, exactly the bytes the
     /// store holds (or [`content_new`](crate::content_new)'s, sealed here). A file of another
-    /// length is refused at once.
+    /// length is refused at once. Only [`CoreError::Sealed`] speaks of its bytes: a read that
+    /// failed or came back short, as while the app replaces the file, is a [`CoreError::Input`].
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn over_file(
         source: Arc<dyn LocalSource>,
@@ -1305,6 +1328,29 @@ mod tests {
             VersionReader::over_file(Arc::new(Kept(changed, Mutex::default())), content, None).unwrap();
         assert!(reader.read_at(0, CHUNK).is_ok());
         assert!(matches!(reader.read_at(CHUNK, 1), Err(CoreError::Sealed(_))));
+    }
+
+    /* The app replaces the file while it is read: its bytes are not at fault, and must not be said to be. */
+    #[test]
+    fn a_file_on_the_phone_that_gets_shorter_while_it_is_read_is_not_called_damaged() {
+        struct Replaced(Vec<u8>, usize);
+        impl LocalSource for Replaced {
+            fn size(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn read_at(&self, offset: u64, length: u64) -> Result<Vec<u8>, FetchError> {
+                let end = ((offset + length) as usize).min(self.1);
+                Ok(self.0[(offset as usize).min(end)..end].to_vec())
+            }
+        }
+        let content = content(CHUNK + 1000, 0);
+        let object = object(&content, &plaintext(CHUNK + 1000));
+        for left in [0, 100, object.len() - 1] {
+            let source = Arc::new(Replaced(object.clone(), left));
+            let reader = VersionReader::over_file(source, content.clone(), None).unwrap();
+            let error = reader.read_at(CHUNK, 1).unwrap_err();
+            assert!(matches!(error, CoreError::Input(_)), "{left} bytes left: {error:?}");
+        }
     }
 
     /* A big suite 3 object served without being sealed whole: the file's chunks sealed as asked for, the padding as zeros. */
