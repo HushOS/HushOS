@@ -562,7 +562,8 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
                     try await Auth.holding(left, phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost(StepWords.lostStep) }
                 }
             }
-            #expect(try await signedIn(Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost("") }) == user)
+            let done = try await Auth.holding(.signedIn(user), phrase: fresh.phrase, recoverySalt: held, by: own) { _, _ in throw StepError.lost("") }
+            #expect(signedIn(done) == user)
         }
     }
 
