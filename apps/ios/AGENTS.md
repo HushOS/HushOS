@@ -272,6 +272,7 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 - What must go on while any page is open (requests from other devices, the notifications' state) hangs on the `NavigationStack`, not on its first page.
 - A row is `SettingsRow`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy (App Review 3.1.3(f)). Change password and delete account go through OPAQUE in the core.
+- Invite friends (`InviteView`; the rules and the words are HushOSKit's `Invite`, Android's twin `data/account/Invite.kt`) says only what the server gives, and offers space for a plan only where `/api/billing` says plans are sold (`enabled`). Nothing on it opens a page about buying (App Review 3.1.1). No row on a server that answers 404. The seats last shown are `InviteSeats`, in the account's own files.
 - The phone's own settings are named by `PhoneSettings` ("iPhone Settings"), never "Settings" alone.
 - What Plan and storage shows is decided by HushOSKit's `PlanDisplay`:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan: "Shared with <family>" and the pool's figures. No Files row: the total is counted in whole GB.

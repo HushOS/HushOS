@@ -394,6 +394,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - `Page` names every page and its `parent`, which Back leads to. State a row and its page both show (`rememberNotifications`), and the list's scroll position, are remembered above the pages.
 - Rows are `SettingsRow` in a `SettingsGroup`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
 - Plan and storage are read only, with no way to buy.
+- Invite friends (`InviteScreen`; the rules and the words are `data/account/Invite.kt`, the iPhone's twin `Invite.swift`) says only what the server gives, and offers space for a plan only where `/api/billing` says plans are sold (`enabled`). Nothing on it opens a page about buying (Google Play's payments policy). No row on a server that answers 404. The seats last shown are with the account's recent searches, and go with them.
 - The phone's own settings are "phone settings" (`OPEN_PHONE_SETTINGS`), never "Settings" alone.
 - `PlanDisplay` in `data/account/Auth.kt` decides what Plan and storage shows:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan, "Shared with <family>", with the pool's figures.

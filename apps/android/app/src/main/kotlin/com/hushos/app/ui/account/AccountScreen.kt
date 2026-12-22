@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -131,7 +132,7 @@ private fun shortDate(iso: String?): String? = iso?.let {
 
 /* Settings' pages, each with the one Back leads to. */
 private enum class Page(val parent: Page?) {
-    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), ADVANCED(MAIN), ABOUT(MAIN),
+    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), ADVANCED(MAIN), INVITE(MAIN), ABOUT(MAIN),
     PASSWORD(SECURITY), PHRASE(SECURITY), TWO_STEP(SECURITY), RESET(ADVANCED), REPLACE(ADVANCED), BACKGROUND(ADVANCED), SERVER(ADVANCED),
 }
 
@@ -216,6 +217,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         Page.RESET -> { ResetKeysScreen(model, back); return }
         Page.BACKGROUND -> { BackgroundScreen(back); return }
         Page.SERVER -> { SelfHostingScreen(model, state, signedIn = true, onBack = back); return }
+        Page.INVITE -> { InviteScreen(model, state, back); return }
         Page.ABOUT -> { AboutScreen(state, back); return }
         Page.MAIN -> {}
     }
@@ -268,6 +270,8 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
                 SettingsRow("Advanced", icon = Icons.Outlined.Tune) { page = Page.ADVANCED }
             }
             SettingsGroup {
+                // Not on a server from before the page.
+                if (state.invite != com.hushos.app.data.account.InviteAnswer.None) SettingsRow("Invite friends", icon = Icons.Outlined.CardGiftcard) { page = Page.INVITE }
                 // The signed-in server's own help page, as its policies are.
                 SettingsRow("Help", icon = Icons.AutoMirrored.Outlined.HelpOutline, web = true) { openWebPage(context, supportUrl(state.origin)) }
                 SettingsRow("About HushOS", com.hushos.app.BuildConfig.VERSION_NAME, Icons.Outlined.Info) { page = Page.ABOUT }

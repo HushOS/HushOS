@@ -268,6 +268,8 @@ data class DriveState(
     /* How many contacts and devices there are: Settings' rows say it, and each one's own page keeps it right. */
     val contactCount: Int? = null,
     val deviceCount: Int? = null,
+    /* The invite Settings › Invite friends shows: null until the server answers, `None` where it doesn't know the page. */
+    val invite: com.hushos.app.data.account.InviteAnswer? = null,
     val transfers: List<TransferItem> = emptyList(),
     /* Uploads and keeps in the background queue (see TransferQueue), as the panel shows them. */
     val queued: List<TransferItem> = emptyList(),
@@ -2895,7 +2897,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val devices = withContext(Dispatchers.IO) { runCatching { Auth.devices(context, session).size }.getOrNull() }
             if (devices != null && answered("devices", ask, asked)) _state.update { it.copy(deviceCount = devices) }
         }
+        launch { askInvite(asked, ask) }
     }
+
+    private suspend fun askInvite(asked: Vault, ask: Int) {
+        val session = asked.api.session
+        val invite = withContext(Dispatchers.IO) { runCatching { Auth.invite(session) }.getOrNull() }
+        if (invite != null && answered("invite", ask, asked)) _state.update { it.copy(invite = invite) }
+    }
+
+    /* The invite alone, as its own page reads it. False when there is none to show, now or from before. */
+    suspend fun readInvite(): Boolean {
+        vault?.let { askInvite(it, ++accountAsks) }
+        return state.value.invite is com.hushos.app.data.account.InviteAnswer.Served
+    }
+
+    /*
+     * How many seats this phone last showed as taken, so a friend who joined since takes theirs once, the first time it
+     * is seen here. With the account's recent searches, and gone with them at sign-out.
+     */
+    fun inviteSeatsSeen(): Int? = searchPrefs()?.takeIf { it.contains("invite-seats") }?.getInt("invite-seats", 0)
+    fun inviteSeatsSee(taken: Int) { searchPrefs()?.edit()?.putInt("invite-seats", taken)?.apply() }
 
     /* Left a family: its pool and plan stop showing, even if the next ask fails, and no ask begun before this lands. */
     private fun forgetPlan() {
