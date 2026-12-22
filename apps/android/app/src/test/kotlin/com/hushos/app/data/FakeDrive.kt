@@ -603,6 +603,9 @@ class FakeDrive : AutoCloseable {
     private var settingsDocument: JSONObject? = null
     private var settingsVersion = 0L
 
+    /* The chain of links served for whoever is asked about. */
+    var succession = JSONArray()
+
     private fun settingsJson() = JSONObject().put("settings", settingsDocument ?: JSONObject.NULL).put("settingsKey", settingsKey ?: JSONObject.NULL)
         .put("settingsVersion", settingsVersion)
 
@@ -958,7 +961,7 @@ class FakeDrive : AutoCloseable {
                 if (!body.getString("email").equals("grace@example.org", ignoreCase = true)) return 404 to JSONObject().put("message", "No HushOS account uses that email.")
                 ok(JSONObject().put("contact", grace.served.toJson().put("userId", grace.id).put("name", "Grace Hopper").put("email", "grace@example.org")))
             }
-            get && at("auth", "contacts", "*", "succession") -> ok(JSONObject().put("links", JSONArray()))
+            get && at("auth", "contacts", "*", "succession") -> ok(JSONObject().put("links", succession))
             // The plain route, or a cleaned photo's, held to the version in its path: refused once another is current.
             post && (at("drive", "nodes", "*", "shares") || at("drive", "nodes", "*", "versions", "*", "shares")) -> {
                 if (segments.size == 6 && node(segments[2]).version?.id != segments[4])

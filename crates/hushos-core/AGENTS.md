@@ -124,6 +124,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `account/typed_password.rs`      | `packages/auth/src/typed-password.ts` (held to `fixtures/cut-passwords.json`)                                                  | A long password as the web's old boxes cut it                                                                                                             |
 | `account/device_approval.rs`     | `packages/crypto/src/account/device-approval.ts`, `packages/auth/src/device-step.ts`                                           | Approving on another device: the commitment, the code, the statement                                                                                      |
 | `trust/contacts.rs`              | `packages/crypto/src/trust/contacts.ts`                                                                                        | Fingerprints, key digests, pins, the settings document                                                                                                    |
+| `trust/contact_follow.rs`        | `packages/drive/src/trust.ts` (`pinAfterSuccession`), `packages/crypto/src/trust/pins.ts` (`keysAt`)                           | A contact's pin moved on to the keys they have now                                                                                                        |
 | `trust/first_seen.rs`            | `packages/drive` (`comparePin`), `packages/crypto/src/trust/first-seen.test.ts`                                                | First-seen pins and the guard's rule                                                                                                                      |
 | `primitives/canonical.rs`        |                                                                                                                                | The group statement grammar                                                                                                                               |
 | `groups/groups.rs`               |                                                                                                                                | Group keys, rosters, area rows, group seals                                                                                                               |
@@ -308,7 +309,7 @@ Design: docs/identity-pq-design.md.
 
 ### Version 3 identities (`identity_v3.rs`, `pq_v3.rs`, `signatures_v3.rs`)
 
-- Built ahead of their use (`docs/identity-v3-design.md`): nothing calls them, and they have no UniFFI export.
+- Built ahead of their use (`docs/identity-v3-design.md`): the apps only follow a contact to one (`trust/contact_follow.rs`). Of these, only the links have a UniFFI form.
 - They use version 2's records with `version` 3. Each version's functions refuse the other's envelope.
 - `identity_upgrade_v3` makes the new seeds from the four old ones, so every device makes the same keys. Compare upgrades with `same_upgrade`, never by signature.
 - `identity_complete` is `identity_upgrade` with made seeds instead of random ones.
@@ -518,10 +519,16 @@ Design: docs/identity-pq-design.md.
 - `compare_pin`: twin of packages/drive's `comparePin`.
     - A first-seen pin is held like a verified one, so `Succession` is allowed from it.
 - `pin_of_served`: a verified or first-seen pin.
-- `pin_first_seen_of_legacy` (design 2.5): the pin's classical keys are the served ones and `identity_verify_keys` holds.
+- `pin_first_seen_of_legacy` (design 2.5): the pin's classical keys are the served ones, or the ones their `upgrade` link leaves, and the keys statement holds.
+- Following a contact to new keys (`contact_follow.rs`, docs/identity-v3-design.md 2):
+    - `contact_follow` moves a pin along links of any kind to the served keys. It says whether they were replaced on the way, and which identities it passed.
+    - `contact_keys_at` answers whose keys a person signed with under one key version. None is "not known", never "never had".
+    - `replaced_keys_with` notes the identity a pin leaves with no chain (Continue).
+    - `identity_links_read` reads the server's links for both phones. A kind it doesn't know refuses them all.
+    - `served_identity_verify` checks the keys statement of a version 2 or 3 identity.
 - The guard's rule (design 2.8):
     - `GuardEntry`, `GuardState`. `Absent` is first use; `Unreadable` never is.
-    - `guard_agrees` checks the chain from the guard's own keys with `succession_chain_verify`, never from the pin's or a link's.
+    - `guard_agrees` checks the chain from the guard's own keys with `follow_identity_links`, never from the pin's or a link's.
     - `guard_entry_next`.
     - The guard's store is the app's.
 - Fixtures: `fixtures/pin-cases.json` covers trust and commitment, comparisons, pins of served keys, guards without a chain, kept admissions, and the 0.10.0 apps' pin readers by their JSON shapes. No fuzz kind yet.

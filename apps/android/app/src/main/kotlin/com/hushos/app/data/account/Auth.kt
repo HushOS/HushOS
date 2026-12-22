@@ -1118,20 +1118,12 @@ object Auth {
         identityEnvelope(call(context, "/api/auth/identity/upgrade", JSONObject().put("identity", json(identity)), `as` = `as`).getJSONObject("identity"))
 
     /*
-     * A contact's whole succession chain (version 2 links only), in order, for the device to check link by link. Asked from the first version
+     * A contact's whole chain of links, in order, for the device to check link by link. Asked from the first version
      * whatever the pin holds, so the request does not say which version this device pinned.
      */
-    fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.SuccessionLink> {
+    fun succession(context: Context, userId: String, `as`: Shared.Session? = null): List<com.hushos.core.IdentityLink> {
         val links = call(context, "/api/auth/contacts/${java.net.URLEncoder.encode(userId, "UTF-8")}/succession?from=$CHAIN_FROM", `as` = `as`).optJSONArray("links") ?: return emptyList()
-        return (0 until links.length()).map { index ->
-            val link = links.getJSONObject(index)
-            com.hushos.core.SuccessionLink(
-                link.getLong("oldKeyVersion").toULong(), link.getLong("newKeyVersion").toULong(),
-                link.getString("oldEncryptionPublicKey"), link.getString("oldSigningPublicKey"), link.getString("oldMlDsaPublicKey"),
-                link.getString("newEncryptionPublicKey"), link.getString("newSigningPublicKey"), link.getString("newMlDsaPublicKey"),
-                link.getString("newKemPublicKey"), link.getString("signature"),
-            )
-        }
+        return com.hushos.core.identityLinksRead(links.toString())
     }
 
     /* An identity envelope as served: version 1 (a KEM binding at most) or 2 (ML-DSA and the keys statement). */

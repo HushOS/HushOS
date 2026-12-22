@@ -10,7 +10,7 @@ use super::*;
 use crate::account::identity::{
     identity_create, identity_open, identity_succeed, public_identity, IdentityEnvelope, KEM_PUBLIC_KEY_BYTES,
 };
-use crate::account::identity::{succession_chain_verify, PinnedKeys};
+use crate::account::identity::{succession_chain_verify, PinnedKeys, SuccessionLink};
 use crate::primitives::bytes::{encode, random};
 use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
 use crate::primitives::signatures::{
@@ -246,7 +246,7 @@ fn agrees(
     chain: Option<(ServedKeys, Vec<SuccessionLink>)>,
 ) -> GuardVerdict {
     let (served, links) = chain.map_or((None, vec![]), |(served, links)| (Some(served), links));
-    guard_agrees(USER.into(), guard.clone(), pin, served, links)
+    guard_agrees(USER.into(), guard.clone(), pin, served, links.into_iter().map(IdentityLink::from).collect())
 }
 
 #[test]
@@ -262,13 +262,13 @@ fn a_legacy_pin_becomes_first_seen_only_over_its_own_classical_keys_with_a_keys_
         fingerprint: "0000 0000 0000 0000 0000 0000 0000 0000 0000 0000".into(),
     };
     assert_eq!(pin_trust(legacy.clone()), PinTrust::Legacy);
-    let upgraded = pin_first_seen_of_legacy(USER.into(), legacy.clone(), k0.clone()).unwrap();
+    let upgraded = pin_first_seen_of_legacy(USER.into(), legacy.clone(), k0.clone(), None).unwrap();
     assert_eq!(pin_trust(upgraded.clone()), PinTrust::Seen);
     assert_eq!(key_commitment(upgraded), Some(f.pin(0, true).fingerprint));
     // A malformed version 3 pin over the same classical keys too.
     let invalid = PinKeys { fingerprint: "not a fingerprint".into(), ..f.pin(0, false) };
     assert_eq!(pin_trust(invalid.clone()), PinTrust::Invalid);
-    assert!(pin_first_seen_of_legacy(USER.into(), invalid, k0.clone()).is_some());
+    assert!(pin_first_seen_of_legacy(USER.into(), invalid, k0.clone(), None).is_some());
     // The pinned classical keys beside the server's lattice keys, with a keys statement over them
     // signed by another Ed25519 key (and the server's own ML-DSA key).
     let planted = public_identity(f.k[3].clone()).unwrap();
@@ -289,17 +289,17 @@ fn a_legacy_pin_becomes_first_seen_only_over_its_own_classical_keys_with_a_keys_
         keys_signature: encode(&signature),
         ..k0.clone()
     };
-    assert_eq!(pin_first_seen_of_legacy(USER.into(), legacy.clone(), forged), None);
+    assert_eq!(pin_first_seen_of_legacy(USER.into(), legacy.clone(), forged, None), None);
     // The real statement for another account, another identity's statement, other classical keys.
-    assert_eq!(pin_first_seen_of_legacy(OTHER.into(), legacy.clone(), k0.clone()), None);
+    assert_eq!(pin_first_seen_of_legacy(OTHER.into(), legacy.clone(), k0.clone(), None), None);
     let swapped = PublicIdentity { keys_signature: planted.keys_signature.clone(), ..k0.clone() };
-    assert_eq!(pin_first_seen_of_legacy(USER.into(), legacy.clone(), swapped), None);
-    assert_eq!(pin_first_seen_of_legacy(USER.into(), legacy.clone(), planted.clone()), None);
+    assert_eq!(pin_first_seen_of_legacy(USER.into(), legacy.clone(), swapped, None), None);
+    assert_eq!(pin_first_seen_of_legacy(USER.into(), legacy.clone(), planted.clone(), None), None);
     let moved = PinKeys { signing_public_key: planted.signing_public_key, ..legacy };
-    assert_eq!(pin_first_seen_of_legacy(USER.into(), moved, k0.clone()), None);
+    assert_eq!(pin_first_seen_of_legacy(USER.into(), moved, k0.clone(), None), None);
     // A verified or first-seen pin is left as it is.
-    assert_eq!(pin_first_seen_of_legacy(USER.into(), f.pin(0, true), k0.clone()), None);
-    assert_eq!(pin_first_seen_of_legacy(USER.into(), f.pin(0, false), k0), None);
+    assert_eq!(pin_first_seen_of_legacy(USER.into(), f.pin(0, true), k0.clone(), None), None);
+    assert_eq!(pin_first_seen_of_legacy(USER.into(), f.pin(0, false), k0, None), None);
 }
 
 #[test]

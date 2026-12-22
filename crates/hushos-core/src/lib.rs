@@ -137,6 +137,7 @@ pub use tools::text_edit::{
     TextFormat, TextOpened, TextReadOnly, TEXT_EDIT_LIMIT,
 };
 pub use tools::tools::*;
+pub use trust::contact_follow::*;
 pub use trust::contact_guard::*;
 pub use trust::contacts::*;
 pub use trust::first_seen::*;

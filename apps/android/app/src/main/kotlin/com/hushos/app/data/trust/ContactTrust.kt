@@ -7,7 +7,9 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.core.GuardEntry
 import com.hushos.core.GuardState
 import com.hushos.core.GuardVerdict
+import com.hushos.core.IdentityLink
 import com.hushos.core.PinComparison
+import com.hushos.core.PinKeys
 import com.hushos.core.PinTrust
 import com.hushos.core.PublicIdentity
 import com.hushos.core.base64urlDecode
@@ -15,6 +17,8 @@ import com.hushos.core.guardAgrees
 import com.hushos.core.guardEntryNext
 import com.hushos.core.keyCommitment
 import com.hushos.core.pinFirstSeenOfLegacy
+import com.hushos.core.pinOfServed
+import com.hushos.core.replacedKeysWith
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.withPermit
@@ -77,6 +81,11 @@ class TrustMemory {
     val lookedUp = ConcurrentHashMap<String, Pair<Contact, Long>>()
     val changes = ConcurrentHashMap<String, AccountChange>()
     val generation = AtomicLong()
+    /*
+     * By contact, the settings an upgrade was found not to fit: until they change, another look at one of the many items
+     * shared with them would read them and fail to save them again.
+     */
+    val upgradesWithoutRoom = ConcurrentHashMap<String, ULong>()
     /* Tests: runs right after each guard commit (a stop there, as a crash would); the clock; a guard of their own. */
     @Volatile var afterGuardCommit: (() -> Unit)? = null
     @Volatile var clock: () -> Long = System::currentTimeMillis
@@ -133,7 +142,10 @@ private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
     val served = contact.served
     val identity = PublicIdentity(served.keyVersion ?: return null, served.encryptionPublicKey, served.signingPublicKey,
         served.mlDsaPublicKey ?: return null, served.kemPublicKey ?: return null, served.keysSignature ?: return null)
-    return pinFirstSeenOfLegacy(contact.userId, pin.keys, identity)?.let { pin.replacing(it) }
+    val keys = pinFirstSeenOfLegacy(contact.userId, pin.keys, identity, served.upgrade) ?: return null
+    // Along their upgrade it moved to other keys: noted, and what was shared with them waits to be sealed to those.
+    return if (keys.encryptionPublicKey == pin.encryptionPublicKey) pin.replacing(keys)
+    else pin.replacing(keys).copy(keysUpgradedAt = now(), resealShares = true)
 }
 
 /* The people this phone found changed this session, so every screen that shows them says so until Continue or a check. */
@@ -246,9 +258,11 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
     var current = pin ?: run {
         val removed = settings.removed(id)
         val held = entry ?: return Standing.New(null, removed)
-        // Removed (here or on an older app) over the keys this phone holds: new again, over others a change.
-        val served = contact.commitment
-        return if (served != null && served == keyCommitment(held.keys)) Standing.New(held, removed) else changed()
+        // Removed (here or on an older app) over the keys this phone holds, or those the person's own upgrade made of them:
+        // new again. Over others a change.
+        val keys = contact.served.full?.let { runCatching { pinOfServed(it, false) }.getOrNull() } ?: return changed()
+        val same = keyCommitment(keys).let { it != null && it == keyCommitment(held.keys) }
+        return if (same || along(contact, follow = false) { followed(held, keys, contact, it) } != null) Standing.New(held, removed) else changed()
     }
     if (trust == PinTrust.LEGACY || trust == PinTrust.INVALID) {
         // A legacy pin over a guard is settings older than this phone has acted on.
@@ -279,10 +293,8 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         // The settings moved away from what this phone holds: taken only along a chain this phone verifies from the
         // guard's keys to the served ones, which must be the pin's.
         val held = entry
-        val served = contact.served.full
-        if (!follow || held == null || served == null) return changed()
-        val links = runCatching { Auth.succession(context, id, api.session) }.getOrNull() ?: return changed()
-        if (guardAgrees(id, GuardState.Held(held), current.keys, served, links) != GuardVerdict.FOLLOWS) return changed()
+        if (held == null || contact.commitment != current.commitment) return changed()
+        along(contact, follow) { followed(held, current.keys, contact, it) } ?: return changed()
         if (act) entry = rememberKeys(id, held, current, kept)
     }
     when (current.compare(contact.served)) {
@@ -293,25 +305,48 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         PinComparison.SUCCESSION -> Unit
         PinComparison.RECHECK, PinComparison.CHANGED -> return changed()
     }
-    if (!follow) return Standing.Succession(current)
-    val links = runCatching { Auth.succession(context, id, api.session) }.getOrNull() ?: return changed()
-    val next = followSuccession(current, contact.served, links, now()) ?: return changed()
-    if (!act) return Standing.Ok(next, entry, true)
     val from = current
-    val (saved, held) = commitTrust(id, entry, next) { stored ->
-        val there = stored.pinOf(id)
-        // Another device followed it first: its pin is kept as it is, a check included.
-        if (ContactPin.sameKeys(there, next)) {
-            stored.forgetRemoval(id)
-        } else {
-            // Only from the keys the chain was checked from, and carrying that pin's standing as it is now.
-            if (there == null || !ContactPin.sameKeys(there, from)) throw ContactMoved()
-            stored.setPinOnce(followSuccession(there, contact.served, links, now()) ?: throw ContactMoved())
+    val (moved, links) = along(contact, follow) { served -> followSuccession(from, contact.served, served, now())?.let { it to served } }
+        ?: return if (follow) changed() else Standing.Succession(current)
+    val next = moved.pin
+    val noRoom = !moved.replaced && memory.upgradesWithoutRoom[id.lowercase()] == settings.version
+    if (!act || noRoom) return Standing.Ok(next, entry, true)
+    val (saved, held) = try {
+        commitTrust(id, entry, next) { stored ->
+            val there = stored.pinOf(id)
+            // Another device followed it first: its pin is kept as it is, a check included.
+            if (ContactPin.sameKeys(there, next)) {
+                stored.forgetRemoval(id)
+            } else {
+                // Only from the keys the chain was checked from, and carrying that pin's standing as it is now.
+                if (there == null || !ContactPin.sameKeys(there, from)) throw ContactMoved()
+                stored.setPinOnce(followSuccession(there, contact.served, links, now())?.pin ?: throw ContactMoved())
+            }
         }
+    } catch (full: ContactProblem) {
+        // An upgrade with no room to note it holds all the same: its link is served, and checked, every time. A
+        // replacement isn't, and one was never followed without being saved.
+        if (moved.replaced || full.message != Settings.CONTACTS_FULL) throw full
+        memory.upgradesWithoutRoom[id.lowercase()] = settings.version
+        return Standing.Ok(next, entry, true)
     }
     pass?.settings = null
     return Standing.Ok(saved, held, true)
 }
+
+/*
+ * What `check` makes of the links that lead to a person's served keys: the one of their own upgrade first, which came with
+ * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Null when none holds.
+ */
+private fun <T : Any> Vault.along(contact: Contact, follow: Boolean, check: (List<IdentityLink>) -> T?): T? {
+    contact.served.upgrade?.let { link -> check(listOf(IdentityLink.Upgrade(link)))?.let { return it } }
+    if (!follow) return null
+    return check(runCatching { Auth.succession(context, contact.userId, api.session) }.getOrNull() ?: return null)
+}
+
+/* Whether `links` lead from the keys this phone's guard holds to the served ones, which `keys` are; null when not. */
+private fun followed(held: GuardEntry, keys: PinKeys, contact: Contact, links: List<IdentityLink>): Boolean? =
+    (guardAgrees(contact.userId, GuardState.Held(held), keys, contact.served.full, links) == GuardVerdict.FOLLOWS).takeIf { it }
 
 /* An act decided over what the settings held, run again once when another device moved the person's pin before it saved. */
 private fun <T> decidedAgain(act: () -> T): T = try {
@@ -378,9 +413,9 @@ fun Vault.lookup(email: String): Lookup {
 }
 
 /* What this phone trusted for a person: the settings pin where it agrees with the guard, else the guard's keys. */
-private fun base(before: ContactPin?, entry: GuardEntry?, id: String): Pair<String, List<String>>? {
-    if (before != null && agreement(id, entry, before) != GuardVerdict.CHANGED) return before.signingPublicKey to before.previousSigningKeys
-    return entry?.let { it.signingPublicKey to it.previousSigningKeys }
+private fun base(before: ContactPin?, entry: GuardEntry?, id: String): Pair<PinKeys, List<String>>? {
+    if (before != null && agreement(id, entry, before) != GuardVerdict.CHANGED) return before.keys to before.previousSigningKeys
+    return entry?.let { it.keys to it.previousSigningKeys }
 }
 
 /*
@@ -389,10 +424,11 @@ private fun base(before: ContactPin?, entry: GuardEntry?, id: String): Pair<Stri
  * earlier keys), and what was shared with them waiting to be sealed to the new keys. A family's word goes: the pin is
  * this person's own now.
  */
-private fun acceptedPin(before: ContactPin?, base: Pair<String, List<String>>?, contact: Contact, keys: com.hushos.core.PinKeys): ContactPin {
-    val previous = ((base?.second ?: emptyList()) + listOfNotNull(base?.first)).distinct().filter { it != keys.signingPublicKey }
+private fun acceptedPin(before: ContactPin?, base: Pair<PinKeys, List<String>>?, contact: Contact, keys: PinKeys): ContactPin {
+    val previous = ((base?.second ?: emptyList()) + listOfNotNull(base?.first?.signingPublicKey)).distinct().filter { it != keys.signingPublicKey }
     return ContactPin.of(contact.userId, contact.email, contact.name, keys, now(), before?.firstSeen ?: "added")
-        .copy(previousSigningKeys = previous, resealShares = true)
+        .copy(previousSigningKeys = previous, resealShares = true,
+            replacedKeys = before?.replacedKeys.orEmpty().let { noted -> base?.let { replacedKeysWith(noted, it.first) } ?: noted })
 }
 
 /*
@@ -433,7 +469,7 @@ fun Vault.theyMatch(found: Lookup): ContactPin {
         if (!ContactPin.sameKeys(before, found.pinned)) throw ContactMoved()
         val (entry, _) = guardFor(contact.userId, before, settings.version)
         val held = base(before, entry, contact.userId)
-        val moved = (held != null && held.first != contact.signingPublicKey) || (before != null && before.encryptionPublicKey != contact.encryptionPublicKey)
+        val moved = (held != null && held.first.signingPublicKey != contact.signingPublicKey) || (before != null && before.encryptionPublicKey != contact.encryptionPublicKey)
         val target = if (moved) acceptedPin(before, held, contact, keys) else {
             // The pin is the reader's own check now, not a family's word.
             (before ?: ContactPin.of(contact.userId, contact.email, contact.name, keys, "", "added"))

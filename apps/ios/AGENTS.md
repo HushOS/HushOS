@@ -739,8 +739,10 @@ Contacts without comparing words: see `docs/optional-verification.md` 2, 6.2 to 
     - changed.
 - Pins carry `keyVersion`, `previousSigningKeys` (oldest first), `keysReplacedAt` and, once a succession was followed, `resealShares: true`.
     - Agreed with web and Android. `resealShares` is written only when set, never cleared from here.
-- Previous keys come only from the verified chain: from the first link whose old X25519, Ed25519 and ML-DSA digest are the pin's, as the core starts it (`ContactPin.chainStart`).
-- A pin follows a succession only when the person taps "Check again". The chain is always fetched whole (`Vault.succession(of:)`, `from=1`).
+- `ContactPin.follow` is the core's `contact_follow`. Previous keys and `replacedKeys` come only from the chain it verified.
+- A contact's own upgrade to larger keys comes as a link beside their keys (`ServedUpgrade`) and is followed on sight (`Vault.along`), with no notice. The pin notes it as `keysUpgradedAt`, never `keysReplacedAt`.
+    - With contacts full it is used unsaved. The save isn't tried again until the settings change (`upgradesWithoutRoom`).
+- A pin follows any other succession only when the person taps "Check again". The chain is always fetched whole (`Vault.succession(of:)`, `from=1`).
 - Followed grantees are queued (`ResealTo`) for the next `Vault.upgradeShares`, which also finishes a re-seal a succession left unfinished (`ResealPending`).
 - The People notice is dismissed per device (`ReplacedKeysSeen`, in `state/`).
 - `Contacts.swift` keeps the pins in the account settings document with compare-and-set and seals shares to a pinned contact.
@@ -1171,7 +1173,7 @@ Identity, trust and storage:
     - plaintext marks folded and removed.
 - `AccountStoreTests`: no mark survives a sign-out, deletion or removal.
 - `GranterTrustTests`/`PinTrustTests`: v3 pins, comparison, sealing.
-- `SuccessionFollowTests`, `SignedShareTests`, `ReportOperatorTests`.
+- `SuccessionFollowTests`, `UpgradedContactTests`, `SignedShareTests`, `ReportOperatorTests`.
 - `ContactGuardStoreTests`, `ContactTrustTests` (stub server, `ContactServer`), `ContactSettingsTests`.
 - `AppGroupTests`, `CatalogueFeedTests`, `SharingRefreshTests`, `MarkdownDocumentTests`, `SaveTargetsTests`, `RotationTests`: see their sections above.
 - `SaveRunTests` (the save path, `SaveRuns.swift`, docs/file-tools-design.md section 2): a run refused before anything is made, the core's room estimate (no thumbnail allowance for a result that carries none), next free names, each result signed by its own sources, `stale` versions, a version kept (and said so) through a cancel, a key-only refusal looked up again with `startedFrom` kept, clean-up by delete forever or Trash, a row kept when an item is refused or nothing answers, delete or keep at the next launch, no row written after a sign-out. The journal is in this process's own Application Support, never the app group. `OnFakeDrive/SaveResultTests`: a result from memory signed as its weakest source, holding its bytes, with no plaintext on disk while its part goes up; a version race `stale` at begin and at completion; a key-only refusal `SaveRekeyed`.

@@ -271,14 +271,21 @@ struct FailClosedTests {
 struct SuccessionFollowTests {
     let maya = UUID().uuidString.lowercased()
 
-    func link(from old: IdentityEnvelope, to succession: IdentitySuccession) -> SuccessionLink {
-        SuccessionLink(
+    func link(from old: IdentityEnvelope, to succession: IdentitySuccession) -> IdentityLink {
+        .succession(SuccessionLink(
             oldKeyVersion: old.keyVersion, newKeyVersion: succession.identity.keyVersion,
             oldEncryptionPublicKey: old.encryptionPublicKey, oldSigningPublicKey: old.signingPublicKey, oldMlDsaPublicKey: old.mlDsa?.publicKey ?? "",
             newEncryptionPublicKey: succession.identity.encryptionPublicKey, newSigningPublicKey: succession.identity.signingPublicKey,
             newMlDsaPublicKey: succession.identity.mlDsa?.publicKey ?? "", newKemPublicKey: succession.identity.kem?.publicKey ?? "",
             signature: succession.signature
-        )
+        ))
+    }
+
+    /* The same link with something else in it. */
+    func changed(_ link: IdentityLink, _ change: (inout SuccessionLink) -> Void) -> IdentityLink {
+        guard case .succession(var inner) = link else { return link }
+        change(&inner)
+        return .succession(inner)
     }
 
     @Test func aChainThePinnedKeysSignedMovesThePinToTheServedKeys() throws {
@@ -289,7 +296,7 @@ struct SuccessionFollowTests {
         let links = [link(from: first.envelope, to: second), link(from: second.identity, to: third)]
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        guard case .followed(let next) = pin.follow(servedOf(third.identity), links: links, at: now) else {
+        guard case .followed(let next, replaced: true) = pin.follow(servedOf(third.identity), links: links, at: now) else {
             Issue.record("A valid chain was not followed")
             return
         }
@@ -316,11 +323,10 @@ struct SuccessionFollowTests {
         let server = try makeIdentity(maya)
         let serverNext = try identitySucceed(userId: maya, accountKey: server.root, current: server.envelope)
         // At the pinned X25519 and Ed25519 keys, but another ML-DSA key: not where the core starts the chain.
-        var decoy = real
-        decoy.oldMlDsaPublicKey = server.envelope.mlDsa!.publicKey
+        let decoy = changed(real) { $0.oldMlDsaPublicKey = server.envelope.mlDsa!.publicKey }
         let evil = link(from: server.envelope, to: serverNext)
 
-        guard case .followed(let next) = pin.follow(servedOf(second.identity), links: [decoy, evil, real]) else {
+        guard case .followed(let next, replaced: true) = pin.follow(servedOf(second.identity), links: [decoy, evil, real]) else {
             Issue.record("The real chain behind the decoy was not followed")
             return
         }
@@ -329,24 +335,6 @@ struct SuccessionFollowTests {
         #expect(!(next.previousSigningKeys ?? []).contains(server.envelope.signingPublicKey))
         // The same decoy with nothing behind it is no chain at all.
         #expect(pin.follow(servedOf(second.identity), links: [decoy, evil]) == .changed)
-    }
-
-    /*
-     * The pin's own signing key is kept as replaced whatever the start rule found: were it ever
-     * to miss where the core started a chain the core verified, the records the pinned key
-     * signed would otherwise turn "someone you haven't checked".
-     */
-    @Test func aFollowedPinAlwaysKeepsItsOwnSigningKey() throws {
-        let first = try makeIdentity(maya)
-        let second = try identitySucceed(userId: maya, accountKey: first.root, current: first.envelope)
-        let pin = try pinned(maya, first.keys)
-        let real = link(from: first.envelope, to: second)
-        // No start found: no link's key is kept, the pinned one still is.
-        #expect(pin.previousKeys(after: [real], from: nil, served: second.identity.signingPublicKey) == [first.envelope.signingPublicKey])
-        // Kept once, oldest first, beside what the pin kept before; never the served key.
-        var older = pin
-        older.previousSigningKeys = ["earlier-key", second.identity.signingPublicKey]
-        #expect(older.previousKeys(after: [real], from: 0, served: second.identity.signingPublicKey) == ["earlier-key", first.envelope.signingPublicKey])
     }
 
     @Test func aChainThatDoesNotHoldIsAChangedKey() throws {
@@ -358,14 +346,12 @@ struct SuccessionFollowTests {
         // Signed by anyone but the pinned keys: a server minting keys of its own and vouching for them itself.
         let stranger = try makeIdentity(maya)
         let forged = try identitySucceed(userId: maya, accountKey: stranger.root, current: stranger.envelope)
-        var spliced = link(from: first.envelope, to: forged)
-        #expect(pin.follow(servedOf(forged.identity), links: [spliced], at: Date()) == .changed)
-        spliced = good
-        spliced.signature = forged.signature
+        let forgedLink = link(from: first.envelope, to: forged)
+        #expect(pin.follow(servedOf(forged.identity), links: [forgedLink], at: Date()) == .changed)
+        var spliced = changed(good) { $0.signature = forged.signature }
         #expect(pin.follow(servedOf(second.identity), links: [spliced]) == .changed)
         // A link that starts at the pinned X25519 and Ed25519 keys but another ML-DSA key: not the identity whose words were compared.
-        spliced = good
-        spliced.oldMlDsaPublicKey = stranger.envelope.mlDsa!.publicKey
+        spliced = changed(good) { $0.oldMlDsaPublicKey = stranger.envelope.mlDsa!.publicKey }
         #expect(pin.follow(servedOf(second.identity), links: [spliced]) == .changed)
 
         // A valid chain that ends somewhere other than the served keys, or at them with another ML-KEM key.

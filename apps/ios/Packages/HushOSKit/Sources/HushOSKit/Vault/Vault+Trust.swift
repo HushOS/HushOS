@@ -79,6 +79,7 @@ extension Contact {
         self.init(userId: userId, name: name, email: email, keyVersion: identity.keyVersion, identityVersion: identity.identityVersion ?? 1,
                   encryptionPublicKey: identity.encryptionPublicKey, signingPublicKey: identity.signingPublicKey,
                   mlDsaPublicKey: identity.mlDsaPublicKey, kemPublicKey: identity.kemPublicKey, keysSignature: identity.keysSignature,
+                  upgrade: identity.upgrade,
                   upgraded: keysHold(userId: userId, served, identityVersion: identity.identityVersion, keysSignature: identity.keysSignature),
                   fingerprint: nil)
     }
@@ -93,7 +94,7 @@ extension Contact {
      */
     var trustKey: String {
         [userId.lowercased(), keyVersion.map(String.init) ?? "-", String(identityVersion), encryptionPublicKey, signingPublicKey,
-         mlDsaPublicKey ?? "-", kemPublicKey ?? "-", keysSignature ?? "-"].joined(separator: "|")
+         mlDsaPublicKey ?? "-", kemPublicKey ?? "-", keysSignature ?? "-", upgrade?.signature ?? "-"].joined(separator: "|")
     }
 
     /* The key commitment of the served keys, or nil for an identity that can't be pinned. */
@@ -126,6 +127,8 @@ extension ContactPin {
                               firstSeen: firstSeen)
         next.previousSigningKeys = previousSigningKeys
         next.keysReplacedAt = keysReplacedAt
+        next.keysUpgradedAt = keysUpgradedAt
+        next.replacedKeys = replacedKeys
         next.resealShares = resealShares
         next.trustedVia = trustedVia
         return next
@@ -300,9 +303,12 @@ extension Vault {
         guard var current = pin else {
             let removed = settings.removed(id)
             guard let entry else { return .new(entry: nil, removed: removed) }
-            // Removed (here or on an older app) over the keys this phone holds: new again, over others a change.
-            let served = contact.commitment
-            return served != nil && served == keyCommitment(pin: entry.keys) ? .new(entry: entry, removed: removed) : changed()
+            // Removed (here or on an older app) over the keys this phone holds, or those the person's own upgrade made of
+            // them: new again. Over others a change.
+            guard let full = contact.served.full, let keys = try? pinOfServed(served: full, verified: false), let served = keyCommitment(pin: keys)
+            else { return changed() }
+            if served == keyCommitment(pin: entry.keys) { return .new(entry: entry, removed: removed) }
+            return await along(contact, follow: false) { followed(id, entry, keys, contact, $0) } != nil ? .new(entry: entry, removed: removed) : changed()
         }
         if trust == .legacy || trust == .invalid {
             // A legacy pin over a guard is settings older than this phone has acted on.
@@ -329,10 +335,9 @@ extension Vault {
         if agreement(id, entry, current) == .changed {
             // The settings moved away from what this phone holds: taken only along a chain this phone verifies
             // from the guard's keys to the served ones, which must be the pin's.
-            guard follow, let held = entry, let served = contact.served.full else { return changed() }
-            guard let links = try? await Auth.succession(of: id, as: session),
-                  guardAgrees(userId: id, guard: .held(entry: held), pin: current.keys, served: served, links: links) == .follows
-            else { return changed() }
+            guard let held = entry, contact.commitment == current.commitment else { return changed() }
+            let keys = current.keys
+            guard await along(contact, follow: follow, { followed(id, held, keys, contact, $0) }) != nil else { return changed() }
             if act { entry = try rememberKeys(id, held, current, keep: kept) }
         }
         switch current.compare(contact.served) {
@@ -344,23 +349,48 @@ extension Vault {
         case .recheck, .changed:
             return changed()
         }
-        if !follow { return .succession(pin: current) }
-        guard let links = try? await Auth.succession(of: id, as: session), case .followed(let next) = current.follow(contact.served, links: links)
-        else { return changed() }
-        if !act { return .ok(pin: next, entry: entry, followed: true) }
         let from = current
-        (current, entry) = try await commitTrust(id, entry: entry, target: next) { settings in
-            let stored = settings.pin(of: id)
-            // Another device followed it first: its pin is kept as it is, a check included.
-            if ContactPin.sameKeys(stored, next) { settings.forgetRemoval(id); return }
-            // Only from the keys the chain was checked from, and carrying that pin's standing as it is now.
-            guard let stored, ContactPin.sameKeys(stored, from), case .followed(let again) = stored.follow(contact.served, links: links) else {
-                throw ContactError.moved
+        let moved = await along(contact, follow: follow) { links -> (pin: ContactPin, replaced: Bool, links: [IdentityLink])? in
+            guard case .followed(let next, let replaced) = from.follow(contact.served, links: links) else { return nil }
+            return (next, replaced, links)
+        }
+        guard let (next, replaced, links) = moved else { return follow ? changed() : .succession(pin: current) }
+        let noRoom = !replaced && upgradesWithoutRoom[id.lowercased()] == settings.version
+        if !act || noRoom { return .ok(pin: next, entry: entry, followed: true) }
+        do {
+            (current, entry) = try await commitTrust(id, entry: entry, target: next) { settings in
+                let stored = settings.pin(of: id)
+                // Another device followed it first: its pin is kept as it is, a check included.
+                if ContactPin.sameKeys(stored, next) { settings.forgetRemoval(id); return }
+                // Only from the keys the chain was checked from, and carrying that pin's standing as it is now.
+                guard let stored, ContactPin.sameKeys(stored, from), case .followed(let again, _) = stored.follow(contact.served, links: links) else {
+                    throw ContactError.moved
+                }
+                try settings.setPinOnce(again)
             }
-            try settings.setPinOnce(again)
+        } catch ContactError.message(let words) where words == Settings.contactsFull && !replaced {
+            // An upgrade with no room to note it holds all the same: its link is served, and checked, every time. A
+            // replacement isn't, and one was never followed without being saved.
+            upgradesWithoutRoom[id.lowercased()] = settings.version
+            return .ok(pin: next, entry: entry, followed: true)
         }
         pass?.settings = nil
         return .ok(pin: current, entry: entry, followed: true)
+    }
+
+    /*
+     * What `check` makes of the links that lead to a person's served keys: the one of their own upgrade first, which came with
+     * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Nil when none holds.
+     */
+    private func along<T>(_ contact: Contact, follow: Bool, _ check: ([IdentityLink]) -> T?) async -> T? {
+        if let upgrade = contact.upgrade, let held = check([.upgrade(upgrade.core)]) { return held }
+        guard follow, let links = try? await Auth.succession(of: contact.userId, as: session) else { return nil }
+        return check(links)
+    }
+
+    /* Whether `links` lead from the keys this phone's guard holds to the served ones, which `keys` are; nil when not. */
+    private nonisolated func followed(_ id: String, _ entry: GuardEntry, _ keys: PinKeys, _ contact: Contact, _ links: [IdentityLink]) -> Bool? {
+        guardAgrees(userId: id, guard: .held(entry: entry), pin: keys, served: contact.served.full, links: links) == .follows ? true : nil
     }
 
     /* A legacy (or malformed) pin as a first-seen pin of the served keys (2.5, `pin_first_seen_of_legacy`); nil when the rule doesn't apply. */
@@ -369,7 +399,15 @@ extension Vault {
               let statement = contact.keysSignature else { return nil }
         let served = PublicIdentity(keyVersion: version, encryptionPublicKey: contact.encryptionPublicKey, signingPublicKey: contact.signingPublicKey,
                                     mlDsaPublicKey: mlDsa, kemPublicKey: kem, keysSignature: statement)
-        return pinFirstSeenOfLegacy(userId: contact.userId, pin: pin.keys, served: served).map { pin.replacing($0) }
+        return pinFirstSeenOfLegacy(userId: contact.userId, pin: pin.keys, served: served, upgrade: contact.upgrade?.core).map { keys in
+            var next = pin.replacing(keys)
+            // Along their upgrade it moved to other keys: noted, and what was shared with them waits to be sealed to those.
+            if keys.encryptionPublicKey != pin.encryptionPublicKey {
+                next.keysUpgradedAt = ISO8601DateFormatter().string(from: Date())
+                next.resealShares = true
+            }
+            return next
+        }
     }
 
     /* An act decided over what the settings held, run again once when another device moved the person's pin before it saved. */
@@ -459,22 +497,25 @@ extension Vault {
      * ones (what they signed reads as theirs with earlier keys), and what was shared with them
      * waiting to be sealed to the new keys. A family's word goes: the pin is this person's own now.
      */
-    private func acceptedPin(_ before: ContactPin?, base: (signing: String, previous: [String])?, contact: Contact, keys: PinKeys) -> ContactPin {
+    private func acceptedPin(_ before: ContactPin?, base: (keys: PinKeys, previous: [String])?, contact: Contact, keys: PinKeys) -> ContactPin {
         var pin = ContactPin(userId: contact.userId, email: contact.email, name: contact.name, keys: keys,
                              pinnedAt: ISO8601DateFormatter().string(from: Date()), firstSeen: before?.firstSeen ?? "added")
         var previous: [String] = []
-        for key in (base?.previous ?? []) + [base?.signing].compactMap({ $0 }) where key != keys.signingPublicKey && !previous.contains(key) {
+        for key in (base?.previous ?? []) + [base?.keys.signingPublicKey].compactMap({ $0 }) where key != keys.signingPublicKey && !previous.contains(key) {
             previous.append(key)
         }
         pin.previousSigningKeys = previous.isEmpty ? nil : previous
+        let noted = (before?.replacedKeys ?? []).map(\.core)
+        let replaced = base.map { replacedKeysWith(held: noted, left: $0.keys) } ?? noted
+        pin.replacedKeys = replaced.isEmpty ? nil : replaced.map(ReplacedIdentity.init)
         pin.resealShares = true
         return pin
     }
 
     /* What this phone trusted for a person: the settings pin where it agrees with the guard, else the guard's keys. */
-    private func base(_ before: ContactPin?, _ entry: GuardEntry?, _ id: String) -> (signing: String, previous: [String])? {
-        if let before, agreement(id, entry, before) != .changed { return (before.signingPublicKey, before.previousSigningKeys ?? []) }
-        return entry.map { ($0.signingPublicKey, $0.previousSigningKeys) }
+    private func base(_ before: ContactPin?, _ entry: GuardEntry?, _ id: String) -> (keys: PinKeys, previous: [String])? {
+        if let before, agreement(id, entry, before) != .changed { return (before.keys, before.previousSigningKeys ?? []) }
+        return entry.map { ($0.keys, $0.previousSigningKeys) }
     }
 
     /*
@@ -517,7 +558,7 @@ extension Vault {
             guard Self.samePin(before, found.pinned) else { throw ContactError.moved }
             let (entry, _) = try guardFor(contact.userId, pin: before, at: settings.version)
             let held = base(before, entry, contact.userId)
-            let moved = held.map { $0.signing != contact.signingPublicKey } == true
+            let moved = held.map { $0.keys.signingPublicKey != contact.signingPublicKey } == true
                 || (before.map { $0.encryptionPublicKey != contact.encryptionPublicKey } ?? false)
             var target: ContactPin
             if moved {

@@ -1,15 +1,13 @@
 import Foundation
-import os
 import HushOSCore
 
-private let successionLog = Logger(subsystem: "com.hushos.app", category: "succession")
-
 /*
- * Following a contact's identity succession (docs/integrity-design.md, "What contacts
- * see"). When the keys the server serves for a pinned person differ from the pin, the
- * changed-key warning offers "Check again": only then is the whole chain fetched and
- * checked link by link, by key continuity; a chain that holds moves the pin to the new
- * keys and says so quietly, and anything else stays the changed-key warning.
+ * Following a contact to their new keys (docs/integrity-design.md, "What contacts see"). When
+ * the keys the server serves for a pinned person differ from the pin, the changed-key warning
+ * offers "Check again": only then is the whole chain fetched and checked link by link, by key
+ * continuity; a chain that holds moves the pin to the new keys and says so quietly, and
+ * anything else stays the changed-key warning. The link of a person's own upgrade to larger
+ * keys comes with their keys, and is followed on sight (docs/identity-v3-design.md 2).
  */
 
 /* What the server serves for a person now: from a lookup, a share's granter, a rotation's grantee or a share's grantee. */
@@ -34,8 +32,8 @@ public struct ServedContactKeys: Sendable, Equatable {
 public enum PinFollow: Sendable, Equatable {
     /* The served keys are the pinned ones. */
     case same
-    /* A chain from the pinned keys to the served ones holds: the pin to keep from now on. */
-    case followed(ContactPin)
+    /* A chain from the pinned keys to the served ones holds: the pin to keep from now on, and whether they replaced their keys on it. */
+    case followed(ContactPin, replaced: Bool)
     /* Changed without a chain that holds (or from a pin that vouches for nothing): the changed-key warning. */
     case changed
 }
@@ -96,72 +94,67 @@ extension ContactPin {
     }
 
     /*
-     * The decision, given the links the server returned. Only version 2 links exist, and the core
-     * follows them from the version 3 pin (its ML-DSA key by digest) to exactly the four served
-     * keys. A chain that holds gives the pin the new keys as a version 3 pin, and remembers every
-     * signing key the chain passed through, since what those keys signed is still this person's.
+     * The decision, given the links the server returned: the core's `contact_follow`, which follows
+     * them from this pin to exactly the four served keys and says whether the person replaced their
+     * keys on the way or only had them upgraded to larger ones (docs/identity-v3-design.md 2). A
+     * replacement is noted for People to say; an upgrade only for the contact's details.
      */
-    public func follow(_ served: ServedContactKeys, links: [SuccessionLink], at now: Date = Date()) -> PinFollow {
-        switch compare(served) {
-        case .same: return .same
-        case .recheck, .changed: return .changed
-        case .succession: break
-        }
-        guard let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey, let mlDsaHash = mlDsaPublicKeyHash
+    public func follow(_ served: ServedContactKeys, links: [IdentityLink], at now: Date = Date()) -> PinFollow {
+        if compare(served) == .same { return .same }
+        guard served.keyVersion != nil, let full = served.full,
+              let moved = contactFollow(userId: userId, pin: keys, previousSigningKeys: previousSigningKeys ?? [], replacedKeys: (replacedKeys ?? []).map(\.core),
+                                        served: full, links: links)
         else { return .changed }
-        let valid = successionChainVerify(
-            userId: userId,
-            pinned: PinnedKeys(keyVersion: keyVersion, encryptionPublicKey: encryptionPublicKey, signingPublicKey: signingPublicKey, mlDsaPublicKeyHash: mlDsaHash),
-            served: ServedKeys(keyVersion: version, encryptionPublicKey: served.encryptionPublicKey, signingPublicKey: served.signingPublicKey,
-                               mlDsaPublicKey: mlDsa, kemPublicKey: kem),
-            links: links
-        )
-        guard valid, var next = try? ContactPin.of(served, userId: userId, email: email, name: name, pinnedAt: pinnedAt) else { return .changed }
-        // A followed first-seen pin stays first-seen: the chain carries the pin's standing, never a check nobody made.
-        if trust != .verified { next.fingerprint = "" }
-        next.firstSeen = firstSeen
-        let start = chainStart(links)
-        if start == nil {
-            // The core verified a chain this client finds no start for: the two start rules disagree. Followed all the same, keeping the pinned key.
-            successionLog.fault("a verified succession chain has no start by the client's rule (\(links.count, privacy: .public) links)")
-        }
-        next.previousSigningKeys = previousKeys(after: links, from: start, served: next.signingPublicKey)
-        next.keysReplacedAt = ISO8601DateFormatter().string(from: now)
+        var next = replacing(moved.pin)
+        next.previousSigningKeys = moved.previousSigningKeys
+        next.replacedKeys = moved.replacedKeys.map(ReplacedIdentity.init)
+        let day = ISO8601DateFormatter().string(from: now)
+        if moved.replaced { next.keysReplacedAt = day } else { next.keysUpgradedAt = day }
         // What this person shared with them still holds the old keys: every client re-seals it (synced, as the web's pin has it).
         next.resealShares = true
-        // Followed from a pin trusted through a group: still that group's word, as on the web.
-        next.trustedVia = trustedVia
-        return .followed(next)
+        return .followed(next, replaced: moved.replaced)
     }
 
-    /*
-     * The signing keys a followed pin keeps as replaced, oldest first: the ones it kept already,
-     * its own signing key (always: what it signed is still this person's, even if `start` were
-     * ever not found where the core started), then the old key of every link from `start`, the
-     * links the core verified, through the end. The served key is the current one, never a
-     * previous one (as the web and Android keep it).
-     */
-    func previousKeys(after links: [SuccessionLink], from start: Int?, served signingKey: String) -> [String] {
-        var earlier = previousSigningKeys ?? []
-        var passed = [signingPublicKey]
-        if let start { passed += links[start...].map(\.oldSigningPublicKey) }
-        for key in passed where !earlier.contains(key) { earlier.append(key) }
-        return earlier.filter { $0 != signingKey }
+    /* When they last changed their keys, by a replacement or an upgrade: for the contact's details. */
+    public var keysChangedAt: Date? { [keysReplacedAt, keysUpgradedAt].compactMap(parseDate).max() }
+}
+
+/* The link of a person's own upgrade to larger keys, as the server serves it beside them (`UpgradeLink`). */
+public struct ServedUpgrade: Codable, Sendable, Hashable {
+    public let oldKeyVersion: UInt64
+    public let newKeyVersion: UInt64
+    public let signingPublicKey: String
+    public let oldEncryptionPublicKey: String
+    public let oldMlDsaPublicKey: String
+    public let newEncryptionPublicKey: String
+    public let newMlDsaPublicKey: String
+    public let newKemPublicKey: String
+    public let signature: String
+
+    public init(_ link: UpgradeLink) {
+        oldKeyVersion = link.oldKeyVersion
+        newKeyVersion = link.newKeyVersion
+        signingPublicKey = link.signingPublicKey
+        oldEncryptionPublicKey = link.oldEncryptionPublicKey
+        oldMlDsaPublicKey = link.oldMlDsaPublicKey
+        newEncryptionPublicKey = link.newEncryptionPublicKey
+        newMlDsaPublicKey = link.newMlDsaPublicKey
+        newKemPublicKey = link.newKemPublicKey
+        signature = link.signature
     }
 
-    /*
-     * Where the core starts the chain (`succession_chain_verify`): the first link whose old
-     * X25519, Ed25519 and ML-DSA keys are this pin's, the ML-DSA key by its digest. A link in
-     * front of it is never checked, so nothing it names may be kept: a decoy at the pinned
-     * classical keys with another ML-DSA key, followed by a link naming the server's own key as
-     * an old one, would otherwise put that key among the previous signing keys.
-     */
-    func chainStart(_ links: [SuccessionLink]) -> Int? {
-        guard let mlDsaPublicKeyHash else { return nil }
-        return links.firstIndex {
-            $0.oldEncryptionPublicKey == encryptionPublicKey && $0.oldSigningPublicKey == signingPublicKey
-                && digestOf($0.oldMlDsaPublicKey) == mlDsaPublicKeyHash
-        }
+    /* As a lookup's reply holds it; nil when there is none, or it doesn't read. */
+    init?(json: Any?) {
+        guard let json = json as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: json),
+              let link = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        self = link
+    }
+
+    var core: UpgradeLink {
+        UpgradeLink(oldKeyVersion: oldKeyVersion, newKeyVersion: newKeyVersion, signingPublicKey: signingPublicKey,
+                    oldEncryptionPublicKey: oldEncryptionPublicKey, oldMlDsaPublicKey: oldMlDsaPublicKey,
+                    newEncryptionPublicKey: newEncryptionPublicKey, newMlDsaPublicKey: newMlDsaPublicKey, newKemPublicKey: newKemPublicKey,
+                    signature: signature)
     }
 }
 
