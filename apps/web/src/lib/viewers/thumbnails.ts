@@ -255,6 +255,8 @@ async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
                 } catch {
                     keep(version.id, () => failed(node));
                 }
+                // Each is shown as it comes, never the first with the last.
+                notify();
             }),
         );
         // A version the server would not hand out (not ready, or not ours) stays without one.
