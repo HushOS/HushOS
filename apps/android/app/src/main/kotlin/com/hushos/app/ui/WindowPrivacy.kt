@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.view.inspector.WindowInspector
 import java.util.WeakHashMap
 
 /*
@@ -27,27 +28,47 @@ internal object SecureFlag {
 }
 
 /*
- * What the app switcher shows: a blank page, never the last screen with its file names. Screenshots taken inside the app
+ * What the app switcher shows: a blank page, not the last screen with its file names. Screenshots taken inside the app
  * stay possible, so FLAG_SECURE isn't simply left on.
  *
  * - Android 13 and later: the system is asked not to take the picture (setRecentsScreenshotEnabled). Dialogs count as
  *   the activity's, so viewers and sheets are out of it too.
- * - Android 10 to 12 have no such call. The activity's window is secure from the moment it is paused until it is
- *   resumed: the system takes the picture as the app leaves the screen, and one secure window in it is enough for a
- *   blank page.
+ * - Android 10 to 12 have no such call, only FLAG_SECURE, and nothing says when the picture is taken. The activity's
+ *   window is secure from the moment it loses the focus or is paused, whichever comes first, until it is back. Best
+ *   effort: a swipe up can take the picture before the flag has reached the window manager.
  *
  * Every activity in this process gets it, a library's included.
  */
-internal class RecentsPicture(private val sdk: Int = Build.VERSION.SDK_INT) : Application.ActivityLifecycleCallbacks {
+internal class RecentsPicture : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, state: Bundle?) {
-        if (sdk >= 33) activity.setRecentsScreenshotEnabled(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(false)
     }
-    override fun onActivityPaused(activity: Activity) { if (sdk < 33) SecureFlag.hold(activity.window, HOLDER) }
-    override fun onActivityResumed(activity: Activity) { if (sdk < 33) SecureFlag.release(activity.window, HOLDER) }
+    // After its onCreate, once: a library's activity may still set its window up in there.
+    override fun onActivityPostCreated(activity: Activity, state: Bundle?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+        val window = activity.window
+        val decor = window.decorView
+        // The focus went to a sheet or a dialog of our own: still in the app, so screenshots stay possible.
+        val stillHere = Runnable { if (WindowInspector.getGlobalWindowViews().any { it.hasWindowFocus() }) SecureFlag.release(window, HOLDER) }
+        decor.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
+            decor.removeCallbacks(stillHere)
+            if (focused) SecureFlag.release(window, HOLDER) else { SecureFlag.hold(window, HOLDER); decor.postDelayed(stillHere, SETTLED_MS) }
+        }
+    }
+    override fun onActivityPaused(activity: Activity) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) SecureFlag.hold(activity.window, HOLDER)
+    }
+    override fun onActivityResumed(activity: Activity) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) SecureFlag.release(activity.window, HOLDER)
+    }
     override fun onActivityStarted(activity: Activity) {}
     override fun onActivityStopped(activity: Activity) {}
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
     override fun onActivityDestroyed(activity: Activity) {}
 
-    private companion object { const val HOLDER = "recents" }
+    private companion object {
+        const val HOLDER = "recents"
+        /* How long the next window may take to say it has the focus. */
+        const val SETTLED_MS = 300L
+    }
 }
