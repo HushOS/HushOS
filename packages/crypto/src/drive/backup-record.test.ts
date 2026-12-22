@@ -21,9 +21,10 @@ import { DOCUMENT_MAX_BYTES, openDocument, sealDocument } from './drive';
 
 type Case = {
     name: string;
+    me?: string;
     row: BackupRow;
     mark: BackupMark | null;
-    reading: Omit<BackupReading, 'record' | 'version' | 'past' | 'age'>;
+    reading: Omit<BackupReading, 'record' | 'version' | 'past' | 'age' | 'me'>;
     checks?: { place: BackupPlace; open: BackupViewer[]; verdict: BackupVerdict }[];
     news?: { family: string; members: string[]; news: string[] }[];
     change?: {
@@ -52,20 +53,31 @@ function opened(row: BackupRow): BackupRow {
     }
 }
 
-test.each(cases)('$name', ({ row, mark, reading: expected, checks, news, change }) => {
-    const reading = readBackupRecord(opened(row), mark);
-    const { version: _version, record: _record, past: _past, age: _age, ...read } = reading;
-    expect(read).toEqual(expected);
-    for (const { place, open, verdict } of checks ?? [])
-        expect(checkBackupFolder(reading, place, open)).toEqual(verdict);
-    for (const { family, members, news: told } of news ?? [])
-        expect(backupFamilyNews(reading, family, members)).toEqual(told);
-    if (!change) return;
-    // Twice: what was read stays as it was, or a write made again on it would count twice.
-    for (let time = 0; time < 2; time++) {
-        expect(changeBackupRecord(reading, change.changes)).toEqual(change.write);
-    }
-});
+const MAYAS_PHONE = '11111111-0000-4000-8000-000000000001';
+test.each(cases)(
+    '$name',
+    ({ me = MAYAS_PHONE, row, mark, reading: expected, checks, news, change }) => {
+        const reading = readBackupRecord(opened(row), mark, me);
+        const {
+            version: _version,
+            record: _record,
+            past: _past,
+            age: _age,
+            me: _me,
+            ...read
+        } = reading;
+        expect(read).toEqual(expected);
+        for (const { place, open, verdict } of checks ?? [])
+            expect(checkBackupFolder(reading, place, open)).toEqual(verdict);
+        for (const { family, members, news: told } of news ?? [])
+            expect(backupFamilyNews(reading, family, members)).toEqual(told);
+        if (!change) return;
+        // Twice: what was read stays as it was, or a write made again on it would count twice.
+        for (let time = 0; time < 2; time++) {
+            expect(changeBackupRecord(reading, change.changes)).toEqual(change.write);
+        }
+    },
+);
 
 test('the audience’s digest is the server’s, in any order and with somebody named twice', () => {
     for (const { audience, digest } of digests) {
@@ -102,7 +114,7 @@ class Device {
     ) {}
     read() {
         const { row, age } = this.server;
-        const reading = readBackupRecord(row && { ...row, age }, this.mark);
+        const reading = readBackupRecord(row && { ...row, age }, this.mark, this.id);
         this.mark = reading.mark;
         return reading;
     }
@@ -110,8 +122,8 @@ class Device {
     write(changes: BackupChange[], between?: () => void): boolean[] {
         const write = changeBackupRecord(this.read(), changes);
         between?.();
-        if (write.document === null) return write.applied;
-        if (!this.server.put(write.over, JSON.stringify(write.document)))
+        const { document } = write;
+        if (document && !this.server.put(write.over, JSON.stringify(document)))
             return this.write(changes);
         this.mark = write.mark;
         return write.applied;
@@ -119,11 +131,15 @@ class Device {
     turnOn(between?: () => void) {
         return this.write(
             [
-                { do: 'start', id: crypto.randomUUID(), by: this.id },
-                { do: 'device', id: this.id, name: this.id.slice(-1), to: [SUMMER] },
+                { do: 'start', id: crypto.randomUUID() },
+                { do: 'device', name: this.id.slice(-1), to: [SUMMER] },
             ],
             between,
         );
+    }
+    /* The one question after it has met a record. */
+    agrees() {
+        return this.write([{ do: 'agree', asked: this.asks() }]);
     }
     sees(...open: BackupViewer[]) {
         return checkBackupFolder(this.read(), SUMMER, open);
@@ -153,6 +169,7 @@ const both = () => {
     const devices = pair();
     devices.phone.turnOn();
     devices.tablet.turnOn();
+    devices.tablet.agrees();
     return devices;
 };
 
@@ -248,25 +265,51 @@ describe('two devices at once', () => {
     });
 });
 
+describe('a no before the yes', () => {
+    test('a yes that waited offline comes after a no: Sam is asked about, not let in', () => {
+        const { phone, tablet } = both();
+        const shown = tablet.asks();
+        // No yes to take back: the phone was asked the same question, and she said no there.
+        phone.write([takeBack(SAM)]);
+        expect(tablet.write([yes(SAM, shown, SHARE)])).toEqual([false]);
+        expect(tablet.sees(sam)).toMatchObject({ do: 'ask' });
+    });
+});
+
 describe('sharing, a yes at a time', () => {
-    test('the phone goes on while the share is made, and fills its id in', () => {
-        const { server, phone, tablet } = both();
+    const named: BackupChange = { do: 'seen', ...SUMMER, who: SAM, shares: [SHARE] };
+    test('shared on another device: nobody is asked once it has named the share', () => {
+        const { phone, tablet } = both();
         tablet.write([yes(SAM, tablet.asks())]);
-        // Sam isn't in yet; ten seconds later he is, and nothing has said which share it was.
+        // Sam isn't in yet: nobody new can open the folder.
         expect(phone.sees()).toMatchObject({ do: 'go', audience: [] });
-        server.age = 10;
-        phone.write([TIDY]);
+        tablet.write([named]);
+        for (const device of [phone, tablet])
+            expect(device.sees(sam)).toEqual({ do: 'go', audience: [SAM], seen: [] });
+        // It ends, and Sam gets another one next year.
+        expect(phone.sees({ who: SAM, shares: [NEXT_SHARE] })).toMatchObject({ do: 'ask' });
+    });
+    test('that device ended before it named the share: the phone asks, however young the yes', () => {
+        const { phone, tablet } = both();
+        tablet.write([yes(SAM, tablet.asks())]);
+        // This may be Erik's share to him, as far as the phone can tell.
+        expect(phone.sees(sam)).toMatchObject({ do: 'ask', who: [sam], first: false });
+        expect(phone.write([named])).toEqual([false]);
+        phone.write([yes(SAM, phone.asks(), SHARE)]);
+        expect(phone.sees(sam)).toMatchObject({ do: 'go' });
+    });
+    test('shared on the phone itself: it goes on, and names the share where that was left out', () => {
+        const { server, phone, tablet } = both();
+        phone.write([yes(SAM, phone.asks())]);
         const verdict = phone.sees(sam);
         expect(verdict).toMatchObject({ do: 'go', audience: [SAM] });
         server.age = 700;
         phone.write([...(verdict.do === 'go' ? verdict.seen : []), TIDY]);
-        expect(tablet.sees(sam)).toEqual({ do: 'go', audience: [SAM], seen: [] });
-        // It ends, and Sam gets another one next year.
-        expect(phone.sees({ who: SAM, shares: [NEXT_SHARE] })).toMatchObject({ do: 'ask' });
+        expect(tablet.sees(sam)).toMatchObject({ do: 'go' });
     });
     test('the share never came: the yes goes, and Sam is asked about when he does come', () => {
-        const { server, phone, tablet } = both();
-        tablet.write([yes(SAM, tablet.asks())]);
+        const { server, phone } = both();
+        phone.write([yes(SAM, phone.asks())]);
         server.age = 600;
         phone.write([TIDY]);
         expect(phone.sees(sam)).toMatchObject({ do: 'ask' });
@@ -276,11 +319,39 @@ describe('sharing, a yes at a time', () => {
         tablet.write([yes(NORA, tablet.asks())]);
         server.age = 700;
         phone.write([TIDY], () => tablet.write([yes(SAM, tablet.asks())]));
-        expect(phone.sees(sam)).toMatchObject({ do: 'go' });
+        expect(tablet.sees(sam)).toMatchObject({ do: 'go' });
     });
 });
 
 describe('the server serves something else', () => {
+    test('the version from before a take-back, to the phone that made it and signed in anew', () => {
+        const { server, phone } = both();
+        phone.write([yes(SAM, phone.asks(), SHARE)]);
+        const before = server.row;
+        phone.write([takeBack(SAM)]);
+        server.row = before;
+        // With what it keeps, it knows better.
+        expect(phone.sees(sam)).toMatchObject({ do: 'wait' });
+        const again = new Device(server, PHONE);
+        expect(again.sees()).toMatchObject({ do: 'go' });
+        for (let time = 0; time < 2; time++)
+            expect(again.sees(sam)).toMatchObject({ do: 'ask', first: true, who: [] });
+        again.agrees();
+        expect(again.sees(sam)).toMatchObject({ do: 'go' });
+        // And the next sign-in asks again.
+        expect(new Device(server, PHONE).sees(sam)).toMatchObject({ do: 'ask', first: true });
+    });
+    test('an old version of a record started again, to a device that knew the one before it', () => {
+        const { server, phone, tablet } = both();
+        server.row = null;
+        phone.read();
+        phone.turnOn();
+        phone.write([yes(SAM, phone.asks(), SHARE)]);
+        const before = server.row;
+        phone.write([takeBack(SAM)]);
+        server.row = before;
+        expect(tablet.sees(sam)).toMatchObject({ do: 'ask', first: true });
+    });
     test('junk once: read again, and nothing is lost', () => {
         const { server, phone, tablet } = both();
         tablet.write([yes(SAM, tablet.asks(), SHARE)]);
@@ -344,7 +415,7 @@ test('a record of exactly the document’s limit is written, and one byte more i
     phone.turnOn();
     const reading = phone.read();
     const named = (name: string) =>
-        changeBackupRecord(reading, [{ do: 'device', id: PHONE, name, to: [SUMMER] }]);
+        changeBackupRecord(reading, [{ do: 'device', name, to: [SUMMER] }]);
     // In bytes, not letters: an ä is two.
     const bytes = (name: string) => Buffer.byteLength(JSON.stringify(named(name).document));
     const most = `ä${'a'.repeat(DOCUMENT_MAX_BYTES - bytes('') - 2)}`;
@@ -382,9 +453,10 @@ test('a change that names nobody, or nothing, is a mistake of the app’s', () =
         yes(SAM, asked, 'share'),
         yes(SAM, { ...asked, record: 'record' }),
         { do: 'take-back', space: place.space, folder: 'Summer', who: SAM },
-        { do: 'device', id: 'phone', name: 'a', to: [] },
-        { do: 'device', id: PHONE, name: 'a', to: [{ ...place, space: '' }] },
+        { do: 'drop-device', id: 'phone' },
+        { do: 'device', name: 'a', to: [{ ...place, space: '' }] },
         { do: 'told', family: uuid(1), add: ['Nora'], gone: [] },
     ];
     for (const change of wrong) expect(() => phone.write([change])).toThrow(/backup|yes names/);
+    expect(() => changeBackupRecord(readBackupRecord(null, null, 'phone'), [])).toThrow(/backup/);
 });

@@ -28,6 +28,7 @@ fn mark(value: &Value) -> Option<BackupMark> {
     (!value.is_null()).then(|| BackupMark {
         version: value["version"].as_u64().expect("a version"),
         id: value["id"].as_str().map(str::to_owned),
+        agreed: value["agreed"].as_bool().expect("agreed"),
         past: texts(&value["past"]),
         unread: value["unread"].as_u64(),
     })
@@ -35,7 +36,7 @@ fn mark(value: &Value) -> Option<BackupMark> {
 fn mark_out(mark: Option<BackupMark>) -> Value {
     mark.map_or(
         Value::Null,
-        |mark| json!({ "version": mark.version, "id": mark.id, "past": mark.past, "unread": mark.unread }),
+        |mark| json!({ "version": mark.version, "id": mark.id, "agreed": mark.agreed, "past": mark.past, "unread": mark.unread }),
     )
 }
 fn state(state: BackupState) -> &'static str {
@@ -69,34 +70,34 @@ fn verdict(verdict: BackupVerdict) -> Value {
                 .collect();
             json!({ "do": "go", "audience": audience, "seen": seen })
         }
-        BackupVerdict::Ask { who, asked } => {
+        BackupVerdict::Ask { who, first, asked } => {
             let who: Vec<Value> =
                 who.into_iter().map(|viewer| json!({ "who": viewer.who, "shares": viewer.shares })).collect();
-            json!({ "do": "ask", "who": who, "asked": { "record": asked.record, "undone": asked.undone } })
+            json!({ "do": "ask", "who": who, "first": first, "asked": { "record": asked.record, "undone": asked.undone } })
         }
         BackupVerdict::Wait { state: why } => json!({ "do": "wait", "why": state(why) }),
         BackupVerdict::WaitUnknown => json!({ "do": "wait", "why": "unknown" }),
     }
 }
+fn asked(value: &Value) -> BackupAsked {
+    BackupAsked {
+        record: value["record"].as_str().map(str::to_owned),
+        undone: value["undone"].as_u64().expect("undone"),
+    }
+}
 fn change(value: &Value) -> BackupChange {
     let shares = || texts(&value["shares"]);
     match value["do"].as_str().expect("do") {
-        "start" => BackupChange::Start { id: text(value, "id"), by: text(value, "by") },
-        "device" => BackupChange::Device {
-            id: text(value, "id"),
-            name: text(value, "name"),
-            to: places(&value["to"]),
-        },
+        "start" => BackupChange::Start { id: text(value, "id") },
+        "device" => BackupChange::Device { name: text(value, "name"), to: places(&value["to"]) },
         "drop-device" => BackupChange::DropDevice { id: text(value, "id") },
         "yes" => BackupChange::Yes {
             place: place(value),
             who: text(value, "who"),
             shares: shares(),
-            asked: BackupAsked {
-                record: value["asked"]["record"].as_str().map(str::to_owned),
-                undone: value["asked"]["undone"].as_u64().expect("undone"),
-            },
+            asked: asked(&value["asked"]),
         },
+        "agree" => BackupChange::Agree { asked: asked(&value["asked"]) },
         "take-back" => BackupChange::TakeBack { place: place(value), who: text(value, "who") },
         "seen" => BackupChange::Seen { place: place(value), who: text(value, "who"), shares: shares() },
         "told" => BackupChange::Told {
@@ -124,7 +125,8 @@ fn every_case_has_the_answer_stated_for_it() {
     assert!(list(&fixture["cases"]).count() >= 60, "the cases are the web's, all of them");
     for case in list(&fixture["cases"]) {
         let name = text(case, "name");
-        let reading = backup_record_read(row(&case["row"]), mark(&case["mark"]));
+        let me = case["me"].as_str().unwrap_or(PHONE).to_owned();
+        let reading = backup_record_read(row(&case["row"]), mark(&case["mark"]), me);
         let read = json!({
             "state": state(reading.state()), "mark": mark_out(reading.mark()),
             "restarted": reading.restarted(), "startedBy": reading.started_by(),
@@ -174,11 +176,8 @@ const FOLDER: &str = "88888888-0000-4000-8000-000000000001";
 #[test]
 fn a_record_of_exactly_the_document_s_limit_is_written_and_one_byte_more_is_not() {
     let named = |name: String| {
-        backup_record_read(BackupRow::Missing, None)
-            .change(vec![
-                BackupChange::Start { id: PHONE.into(), by: PHONE.into() },
-                BackupChange::Device { id: PHONE.into(), name, to: vec![] },
-            ])
+        backup_record_read(BackupRow::Missing, None, PHONE.into())
+            .change(vec![BackupChange::Start { id: PHONE.into() }, BackupChange::Device { name, to: vec![] }])
             .expect("a write")
     };
     let empty = named(String::new()).document.expect("a record").len();
@@ -204,12 +203,12 @@ fn a_change_that_names_nobody_is_a_mistake_of_the_app_s() {
         yes(&format!("link:{PHONE}"), vec![PHONE.into()]),
         yes(&sam(), vec!["share".into()]),
         BackupChange::TakeBack { place: BackupPlace { folder: "Summer".into(), ..summer() }, who: sam() },
-        BackupChange::Device { id: "phone".into(), name: "a".into(), to: vec![] },
+        BackupChange::DropDevice { id: "phone".into() },
         BackupChange::Told { family: PHONE.into(), add: vec!["Nora".into()], gone: vec![] },
     ] {
-        let start = BackupChange::Start { id: PHONE.into(), by: PHONE.into() };
-        let device = BackupChange::Device { id: PHONE.into(), name: "a".into(), to: vec![summer()] };
-        let reading = backup_record_read(BackupRow::Missing, None);
+        let start = BackupChange::Start { id: PHONE.into() };
+        let device = BackupChange::Device { name: "a".into(), to: vec![summer()] };
+        let reading = backup_record_read(BackupRow::Missing, None, PHONE.into());
         assert!(reading.change(vec![start, device, wrong.clone()]).is_err(), "{wrong:?}");
     }
 }

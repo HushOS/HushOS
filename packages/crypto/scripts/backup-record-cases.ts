@@ -46,7 +46,7 @@ const CAMERA: BackupPlace = { space: id(7, 1), folder: id(8, 2) };
 
 type Json = Record<string, unknown>;
 /* `until`: a field of an app to come. */
-type Yes = { who: string; seen?: string[]; until?: string };
+type Yes = { who: string; seen?: string[]; sharing?: string; until?: string };
 const record = (parts: Json = {}): Json => ({
     version: 1,
     id: RECORD,
@@ -71,7 +71,9 @@ const mark = (
     unread: number | null = null,
     id: string | null = RECORD,
     ...past: string[]
-): BackupMark => ({ version, id, past, unread });
+): BackupMark => ({ version, id, agreed: id !== null, past, unread });
+/* The same on a device that hasn't asked its person since it met the record. */
+const unasked = (mark: BackupMark): BackupMark => ({ ...mark, agreed: false });
 const seen = (who: string, ...shares: string[]): BackupViewer => ({ who, shares });
 const wait = (why: Extract<BackupVerdict, { do: 'wait' }>['why']): BackupVerdict => ({
     do: 'wait',
@@ -85,15 +87,17 @@ const go = (audience: string[], filled: BackupChange[] = []): BackupVerdict => (
 const ask = (undone: number, ...who: BackupViewer[]): BackupVerdict => ({
     do: 'ask',
     who,
+    first: false,
     asked: { record: RECORD, undone },
 });
-const askOn = (record: string | null, ...who: BackupViewer[]): BackupVerdict => ({
+const askFirst = (record: string, undone: number, ...who: BackupViewer[]): BackupVerdict => ({
     do: 'ask',
     who,
-    asked: { record, undone: 0 },
+    first: true,
+    asked: { record, undone },
 });
 
-type Reading = Omit<BackupReading, 'record' | 'version' | 'past' | 'age'>;
+type Reading = Omit<BackupReading, 'record' | 'version' | 'past' | 'age' | 'me'>;
 const reading = (
     state: BackupReading['state'],
     after: BackupMark | null,
@@ -110,7 +114,14 @@ type Change = {
     changes: BackupChange[];
     write: Omit<BackupWrite, 'document'> & { document: Json | null };
 };
-const cases: ({ name: string; row: BackupRow; mark: BackupMark | null; reading: Reading } & {
+/* `me`: the device that reads, the phone unless said. */
+const cases: ({
+    name: string;
+    me?: string;
+    row: BackupRow;
+    mark: BackupMark | null;
+    reading: Reading;
+} & {
     checks?: Check[];
     news?: News[];
     change?: Change;
@@ -126,8 +137,8 @@ const sam = (verdict: BackupVerdict, ...shares: string[]): Check => ({
 /* ---- What the server's answer is taken for ---- */
 
 const fresh = [
-    { do: 'start', id: RECORD_2, by: TABLET },
-    { do: 'device', id: TABLET, name: 'Maya’s iPad', to: [SUMMER] },
+    { do: 'start', id: RECORD_2 },
+    { do: 'device', name: 'Maya’s iPad', to: [SUMMER] },
 ] satisfies BackupChange[];
 const anew = (...replaces: string[]) =>
     record({
@@ -154,14 +165,24 @@ const started = (over: number, ...replaces: string[]): Change => ({
 
 cases.push(
     {
+        me: TABLET,
         name: 'no record, and none was ever seen',
         row: null,
         mark: null,
         reading: reading('new', null),
-        checks: [ALONE, sam(askOn(null, seen(SAM, SHARE)))],
+        checks: [
+            ALONE,
+            sam({
+                do: 'ask',
+                who: [seen(SAM, SHARE)],
+                first: false,
+                asked: { record: null, undone: 0 },
+            }),
+        ],
         change: started(0),
     },
     {
+        me: TABLET,
         name: 'no answer from the server says nothing about who may see the folder',
         row: 'no-answer',
         mark: mark(4),
@@ -170,6 +191,7 @@ cases.push(
         change: refused(0, mark(4)),
     },
     {
+        me: TABLET,
         name: 'a record that is gone is read again first',
         row: null,
         mark: mark(4),
@@ -178,6 +200,7 @@ cases.push(
         change: refused(0, mark(4, 0)),
     },
     {
+        me: TABLET,
         name: 'a record that is gone twice may be started again',
         row: null,
         mark: mark(4, 0),
@@ -193,6 +216,7 @@ cases.push(
         checks: [ALONE, sam(wait('again'))],
     },
     {
+        me: TABLET,
         name: 'an older version twice: the new one it starts is this device’s newest',
         row: row(3, record()),
         mark: mark(9, 3),
@@ -207,6 +231,7 @@ cases.push(
         reading: reading('again', mark(4, 0)),
     },
     {
+        me: TABLET,
         name: 'a record that does not open is read again first',
         row: row(5, null),
         mark: mark(4),
@@ -215,6 +240,7 @@ cases.push(
         change: refused(5, mark(4, 5)),
     },
     {
+        me: TABLET,
         name: 'a record that does not open twice',
         row: row(5, null),
         mark: mark(4, 5),
@@ -234,6 +260,7 @@ cases.push(
         },
     },
     {
+        me: TABLET,
         name: 'a record of a later app is never written over, and waits however often it is read',
         row: row(5, { ...record(), version: 2, devices: 'something else' }),
         mark: mark(4, 5),
@@ -245,10 +272,10 @@ cases.push(
         name: 'another device started the record again: its name, and the yeses given before are gone',
         row: row(6, anew(RECORD)),
         mark: mark(5),
-        reading: reading('ready', mark(6, null, RECORD_2, RECORD), 'Maya’s iPad'),
-        checks: [ALONE, sam(askOn(RECORD_2, seen(SAM, SHARE)))],
+        reading: reading('ready', unasked(mark(6, null, RECORD_2, RECORD)), 'Maya’s iPad'),
+        checks: [ALONE, sam(askFirst(RECORD_2, 0, seen(SAM, SHARE)))],
         change: {
-            changes: [{ do: 'device', id: PHONE, name: 'Maya’s iPhone', to: [SUMMER] }],
+            changes: [{ do: 'device', name: 'Maya’s iPhone', to: [SUMMER] }],
             write: {
                 document: {
                     ...anew(RECORD),
@@ -260,7 +287,7 @@ cases.push(
                 over: 6,
                 applied: [true],
                 full: false,
-                mark: mark(7, null, RECORD_2, RECORD),
+                mark: unasked(mark(7, null, RECORD_2, RECORD)),
             },
         },
     },
@@ -268,13 +295,13 @@ cases.push(
         name: 'started again where the record was gone: below the version seen, and still the newer one',
         row: row(1, anew(RECORD)),
         mark: mark(5),
-        reading: reading('ready', mark(1, null, RECORD_2, RECORD), 'Maya’s iPad'),
+        reading: reading('ready', unasked(mark(1, null, RECORD_2, RECORD)), 'Maya’s iPad'),
     },
     {
         name: 'started again twice while this device slept, by one that is no longer in it',
         row: row(7, record({ id: RECORD_3, by: TABLET, replaces: [RECORD, RECORD_2] })),
         mark: mark(5),
-        reading: reading('ready', mark(7, null, RECORD_3, RECORD, RECORD_2), null),
+        reading: reading('ready', unasked(mark(7, null, RECORD_3, RECORD, RECORD_2)), null),
     },
     {
         name: 'the record that was replaced, served again with a higher version and its old yes',
@@ -290,6 +317,7 @@ cases.push(
         reading: reading('again', mark(1, 9, RECORD_2, RECORD)),
     },
     {
+        me: TABLET,
         name: 'a record that says nothing of the one known here, with a yes of its own: a new one replaces both',
         row: row(
             9,
@@ -313,6 +341,7 @@ cases.push(
         },
     },
     {
+        me: TABLET,
         name: 'a later app’s record below the version seen is still never written over',
         row: row(1, { version: 2 }),
         mark: mark(5, 1),
@@ -322,6 +351,7 @@ cases.push(
 );
 
 cases.push({
+    me: TABLET,
     name: 'the first record and the yes to its question in one write; one shown on a record is not its own',
     row: null,
     mark: null,
@@ -339,6 +369,21 @@ cases.push({
             full: false,
             mark: mark(1, null, RECORD_2),
         },
+    },
+});
+
+cases.push({
+    me: TABLET,
+    name: 'a yes that waited since before there was a record doesn’t stand in one started over another',
+    row: row(5, null),
+    mark: mark(4, 5),
+    reading: reading('broken', mark(4, 5)),
+    change: {
+        changes: [
+            ...fresh,
+            { do: 'yes', ...SUMMER, who: LINK, shares: [], asked: { record: null, undone: 0 } },
+        ],
+        write: { ...started(5, RECORD).write, applied: [true, true, false] },
     },
 });
 
@@ -371,6 +416,7 @@ for (const [name, document] of [
     ['a yes to a person with a line more', yes({ who: `${SAM}\n`, seen: [] })],
     ['a yes to a person on no share', yes({ who: SAM })],
     ['a yes to a person on a share that is none', yes({ who: SAM, seen: ['1'] })],
+    ['a share made by a device that is none', yes({ who: SAM, seen: [], sharing: '1' })],
     ['a yes to a link without an id', yes({ who: 'link:' })],
     ['a family nobody was told in', record({ families: [{ id: FAMILY_ID }] })],
     ['half a character', withField('"\\ud800"')],
@@ -387,7 +433,7 @@ for (const [name, document] of [
 cases.push({
     name: 'nested as deep as the two can read',
     row: row(5, withField(nested(126))),
-    mark: null,
+    mark: mark(5),
     reading: reading('ready', mark(5)),
 });
 
@@ -434,8 +480,25 @@ covered(
     ALONE,
 );
 covered(
-    'a person whose share is still being made',
+    'a person another device was making a share for: whose this one is, nobody can say',
+    { folders: [yeses(SUMMER, { who: SAM, seen: [], sharing: TABLET })] },
+    sam(ask(0, seen(SAM, SHARE))),
+    ALONE,
+);
+covered(
+    'the next share of a person, made by another device: the one before still holds',
+    { folders: [yeses(SUMMER, { who: SAM, seen: [SHARE], sharing: TABLET })] },
+    sam(go([SAM])),
+    sam(ask(0, seen(SAM, SHARE_2)), SHARE_2),
+);
+covered(
+    'a yes that names no share and no device covers nobody',
     { folders: [yeses(SUMMER, { who: SAM, seen: [] })] },
+    sam(ask(0, seen(SAM, SHARE))),
+);
+covered(
+    'a person this device is making a share for',
+    { folders: [yeses(SUMMER, { who: SAM, seen: [], sharing: PHONE })] },
     sam(go([SAM], [filled(SHARE)])),
     ALONE,
 );
@@ -454,6 +517,58 @@ covered(
     sam(go([SAM])),
 );
 
+cases.push(
+    {
+        name: 'a device that has just met the record asks, whatever it says: it may be an old version of it',
+        row: row(5, record(samSaw)),
+        mark: null,
+        reading: reading('ready', unasked(mark(5))),
+        checks: [
+            ALONE,
+            sam(askFirst(RECORD, 0)),
+            check(askFirst(RECORD, 0, seen(NORA, SHARE_3)), seen(SAM, SHARE), seen(NORA, SHARE_3)),
+        ],
+        change: {
+            // The answer: its yes says nothing new, and this device goes by the record from now on.
+            changes: [
+                {
+                    do: 'yes',
+                    ...SUMMER,
+                    who: SAM,
+                    shares: [SHARE],
+                    asked: { record: RECORD, undone: 0 },
+                },
+                { do: 'agree', asked: { record: RECORD, undone: 0 } },
+            ],
+            write: { document: null, over: 5, applied: [true, true], full: false, mark: mark(5) },
+        },
+    },
+    {
+        name: 'it asks until it has its answer, and an answer to an older question is none',
+        row: row(6, record({ ...samSaw, undone: 1 })),
+        mark: unasked(mark(5)),
+        reading: reading('ready', unasked(mark(6))),
+        checks: [sam(askFirst(RECORD, 1))],
+        change: {
+            changes: [
+                { do: 'device', name: 'iPhone', to: [SUMMER] },
+                { do: 'agree', asked: { record: RECORD, undone: 0 } },
+            ],
+            write: {
+                document: record({
+                    ...samSaw,
+                    undone: 1,
+                    devices: [device(PHONE, 'iPhone', SUMMER)],
+                }),
+                over: 6,
+                applied: [true, false],
+                full: false,
+                mark: unasked(mark(7)),
+            },
+        },
+    },
+);
+
 /* ---- News of a family ---- */
 
 cases.push(
@@ -466,7 +581,7 @@ cases.push(
                 families: [{ id: FAMILY_ID, told: [SAM_ID] }],
             }),
         ),
-        mark: null,
+        mark: mark(5),
         reading: reading('ready', mark(5)),
         news: [
             { family: FAMILY_ID, members: [SAM_ID, NORA_ID, NORA_ID], news: [NORA_ID] },
@@ -536,12 +651,19 @@ const sayYes = (who: string, undone: number, ...shares: string[]): BackupChange 
 });
 const takeBack = (who: string): BackupChange => ({ do: 'take-back', ...SUMMER, who });
 const samSeen = (...seen: string[]) => ({ folders: [yeses(SUMMER, { who: SAM, seen })] });
+const sharing = (sharing: string, ...seen: string[]) => ({
+    folders: [yeses(SUMMER, { who: SAM, seen, sharing })],
+});
 
 changed(
     'a yes before the share, and to a link and a family',
     {},
     [sayYes(SAM, 0), sayYes(LINK, 0), sayYes(FAMILY, 0)],
-    { folders: [yeses(SUMMER, { who: SAM, seen: [] }, { who: LINK }, { who: FAMILY })] },
+    {
+        folders: [
+            yeses(SUMMER, { who: SAM, seen: [], sharing: PHONE }, { who: LINK }, { who: FAMILY }),
+        ],
+    },
 );
 changed(
     'a yes to somebody shared with again keeps the shares it was seen on',
@@ -550,10 +672,10 @@ changed(
     samSeen(SHARE, SHARE_2),
 );
 changed(
-    'a yes before the next share: the ones that ended would never let it hold',
+    'a yes before the next share, beside the ones it was seen on',
     samSeen(SHARE),
     [sayYes(SAM, 0)],
-    samSeen(),
+    sharing(PHONE, SHARE),
 );
 changed('the same yes again writes nothing', samSeen(SHARE), [sayYes(SAM, 0, SHARE)], null);
 changed(
@@ -582,13 +704,45 @@ changed(
     [false],
 );
 changed(
-    'taking back counts once, and only what was there',
+    'taking back',
     { undone: 3, ...samSeen(SHARE) },
-    [takeBack(SAM), takeBack(SAM), takeBack(LINK), sayYes(SAM, 3, SHARE), sayYes(NORA, 4, SHARE_3)],
+    [takeBack(SAM), sayYes(SAM, 3, SHARE), sayYes(NORA, 4, SHARE_3)],
     { undone: 4, folders: [yeses(SUMMER, { who: NORA, seen: [SHARE_3] })] },
-    [true, true, true, false, true],
+    [true, false, true],
 );
-changed('the share a yes waited for', samSeen(), [filled(SHARE)], samSeen(SHARE));
+changed(
+    'a no where there was no yes counts: one that waited offline comes too late',
+    { undone: 3 },
+    [takeBack(SAM), sayYes(SAM, 3, SHARE)],
+    { undone: 4 },
+    [true, false],
+);
+changed('the share this device made', sharing(PHONE), [filled(SHARE)], samSeen(SHARE));
+changed(
+    'a share that was changed, not made: the server keeps its id',
+    sharing(PHONE, SHARE),
+    [filled(SHARE)],
+    samSeen(SHARE),
+);
+changed(
+    'a share another device is making isn’t named by this one, who can’t know it is that one',
+    sharing(TABLET),
+    [filled(SHARE)],
+    null,
+    [false],
+);
+changed(
+    'another share the yes covers is named, and what the other device is making stays open',
+    sharing(TABLET, SHARE),
+    [filled(SHARE_2, SHARE)],
+    sharing(TABLET, SHARE, SHARE_2),
+);
+changed(
+    'asked instead, the person says yes: the share is named, whoever made it',
+    sharing(TABLET),
+    [sayYes(SAM, 0, SHARE)],
+    sharing(TABLET, SHARE),
+);
 changed(
     'a share is named only on a yes that covers it',
     samSeen(SHARE),
@@ -597,7 +751,14 @@ changed(
     [false, false],
 );
 const waiting = {
-    folders: [yeses(SUMMER, { who: SAM, seen: [] }, { who: NORA, seen: [SHARE_3] }, { who: LINK })],
+    folders: [
+        yeses(
+            SUMMER,
+            { who: SAM, seen: [], sharing: PHONE },
+            { who: NORA, seen: [SHARE_3], sharing: TABLET },
+            { who: LINK },
+        ),
+    ],
 };
 const tidy = (...devices: string[]): BackupChange => ({
     do: 'tidy',
@@ -650,7 +811,7 @@ changed(
 changed(
     'a device that moved to another folder takes no yes along',
     oneDevice,
-    [{ do: 'device', id: PHONE, name: 'iPhone', to: [CAMERA] }],
+    [{ do: 'device', name: 'iPhone', to: [CAMERA] }],
     { undone: 2, devices: [device(PHONE, 'iPhone', CAMERA)] },
 );
 changed('the device list isn’t known: no device goes', twoDevices, [tidy()], null);
@@ -675,7 +836,7 @@ changed(
     'what this app doesn’t know stays where it is',
     later,
     [
-        { do: 'device', id: PHONE, name: 'iPhone', to: [SUMMER, CAMERA] },
+        { do: 'device', name: 'iPhone', to: [SUMMER, CAMERA] },
         sayYes(LINK, 0),
         sayYes(SAM, 0),
         tidy(),
@@ -688,7 +849,11 @@ changed(
         folders: [
             {
                 ...later.folders[0],
-                yes: [{ who: 'team:1' }, { who: LINK, until: 'May' }, { who: SAM, seen: [] }],
+                yes: [
+                    { who: 'team:1' },
+                    { who: LINK, until: 'May' },
+                    { who: SAM, seen: [], sharing: PHONE },
+                ],
             },
         ],
     },

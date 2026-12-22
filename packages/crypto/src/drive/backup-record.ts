@@ -21,9 +21,9 @@ import { encode } from '../primitives/keys';
 export const BACKUP_DOCUMENT = 'backup';
 const VERSION = 1;
 /*
- * How long a yes may stand without its share, by the server's clock. A yes is saved before the share is
- * made, and the server makes the share's id, so for a moment there is none to name. An app that ended in
- * between leaves one behind; past this it goes.
+ * A yes is saved before the share is made, and the server makes the share's id, so for a moment there is
+ * none to name: until then only the device that is sharing goes by it. An app that ended in between leaves
+ * one behind, which is cleared away after this long. Only tidying: the time is the server's word.
  */
 export const BACKUP_SHARE_WAIT_SECONDS = 600;
 
@@ -38,12 +38,14 @@ export type BackupRow =
     | { version: number; document: unknown; age: number | null };
 /*
  * What this device keeps of the record between reads. `version`: the newest it opened. `id`: which record
- * that was. `past`: the records that one replaced. `unread`: the version it couldn't use at the last read,
- * so that one bad read decides nothing.
+ * that was. `agreed`: the person has said on this device who may see new photos, since it met that record.
+ * `past`: the records that one replaced. `unread`: the version it couldn't use at the last read, so that
+ * one bad read decides nothing.
  */
 export type BackupMark = {
     version: number;
     id: string | null;
+    agreed: boolean;
     past: string[];
     unread: number | null;
 };
@@ -73,36 +75,45 @@ export type BackupReading = {
     startedBy: string | null;
     /* The row's version, 0 for none: what a write replaces. */
     version: number;
-    /* For the functions below alone. `record`: null unless `ready`. `past`: what a new one replaces. */
+    /* For the functions below alone. `me`: this device. `record`: null unless `ready`. `past`: what a new one replaces. */
     readonly record: BackupRecord | null;
     readonly past: readonly string[];
     readonly age: number | null;
+    readonly me: string;
 };
 /* What a question was shown on: the record, null while there is none, and what was taken back in it by then. */
 export type BackupAsked = { record: string | null; undone: number };
 export type BackupVerdict =
     /* Back up, naming `audience`. `seen`: changes to save with the next write, not worth waiting for. */
     | { do: 'go'; audience: string[]; seen: BackupChange[] }
-    /* Ask about these. A yes carries `asked`. */
-    | { do: 'ask'; who: BackupViewer[]; asked: BackupAsked }
+    /*
+     * Ask. `who`: the ones without a yes. `first`: this device has just met the record, and can't tell an
+     * old version of it from the newest. So it asks about everyone who can open the folder, whatever the
+     * record says, and once for all its folders that others can open. The answer is a yes for each of
+     * them, and `agree`. A yes carries `asked`.
+     */
+    | { do: 'ask'; who: BackupViewer[]; first: boolean; asked: BackupAsked }
     /* `unknown`: a kind of viewer this app doesn't know. */
     | { do: 'wait'; why: Exclude<BackupState, 'ready' | 'new'> | 'unknown' };
 export type BackupChange =
     /* A new record: the first, or in place of one that couldn't be used twice. */
-    | { do: 'start'; id: string; by: string }
+    | { do: 'start'; id: string }
     /* This device's entry, whole. */
-    | { do: 'device'; id: string; name: string; to: readonly BackupPlace[] }
+    | { do: 'device'; name: string; to: readonly BackupPlace[] }
     | { do: 'drop-device'; id: string }
-    /* `shares` empty: the share is still to be made. */
+    /* `shares` empty: this device is about to make the share, and names it with `seen` once it is there. */
     | ({ do: 'yes'; who: string; shares: readonly string[]; asked: BackupAsked } & BackupPlace)
+    /* A no as well, where there was no yes: one that is still on its way must not land after it. */
     | ({ do: 'take-back'; who: string } & BackupPlace)
-    /* Shares a yes covers and doesn't name yet (BackupVerdict's `seen`). */
+    /* The answer to a `first` question, beside its yeses. */
+    | { do: 'agree'; asked: BackupAsked }
+    /* The share this device made, or ones a yes covers and doesn't name yet (BackupVerdict's `seen`). */
     | ({ do: 'seen'; who: string; shares: readonly string[] } & BackupPlace)
     /* Members the person has been told of, and ones who are in the family no more. */
     | { do: 'told'; family: string; add: readonly string[]; gone: readonly string[] }
     /*
      * Drops the devices that aren't among `devices`, the account's own (null if not known), and each yes
-     * that has waited too long for its share: after any `seen` of the same write, which gives it one.
+     * whose share never came: after any `seen` of the same write, which names one.
      */
     | { do: 'tidy'; devices: readonly string[] | null };
 export type BackupWrite = {
@@ -113,13 +124,17 @@ export type BackupWrite = {
     applied: boolean[];
     /* It would pass the document's limit: nothing was changed. */
     full: boolean;
-    /* To be kept once the server took it: a record started over an older row has a lower version than before. */
+    /*
+     * To be kept once the server took it, or at once where there is nothing to send. A record started over
+     * an older row has a lower version than before.
+     */
     mark: BackupMark | null;
 };
 
 /* ---- The document ---- */
 
-type Yes = { who: string; seen?: string[] };
+/* `sharing`: the device that is making the next share of theirs. */
+type Yes = { who: string; seen?: string[]; sharing?: string };
 type Folder = BackupPlace & { yes: Yes[] };
 type Device = { id: string; name: string; to: BackupPlace[] };
 type Family = { id: string; told: string[] };
@@ -155,7 +170,9 @@ const isYes = (value: unknown): value is Yes =>
     isObject(value) &&
     typeof value.who === 'string' &&
     (!KNOWN.test(value.who) || isKnown(value.who)) &&
-    (value.who.startsWith('person:') ? isList(value.seen, isUuid) : true);
+    (value.who.startsWith('person:')
+        ? isList(value.seen, isUuid) && (value.sharing === undefined || isUuid(value.sharing))
+        : true);
 const isFolder = (value: unknown): value is Folder =>
     isPlace(value) && isList((value as Partial<Folder>).yes, isYes);
 const isDevice = (value: unknown): value is Device =>
@@ -200,12 +217,21 @@ const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a,
  * One answer of the server, read. Everything below is asked of this, never of the row again: the mark it
  * returns already counts this read, and one bad answer looked at twice would pass for two.
  */
-export function readBackupRecord(row: BackupRow, mark: BackupMark | null): BackupReading {
+export function readBackupRecord(
+    row: BackupRow,
+    mark: BackupMark | null,
+    me: string,
+): BackupReading {
     const version = row === 'no-answer' ? 0 : (row?.version ?? 0);
-    const known = { version: mark?.version ?? 0, id: mark?.id ?? null, past: mark?.past ?? [] };
+    const known = {
+        version: mark?.version ?? 0,
+        id: mark?.id ?? null,
+        agreed: mark?.agreed ?? false,
+        past: mark?.past ?? [],
+    };
     const past = known.id ? union(known.past, [known.id]) : known.past;
     const age = row === 'no-answer' ? null : (row?.age ?? null);
-    const none = { restarted: false, startedBy: null, version, record: null, past, age };
+    const none = { restarted: false, startedBy: null, version, record: null, past, age, me };
     // Twice at one version before it is believed: a bad answer may be the only one of its kind.
     const unusable = (state: 'older' | 'broken', others: string[] = []): BackupReading => ({
         ...none,
@@ -238,6 +264,7 @@ export function readBackupRecord(row: BackupRow, mark: BackupMark | null): Backu
         mark: {
             version,
             id: record.id,
+            agreed: known.agreed && known.id === record.id,
             past: union(known.past, record.replaces),
             unread: null,
         },
@@ -249,6 +276,7 @@ export function readBackupRecord(row: BackupRow, mark: BackupMark | null): Backu
         record,
         past,
         age,
+        me,
     };
 }
 
@@ -256,10 +284,10 @@ const samePlace = (a: BackupPlace) => (b: BackupPlace) =>
     a.space === b.space && a.folder === b.folder;
 const yesTo = (record: BackupRecord, place: BackupPlace, who: string) =>
     record.folders.find(samePlace(place))?.yes.find((yes) => yes.who === who);
-/* A person's yes holds while one of the shares it was seen on is live, or while it waits for its first. */
-function covers(yes: Yes, shares: readonly string[]) {
+/* A person's yes holds while one of the shares it was seen on is live, and for the device making the next. */
+function covers(yes: Yes, shares: readonly string[], me: string) {
     const seen = seenOn(yes);
-    return !seen?.length || seen.some((share) => shares.includes(share));
+    return !seen || yes.sharing === me || seen.some((share) => shares.includes(share));
 }
 /* The shares a person's yes names; nobody else's yes names any. */
 const seenOn = (yes: Yes) => (yes.who.startsWith('person:') ? yes.seen! : null);
@@ -275,17 +303,19 @@ export function checkBackupFolder(
 ): BackupVerdict {
     // Nobody but its owner: the server is told so, and refuses if it isn't so.
     if (!open.length) return { do: 'go', audience: [], seen: [] };
-    const { state, record } = reading;
+    const { state, record, me } = reading;
     if (state !== 'ready' && state !== 'new') return { do: 'wait', why: state };
     if (open.some(({ who }) => !isKnown(who))) return { do: 'wait', why: 'unknown' };
     const asked = open.filter(({ who, shares }) => {
         const yes = record && yesTo(record, place, who);
-        return !yes || !covers(yes, shares);
+        return !yes || !covers(yes, shares, me);
     });
-    if (asked.length)
+    const first = state === 'ready' && !reading.mark!.agreed;
+    if (asked.length || first)
         return {
             do: 'ask',
             who: asked,
+            first,
             asked: { record: record?.id ?? null, undone: record?.undone ?? 0 },
         };
     return {
@@ -331,24 +361,28 @@ function requireWho(change: { who: string; shares?: readonly string[] } & Backup
 }
 
 /*
- * Makes one change on `record`, in place, and says whether it stands. `age`: how old the record is that
- * was read. `started`: this write starts it.
+ * Makes one change on `record`, in place, and says whether it stands. `shown`: the record a question has
+ * to have been shown on.
  */
 function apply(
     record: BackupRecord,
     change: Exclude<BackupChange, { do: 'start' }>,
-    age: number | null,
-    started: boolean,
+    { age, me }: BackupReading,
+    shown: string | null | undefined,
 ): boolean {
+    // Another record, or something was taken back in it since the question was shown.
+    const stands = (asked: BackupAsked) => {
+        if (asked.record !== null) requireIds(asked.record);
+        return asked.record === shown && asked.undone === record.undone;
+    };
     switch (change.do) {
         case 'device': {
-            requireIds(change.id);
             if (!isList(change.to, isPlace) || !isWhole(change.name))
                 throw new CryptoError('This device’s backup entry isn’t valid.');
-            const was = record.devices.find(({ id }) => id === change.id);
+            const was = record.devices.find(({ id }) => id === me);
             const to = change.to.map((place) => was?.to.find(samePlace(place)) ?? pick(place));
             if (was) Object.assign(was, { name: change.name, to });
-            else record.devices.push({ id: change.id, name: change.name, to });
+            else record.devices.push({ id: me, name: change.name, to });
             return true;
         }
         case 'drop-device':
@@ -357,39 +391,34 @@ function apply(
             return true;
         case 'yes': {
             requireWho(change);
-            requireIds(...(change.asked.record === null ? [] : [change.asked.record]));
-            // Another record, or something was taken back in it since the question was shown.
-            if (change.asked.record !== (started ? null : record.id)) return false;
-            if (change.asked.undone !== record.undone) return false;
+            if (!stands(change.asked)) return false;
             if (!record.devices.some(({ to }) => to.some(samePlace(change)))) return false;
             let folder = record.folders.find(samePlace(change));
             if (!folder) record.folders.push((folder = { ...pick(change), yes: [] }));
-            const yes = folder.yes.find(({ who }) => who === change.who);
+            let yes = folder.yes.find(({ who }) => who === change.who);
             const person = change.who.startsWith('person:');
-            if (!yes)
-                folder.yes.push({
-                    who: change.who,
-                    ...(person && { seen: union(change.shares, []) }),
-                });
-            else if (person)
-                // With none named, the next share is meant, whatever the ones before.
-                yes.seen = change.shares.length ? union(yes.seen!, change.shares) : [];
+            if (!yes) folder.yes.push((yes = { who: change.who, ...(person && { seen: [] }) }));
+            if (!person) return true;
+            if (change.shares.length) yes.seen = union(yes.seen!, change.shares);
+            else yes.sharing = me;
             return true;
         }
         case 'take-back': {
             requireWho(change);
             const folder = record.folders.find(samePlace(change));
-            if (!folder?.yes.some(({ who }) => who === change.who)) return true;
-            folder.yes = folder.yes.filter(({ who }) => who !== change.who);
+            if (folder) folder.yes = folder.yes.filter(({ who }) => who !== change.who);
             record.undone += 1;
             return true;
         }
+        case 'agree':
+            return stands(change.asked);
         case 'seen': {
             requireWho(change);
             const yes = yesTo(record, change, change.who);
             const seen = yes && seenOn(yes);
-            if (!seen || !covers(yes, change.shares)) return false;
+            if (!seen || !covers(yes, change.shares, me)) return false;
             yes.seen = union(seen, change.shares);
+            if (yes.sharing === me) delete yes.sharing;
             return true;
         }
         case 'told': {
@@ -404,8 +433,10 @@ function apply(
             const { devices } = change;
             if (devices) record.devices = record.devices.filter(({ id }) => devices.includes(id));
             if (age !== null && age >= BACKUP_SHARE_WAIT_SECONDS)
-                for (const folder of record.folders)
+                for (const folder of record.folders) {
+                    for (const yes of folder.yes) if (seenOn(yes)) delete yes.sharing;
                     folder.yes = folder.yes.filter((yes) => seenOn(yes)?.length !== 0);
+                }
             return true;
         }
     }
@@ -416,29 +447,37 @@ function apply(
  * the row it has now, read anew.
  */
 export function changeBackupRecord(
-    { state, version: over, record: held, mark, past, age }: BackupReading,
+    reading: BackupReading,
     changes: readonly BackupChange[],
 ): BackupWrite {
+    const { state, version: over, record: held, past, me } = reading;
+    let mark = reading.mark;
+    requireIds(me);
     const before = held && JSON.stringify(held);
     // A copy: what was read stays as it was, for another question or a second write.
     let record = held && (JSON.parse(before!) as BackupRecord);
-    let started = false;
+    // A yes from before there was a record stands in the first one, and in none started over another.
+    let shown: string | null | undefined = held?.id;
     const applied = changes.map((change) => {
-        if (change.do !== 'start') return record !== null && apply(record, change, age, started);
-        requireIds(change.id, change.by);
+        if (change.do !== 'start') {
+            const stands = record !== null && apply(record, change, reading, shown);
+            if (change.do === 'agree' && stands && mark) mark = { ...mark, agreed: true };
+            return stands;
+        }
+        requireIds(change.id);
         if (record || !['new', 'older', 'broken'].includes(state)) return false;
-        const { id, by } = change;
         record = {
             version: 1,
-            id,
-            by,
+            id: change.id,
+            by: me,
             replaces: [...past],
             undone: 0,
             devices: [],
             folders: [],
             families: [],
         };
-        return (started = true);
+        if (state === 'new') shown = null;
+        return true;
     });
     if (!record) return { document: null, over, applied, full: false, mark };
     const now: BackupRecord = record;
@@ -450,10 +489,17 @@ export function changeBackupRecord(
     const text = JSON.stringify(now);
     if (text === before) return { document: null, over, applied, full: false, mark };
     if (new TextEncoder().encode(text).length > DOCUMENT_MAX_BYTES)
-        return { document: null, over, applied: changes.map(() => false), full: true, mark };
+        return {
+            document: null,
+            over,
+            applied: changes.map(() => false),
+            full: true,
+            mark: reading.mark,
+        };
     const written = {
         version: over + 1,
         id: now.id,
+        agreed: held === null || mark!.agreed,
         past: union(mark?.past ?? [], now.replaces),
         unread: null,
     };

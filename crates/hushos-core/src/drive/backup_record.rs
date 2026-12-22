@@ -26,10 +26,10 @@ use std::sync::Arc;
 const VERSION: u64 = 1;
 const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-/// How long a yes may stand without its share, by the server's clock. A yes is
-/// saved before the share is made, and the server makes the share's id, so for
-/// a moment there is none to name. An app that ended in between leaves one
-/// behind; past this it goes.
+/// A yes is saved before the share is made, and the server makes the share's
+/// id, so for a moment there is none to name: until then only the device that
+/// is sharing goes by it. An app that ended in between leaves one behind, which
+/// is cleared away after this long. Only tidying: the time is the server's word.
 const SHARE_WAIT_SECONDS: u64 = 600;
 
 /* ------------------------------------------------------------------ */
@@ -58,6 +58,9 @@ pub struct BackupMark {
     pub version: u64,
     /// Which record that was.
     pub id: Option<String>,
+    /// The person has said on this device who may see new photos, since it met
+    /// that record.
+    pub agreed: bool,
     /// The records that one replaced.
     pub past: Vec<String>,
     /// The version it couldn't use at the last read, so that one bad read
@@ -116,8 +119,12 @@ pub enum BackupVerdict {
     /// Back up, naming `audience`. `seen`: changes to save with the next
     /// write, not worth waiting for.
     Go { audience: Vec<String>, seen: Vec<BackupChange> },
-    /// Ask about these. A yes carries `asked`.
-    Ask { who: Vec<BackupViewer>, asked: BackupAsked },
+    /// Ask. `who`: the ones without a yes. `first`: this device has just met
+    /// the record, and can't tell an old version of it from the newest. So it
+    /// asks about everyone who can open the folder, whatever the record says,
+    /// and once for all its folders that others can open. The answer is a yes
+    /// for each of them, and `Agree`. A yes carries `asked`.
+    Ask { who: Vec<BackupViewer>, first: bool, asked: BackupAsked },
     /// The record can't be gone by, for this reason.
     Wait { state: BackupState },
     /// A kind of viewer this app doesn't know can open the folder.
@@ -128,32 +135,38 @@ pub enum BackupVerdict {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BackupChange {
     /// A new record: the first, or in place of one that couldn't be used
-    /// twice. `by`: this device.
+    /// twice.
     Start {
         id: String,
-        by: String,
     },
     /// This device's entry, whole.
     Device {
-        id: String,
         name: String,
         to: Vec<BackupPlace>,
     },
     DropDevice {
         id: String,
     },
-    /// `shares` empty: the share is still to be made.
+    /// `shares` empty: this device is about to make the share, and names it
+    /// with `Seen` once it is there.
     Yes {
         place: BackupPlace,
         who: String,
         shares: Vec<String>,
         asked: BackupAsked,
     },
+    /// A no as well, where there was no yes: one that is still on its way must
+    /// not land after it.
     TakeBack {
         place: BackupPlace,
         who: String,
     },
-    /// Shares a yes covers and doesn't name yet (`BackupVerdict::Go`'s `seen`).
+    /// The answer to a `first` question, beside its yeses.
+    Agree {
+        asked: BackupAsked,
+    },
+    /// The share this device made, or ones a yes covers and doesn't name yet
+    /// (`BackupVerdict::Go`'s `seen`).
     Seen {
         place: BackupPlace,
         who: String,
@@ -167,8 +180,8 @@ pub enum BackupChange {
         gone: Vec<String>,
     },
     /// Drops the devices that aren't among `devices`, the account's own (none
-    /// if not known), and each yes that has waited too long for its share:
-    /// after any `Seen` of the same write, which gives it one.
+    /// if not known), and each yes whose share never came: after any `Seen` of
+    /// the same write, which names one.
     Tidy {
         devices: Option<Vec<String>>,
     },
@@ -185,8 +198,8 @@ pub struct BackupWrite {
     pub applied: Vec<bool>,
     /// It would pass the document's limit: nothing was changed.
     pub full: bool,
-    /// To be kept once the server took it: a record started over an older row
-    /// has a lower version than before.
+    /// To be kept once the server took it, or at once where there is nothing to
+    /// send. A record started over an older row has a lower version than before.
     pub mark: Option<BackupMark>,
 }
 
@@ -237,7 +250,9 @@ fn is_place(value: &Value) -> bool {
 fn is_yes(value: &Value) -> bool {
     let Some(who) = value["who"].as_str() else { return false };
     (known_kind(who).is_none() || is_known(who))
-        && (!who.starts_with("person:") || list_of(&value["seen"], is_id))
+        && (!who.starts_with("person:")
+            || list_of(&value["seen"], is_id)
+                && (value.get("sharing").is_none() || uuid_at(value, "sharing")))
 }
 fn is_folder(value: &Value) -> bool {
     is_place(value) && list_of(&value["yes"], is_yes)
@@ -294,13 +309,11 @@ fn yes_to<'a>(record: &'a Value, place: &BackupPlace, who: &str) -> Option<&'a V
     let folder = list(record, "folders").iter().find(|folder| at_place(place, folder))?;
     list(folder, "yes").iter().find(|yes| text(yes, "who") == who)
 }
-/* A person's yes holds while one of the shares it was seen on is live, or while it waits for its first. */
-fn covers(yes: &Value, shares: &[String]) -> bool {
-    if !text(yes, "who").starts_with("person:") {
-        return true;
-    }
-    let seen = strings(yes, "seen");
-    seen.is_empty() || seen.iter().any(|share| shares.contains(share))
+/* A person's yes holds while one of the shares it was seen on is live, and for the device making the next. */
+fn covers(yes: &Value, shares: &[String], me: &str) -> bool {
+    !text(yes, "who").starts_with("person:")
+        || yes["sharing"].as_str() == Some(me)
+        || strings(yes, "seen").iter().any(|share| shares.contains(share))
 }
 fn said_yes_to_family(record: &Value, family: &str) -> bool {
     let who = format!("family:{family}");
@@ -338,14 +351,18 @@ pub struct BackupReading {
     /// What a new record replaces.
     past: Vec<String>,
     age: Option<u64>,
+    /// This device.
+    me: String,
 }
 
 /// Reads the server's answer against what this device keeps of earlier ones.
+/// `me`: this device's id in the account.
 ///
 /// ```
 /// use hushos_core::*;
 /// // None yet, and this device never saw one: a private folder needs no record.
-/// let reading = backup_record_read(BackupRow::Missing, None);
+/// let me = "11111111-0000-4000-8000-000000000001".to_owned();
+/// let reading = backup_record_read(BackupRow::Missing, None, me);
 /// assert_eq!(reading.state(), BackupState::New);
 /// let place = BackupPlace { space: "s".into(), folder: "f".into() };
 /// assert_eq!(
@@ -354,11 +371,11 @@ pub struct BackupReading {
 /// );
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn backup_record_read(row: BackupRow, mark: Option<BackupMark>) -> Arc<BackupReading> {
-    Arc::new(read(row, mark))
+pub fn backup_record_read(row: BackupRow, mark: Option<BackupMark>, me: String) -> Arc<BackupReading> {
+    Arc::new(read(row, mark, me))
 }
 
-fn read(row: BackupRow, mark: Option<BackupMark>) -> BackupReading {
+fn read(row: BackupRow, mark: Option<BackupMark>, me: String) -> BackupReading {
     let served = match &row {
         BackupRow::Served { version, .. } => *version,
         _ => 0,
@@ -367,7 +384,13 @@ fn read(row: BackupRow, mark: Option<BackupMark>) -> BackupReading {
         BackupRow::Served { age, .. } => *age,
         _ => None,
     };
-    let known = mark.clone().unwrap_or(BackupMark { version: 0, id: None, past: vec![], unread: None });
+    let known = mark.clone().unwrap_or(BackupMark {
+        version: 0,
+        id: None,
+        agreed: false,
+        past: vec![],
+        unread: None,
+    });
     let past = union(&known.past, known.id.as_slice());
     let plain = |state, mark| BackupReading {
         state,
@@ -378,6 +401,7 @@ fn read(row: BackupRow, mark: Option<BackupMark>) -> BackupReading {
         record: None,
         past: past.clone(),
         age,
+        me: me.clone(),
     };
     // Twice at one version before it is believed: a bad answer may be the only one of its kind.
     let unusable = |state, others: &[String]| {
@@ -414,8 +438,13 @@ fn read(row: BackupRow, mark: Option<BackupMark>) -> BackupReading {
         .iter()
         .find(|device| restarted && text(device, "id") == text(&record, "by"))
         .map(|device| text(device, "name").to_owned());
-    let after =
-        BackupMark { version: served, id: Some(own), past: union(&known.past, &replaces), unread: None };
+    let after = BackupMark {
+        version: served,
+        agreed: known.agreed && known.id.as_ref() == Some(&own),
+        id: Some(own),
+        past: union(&known.past, &replaces),
+        unread: None,
+    };
     BackupReading { restarted, started_by, record: Some(record), ..plain(BackupState::Ready, Some(after)) }
 }
 
@@ -460,16 +489,17 @@ impl BackupReading {
         };
         let asked: Vec<BackupViewer> = open
             .iter()
-            .filter(|viewer| !yes(viewer).is_some_and(|yes| covers(yes, &viewer.shares)))
+            .filter(|viewer| !yes(viewer).is_some_and(|yes| covers(yes, &viewer.shares, &self.me)))
             .cloned()
             .collect();
-        if !asked.is_empty() {
+        let first = self.state == BackupState::Ready && !self.mark.as_ref().is_some_and(|mark| mark.agreed);
+        if !asked.is_empty() || first {
             let record = self.record.as_ref();
             let asked_on = BackupAsked {
                 record: record.map(|record| text(record, "id").to_owned()),
                 undone: record.and_then(|record| count(&record["undone"])).unwrap_or(0),
             };
-            return BackupVerdict::Ask { who: asked, asked: asked_on };
+            return BackupVerdict::Ask { who: asked, first, asked: asked_on };
         }
         let seen = open
             .iter()
@@ -508,33 +538,46 @@ impl BackupReading {
     /// The record with these changes made on it. When the server answers
     /// `stale`, the same changes are made on the row it has now, read anew.
     pub fn change(&self, changes: Vec<BackupChange>) -> CoreResult<BackupWrite> {
+        require_ids([&self.me])?;
         let over = self.version;
+        let mut kept = self.mark.clone();
         let mut record = self.record.clone();
-        let mut started = false;
+        // A yes from before there was a record stands in the first one, and in none started over another.
+        let own = self.record.as_ref().map(|record| text(record, "id").to_owned());
+        let mut shown = own.as_deref().map(Shown::On).unwrap_or(Shown::Nowhere);
         let mut applied = Vec::with_capacity(changes.len());
         for change in changes {
             applied.push(match change {
-                BackupChange::Start { id, by } => {
-                    require_ids([&id, &by])?;
+                BackupChange::Start { id } => {
+                    require_ids([&id])?;
                     let may = record.is_none()
                         && matches!(self.state, BackupState::New | BackupState::Older | BackupState::Broken);
                     if may {
                         record = Some(json!({
-                            "version": VERSION, "id": id, "by": by, "replaces": self.past, "undone": 0,
+                            "version": VERSION, "id": id, "by": self.me, "replaces": self.past, "undone": 0,
                             "devices": [], "folders": [], "families": [],
                         }));
-                        started = true;
+                        if self.state == BackupState::New {
+                            shown = Shown::BeforeAny;
+                        }
                     }
                     may
                 }
                 change => match record.as_mut() {
-                    Some(record) => apply(record, change, self.age, started)?,
+                    Some(record) => {
+                        let agree = matches!(change, BackupChange::Agree { .. });
+                        let stands = apply(record, change, self, shown)?;
+                        if let (true, true, Some(mark)) = (agree, stands, kept.as_mut()) {
+                            mark.agreed = true;
+                        }
+                        stands
+                    }
                     None => false,
                 },
             });
         }
         let unchanged =
-            |applied| BackupWrite { document: None, over, applied, full: false, mark: self.mark.clone() };
+            |applied| BackupWrite { document: None, over, applied, full: false, mark: kept.clone() };
         let Some(mut now) = record else { return Ok(unchanged(applied)) };
         // A folder no device backs up to, and a family nobody said yes to, have nothing left to say.
         let whole = now.clone();
@@ -551,12 +594,13 @@ impl BackupReading {
         let document = now.to_string();
         if document.len() > DOCUMENT_MAX_BYTES {
             let applied = vec![false; applied.len()];
-            return Ok(BackupWrite { full: true, ..unchanged(applied) });
+            return Ok(BackupWrite { full: true, mark: self.mark.clone(), ..unchanged(applied) });
         }
         let past = self.mark.as_ref().map_or(&[][..], |mark| &mark.past);
         let mark = BackupMark {
             version: over + 1,
             id: Some(text(&now, "id").to_owned()),
+            agreed: self.record.is_none() || kept.as_ref().is_some_and(|mark| mark.agreed),
             past: union(past, &strings(&now, "replaces")),
             unread: None,
         };
@@ -591,18 +635,43 @@ fn yes_mut<'a>(record: &'a mut Value, place: &BackupPlace, who: &str) -> Option<
     list_mut(folder, "yes").iter_mut().find(|yes| text(yes, "who") == who)
 }
 
-/*
- * Makes one change on `record`, in place, and says whether it stands. `age`: how old the record is that was
- * read. `started`: this write starts it.
- */
-fn apply(record: &mut Value, change: BackupChange, age: Option<u64>, started: bool) -> CoreResult<bool> {
+/* The record a question has to have been shown on for its answer to stand. */
+#[derive(Clone, Copy)]
+enum Shown<'a> {
+    On(&'a str),
+    BeforeAny,
+    Nowhere,
+}
+/* Not where it is another record, or something was taken back in it since the question was shown. */
+fn answers(record: &Value, asked: &BackupAsked, shown: Shown) -> CoreResult<bool> {
+    require_ids(&asked.record)?;
+    let same = match shown {
+        Shown::On(id) => asked.record.as_deref() == Some(id),
+        Shown::BeforeAny => asked.record.is_none(),
+        Shown::Nowhere => false,
+    };
+    Ok(same && count(&record["undone"]) == Some(asked.undone))
+}
+fn without(yes: &mut Value, key: &str) {
+    if let Some(yes) = yes.as_object_mut() {
+        yes.remove(key);
+    }
+}
+
+/* Makes one change on `record`, in place, and says whether it stands. */
+fn apply(
+    record: &mut Value,
+    change: BackupChange,
+    reading: &BackupReading,
+    shown: Shown,
+) -> CoreResult<bool> {
+    let me = &reading.me;
     match change {
         BackupChange::Start { .. } => Ok(false),
-        BackupChange::Device { id, name, to } => {
-            require_ids([&id])?;
+        BackupChange::Device { name, to } => {
             require_ids(to.iter().flat_map(|place| [&place.space, &place.folder]))?;
             let devices = list_mut(record, "devices");
-            let at = devices.iter().position(|device| text(device, "id") == id);
+            let at = devices.iter().position(|device| text(device, "id") == me);
             let places: Vec<Value> = to
                 .iter()
                 .map(|place| {
@@ -616,7 +685,7 @@ fn apply(record: &mut Value, change: BackupChange, age: Option<u64>, started: bo
                     devices[at]["name"] = json!(name);
                     devices[at]["to"] = json!(places);
                 }
-                None => devices.push(json!({ "id": id, "name": name, "to": places })),
+                None => devices.push(json!({ "id": me, "name": name, "to": places })),
             }
             Ok(true)
         }
@@ -627,58 +696,51 @@ fn apply(record: &mut Value, change: BackupChange, age: Option<u64>, started: bo
         }
         BackupChange::Yes { place, who, shares, asked } => {
             require_who(&place, &who, &shares)?;
-            require_ids(&asked.record)?;
-            // Another record, or something was taken back in it since the question was shown.
-            let shown_on = if started { None } else { record["id"].as_str() };
-            if asked.record.as_deref() != shown_on || count(&record["undone"]) != Some(asked.undone) {
-                return Ok(false);
-            }
-            if !backs_up_to(record, &place) {
+            if !answers(record, &asked, shown)? || !backs_up_to(record, &place) {
                 return Ok(false);
             }
             let person = who.starts_with("person:");
-            if let Some(yes) = yes_mut(record, &place, &who) {
-                if person {
-                    // With none named, the next share is meant, whatever the ones before.
-                    let seen = if shares.is_empty() { vec![] } else { union(&strings(yes, "seen"), &shares) };
-                    yes["seen"] = json!(seen);
+            if yes_mut(record, &place, &who).is_none() {
+                let yes = if person { json!({ "who": who, "seen": [] }) } else { json!({ "who": who }) };
+                let folders = list_mut(record, "folders");
+                match folders.iter_mut().find(|folder| at_place(&place, folder)) {
+                    Some(folder) => list_mut(folder, "yes").push(yes),
+                    None => {
+                        folders.push(json!({ "space": place.space, "folder": place.folder, "yes": [yes] }));
+                    }
                 }
-                return Ok(true);
             }
-            let yes = if person {
-                json!({ "who": who, "seen": union(&shares, &[]) })
-            } else {
-                json!({ "who": who })
-            };
-            let folders = list_mut(record, "folders");
-            match folders.iter_mut().find(|folder| at_place(&place, folder)) {
-                Some(folder) => list_mut(folder, "yes").push(yes),
-                None => folders.push(json!({ "space": place.space, "folder": place.folder, "yes": [yes] })),
+            if let Some(yes) = yes_mut(record, &place, &who).filter(|_| person) {
+                if shares.is_empty() {
+                    yes["sharing"] = json!(me);
+                } else {
+                    yes["seen"] = json!(union(&strings(yes, "seen"), &shares));
+                }
             }
             Ok(true)
         }
         BackupChange::TakeBack { place, who } => {
             require_who(&place, &who, &[])?;
-            if yes_mut(record, &place, &who).is_none() {
-                return Ok(true);
-            }
-            if let Some(folder) =
-                list_mut(record, "folders").iter_mut().find(|folder| at_place(&place, folder))
-            {
+            let folders = list_mut(record, "folders");
+            if let Some(folder) = folders.iter_mut().find(|folder| at_place(&place, folder)) {
                 list_mut(folder, "yes").retain(|yes| text(yes, "who") != who);
             }
             record["undone"] = json!(count(&record["undone"]).unwrap_or(0) + 1);
             Ok(true)
         }
+        BackupChange::Agree { asked } => answers(record, &asked, shown),
         BackupChange::Seen { place, who, shares } => {
             require_who(&place, &who, &shares)?;
             if !who.starts_with("person:") {
                 return Ok(false);
             }
-            let Some(yes) = yes_mut(record, &place, &who).filter(|yes| covers(yes, &shares)) else {
+            let Some(yes) = yes_mut(record, &place, &who).filter(|yes| covers(yes, &shares, me)) else {
                 return Ok(false);
             };
             yes["seen"] = json!(union(&strings(yes, "seen"), &shares));
+            if yes["sharing"].as_str() == Some(me) {
+                without(yes, "sharing");
+            }
             Ok(true)
         }
         BackupChange::Told { family, add, gone } => {
@@ -700,10 +762,14 @@ fn apply(record: &mut Value, change: BackupChange, age: Option<u64>, started: bo
             if let Some(own) = devices {
                 list_mut(record, "devices").retain(|device| own.iter().any(|id| id == text(device, "id")));
             }
-            if age.is_some_and(|age| age >= SHARE_WAIT_SECONDS) {
+            if reading.age.is_some_and(|age| age >= SHARE_WAIT_SECONDS) {
                 for folder in list_mut(record, "folders") {
-                    list_mut(folder, "yes").retain(|yes| {
-                        !text(yes, "who").starts_with("person:") || !list(yes, "seen").is_empty()
+                    list_mut(folder, "yes").retain_mut(|yes| {
+                        if !text(yes, "who").starts_with("person:") {
+                            return true;
+                        }
+                        without(yes, "sharing");
+                        !list(yes, "seen").is_empty()
                     });
                 }
             }
