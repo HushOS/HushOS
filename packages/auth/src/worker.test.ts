@@ -1,5 +1,6 @@
 import { afterAll, expect, test, vi } from 'vitest';
 import { CryptoError } from '@hushos/crypto';
+import type * as Crypto from '@hushos/crypto';
 import { createBrowserCryptoTransport } from './crypto-transport';
 
 /*
@@ -9,7 +10,7 @@ import { createBrowserCryptoTransport } from './crypto-transport';
  */
 const { handle } = vi.hoisted(() => ({ handle: vi.fn() }));
 vi.mock('@hushos/crypto', async (actual) => ({
-    ...(await actual<typeof import('@hushos/crypto')>()),
+    ...(await actual<typeof Crypto>()),
     createCryptoSession: () => ({ handle, reset: () => {} }),
 }));
 afterAll(() => vi.unstubAllGlobals());

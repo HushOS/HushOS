@@ -198,7 +198,7 @@ describe('the device record', () => {
             folders: ['a'],
             envelope: expect.any(String),
         });
-        expect([...kept!.envelope!].sort()).toEqual(['x', 'y']);
+        expect(kept!.envelope!.split('').sort()).toEqual(['x', 'y']);
         expect(await store.state('someone', 'g')).toBeNull();
     });
 
