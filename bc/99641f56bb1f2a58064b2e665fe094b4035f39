@@ -1,0 +1,19 @@
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_50b5b0a4baf4c7::t_f57a90f4eb458a 846
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc99641f56bb1f2a58064b2e665fe094b4035f39",
+  "prompts": {},
+  "sessions": {
+    "s_50b5b0a4baf4c7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29cb4-6dcf-7233-ac7b-2d619db4d797",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
