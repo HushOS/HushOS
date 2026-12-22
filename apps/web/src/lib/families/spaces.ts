@@ -6,7 +6,7 @@ import {
     RotationUnopenedError,
     type DriveClient,
 } from '@hushos/drive/client';
-import type { Pin } from '@hushos/drive/trust';
+import { RECORD_UNSURE, type Pin } from '@hushos/drive/trust';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { deviceSession } from '@/lib/account/device-session';
@@ -174,14 +174,15 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
             return viewOf(current.state);
         },
         // Every record as the family's member list says (design 2.8); a check that throws is
-        // the client's to read as `unchecked`.
-        verify: async (at, nodes) => {
-            const { nodes: checked } = await authClient.rpc('groupVerify', {
+        // the client's to read as `unchecked`, or to refuse on (`sure`), so one without the list throws.
+        verify: async (at, nodes, sure) => {
+            const { loaded, nodes: checked } = await authClient.rpc('groupVerify', {
                 groupId,
                 workspaceId: at,
                 writers: await writersFor(userId, groupId),
                 nodes,
             });
+            if (sure && !loaded) throw new Error(RECORD_UNSURE);
             // A family taken on first use vouches for nobody's keys (2.6): its word reads `seen`.
             // Settings that can't be read count as first use: an under-claim, never an over-claim.
             const vouched = await familyCheckedOnAccount(userId, groupId).catch(() => false);

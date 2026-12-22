@@ -1225,7 +1225,7 @@ export function ImageEditor({
                   ) : failure ? (
                       <span
                           role="alert"
-                          className="min-w-0 truncate text-[13px] text-destructive"
+                          className="min-w-0 truncate text-[13px] text-destructive max-sm:hidden"
                           title={failure}
                       >
                           {failure}
@@ -1516,6 +1516,15 @@ export function ImageEditor({
     return (
         <>
             {header}
+            {failure && !finishing && (
+                // On a phone the header has no room for it beside Save and Close: said here instead.
+                <p
+                    role="alert"
+                    className="shrink-0 border-b border-rule px-5 py-2 text-[13px] text-destructive sm:hidden"
+                >
+                    {failure}
+                </p>
+            )}
             {body}
             <Dialog open={resizing !== null} onOpenChange={(open) => !open && setResizing(null)}>
                 <DialogContent className="sm:max-w-sm">
