@@ -218,7 +218,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     val looking = filterTag != null && tagged == null
     // The tags row stays away until there is a tag to show.
     val placesWithTags = tagPlaces.filter { state.tagsIn(it.workspaceId)?.tags?.isNotEmpty() == true }
-    val firstRun = !loading && state.recentsRead && model.searchesEverything() && state.nothingYet(model.searchable(), tagged = placesWithTags.isNotEmpty())
+    val firstRun = !loading && state.recentsRead == true && model.searchesEverything() && state.nothingYet(model.searchable(), tagged = placesWithTags.isNotEmpty())
     val heading = filterTag?.name ?: "Recent"
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -276,9 +276,12 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     // The empty word sits in the list under its heading, never over the rows above it.
                     if (rows.isEmpty() && !loading && !looking) item(key = "empty") {
                         val name = filterTag?.name
-                        // Nothing is called empty that wasn't read: when the server refuses the drive, its message stands alone.
-                        if (name != null) { if (state.recentsRead || carrying.isNullOrEmpty()) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6)) }
-                        else if (state.recentsRead) EmptyState("No recent files yet", modifier = Modifier.padding(top = AlpineSpace.S6))
+                        // Nothing is called empty that wasn't read, as when the server refuses the drive.
+                        if (name != null && (state.recentsRead == true || carrying.isNullOrEmpty())) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6))
+                        else if (state.recentsRead == true) EmptyState("No recent files yet", modifier = Modifier.padding(top = AlpineSpace.S6))
+                        else if (state.recentsRead == false) EmptyState("Couldn’t load your files", modifier = Modifier.padding(top = AlpineSpace.S6)) {
+                            Button(onClick = { model.refreshRecents(); model.refreshTags() }) { Text("Try again") }
+                        }
                     }
                     items(rows, key = { it.id }) { item ->
                         // Offline, a file that isn't on this phone can't open: it dims and says so.

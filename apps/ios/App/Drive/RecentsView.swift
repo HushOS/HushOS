@@ -171,15 +171,7 @@ struct HomeView: View {
             .onChange(of: tagFilter.map { store.registry(in: $0.workspace).standing($0.tagId) == nil }) { _, gone in
                 if gone == true { tagFilter = nil; tagged = [] }
             }
-            .task(id: store.sessionKey) {
-                let root = await store.loadRoot()
-                // Recent from this phone's copy first, before the top folder's listing and the server.
-                await store.showRecentsFromDevice()
-                if let root, store.folders[root] == nil { await store.refresh(folder: root) }
-                await store.refreshRecents()
-                await store.refreshTags()
-                loaded = true
-            }
+            .task(id: store.sessionKey) { await load() }
             // Each family folder's own list, as the families' checks open their folders: the tags row grows as they arrive.
             .task(id: store.tagPlaces.compactMap(\.workspace)) {
                 for place in store.tagPlaces where place.workspace != nil { await store.refreshTags(in: place.workspace) }
@@ -282,12 +274,27 @@ struct HomeView: View {
         .frame(minHeight: Theme.row)
     }
 
-    /* Nothing is called empty that wasn't read: when the server refuses the drive, its message stands alone. */
+    private func load() async {
+        let root = await store.loadRoot()
+        // Recent from this phone's copy first, before the top folder's listing and the server.
+        await store.showRecentsFromDevice()
+        if let root, store.folders[root] == nil { await store.refresh(folder: root) }
+        await store.refreshRecents()
+        await store.refreshTags()
+        // Left before it was done: the next look asks again, and nothing is said of this one.
+        if !Task.isCancelled { loaded = true }
+    }
+
+    /* Nothing is called empty that wasn't read, as when the server refuses the drive. */
     @ViewBuilder private var emptyRecent: some View {
-        if let tag = filteredTag {
-            if store.recentsRead || taggedNothing(tag) { EmptyStateView(title: "Nothing tagged \(tag.name)") }
+        if let tag = filteredTag, store.recentsRead || taggedNothing(tag) {
+            EmptyStateView(title: "Nothing tagged \(tag.name)")
         } else if store.recentsRead {
             EmptyStateView(title: "No recent files yet")
+        } else {
+            EmptyStateView(title: "Couldn’t load your files") {
+                Button("Try again") { loaded = false; Task { await load() } }.buttonStyle(PrimaryCapsuleStyle())
+            }
         }
     }
 

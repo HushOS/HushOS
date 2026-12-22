@@ -227,8 +227,8 @@ data class DriveState(
     val ahead: Map<String, List<Ahead>> = emptyMap(),
     /* Home's Recent rows: the chip's type, a recent folder standing in for what it holds. */
     val recents: List<Opened> = emptyList(),
-    /* Whether `recents` is an answer. While the server refuses the drive, or before the first answer, none in it says nothing. */
-    val recentsRead: Boolean = false,
+    /* Whether `recents` is an answer: false when it couldn't be read (the server refuses the drive), null before the first try. */
+    val recentsRead: Boolean? = null,
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     val latest: List<Opened> = emptyList(),
     /* The Trash, one for My files and one for the folders of the family this person is in (TrashPlace); a family's goes with it. */
