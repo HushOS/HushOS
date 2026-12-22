@@ -2608,6 +2608,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### A table for links that aren't offered yet (`20261222191505_add_links`)
+
+- Adds the table `drive_add_links`, with a trigger that empties a row as it ends. Nothing writes to it: the routes that would are not served unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset. What such a link brings in can't be received yet.
+- The new table's foreign keys hold off writes to `workspaces`, `drive_nodes` and `users` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- The worker looks for such links past their end date once a minute (`drive.end-add-links`).
+- Rolling back can leave the table: the previous release never reads it.
+
 #### Stored account keys sealed (`20261222053518_account_key_seal`)
 
 - Replaces the check on `account_keys` so that a row may hold a sealed key, and adds a nullable `seal_key_id` to `opaque_login_attempts`, `account_recovery_attempts` and `account_enrollments`. No row changes. It takes an exclusive lock on all four (`account_enrollments`, `account_recovery_attempts`, `opaque_login_attempts`, `account_keys`) while it reads `account_keys`, one small row an account, and waits at most five seconds for each (`lock_timeout`). Not had in time, it fails with nothing applied. Run it again.

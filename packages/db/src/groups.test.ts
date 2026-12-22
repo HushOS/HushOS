@@ -4,10 +4,12 @@ import { and, count, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import {
+    addLinkInput,
     behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    heldByAddLink,
     insertLegacyLink,
     insertLegacyShare,
     resetDatabase,
@@ -26,6 +28,7 @@ import {
     accountIdentities,
     accountKeys,
     areaGrants,
+    driveAddLinks,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -4031,9 +4034,15 @@ describe('deleting a family folder (groups design 2.10)', () => {
         (await groups.spacesFor(userId)).flatMap((space) => space.areas.map((a) => a.workspaceId));
 
     test('is gone for every member at once: spaces, Drive, grants, self-grants and shares', async () => {
-        const { creator, member, group, head, photos, share } = await withPhotos();
+        const { creator, member, group, head, photos, root, share } = await withPhotos();
         expect(await areaIdsOf(member.userId)).toContain(photos);
         expect(await isMember(member.userId, photos)).toBe(true);
+        const addLink = addLinkInput({
+            workspaceId: photos,
+            nodeId: root.id,
+            makerUserId: member.userId,
+        });
+        await db.insert(driveAddLinks).values(addLink);
         const next = await okHead(await retire(group, head, creator.userId, photos));
         expect((await areaRow(photos)).deletedAt).not.toBeNull();
         for (const userId of [creator.userId, member.userId]) {
@@ -4045,6 +4054,8 @@ describe('deleting a family folder (groups design 2.10)', () => {
         // Shares inside it stop at once.
         const [row] = await db.select().from(driveShares).where(eq(driveShares.id, share));
         expect(row!.revokedAt).not.toBeNull();
+        // A link that let people add files ends with nothing left of it.
+        expect(await heldByAddLink(addLink.id)).toEqual([]);
         // Nothing more is granted or wrapped there, and nothing more is owed or due there.
         expect(
             await groups.storeGrants({

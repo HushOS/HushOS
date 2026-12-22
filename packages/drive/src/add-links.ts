@@ -1,0 +1,275 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { SIZES } from '@hushos/crypto/sizes';
+import { ADD_TICKET_MS, addLinksRepository, sealAddTicket } from '@hushos/db';
+import type { AddLinkView, OpenAddLinkView } from './api';
+import {
+    b64,
+    decodeEnvelope,
+    DriveError,
+    familySharing,
+    frozen,
+    hashToken,
+    limitLink,
+    linkExpiry,
+    linkGone,
+    notFound,
+    notYours,
+    requireMadeFor,
+    requireMember,
+    stale,
+    TOKEN_PATTERN,
+    tooDeep,
+    trashed,
+} from './server';
+
+/*
+ * Links that let whoever has them add files to a folder and see nothing of it
+ * (docs/editable-links-design.md 3, 7 and 17). The maker's half first, then the visitor's.
+ *
+ * Not offered yet: nothing here can be reached unless DRIVE_ADD_LINKS_ENABLED is on (the web app's
+ * api/add-links.server.ts), and it stays off until files sent through a link can be taken in.
+ */
+
+/* As long as a view link's, but never without one (server.ts, linkExpiry). */
+function endDate(value: string) {
+    return linkExpiry(value) as Date;
+}
+
+/* The least a link may be given to use. There is no most: no link gets past the storage there is. */
+export const MIN_ADD_LINK_SPACE = 100n * 1024n * 1024n;
+function space(value: string | null) {
+    if (value === null) return null;
+    const bytes = /^[0-9]{1,16}$/.test(value) ? BigInt(value) : 0n;
+    if (bytes < MIN_ADD_LINK_SPACE) throw new DriveError('invalid', 'Choose at least 100 MB.');
+    return bytes;
+}
+
+/* What a password goes into, sealed on the maker's device; `passHash` is SHA-256 of the pass. */
+export type AddLinkSealInput = {
+    salt: string;
+    box: string;
+    title: string;
+    makerRecord: string;
+    passHash: string;
+    hasPassword: boolean;
+};
+const sealed = (input: AddLinkSealInput) => ({
+    salt: decodeEnvelope(input.salt, 16),
+    box: decodeEnvelope(input.box, SIZES.addFiles.box),
+    title: decodeEnvelope(input.title, SIZES.addFiles.title),
+    makerRecord: decodeEnvelope(input.makerRecord, SIZES.addFiles.makerRecord),
+    passHash: decodeEnvelope(input.passHash, 32),
+    hasPassword: input.hasPassword,
+});
+
+type Row = Awaited<ReturnType<typeof addLinksRepository.listAddLinks>>[number];
+function addLinkView(row: Row): AddLinkView {
+    return {
+        id: row.id,
+        nodeId: row.nodeId,
+        madeById: row.makerUserId,
+        hasPassword: row.hasPassword,
+        spaceLimit: row.spaceLimit?.toString() ?? null,
+        expiresAt: row.expiresAt.toISOString(),
+        useCount: row.useCount,
+        lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+        createdAt: row.createdAt.toISOString(),
+        maker: row.maker && {
+            generation: row.maker.generation,
+            salt: b64(row.maker.salt),
+            title: b64(row.maker.title),
+            record: b64(row.maker.makerRecord),
+        },
+    };
+}
+/* A link as its maker has it, who alone makes and changes one. */
+function makersView({
+    generation,
+    salt,
+    title,
+    makerRecord,
+    ...row
+}: Omit<Row, 'maker'> & NonNullable<Row['maker']>) {
+    return addLinkView({ ...row, maker: { generation, salt, title, makerRecord } });
+}
+
+const linkEnded = () => new DriveError('not-found', 'This link no longer exists.', 404);
+
+export async function createAddLink(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    input: AddLinkSealInput & {
+        linkId: string;
+        linkIdSeed?: string;
+        token: string;
+        /* Bytes, as a decimal string; null for no limit of its own. */
+        spaceLimit: string | null;
+        expiresAt: string;
+    },
+) {
+    requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
+    await requireMember(userId, workspaceId);
+    if (!TOKEN_PATTERN.test(input.token)) throw new DriveError('invalid', 'Invalid link token.');
+    const result = await addLinksRepository.createAddLink({
+        ...sealed(input),
+        id: input.linkId,
+        workspaceId,
+        nodeId,
+        makerUserId: userId,
+        tokenHash: hashToken(input.token),
+        spaceLimit: space(input.spaceLimit),
+        expiresAt: endDate(input.expiresAt),
+    });
+    switch (result.status) {
+        case 'not-found':
+            throw notFound();
+        case 'not-folder':
+            throw new DriveError('invalid', 'Files can only be added to a folder.');
+        case 'trashed':
+            throw trashed();
+        case 'frozen':
+            throw frozen();
+        case 'too-deep':
+            throw tooDeep();
+        case 'family-sharing':
+            throw familySharing();
+        case 'too-many-links':
+            throw new DriveError(
+                'too-many-links',
+                'This has as many links as it can have. Turn one off first.',
+                409,
+            );
+        case 'conflict':
+            throw new DriveError('conflict', 'A link with this id already exists.', 409);
+        case 'ok':
+            return { link: makersView(result.link) };
+    }
+}
+
+export async function listAddLinks(userId: string, workspaceId: string, nodeId: string) {
+    await requireMember(userId, workspaceId);
+    const links = await addLinksRepository.listAddLinks(workspaceId, nodeId, userId);
+    return { links: links.map(addLinkView) };
+}
+
+export async function updateAddLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    input: {
+        /* The link's as the maker's device last saw it. */
+        generation: number;
+        /* A new password: everything it goes into, the title with it. */
+        seal?: AddLinkSealInput;
+        title?: string;
+        expiresAt?: string;
+        spaceLimit?: string | null;
+    },
+) {
+    await requireMember(userId, workspaceId);
+    // The title goes with the seal: beside one, it would have been sealed under the old password.
+    if (input.seal && input.title !== undefined)
+        throw new DriveError('invalid', 'Send the title with the new password.');
+    const result = await addLinksRepository.updateAddLink({
+        userId,
+        workspaceId,
+        linkId,
+        generation: input.generation,
+        seal: input.seal && sealed(input.seal),
+        title:
+            input.title === undefined
+                ? undefined
+                : decodeEnvelope(input.title, SIZES.addFiles.title),
+        expiresAt: input.expiresAt === undefined ? undefined : endDate(input.expiresAt),
+        spaceLimit: input.spaceLimit === undefined ? undefined : space(input.spaceLimit),
+    });
+    switch (result.status) {
+        case 'not-found':
+            throw linkEnded();
+        case 'forbidden':
+            throw new DriveError('forbidden', 'Only whoever made this link can change it.', 403);
+        case 'stale':
+            throw stale();
+        case 'family-sharing':
+            throw familySharing();
+        case 'ok':
+            return { link: makersView(result.link) };
+    }
+}
+
+export async function stopAddLink(userId: string, workspaceId: string, linkId: string) {
+    await requireMember(userId, workspaceId);
+    switch (await addLinksRepository.stopAddLink(workspaceId, linkId, userId)) {
+        case 'not-found':
+            throw linkEnded();
+        case 'forbidden':
+            throw notYours();
+        case 'ended':
+            throw new DriveError('ended', 'This link no longer exists.', 404);
+        case 'ok':
+            return { revoked: true };
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Whoever has the link                                                       */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The first of the two things a stranger can ask: what a token names. Limited per address, then per
+ * link, by the counts view links have (limitLink). A token that never was, one of a link that ended
+ * and one past its date get one answer, from the same single query.
+ *
+ * All of it is sealed or says nothing: the token alone, from a proxy's log say, shows only that a
+ * link is there and has a password.
+ */
+export async function openAddLink(token: string, address: string): Promise<OpenAddLinkView> {
+    await limitLink(token, address);
+    const link = await addLinksRepository.resolveAddLink(hashToken(token));
+    if (!link) throw linkGone();
+    void addLinksRepository.touchAddLink(link.id).catch(() => {});
+    return {
+        link: {
+            id: link.id,
+            workspaceId: link.workspaceId,
+            hasPassword: link.hasPassword,
+            salt: b64(link.salt),
+            box: b64(link.box),
+            title: b64(link.title),
+        },
+    };
+}
+
+/* Compared with when there is no link, so that finding none costs what finding one does. */
+const NO_PASS = randomBytes(32);
+
+/*
+ * The second: a ticket for one visit, for whoever has the whole address and the password, since the
+ * pass comes from both (@hushos/crypto, addFilesPass). Nothing takes a ticket yet.
+ */
+export async function startAddVisit(token: string, address: string, pass: string) {
+    await limitLink(token, address);
+    const given = hashToken(decodeEnvelope(pass, 32));
+    const link = await addLinksRepository.resolveAddLink(hashToken(token));
+    const right = timingSafeEqual(given, link?.passHash ?? NO_PASS);
+    if (!link) throw linkGone();
+    // The page knows a wrong password before it asks (the box doesn't open), so this is one that
+    // was changed since the page was opened. That the link is there, its token already showed.
+    if (!right)
+        throw new DriveError(
+            'forbidden',
+            'This link’s password has changed. Open the link again.',
+            403,
+        );
+    const endsAt = new Date(Date.now() + ADD_TICKET_MS);
+    return {
+        ticket: sealAddTicket({
+            linkId: link.id,
+            generation: link.generation,
+            visitId: randomUUID(),
+            endsAt,
+        }),
+        endsAt: endsAt.toISOString(),
+    };
+}
