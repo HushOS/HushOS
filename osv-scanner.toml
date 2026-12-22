@@ -162,6 +162,11 @@ effectiveUntil = 2027-03-22
 reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
 
 [[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+effectiveUntil = 2027-03-22
+reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates. It reads no feeds."
+
+[[IgnoredVulns]]
 id = "GHSA-pvqx-4ghw-x6gp"
 effectiveUntil = 2027-03-22
 reason = "2026-12-23: domutils, only in the script that renders our own e-mail templates."
