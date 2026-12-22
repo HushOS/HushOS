@@ -1,0 +1,49 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_cf4069e6fe7a8a 291,297-299,301-309,436,460,737
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_965b327d63c9e7 162,175
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_4677cab5ae2f49::t_2ed209e6d4b066 136-137,170,196,357,363-364
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_d0a9cfa4195c23 699-701
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/ReplacedFamilyTest.kt
+  s_4677cab5ae2f49::t_3e5f5398307f5d 16,219-233,265-279
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_2429e3900d334c 11,331,337
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_0349fc9f85c304 488-490
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Replaced.swift
+  s_4677cab5ae2f49::t_1aab4270ebd5d6 127-128
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/ReplacedFamilyTests.swift
+  s_4677cab5ae2f49::t_8ec37ed57e9444 299-331
+apps/web/src/lib/trust/guard-turn.test.ts
+  s_4677cab5ae2f49::t_6d1575db5384e2 1,3
+apps/web/src/lib/trust/guard-turn.ts
+  s_4677cab5ae2f49::t_a6e9846dc484f9 1
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_edbd0d51bf0f1e 176-177
+packages/drive/src/client.replaced.test.ts
+  s_4677cab5ae2f49::t_a74cd4556c4bc3 12,472,481-482
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_a197f831c37097 919-935
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_a9f5b3d0a39130 88,925-930,3828,3830-3835,3986-3994,4007
+packages/drive/src/replaced.ts
+  s_4677cab5ae2f49::t_a36a0d7a6bde99 5,27-28,31-33,37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "77920f38d2e4c7cbd3117e4e13e0073612a5b19c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
