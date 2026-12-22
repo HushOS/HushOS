@@ -135,6 +135,70 @@ extension OnFakeDrive {
     }
 
     /*
+     * A holds B, and this phone has both open, when a change of A another device ended is found over at the first look: a folder
+     * made in B goes under B's new key at the first try. Fails if only A is read again, and every write below it is refused
+     * until the next sync.
+     */
+    @Test func whatIsBelowAFolderReKeyedElsewhereIsReadAgainToo() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        try server.locked { try server.movedElsewhere(server.b, to: server.a) }
+        feed.show(server.b, at: 8)
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            guard parts.suffix(2) == ["rotation", "work"], sent.count == 0 else { return nil }
+            sent.add()
+            try server.locked { try server.finishedElsewhere(server.a) }
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        guard case .done = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first)) else { Issue.record("stopped"); return }
+        #expect(try await vault.resolve(server.b).node.keyEpoch == server.nodes[server.b]?.keyEpoch)
+        let sends = Tally()
+        server.onRequest = { if $0.httpMethod == "POST", $0.url?.lastPathComponent == "folders" { sends.add() } }
+        let made = try await vault.createFolder(in: server.b, name: "After")
+        #expect(sends.count == 1 && made.node.parentKeyEpoch == server.nodes[server.b]?.keyEpoch)
+    }
+
+    /*
+     * An answer that doesn't say whether a change runs (nothing in it, another drive's, or one not as it should be) says
+     * nothing: the change stays owed. Fails if anything but the server's own "none" is taken for the end of it, and a person
+     * removed keeps keys that still open the folder.
+     */
+    @Test(arguments: ["empty", "not said", "another drive's", "not a change", "an empty change", "no folder", "no epoch"])
+    func anAnswerThatDoesNotSayLeavesTheChangeOwed(answer: String) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            if method == "GET", parts.last == "workspace", sent.count > 0 {
+                var said: [String: Any] = ["workspaceId": server.workspace, "changeSeq": 6, "grant": NSNull(), "root": NSNull()]
+                switch answer {
+                case "empty": said = [:]
+                case "another drive's": said["workspaceId"] = UUID().uuidString.lowercased(); said["rotation"] = NSNull()
+                case "not a change": said["rotation"] = "none"
+                case "an empty change": said["rotation"] = [String: Any]()
+                case "no folder": said["rotation"] = ["nodeId": "", "targetEpoch": 9]
+                case "no epoch": said["rotation"] = ["nodeId": server.b, "targetEpoch": 0]
+                default: break
+                }
+                return (200, said)
+            }
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"] else { return nil }
+            sent.add()
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        guard case .stopped = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first)) else { Issue.record("taken for the end"); return }
+        #expect(sent.count == 1)
+        #expect(await vault.keyChangesOwed().map(\.id) == [server.a])
+    }
+
+    /*
      * The change was running already when the share was stopped (another device began it, and may have read that share), and
      * ends elsewhere as this phone's batch goes. It answers for nothing stopped before: a change of the phone's own follows.
      * Fails if the end of a change begun before the stop is taken to answer for it.
@@ -934,6 +998,42 @@ extension OnFakeDrive {
         let opened = try shareOpen(envelope: mine, granter: granter, grantee: sam.keys,
                                    ctx: ShareContext(workspaceId: server.workspace, nodeId: server.a, keyEpoch: 2, granteeUserId: samId, granterUserId: server.session.userId))
         #expect(opened != server.currentKey(server.a))
+    }
+
+    /*
+     * A is shared with someone whose keys this phone can't vouch for, so its own batch leaves them out and the server ends their
+     * share; another device then finishes the change. The owner is still told. Not when that batch was refused because the
+     * change had ended already: that device may have kept them. Fails if what a landed batch did is forgotten with the change,
+     * or someone is said to have lost access by a batch that never landed.
+     */
+    @Test(arguments: [true, false]) func whoALandedBatchLeftOutIsSaidThoughTheChangeEndsElsewhere(landed: Bool) async throws {
+        defer { done() }
+        let account = try await account()
+        let server = account.feed.drive
+        let vault = account.vault
+        let samId = UUID().uuidString.lowercased()
+        var document = try account.contacts.document(root: account.root)
+        document["sharing"] = ["shares": [server.a: [samId]], "links": [String: Any]()]
+        try account.contacts.replace(document, root: account.root)
+        let grants = GrantsOnA(people: [(samId, try makeIdentity(samId).envelope)], link: ("", ""))
+        grants.end("")
+        server.batchSize = 1
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            if method == "GET", parts.suffix(2) == ["rotation", "work"] {
+                let (status, reply) = try server.answerLater(method, parts: parts, body: nil)
+                return (status, try grants.adding(to: reply, top: server.a))
+            }
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"] else { return nil }
+            sent.add()
+            guard sent.count == (landed ? 2 : 1) else { return nil }
+            try server.locked { try server.finishedElsewhere(server.a) }
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        let outcome = try await vault.rotate(try #require(await vault.item(server.a)))
+        #expect(sent.count == (landed ? 2 : 1))
+        #expect(outcome.skipped.count == (landed ? 1 : 0), "\(outcome.skipped)")
+        #expect(outcome.rotated == (landed ? 1 : 0))
     }
 
     /*

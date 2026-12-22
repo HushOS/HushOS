@@ -363,8 +363,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* The workspace as the server serves it, so the caller can keep the bytes for a start without network. */
     fun workspaceJson(): JSONObject = get("/workspace")
 
-    /* The key change running in this account's own drive, if any: the node it is of, and its target epoch. */
-    fun runningRotation(): Pair<String, ULong>? = workspaceJson().optJSONObject("rotation")?.let { it.getString("nodeId") to it.getLong("targetEpoch").toULong() }
+    /*
+     * The key change running in this account's own drive: the node it is of, and its target epoch. Null only when the server
+     * says none runs. An answer about another drive, or one that doesn't say (empty, or not as it should be), is no answer
+     * and is thrown: taken for none, it would cross off a key change that still runs.
+     */
+    fun runningRotation(workspaceId: String): Pair<String, ULong>? {
+        val drive = workspaceJson()
+        val unsaid = ApiError(502, "HushOS didn’t say whether a key change is running.")
+        if (!drive.optString("workspaceId").equals(workspaceId, ignoreCase = true) || !drive.has("rotation")) throw unsaid
+        if (drive.isNull("rotation")) return null
+        val running = drive.optJSONObject("rotation") ?: throw unsaid
+        val nodeId = (running.opt("nodeId") as? String)?.ifEmpty { null } ?: throw unsaid
+        val target = running.optLong("targetEpoch", 0L).takeIf { it > 0L } ?: throw unsaid
+        return nodeId to target.toULong()
+    }
 
     fun workspace(json: JSONObject = workspaceJson()): WorkspaceView =
         WorkspaceView(json.getString("workspaceId"), json.optInt("changeSeq"), json.optJSONObject("grant")?.let { g -> GrantView(g) },

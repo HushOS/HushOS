@@ -343,6 +343,9 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
             val batch = JSONArray()
             // What each node's re-sealed shares were sealed with, recorded once the server took that node.
             val sealedIn = HashMap<String, Map<String, ShareSeals.Seal>>()
+            // Whom each node was sealed again without, and why: said only of a node the server took from here. One another device
+            // sealed first may have kept them.
+            val leftOut = HashMap<String, List<String>>()
             // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
             // server applied the batch. Whatever stops it (a grantee check that isn't a verdict, a failure while sealing, a
             // dropped send) or refuses a node, those nodes get their old keys back, so the vault is as it was and a retry walks
@@ -433,7 +436,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                         if (strangers.isNotEmpty() && !grantsLongUnknown(strangers)) continue
                     }
                     val plan = planReseal(node.id, entry.shares, entry.links, ledger, sealTo)
-                    skipped.addAll(plan.skipped)
+                    leftOut[node.id] = plan.skipped
                     val shares = JSONArray()
                     val sealedHere = HashMap<String, ShareSeals.Seal>()
                     for (share in plan.shares) {
@@ -483,6 +486,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                         if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This change was not signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
                         applied += kept.size
+                        done += kept.size
                         landed.addAll(kept)
                         // A node the server refused (or left out) keeps the key it holds there.
                         unstage(ids.filter { it !in kept })
@@ -500,7 +504,10 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                         }
                         ids.forEach { staged.remove(it) }
                         if (kept.isNotEmpty()) catalogueState = CatalogueState.IDLE
-                        for ((id, outcome) in outcomes) if (outcome == "ok") sealedIn[id]?.let { seals.record(it) }
+                        for ((id, outcome) in outcomes) if (outcome == "ok") {
+                            sealedIn[id]?.let { seals.record(it) }
+                            leftOut[id]?.let { skipped.addAll(it) }
+                        }
                     }
                 }
             } catch (stopped: Exception) {
@@ -514,7 +521,6 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                 }
                 throw stopped
             }
-            done += applied
             progress(done)
             if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in landed })) throw if (newer) NewerFormat() else RotationStuck()
         }
@@ -523,7 +529,10 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
         // its end meanwhile. Asked again; ended there, it is ended here too, and owed no more. Still running, it stops as before.
         if ((error !is NotFound && error !is Unreachable) || !endedElsewhere(ws, rootId, target)) throw error
     }
-    // Envelopes changed under every folder: what this device listed is stale.
+    // Envelopes changed under every folder: what this device listed is stale. The catalogue lists through those rows, so it stops
+    // answering first, whoever sealed them (a change another device ended may have had no batch from here): left ready over none,
+    // it would show empty folders and never be built again.
+    catalogueState = CatalogueState.IDLE
     nodes.forgetRows()
     // Every node is under the new keys now: no child is left wrapped under a previous one.
     rotatedKeys.entries.removeIf { (at, kept) -> at.first == ws && kept.root == rootId }
@@ -532,12 +541,12 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
 
 /*
  * Whether the server no longer runs the change from `rootId` to `target`: it holds one change a drive at a time, and ends one
- * only once every node under it has its key. Unanswered, or in a drive that isn't this account's (the server is asked about
- * this one alone), it is taken as still running.
+ * only once every node under it has its key. Unanswered, answered without saying (`runningRotation`), or in a drive that isn't
+ * this account's (the server is asked about this one alone), it is taken as still running.
  */
 private fun Vault.endedElsewhere(ws: String, rootId: String, target: ULong): Boolean {
     if (!ws.equals(workspaceId, ignoreCase = true)) return false
-    val running = try { api.runningRotation() } catch (_: Exception) { return false }
+    val running = try { api.runningRotation(ws) } catch (_: Exception) { return false }
     return running == null || !running.first.equals(rootId, ignoreCase = true) || running.second != target
 }
 

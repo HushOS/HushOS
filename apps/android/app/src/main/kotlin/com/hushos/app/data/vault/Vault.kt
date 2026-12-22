@@ -1431,7 +1431,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val entry = if (unnoted) null else runCatching { pending.entry(ws, item.id) ?: pending.add(ws, item.id) }.getOrNull()
                 try {
                     // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
-                    val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation()?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
+                    val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation(ws)?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
                     val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress) else null
                     val own = rotateSubtree(item, progress) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
                     if (entry != null) runCatching { pending.remove(ws, item.id, entry) }

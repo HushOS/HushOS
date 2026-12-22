@@ -600,6 +600,40 @@ final class FakeDrive: @unchecked Sendable {
         running[root] = nil
     }
 
+    /* Another device of the owner saves a new version of `id`, under the key it has; returns the version's id. Under the server's lock. */
+    @discardableResult
+    func savedElsewhere(_ id: String) throws -> String {
+        let old = try #require(nodes[id])
+        let (versionId, objectId) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        let sealed = try versionSeal(ctx: VersionContext(workspaceId: workspace, nodeId: id, versionId: versionId, objectId: objectId), nodeKey: try serverKey(id),
+                                     contentKey: try randomBytes(length: 32), plaintextSize: 11, thumbnailBytes: 0)
+        let signature = try versionSign(signingSeed: identity.signingSeed,
+                                        statement: VersionStatement(workspaceId: workspace, nodeId: id, versionId: versionId, objectId: objectId, contentSuite: 3),
+                                        contentKeyEnvelope: sealed.envelope)
+        let version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: base64urlEncode(bytes: sealed.envelope), status: "ready", contentSuite: 3,
+                                  chunkCount: 1, contentNonce: base64urlEncode(bytes: try randomBytes(length: 16)), plaintextSize: nil, ciphertextSize: nil, readyAt: nil,
+                                  signer: writer, signature: base64urlEncode(bytes: signature))
+        nodes[id] = placed(old, under: old.parentId, parentEpoch: old.parentKeyEpoch, envelope: old.keyEnvelope, version: version)
+        return versionId
+    }
+
+    /* Another device of the owner moves `id` into `parent`: its key wrapped under that folder's. Under the server's lock. */
+    func movedElsewhere(_ id: String, to parent: String) throws {
+        let (old, above) = (try #require(nodes[id]), try #require(nodes[parent]))
+        let envelope = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: parent, parentKeyEpoch: above.keyEpoch, keyEpoch: old.keyEpoch),
+                                    parentKey: try serverKey(parent), nodeKey: try serverKey(id))
+        nodes[id] = placed(old, under: parent, parentEpoch: above.keyEpoch, envelope: base64urlEncode(bytes: envelope), version: old.currentVersion)
+    }
+
+    private func placed(_ old: NodeView, under parent: String?, parentEpoch: UInt64, envelope: String, version: VersionView?) -> NodeView {
+        var node = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: parent, kind: old.kind, keyEpoch: old.keyEpoch, parentKeyEpoch: parentEpoch,
+                            keyEnvelope: envelope, metadataVersion: old.metadataVersion, metadataEnvelope: old.metadataEnvelope, currentVersion: version,
+                            trashedAt: old.trashedAt, changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+        node.metadataSigner = old.metadataSigner
+        node.metadataSignature = old.metadataSignature
+        return node
+    }
+
     /* `id`'s record replaced one metadata version up by one nobody can open (a torn write elsewhere, say). */
     func unreadableRecord(_ id: String) {
         guard let old = nodes[id] else { return }
@@ -907,7 +941,7 @@ final class FakeDrive: @unchecked Sendable {
         // The drive as the server serves it, with the key change running in it, if one is.
         if parts.count == 3, parts[2] == "workspace", request.httpMethod == "GET" {
             var view = try json(WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nodes[root])) as? [String: Any] ?? [:]
-            if let (id, target) = running.first.map({ ($0.key, $0.value) }) { view["rotation"] = ["nodeId": id, "targetEpoch": target] }
+            view["rotation"] = running.first.map { ["nodeId": $0.key, "targetEpoch": $0.value] as [String: Any] } ?? NSNull()
             return (200, view)
         }
         if parts.count == 5, parts[2] == "workspaces", parts[4] == "epochs" {
