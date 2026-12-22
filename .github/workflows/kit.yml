@@ -10,7 +10,7 @@ name: HushOSKit
 #   - by hand (workflow_dispatch), as before a release, against main or the ref given;
 #   - on a pull request that carries the `mac` label, from the moment it gets it and on every push
 #     after. `full-ci` doesn't start it.
-# A run no Mac came for is started again until one does (macs.yml).
+# A run no Mac came for is started again until one does (again.yml).
 on:
     push:
         branches: [main]
@@ -30,7 +30,7 @@ permissions:
 # As in webkit.yml: a new push cancels a labelled pull request's older run, and every other run has
 # a group of its own.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'mac') && (github.event.action != 'labeled' || github.event.label.name == 'mac') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'mac') && (github.event.action != 'labeled' || github.event.label.name == 'mac') && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('run-{0}', github.run_id) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -51,20 +51,20 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            # The last commit whose run was not stopped: it tested, tests or waits to test all that
-            # landed until then. None named (or the step failed) runs the suite.
-            - name: Commit to compare with
-              id: covered
+            - name: What main's earlier runs tested
+              id: earlier
               continue-on-error: true
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: bun scripts/ci-runs.ts kit-base
+              run: bun scripts/ci-runs.ts tested kit.yml 'HushOSKit on macOS'
             - name: Classify the changed files
               id: paths
               env:
-                  BASE: ${{ steps.covered.outputs.base }}
+                  TESTED: ${{ steps.earlier.outputs.tested }}
+                  WAITING: ${{ steps.earlier.outputs.waiting }}
               run: |
-                  # Whether any file named on the input can change how HushOSKit does on a Mac: the kit, the
+                  # Whether any file named on the input, changed since $BASE, can change how HushOSKit does on
+                  # a Mac: the kit, the
                   # crates it is built on, and the fixtures its tests read from elsewhere (Checkout.file).
                   touches_kit() {
                       local file
@@ -91,13 +91,19 @@ jobs:
                       done
                       return 1
                   }
-                  # Both sides of a rename count. No base, or no diff to read: run.
+                  # Whether what landed since a commit can. Both sides of a rename count. No commit, or no
+                  # diff to read: it can.
+                  since() {
+                      local BASE=$1 files
+                      [ -n "$BASE" ] && git merge-base --is-ancestor "$BASE" HEAD || return 0
+                      files=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD) || return 0
+                      [ -z "$files" ] || touches_kit <<< "$files"
+                  }
+                  # Compared with the last commit tested, and not with one whose run was stopped or gave up
+                  # on a Mac. A newer one that is being tested, or waits for its Mac, will do as well.
                   kit=true
-                  if [ -n "$BASE" ] && git merge-base --is-ancestor "$BASE" HEAD; then
-                      files=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD)
-                      if [ -n "$files" ] && ! touches_kit <<< "$files"; then
-                          kit=false
-                      fi
+                  if ! since "$TESTED" || { [ -n "$WAITING" ] && ! since "$WAITING"; }; then
+                      kit=false
                   fi
                   echo "kit=$kit" >> "$GITHUB_OUTPUT"
                   echo "HushOSKit on a Mac: $kit"
@@ -108,7 +114,7 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: bun scripts/ci-runs.ts kit-newest
 
-    # The attempt left out is the one macs.yml starts once no Mac came for 48 (MAC_TRIES in
+    # The attempt left out is the one again.yml starts once no Mac came for 48 (MAC_TRIES in
     # scripts/ci-runs.ts). A person's re-run always asks for one.
     kit:
         name: HushOSKit on macOS
@@ -121,11 +127,17 @@ jobs:
             contains(github.event.pull_request.labels.*.name, 'mac') &&
             (github.event.action != 'labeled' || github.event.label.name == 'mac')))
         runs-on: xcode-27
+        outputs:
+            sha: ${{ steps.commit.outputs.sha }}
         timeout-minutes: 45
         steps:
             - uses: actions/checkout@v7
               with:
                   ref: ${{ inputs.ref }}
+            # A branch may have moved while this waited for a Mac.
+            - name: Commit under test
+              id: commit
+              run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             - uses: ./.github/actions/ios-toolchain
               id: toolchain
               with:
@@ -162,7 +174,7 @@ jobs:
         needs: kit
         if: >-
             always() && needs.kit.result == 'failure' && github.ref == 'refs/heads/main' &&
-            (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main')
+            (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
         runs-on: ubuntu-latest
         concurrency:
             group: ${{ github.workflow }}-kit-report
@@ -177,4 +189,6 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
                   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-              run: scripts/report-on-main.sh HushOSKit "$GITHUB_SHA" "the failed test is in the job's log"
+                  # The run's own when the checkout failed.
+                  SHA: ${{ needs.kit.outputs.sha || github.sha }}
+              run: scripts/report-on-main.sh HushOSKit "$SHA" "the failed test is in the job's log"

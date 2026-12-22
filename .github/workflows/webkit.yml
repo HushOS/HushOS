@@ -4,7 +4,7 @@ name: WebKit
 # crashed pages mid sign-up and differs in drag and drop, so its results said little about
 # Safari. Its own workflow, not a job in ci.yml: GitHub's macOS runners run short now and then,
 # and a job no runner picked up is cancelled, which failed `CI ok` and the whole run for a
-# commit no test had found wrong. macs.yml starts such a run again until a Mac comes. It gates neither pull requests nor deploys. It runs:
+# commit no test had found wrong. again.yml starts such a run again until a Mac comes. It gates neither pull requests nor deploys. It runs:
 #   - every night, against main's head (a failure opens or updates an issue, webkit-report);
 #   - by hand (workflow_dispatch), against main or the ref given;
 #   - on a pull request that carries the `webkit` label, from the moment it gets it and on
@@ -34,12 +34,12 @@ env:
     TURBO_TELEMETRY_DISABLED: 1
 
 # A pull request run that tests something shares one group per pull request, so a new push
-# cancels the run it supersedes. Every other run has a group of its own, so it cancels
+# cancels the run it supersedes. Every other run, one started again too, has a group of its own, so it cancels
 # nothing: a pull request event that tests nothing (no `webkit`, or another label added)
 # would otherwise take the place of a run in progress and then skip, and a nightly or manual
 # run is never cut short by another.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'webkit') && (github.event.action != 'labeled' || github.event.label.name == 'webkit') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'webkit') && (github.event.action != 'labeled' || github.event.label.name == 'webkit') && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('run-{0}', github.run_id) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
     # renderer among them): a Linux build cannot start on macOS. Built once here for the five
     # shards. On a pull request only while it is open and carries `webkit`, and on a `labeled`
     # event only when that label is `webkit`, so adding any other label restarts nothing. The
-    # first condition, here and on the shards, is the attempt macs.yml starts once no Mac came for
+    # first condition, here and on the shards, is the attempt again.yml starts once no Mac came for
     # 48 (MAC_TRIES in scripts/ci-runs.ts).
     build-macos:
         name: Build (macOS, for WebKit)

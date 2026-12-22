@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import recorded from './ci-runs.fixtures.json';
 import {
     afterMacs,
-    lastCovered,
+    lastTested,
     MAC_TRIES,
     seesLabel,
     superseded,
@@ -55,7 +55,9 @@ describe('after a run with Mac jobs', () => {
     test('the workflows stop asking after the same number of tries', () => {
         for (const workflow of ['kit', 'webkit']) {
             const text = readFileSync(`.github/workflows/${workflow}.yml`, 'utf8');
-            const limits = [...text.matchAll(/github\.run_attempt > (\d+)/g)];
+            const limits = [
+                ...text.matchAll(/github\.run_attempt > (\d+) && github\.triggering_actor/g),
+            ];
             expect(limits.map(([, tries]) => Number(tries))).toContain(MAC_TRIES);
             expect(new Set(limits.map(([, tries]) => tries)).size).toBe(1);
         }
@@ -125,8 +127,6 @@ describe('whether CI sees full-ci itself', () => {
 });
 
 describe('older runs on main', () => {
-    const now = new Date('2026-12-22T15:30:00Z').getTime();
-    const recent = '2026-12-22T15:05:00Z';
     const landing = (id: number, values: Partial<Landing> = {}): Landing => ({
         run: run({ id, event: 'push' }),
         jobs: [job({ name: 'Build' })],
@@ -134,42 +134,75 @@ describe('older runs on main', () => {
         release: false,
         ...values,
     });
-    const ids = (older: Landing[], since: string | undefined = recent) =>
-        superseded(older, since, now).map(({ id }) => id);
+    const ids = (...older: Landing[]) => superseded(older).map(({ id }) => id);
     const latest = (values: Partial<Job>) => ({
         jobs: [job({ name: 'Move latest to this commit', ...values })],
     });
 
-    test('those the new commit contains are stopped', () => {
-        expect(ids([landing(3), landing(2)])).toEqual([2, 3]);
-        expect(ids([landing(3), landing(2, { contained: false })])).toEqual([3]);
+    test('the oldest still testing goes on, those between it and the new one stop', () => {
+        expect(ids(landing(4), landing(3), landing(2))).toEqual([3, 4]);
+        expect(ids(landing(2))).toEqual([]);
     });
 
-    test('a release is not: its images come from its own run', () => {
-        expect(ids([landing(2, { release: true })])).toEqual([]);
-    });
-
-    test('nor is one on its way to production, from the moment latest waits to move', () => {
-        for (const status of ['queued', 'in_progress', 'completed']) {
-            expect(ids([landing(2, latest({ status, conclusion: null }))])).toEqual([]);
+    test('one that moves latest, or has, is left alone and holds no other up', () => {
+        for (const values of [{ status: 'in_progress' }, { conclusion: 'success' }]) {
+            const moving = landing(4, latest({ status: 'completed', conclusion: null, ...values }));
+            expect(ids(moving, landing(3), landing(2))).toEqual([3]);
+            expect(ids(landing(5), moving)).toEqual([]);
         }
-        expect(ids([landing(2, latest({ conclusion: 'skipped' }))])).toEqual([2]);
     });
 
-    test('after an hour without a deploy the oldest goes on, unless one is deploying', () => {
-        const old = '2026-12-22T14:29:00Z';
-        expect(ids([landing(4), landing(3)], old)).toEqual([4]);
-        const deploying = landing(2, latest({ status: 'in_progress', conclusion: null }));
-        expect(ids([landing(4), landing(3), deploying], old)).toEqual([3, 4]);
+    test('one that waits to move latest, or never will, counts as testing', () => {
+        const waiting = landing(3, latest({ status: 'queued', conclusion: null }));
+        expect(ids(waiting, landing(2))).toEqual([3]);
+        const failed = landing(3, latest({ status: 'completed', conclusion: 'skipped' }));
+        expect(ids(failed, landing(2))).toEqual([3]);
+    });
+
+    test('a release goes on: its images come from its own run', () => {
+        expect(ids(landing(4), landing(3, { release: true }), landing(2))).toEqual([4]);
+    });
+
+    test('nor does one stop whose commit the new one lacks, as the newest of two at once', () => {
+        expect(ids(landing(4, { contained: false }), landing(3), landing(2))).toEqual([3]);
     });
 });
 
-test('a push answers for every commit since the last run that was not stopped', () => {
-    const ran = new Set(['d', 'c', 'a']);
-    expect(lastCovered(['d', 'c', 'b', 'a'], ran, new Set())).toBe('d');
-    // `b` landed under `c` in one push, and had no run.
-    expect(lastCovered(['d', 'c', 'b', 'a'], ran, new Set(['d', 'c']))).toBe('a');
-    expect(lastCovered(['d', 'c'], ran, new Set(['d', 'c']))).toBeUndefined();
+describe('what a suite has seen of main', () => {
+    const tried = (sha: string, conclusion: string | null, stopped = false) => ({
+        sha,
+        stopped,
+        jobs: [job({ name: 'Android', conclusion })],
+    });
+
+    test('is where it last ran to an end, passed or failed', () => {
+        const passed = tried('a', 'success');
+        expect(lastTested([tried('b', 'success'), passed], 'Android').tested).toBe('b');
+        expect(lastTested([tried('b', 'failure'), passed], 'Android').tested).toBe('b');
+    });
+
+    // a changed the app and was stopped, b changed a guide: the next must still test a's change.
+    test('not a run that skipped it, behind which a stopped one hides', () => {
+        const before = [
+            tried('b', 'skipped'),
+            tried('a', 'cancelled', true),
+            tried('0', 'success'),
+        ];
+        expect(lastTested(before, 'Android')).toEqual({ tested: '0', waiting: undefined });
+    });
+
+    test('one still at it, or that no Mac took yet, only waits', () => {
+        const before = [tried('c', 'skipped'), tried('b', null), tried('a', 'success')];
+        expect(lastTested(before, 'Android')).toEqual({ tested: 'a', waiting: 'b' });
+        const noMac = [tried('b', 'cancelled'), tried('a', 'success')];
+        expect(lastTested(noMac, 'Android')).toEqual({ tested: 'a', waiting: 'b' });
+    });
+
+    test('one whose suite is not there yet counts for nothing', () => {
+        const before = [{ sha: 'b', stopped: false, jobs: [] }, tried('a', 'success')];
+        expect(lastTested(before, 'Android')).toEqual({ tested: 'a', waiting: undefined });
+        expect(lastTested([], 'Android')).toEqual({ tested: undefined, waiting: undefined });
+    });
 });
 
 describe('HushOSKit on main', () => {

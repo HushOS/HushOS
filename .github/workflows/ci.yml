@@ -15,13 +15,14 @@ env:
     TURBO_TELEMETRY_DISABLED: 1
 
 # A pull request's runs share one group per pull request, so a new push cancels the run it
-# supersedes. Every other run (each push to main) has a group of its own commit: a group holds one
+# supersedes. A run started again has a group of its own: in the shared one it would cancel the run
+# of a push that came at the same moment. Every other run (each push to main) has a group of its own commit: a group holds one
 # running and one pending run, and a newer run replaces the pending one, so a shared main group
 # dropped every push that arrived while another ran. What a newer push does make unnecessary, its
-# own run stops by name ("Stop the older runs this one covers" below). Deploys and `latest` keep
+# own run stops by name (`supersede` below). Deploys and `latest` keep
 # their order through their own groups (`latest` and `deploy` below).
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('{0}-{1}', github.event_name, github.sha) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -49,8 +50,8 @@ jobs:
             contents: read
             # `full-ci`, below.
             pull-requests: read
-            # The pull request runs' records, and stopping main's older runs, below.
-            actions: write
+            # The pull request runs' records, and main's earlier runs, below.
+            actions: read
         outputs:
             full: ${{ steps.labels.outputs.full }}
             app: ${{ steps.paths.outputs.app }}
@@ -85,38 +86,32 @@ jobs:
                   fi
                   full=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels?per_page=100" --jq 'any(.[]; .name == "full-ci")') || full=true
                   echo "full=$full" | tee -a "$GITHUB_OUTPUT"
-            # A push to main contains every commit before it, so an older run that hasn't begun to move
-            # `latest` has nothing left to give but its place in the queue: `latest` skips a commit older
-            # than the one it names in any case. Never stopped: a release's own run (release.yml takes
-            # the version's images from it), a run at or past `latest`, and the oldest when nothing has
-            # deployed for an hour, so that a stream of merges can't hold production back. If this run
-            # then fails, nothing deploys until it is run again or fixed. `base` is the last commit whose
-            # run was not stopped, by this step or by hand: what landed since is this run's to test.
+            # Not the parent: its run may have been stopped before its Android tests ended.
             - uses: oven-sh/setup-bun@v2
               if: github.event_name == 'push'
               continue-on-error: true
               with:
                   bun-version: 1.4.5
-            - name: Stop the older runs this one covers
-              id: supersede
+            - name: Last commit whose Android tests ran to an end
+              id: tested
               if: github.event_name == 'push'
               continue-on-error: true
               timeout-minutes: 3
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: bun scripts/ci-runs.ts supersede
+              run: bun scripts/ci-runs.ts tested ci.yml Android
             - name: Classify the changed files
               id: paths
               env:
                   EVENT: ${{ github.event_name }}
                   FULL: ${{ steps.labels.outputs.full }}
-                  COVERED: ${{ steps.supersede.outputs.base }}
+                  TESTED: ${{ steps.tested.outputs.tested }}
               run: |
-                  # What the change is compared with: the parent, or on main the last commit whose run was
-                  # not stopped. Empty when that is not known.
+                  # What the change is compared with: the parent, or on main the last commit whose Android
+                  # tests ran to an end. Empty when that is not known.
                   base=HEAD^1
                   if [ "$EVENT" = push ]; then
-                      base=$COVERED
+                      base=$TESTED
                       if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2> /dev/null; then
                           git fetch --quiet --depth=60 origin "$GITHUB_SHA" || base=''
                       fi
@@ -166,8 +161,7 @@ jobs:
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       echo "relay=true" >> "$GITHUB_OUTPUT"
-                      # What changed is known for a pull request, and on main when the last run that wasn't
-                      # stopped is. No deploy waits for the Android app, and machines are few, so `full-ci`
+                      # What changed is known for a pull request, and on main when the last tested commit is. No deploy waits for the Android app, and machines are few, so `full-ci`
                       # and main run it only where the change can reach it.
                       android=true
                       if [ -n "$base" ]; then
@@ -971,6 +965,32 @@ jobs:
                           exit 1
                       fi
                   done
+
+    # A push to main contains every commit before it, so of the older runs still testing only the
+    # oldest goes on, which keeps production moving however fast the merges come. Left alone: a run
+    # that has begun to move `latest`, and a release's own (release.yml takes the version's images
+    # from it). It holds the `latest` group while it looks, so no run begins to move `latest` between
+    # the look and the stop. Nothing waits for it, and nothing fails when it does.
+    supersede:
+        name: Stop older runs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        concurrency:
+            group: ${{ github.workflow }}-latest
+            queue: max
+        permissions:
+            contents: read
+            actions: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-runs.ts supersede
+              env:
+                  GH_TOKEN: ${{ github.token }}
 
     # `latest` is what hushos.com and the published compose file pull, so it never
     # gets a build the Linux suites refused. WebKit is not in this workflow: webkit.yml runs it

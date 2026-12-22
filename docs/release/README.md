@@ -27,9 +27,9 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
     apps/ios/scripts/build-core.sh macos
     (cd apps/ios/Packages/HushOSKit && SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=3 swift test)
     bun run macos:build
-    bunx playwright install webkit   # once
-    bun run e2e -- --project=webkit
     ```
+
+    Then the browser suite in Playwright's WebKit, against a production build ([e2e/README.md](../../e2e/README.md#webkit)).
 
 3. **Merge the release pull request** (`chore(main): release X.Y.Z`). release-please tags `vX.Y.Z` and publishes the GitHub release. CONTRIBUTING.md, "Releasing", has the details.
 4. **Android, by workflow.** `android-release.yml` builds the bundle, puts it on internal testing with its What's New, and attaches the APK. Check it on a phone, then promote:

@@ -1,37 +1,21 @@
 name: Full CI
 
-# The `full-ci` label. ci.yml doesn't listen for labels: a pull request opened with one had two runs,
-# the second cancelling the first, and every other label restarted CI too. Its first job reads the
-# labels as they are by then. This looks whether it saw this one, and starts that run again if not,
-# so a label added an hour later still runs everything (scripts/ci-runs.ts, `full-ci`).
-#
-# The run started again tests the merge it tested before: push, or update the branch, to test against
-# today's main.
+# The `full-ci` label, announced. ci.yml doesn't listen for labels: a pull request opened with one
+# had two runs, the second cancelling the first, and every other label restarted CI too. Its first
+# job reads the labels as they are by then. Once this has ended, again.yml looks whether that job saw
+# this one, and starts CI again if not, so a label added an hour later still runs everything. Two
+# steps because this run may be a fork's, whose token can start nothing.
 on:
-    # Not `pull_request`: a fork's pull request would get a token that can't start a run. It runs
-    # main's copy of this file and of the script, and never checks out the pull request.
-    pull_request_target:
+    pull_request:
         types: [labeled]
 
 permissions: {}
 
 jobs:
-    restart:
-        name: Run every suite
+    announce:
+        name: Announce full-ci
         if: github.event.label.name == 'full-ci' && github.event.pull_request.state == 'open'
         runs-on: ubuntu-latest
-        timeout-minutes: 10
-        permissions:
-            contents: read
-            pull-requests: read
-            # Stops the run that didn't see the label, and starts it again.
-            actions: write
+        timeout-minutes: 5
         steps:
-            - uses: actions/checkout@v7
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.4.5
-            - run: bun scripts/ci-runs.ts full-ci
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  PR: ${{ github.event.pull_request.number }}
+            - run: echo "again.yml starts CI again if its run didn't see the label."
