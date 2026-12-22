@@ -28,6 +28,7 @@ import {
 } from './client';
 import { MAX_FOLDER_BATCH } from './protocol';
 import * as server from './server';
+import { WriteRefused } from './write-gate';
 
 /*
  * A key change among items that don't open. An editor can leave any number of them in a shared
@@ -1186,6 +1187,66 @@ describe('a link whose secret opens with no key of its item as it is now', () =>
         expect(await running()).toBeNull();
         expect(await urls(plans)).toEqual([url]);
         expect(await rekeyed(plans)).toEqual(['Plans']);
+    });
+
+    /* Two folders, each with a link made while the editor's key was in the place of its own: their addresses. */
+    async function twoLinked() {
+        const nodes = [await folder(shared, 'Plans'), await folder(shared, 'Notes')];
+        const made: string[] = [];
+        for (const node of nodes) {
+            const right = await keyNow(node.id);
+            await swaps(node, crypto.getRandomValues(new Uint8Array(32)));
+            made.push(await link(node));
+            await swaps(node, right);
+        }
+        return { nodes, made };
+    }
+
+    test('stands when news from another device holds its batch back before the look', async () => {
+        const plans = await folder(shared, 'Plans');
+        const right = await keyNow(plans.id);
+        await swaps(plans, crypto.getRandomValues(new Uint8Array(32)));
+        const url = await link(plans);
+        await swaps(plans, right);
+        // One that goes in the same batch, and that batch is made again.
+        const notes = await folder(shared, 'Notes');
+        const { client, api } = await looking(await unlocked());
+        const rotateNodes = api.rotateNodes.bind(api);
+        let held = 0;
+        api.rotateNodes = async (ws, id, part) => {
+            if (!held && part.some((node) => node.id === notes.id)) {
+                held++;
+                throw new WriteRefused('News from another device comes first.');
+            }
+            return rotateNodes(ws, id, part);
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+        expect(held).toBe(1);
+        expect(await running()).toBeNull();
+        expect(await urls(plans)).toEqual([url]);
+    });
+
+    test('stands where a look at several items stops before the key that opens it', async () => {
+        const { nodes, made } = await twoLinked();
+        const { client, requests, worker } = await looking(await unlocked());
+        const { answer } = worker;
+        const looks: number[] = [];
+        // The judge at the end of its tries: what is kept for several items is left out, and it says so.
+        worker.answer = async (operation, input) => {
+            if (operation !== 'driveLookNodes') return answer(operation, input);
+            const { page, ...rest } = input as CryptoRequests['driveLookNodes'];
+            looks.push(page.items.length);
+            if (page.items.length === 1) return answer(operation, input);
+            const items = page.items.map((item) => ({ ...item, keys: [] }));
+            return answer(operation, { ...rest, page: { ...page, items, cut: true } });
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+        expect(await running()).toBeNull();
+        for (const [index, node] of nodes.entries())
+            expect(await urls(node)).toEqual([made[index]]);
+        // Together once, then each by itself, once.
+        expect(looks).toEqual([2, 1, 1]);
+        expect(requests.filter(({ what }) => what === 'look')).toHaveLength(3);
     });
 
     test('ends where nothing does, after one look, and the change finishes', async () => {

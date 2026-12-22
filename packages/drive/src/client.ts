@@ -5068,25 +5068,30 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const putBackAs = new Map<string, SignatureForm>();
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
         let extra: RotationWorkNode[] = [];
-        /* Items with a link whose secret opened with no key here, looked at for that once: see below. */
-        const linksLooked = new Set<string>();
+        /* Items, at their change numbers, whose every former key was tried on their links: only then does one end. */
+        const linksTried = new Set<string>();
+        /* Items looked at among others, where not every key could be tried: looked at again by themselves. */
+        const alone = new Set<string>();
         /* Items to look at, by id, at their change numbers. */
         const toLook = new Map<string, number>();
         /* A folder above the change's own item opens for nobody as it is, and no ordinary move puts it right. */
         let shutAbove = false;
         async function look() {
             const asking = [...toLook]
-                .filter(([id, seq]) => !lookedAt.has(`${id}:${seq}`))
-                .map(([id]) => id);
+                .filter(([id, seq]) => alone.has(id) || !lookedAt.has(`${id}:${seq}`))
+                .map(([id]) => id)
+                .sort((a, b) => Number(alone.has(b)) - Number(alone.has(a)));
             toLook.clear();
             if (!canLook || !asking.length) return false;
             let moved = false;
             const undecided: string[] = [];
             while (asking.length) {
-                const batch = asking.splice(0, MAX_LOOK);
+                const single = alone.has(asking[0]!);
+                const batch = asking.splice(0, single ? 1 : MAX_LOOK);
                 let page: LookPage;
                 try {
-                    page = await api.lookAt(ws, { items: batch, had });
+                    // By itself, with all that is kept for the folders above it too.
+                    page = await api.lookAt(ws, { items: batch, had: single ? [] : had });
                 } catch (error) {
                     // Not this account's to look at (a member of a family), or a server from before.
                     if (error instanceof DriveApiError && [403, 404].includes(error.status)) {
@@ -5117,7 +5122,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const judged = await rpc('driveLookNodes', {
                     workspaceId: ws,
                     page: lookInput(page),
-                    fresh: firstLook,
+                    fresh: firstLook || single,
                 });
                 firstLook = false;
                 had = judged.had;
@@ -5141,6 +5146,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (verdict.do === 'wait') undecided.push(looked);
                     if (verdict.do !== 'rekey') continue;
                     moved = true;
+                    if (single || !judged.cut.includes(verdict.id)) linksTried.add(looked);
+                    alone.delete(verdict.id);
                     if (typeof verdict.name === 'number')
                         putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
                     // At the target already, and moved with noise since it was made: a family's
@@ -5470,7 +5477,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // takes below: a node it refuses is walked again, and counted then.
             let carry: Map<string, { carried: number; ended: number; unchecked: boolean }> | null =
                 null;
-            let fromRemoved = 0;
+            let fromRemoved: Record<string, number> = {};
             // The mark, or the list to put back, this batch hands over: kept only if the server
             // takes a node of it.
             let listAfter: FamilyListAfter | undefined;
@@ -5514,15 +5521,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     }
                     // A link's secret that opens with no key here may open with one kept for the item,
                     // healthy otherwise: made on a device that had a swapped key, say. Sent as it is,
-                    // the server would end the link for good, so the item waits for a look first.
+                    // the server would end the link for good, so the item waits until every key kept
+                    // for it was tried: in a look with others, and by itself where that wasn't enough.
                     const at = `${source.id}:${source.changeSeq ?? 0}`;
                     if (
                         canLook &&
                         result.links.some((link) => 'unopened' in link) &&
-                        !lookedAt.has(at) &&
-                        !linksLooked.has(at)
+                        !linksTried.has(at)
                     ) {
-                        linksLooked.add(at);
+                        if (lookedAt.has(at)) alone.add(source.id);
                         toLook.set(source.id, source.changeSeq ?? 0);
                         continue;
                     }
@@ -5603,18 +5610,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 behind = true;
             } finally {
                 if (carry) {
-                    let confirmed = false;
                     for (const [id, counts] of carry)
                         if (kept.has(id)) {
                             carriedReport.carried += counts.carried;
                             carriedReport.ended += counts.ended;
+                            carriedReport.fromRemoved += fromRemoved[id] ?? 0;
                             if (counts.unchecked) carriedReport.listUnchecked = true;
-                            confirmed = true;
                         }
-                    // The worker counts these for the batch only: kept with any node the server
-                    // took, so a removed maker's share is never left out of the report. A batch
-                    // refused in part may count them again when its nodes come back.
-                    if (confirmed) carriedReport.fromRemoved += fromRemoved;
                 }
                 const ids = work.nodes.map((n) => n.id);
                 // The worker holds the target key of each node kept from now on: nothing older from
@@ -5686,8 +5688,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
-        // Never more from removed people than were carried, whatever a partial batch counted twice.
-        carriedReport.fromRemoved = Math.min(carriedReport.fromRemoved, carriedReport.carried);
         if (carriedReport.carried || carriedReport.ended)
             options.familyShares?.onCarried?.(carriedReport);
         if (pages.end()) throw new RotationUnopenedError(pages.unopened());

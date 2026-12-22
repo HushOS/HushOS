@@ -41,3 +41,26 @@ test.each(cases)('$name', async ({ expected, known, ...input }) => {
     // the page has nothing of.
     expect(folders.filter(({ keys }) => !keys.length)).toEqual([]);
 });
+
+/*
+ * A key change ends a link that no key of its item opens, so it has to hear when a key may be missing
+ * from those found, even of an item that is healthy in itself.
+ */
+test('an item says when not every key kept for it was tried', async () => {
+    const healthy = cases.filter(
+        ({ expected, page, known, tries }) =>
+            !page.cut && !known && !tries && expected.every((verdict) => verdict.do === 'rekey'),
+    );
+    expect(healthy.length).toBeGreaterThan(0);
+    for (const { workspaceKeys, family, workspaceId, page } of healthy) {
+        const input = {
+            workspaceId,
+            page,
+            workspaceKeys: workspaceKeys.map(({ version, key }) => ({ version, key: decode(key) })),
+            family: family && { version: family.version, topKey: decode(family.topKey) },
+        };
+        const ids = page.items.map(({ node }) => node.id);
+        expect((await judgeLook(input)).cut).toEqual([]);
+        expect((await judgeLook({ ...input, tries: 1 })).cut).toEqual(ids);
+    }
+});

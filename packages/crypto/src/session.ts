@@ -1098,7 +1098,8 @@ type BaseResults = {
         familyShares?: {
             carried: number;
             ended: { id: string; reason: CarryReason }[];
-            fromRemoved: number;
+            /* By item, for those with any: counted once the server takes the item. */
+            fromRemoved: Record<string, number>;
             /*
              * This device's mark once it has read the list this batch judged by
              * (the batch judged with the mark it was given): kept only after the
@@ -1149,6 +1150,8 @@ type BaseResults = {
          * move puts back either (judgeKept).
          */
         shut: string[];
+        /* Those a key was left out for, or not tried: what one of them doesn't open may open yet. */
+        cut: string[];
     };
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
@@ -3064,7 +3067,7 @@ export function createCryptoSession() {
                 const report: NonNullable<CryptoResults['driveRotateNodes']['familyShares']> = {
                     carried: 0,
                     ended: [],
-                    fromRemoved: 0,
+                    fromRemoved: {},
                 };
                 if (family?.list === 'unreadable') {
                     // Written again, empty, by this account: the batch carries nothing meanwhile.
@@ -3114,7 +3117,7 @@ export function createCryptoSession() {
                             };
                             report.carried += carry.carried.size;
                             report.ended.push(...carry.ended);
-                            report.fromRemoved += carry.fromRemoved;
+                            if (carry.fromRemoved) report.fromRemoved[node.id] = carry.fromRemoved;
                         }
                         out.push(
                             await rotateOne(
@@ -3679,6 +3682,7 @@ export function createCryptoSession() {
                 }
                 return {
                     looks: judged.looks,
+                    cut: judged.cut,
                     shut: judged.verdicts.flatMap((verdict) =>
                         judged.present.has(verdict.id) ||
                         (verdict.do === 'repair' && verdict.key?.back)

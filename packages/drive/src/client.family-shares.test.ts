@@ -390,7 +390,7 @@ describe('a family folder’s walk and its list', () => {
                             shares: [],
                             links: [],
                         })),
-                        familyShares: { carried: 0, ended: [], fromRemoved: 0, ...options.handed },
+                        familyShares: { carried: 0, ended: [], fromRemoved: {}, ...options.handed },
                     };
                 case 'driveSealDocument':
                     return {
@@ -573,7 +573,7 @@ describe('a walk of several batches', () => {
                         familyShares: {
                             carried: 0,
                             ended: [],
-                            fromRemoved: 0,
+                            fromRemoved: {},
                             ...options.batch(judged.length),
                         },
                     };

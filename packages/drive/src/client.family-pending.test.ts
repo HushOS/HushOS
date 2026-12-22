@@ -443,7 +443,7 @@ describe('what a key change reports carrying', () => {
                         familyShares: {
                             carried: 3,
                             ended: [{ id: 'b2', reason: 'not-listed' }],
-                            fromRemoved: 1,
+                            fromRemoved: { a: 1, b: 1 },
                         },
                     };
                 }
@@ -538,7 +538,7 @@ describe('what a key change reports carrying', () => {
                             shares: [],
                             links: [],
                         })),
-                        familyShares: { carried: 0, ended, fromRemoved: 0 },
+                        familyShares: { carried: 0, ended, fromRemoved: {} },
                     };
                 }
                 case 'driveRotateCommit':

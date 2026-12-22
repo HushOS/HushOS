@@ -11,8 +11,8 @@ import { generateKey, openNodeKey, sealMetadata, wrapNodeKey } from '../../crypt
 import { openAreaSelfGrant } from '../../crypto/src/drive/workspace';
 import { digest } from '../../crypto/src/primitives/signatures';
 import { driveRepository } from '@hushos/db';
+import { groupRosters } from '@hushos/db/schema';
 import { db } from '../../db/src/client';
-import { groupRosters } from '../../db/src/schema';
 import { holdKey, rowOf } from '../../db/test/kept-device';
 import { metadataStatement } from '../../db/src/signatures';
 import {

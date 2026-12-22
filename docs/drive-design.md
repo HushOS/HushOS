@@ -1492,7 +1492,7 @@ Which shares and links a rotation seals again is not the server's to say.
 - A link the ledger holds is ended, not sealed again, when it can't be carried into the new epoch. Rotation work sends each link's `kdfVersion`, and every client (web, iOS, Android) reports such a link `unsealable` and the server revokes it:
     - its row names an older derivation;
     - it has no sealed secret;
-    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry. In the browser the owner's device, or a family manager's, first looks at the item with every key kept for it: the item may be healthy and its link still be under a key someone swapped in and took out again. A look that isn't answered ends no link: the change waits;
+    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry. In the browser the owner's device, or a family manager's, first looks at the item with every key kept for it: the item may be healthy and its link still be under a key someone swapped in and took out again. One of several items that stopped before the last of its keys is looked at again by itself. A look that isn't answered ends no link: the change waits;
     - it is a password link sealed before the password key was kept, which can't be sealed again without the password.
 
 ### What a rotation must visit
