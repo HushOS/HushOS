@@ -71,7 +71,7 @@ object Problems {
     fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.body }
 
     /* This version is no longer served: by the drive, by a family's reads, or by what a write asked for first (NotCaughtUp). */
-    private fun refusedAsOld(error: Throwable?): Boolean = when (error) {
+    internal fun refusedAsOld(error: Throwable?): Boolean = when (error) {
         is ApiError -> error.status == 426
         is com.hushos.app.data.families.GroupsApiError -> error.outdated
         is com.hushos.app.data.drive.NotCaughtUp -> refusedAsOld(error.cause)

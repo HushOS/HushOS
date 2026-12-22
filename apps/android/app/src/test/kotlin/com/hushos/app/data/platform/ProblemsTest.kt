@@ -68,7 +68,8 @@ class ProblemsTest {
             assertEquals("$met", Problems.outdated(), Problems.of(met))
             assertEquals("$met", false, Problems.offline(met))
         }
-        assertEquals(Problems.outdated().body, com.hushos.app.data.families.FamilyWords.error(read))
+        // A family's member list, then its folder's own listing, which is the drive's.
+        for (met in listOf(read, ApiError(426, "Update."))) assertEquals("$met", Problems.outdated().body, com.hushos.app.data.families.FamilyWords.error(met))
         val write = com.hushos.app.data.families.GroupsApiError.refusal(426, body)
         assertEquals("Update HushOS to do this.", com.hushos.app.data.families.FamilyWords.error(write))
         assertFalse(Problems.of(write) == Problems.outdated())
