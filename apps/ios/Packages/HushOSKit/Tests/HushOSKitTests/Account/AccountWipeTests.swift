@@ -139,19 +139,19 @@ import Testing
         let phone = phone
         phone.store.settle()
         func key() async throws -> Bool {
-            var written = false
-            try await locked { try await AccountWipe.ifHere(ended, store: phone.store, stored: { phone.stored }) { written = true } }
-            return written
+            let written = Flag()
+            try await locked { try await AccountWipe.ifHere(ended, store: phone.store, stored: { phone.stored }) { @Sendable in written.raise() } }
+            return written.isSet
         }
         func session() async throws -> Bool {
-            var written = false
+            let written = Flag()
             do {
                 try await locked {
-                    try await Auth.land(AccountOwner(ended), in: phone.store, if: { AccountWipe.stillHere(ended, store: phone.store, stored: phone.stored) },
-                                        waits: true, deleteSession: {}) { written = true }
+                    try await Auth.land(AccountOwner(ended), in: phone.store, if: { @Sendable in AccountWipe.stillHere(ended, store: phone.store, stored: phone.stored) },
+                                        waits: true, deleteSession: { @Sendable in }) { @Sendable in written.raise() }
                 }
             } catch is SignedOutMeanwhile {}
-            return written
+            return written.isSet
         }
         #expect(try await key())
         // The change ends the session itself, and its end may be heard of first.
