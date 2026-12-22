@@ -19,6 +19,7 @@ import {
     packShortText,
     SENDER_NAME_MAX_CHARACTERS,
     showableShortText,
+    showsSomething,
     tidyShortText,
     unpackShortText,
 } from './short-text';
@@ -50,8 +51,10 @@ const NONCE = 24;
 const TAG = 16;
 const DETAILS_STEP = 256;
 const DETAILS_MAX_BYTES = 4096;
-const MIME_MAX_CHARACTERS = 255;
-const MODIFIED_MAX_CHARACTERS = 64;
+/* A type and its subtype as they are registered (RFC 6838), without parameters, and a time in UTC as ISO 8601 writes it. */
+const MIME = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
+const TIME =
+    /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/;
 /* What is sealed beside a drop's key: the version record, and the details at their shortest and longest. */
 export const DROP_BODY_MIN_BYTES = NONCE + VERSION_RECORD_BYTES + DETAILS_STEP + TAG;
 export const DROP_BODY_MAX_BYTES = NONCE + VERSION_RECORD_BYTES + DETAILS_MAX_BYTES + TAG;
@@ -346,15 +349,23 @@ export type OpenedDropDetails = Omit<DropDetails, 'name'> & { name: string | nul
 /* The name a sender typed as it is sent; null for none. Refused if it can't be one, for the page to say so. */
 export function cleanSenderName(typed: string) {
     const { text, wrong } = tidyShortText(typed, SENDER_NAME_MAX_CHARACTERS);
-    if (wrong === 'characters')
+    if (wrong === 'characters' || (text && !showsSomething(text)))
         throw new CryptoError('This name has characters that can’t be sent.');
     if (wrong)
         throw new CryptoError(`A name can have at most ${SENDER_NAME_MAX_CHARACTERS} characters.`);
     return text || null;
 }
 
-const upTo = (value: unknown, most: number) =>
-    typeof value === 'string' && Array.from(value).length <= most ? value : null;
+/* What isn't a type or a time is left out, when it is sealed and when it is opened. */
+const typeOf = (value: unknown) => (typeof value === 'string' && MIME.test(value) ? value : null);
+function timeOf(value: unknown) {
+    const parts = typeof value === 'string' ? TIME.exec(value) : null;
+    if (!parts) return null;
+    const [year, month, day] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+    return day <= days ? parts[0] : null;
+}
 
 function dropFields(ctx: DropContext) {
     return [
@@ -386,8 +397,8 @@ export async function sealDrop(
     const said = new TextEncoder().encode(
         JSON.stringify({
             name: checkName(details.name),
-            mime: upTo(details.mime, MIME_MAX_CHARACTERS),
-            modified: upTo(details.modified, MODIFIED_MAX_CHARACTERS),
+            mime: typeOf(details.mime),
+            modified: timeOf(details.modified),
             from: details.from === null ? null : cleanSenderName(details.from),
         }),
     );
@@ -471,11 +482,11 @@ function readDetails(bytes: Uint8Array): OpenedDropDetails {
     }
     return {
         name: named,
-        mime: upTo(mime, MIME_MAX_CHARACTERS),
-        modified: upTo(modified, MODIFIED_MAX_CHARACTERS),
+        mime: typeOf(mime),
+        modified: timeOf(modified),
         from:
             typeof from === 'string' &&
-            from !== '' &&
+            showsSomething(from) &&
             showableShortText(from, SENDER_NAME_MAX_CHARACTERS)
                 ? from
                 : null,

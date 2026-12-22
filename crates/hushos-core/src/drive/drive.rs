@@ -32,8 +32,8 @@ pub(crate) const METADATA_MAX_BYTES: usize = 4096;
 pub(crate) const METADATA_ENVELOPE_MAX_BYTES: usize = NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES;
 pub(crate) const METADATA_PAD_STEP: usize = 256;
 const NAME_MAX_CODE_POINTS: usize = 255;
-pub(crate) const MIME_MAX_CHARS: usize = 255;
-pub(crate) const MODIFIED_MAX_CHARS: usize = 64;
+const MIME_MAX_CHARS: usize = 255;
+const MODIFIED_MAX_CHARS: usize = 64;
 /* An attribute key is `^[a-z][a-z0-9_-]{0,31}$`, as `ATTRIBUTE_KEY` in drive.ts; at most 32 of them. */
 const ATTRIBUTE_KEY_MAX_BYTES: usize = 32;
 const ATTRIBUTES_MAX_KEYS: usize = 32;

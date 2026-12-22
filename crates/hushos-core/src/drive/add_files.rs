@@ -19,13 +19,15 @@
 
 use crate::drive::drive::{
     ambiguous_json, check_name, read_version_record, version_record, ContentKey, METADATA_MAX_BYTES,
-    METADATA_PAD_STEP, MIME_MAX_CHARS, MODIFIED_MAX_CHARS,
+    METADATA_PAD_STEP,
 };
 use crate::drive::short_text::{
-    pack_short_text, showable_short_text, tidy_short_text, unpack_short_text, ShortTextRefusal,
-    LINK_TEXT_MAX_CHARACTERS, SENDER_NAME_MAX_CHARACTERS,
+    pack_short_text, showable_short_text, shows_something, tidy_short_text, unpack_short_text,
+    ShortTextRefusal, LINK_TEXT_MAX_CHARACTERS, SENDER_NAME_MAX_CHARACTERS,
 };
-use crate::primitives::bytes::{encode, random, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
+use crate::primitives::bytes::{
+    encode, random, same_bytes, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
+};
 use crate::primitives::canonical::{encode_statement, integer, uuid};
 use crate::primitives::envelope::{open, seal};
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -211,7 +213,7 @@ pub fn add_files_box_open(
     let key = derive(&link_key, "box", KEY_BYTES, &ctx.link_id)?;
     let body = unsealed(&key, &envelope, &link_statement("box", &ctx)?, LINK_CHANGED)?;
     let (blind, public_keys) = body.split_at(KEY_BYTES);
-    if secret_of(&ctx, blind, public_keys)? != secret {
+    if !same_bytes(&secret_of(&ctx, blind, public_keys)?, &secret) {
         return Err(changed());
     }
     Ok(public_keys.to_vec())
@@ -374,8 +376,10 @@ pub struct OpenedDrop {
 pub fn sender_name_clean(typed: String) -> CoreResult<Option<String>> {
     match tidy_short_text(&typed, SENDER_NAME_MAX_CHARACTERS) {
         Ok(text) if text.is_empty() => Ok(None),
-        Ok(text) => Ok(Some(text.as_str().into())),
-        Err(ShortTextRefusal::Characters) => Err(input("This name has characters that can’t be sent.")),
+        Ok(text) if shows_something(&text) => Ok(Some(text.as_str().into())),
+        Ok(_) | Err(ShortTextRefusal::Characters) => {
+            Err(input("This name has characters that can’t be sent."))
+        }
         Err(ShortTextRefusal::Length) => {
             Err(input(format!("A name can have at most {SENDER_NAME_MAX_CHARACTERS} characters.")))
         }
@@ -404,8 +408,44 @@ fn body_statement(ctx: &DropContext) -> CoreResult<Vec<u8>> {
     drop_statement(&[json!(format!("{DROP}/body")), json!(1)], ctx)
 }
 
-fn up_to(value: Option<String>, most: usize) -> Option<String> {
-    value.filter(|text| text.chars().count() <= most)
+/* A type and its subtype as they are registered (RFC 6838), without parameters. */
+fn is_type(text: &str) -> bool {
+    let named = |part: &str| {
+        part.len() <= 127
+            && part.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))
+    };
+    text.split_once('/').is_some_and(|(kind, subtype)| named(kind) && named(subtype))
+}
+
+/* A time in UTC as ISO 8601 writes it, `2026-12-01T09:00:00.000Z`, with up to nine digits of a second or none. */
+fn is_time(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || bytes.last() != Some(&b'Z') {
+        return false;
+    }
+    let (whole, rest) = (&bytes[..19], &bytes[19..bytes.len() - 1]);
+    let shaped = whole.iter().zip(b"0000-00-00T00:00:00").all(|(byte, shape)| match shape {
+        b'0' => byte.is_ascii_digit(),
+        _ => byte == shape,
+    });
+    let fraction = rest.is_empty()
+        || (rest[0] == b'.' && (2..=10).contains(&rest.len()) && rest[1..].iter().all(u8::is_ascii_digit));
+    if !shaped || !fraction {
+        return false;
+    }
+    let number =
+        |from: usize, to: usize| whole[from..to].iter().fold(0u32, |n, byte| n * 10 + u32::from(byte - b'0'));
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&day) && number(11, 13) < 24 && number(14, 16) < 60 && number(17, 19) < 60
 }
 
 /// A file's key and details for the link's maker alone; `public_keys` are
@@ -436,8 +476,8 @@ pub fn drop_seal(
     let name = check_name(details.name.unwrap_or_default())?;
     for (label, value) in [
         ("", Some(name)),
-        (",\"mime\":", up_to(details.mime, MIME_MAX_CHARS)),
-        (",\"modified\":", up_to(details.modified, MODIFIED_MAX_CHARS)),
+        (",\"mime\":", details.mime.filter(|mime| is_type(mime))),
+        (",\"modified\":", details.modified.filter(|modified| is_time(modified))),
         (",\"from\":", from),
     ] {
         said.extend_from_slice(label.as_bytes());
@@ -498,10 +538,10 @@ fn read_details(bytes: &[u8]) -> Option<DropDetails> {
     };
     Some(DropDetails {
         name: text("name").and_then(|name| check_name(name).ok()),
-        mime: up_to(text("mime"), MIME_MAX_CHARS),
-        modified: up_to(text("modified"), MODIFIED_MAX_CHARS),
+        mime: text("mime").filter(|mime| is_type(mime)),
+        modified: text("modified").filter(|modified| is_time(modified)),
         from: text("from")
-            .filter(|from| !from.is_empty() && showable_short_text(from, SENDER_NAME_MAX_CHARACTERS)),
+            .filter(|from| shows_something(from) && showable_short_text(from, SENDER_NAME_MAX_CHARACTERS)),
     })
 }
 
@@ -799,9 +839,12 @@ mod tests {
         assert_eq!(length("a", None, "", ""), 340);
         assert_eq!(length(&"a".repeat(60), Some("Erik"), "application/pdf", ""), 340);
         assert_eq!(length(&"a".repeat(255), None, "", ""), 340 + 256);
-        // The longest there is: four bytes a character in the names, six (\u0000) in the rest.
+        // The longest there is: four bytes a character in the names, and the longest type and time.
         let (name, from) = ("📁".repeat(255), "📁".repeat(60));
-        assert!(length(&name, Some(&from), &"\0".repeat(255), &"\0".repeat(64)) <= 4180);
+        let mime = format!("{}/{}", "a".repeat(127), "b".repeat(127));
+        assert!(length(&name, Some(&from), &mime, "2026-12-01T09:00:00.123456789Z") <= 4180);
+        // What isn't a type is left out before it is sealed, and takes no room.
+        assert_eq!(length(&"a".repeat(100), None, &"x".repeat(200), "yesterday"), 340);
     }
 
     /* A drop as a changed page seals it, past every check of ours: `body` is what stands under its key. */
@@ -884,6 +927,8 @@ mod tests {
         assert!(seal(&keys, content(), bad_name).is_err());
         let bad_sender = DropDetails { from: Some("Erik\nJamie".into()), ..details() };
         assert!(seal(&keys, content(), bad_sender).is_err());
+        let unseen = DropDetails { from: Some("\u{200B}".into()), ..details() };
+        assert!(seal(&keys, content(), unseen).is_err());
         assert!(seal(&keys[1..], content(), details()).is_err());
         assert!(seal(&keys, ContentKey { plaintext_size: 1 << 53, ..content() }, details()).is_err());
         assert!(seal(&keys, ContentKey { key: random(31).into(), ..content() }, details()).is_err());

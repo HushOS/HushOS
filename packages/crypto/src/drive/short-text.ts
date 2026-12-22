@@ -14,6 +14,20 @@ const OUTER_SPACE = /^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu;
 /* Control characters, line breaks, what sets the direction of text, and half of a surrogate pair. */
 const REFUSED = /[\p{Cc}\p{Cs}\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
+/*
+ * What shows as nothing on a screen: spaces, and the characters Unicode lets a font leave out
+ * (joiners, fillers, variation selectors, tags). Written out, so that it is the core's list whatever
+ * version of Unicode either is built with.
+ */
+const VISIBLE =
+    // oxlint-disable-next-line no-misleading-character-class -- each of these alone is meant
+    /[^\p{White_Space}\u{00AD}\u{034F}\u{061C}\u{115F}\u{1160}\u{17B4}\u{17B5}\u{180B}-\u{180F}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{206F}\u{2800}\u{3164}\u{FE00}-\u{FE0F}\u{FEFF}\u{FFA0}\u{FFF0}-\u{FFFB}\u{1BCA0}-\u{1BCA3}\u{1D159}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+
+/* Whether there is anything to see: joiners inside a name or an emoji are fine, a name of nothing else isn't. */
+export function showsSomething(text: string) {
+    return VISIBLE.test(text);
+}
+
 /* As it is kept: NFC with its ends trimmed. What is wrong with it, if anything, is for the caller to say. */
 export function tidyShortText(typed: string, most: number) {
     const text = typed.normalize('NFC').replace(OUTER_SPACE, '');

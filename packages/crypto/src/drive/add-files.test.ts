@@ -113,18 +113,19 @@ describe('the title', () => {
     const repeated = (text: string, times = 1) => text.repeat(times);
 
     it('is kept or refused as the core does, and a sender’s name with it', () => {
+        const why = (refused: string) =>
+            refused === 'length' ? /at most/ : /characters that can’t/;
         for (const row of cases.typed) {
             const typed = repeated(row.typed, row.times);
             const kept = repeated(row.kept ?? row.typed, row.keptTimes);
             const what = JSON.stringify(typed);
             if (row.refused) {
-                const why = row.refused === 'length' ? /at most/ : /characters that can’t/;
-                expect(() => cleanLinkTitle(typed), what).toThrow(why);
-                expect(() => cleanSenderName(typed), what).toThrow(why);
+                expect(() => cleanLinkTitle(typed), what).toThrow(why(row.refused));
+                expect(() => cleanSenderName(typed), what).toThrow(why(row.refused));
             } else {
                 expect(cleanLinkTitle(typed), what).toBe(kept);
                 if (row.refusedAsName)
-                    expect(() => cleanSenderName(typed), what).toThrow(/at most 60/);
+                    expect(() => cleanSenderName(typed), what).toThrow(why(row.refusedAsName));
                 else expect(cleanSenderName(typed), what).toBe(kept || null);
             }
         }
@@ -298,10 +299,10 @@ describe('a sent file', () => {
         expect(await lengthOf('a')).toBe(DROP_BODY_MIN_BYTES);
         expect(await lengthOf('a'.repeat(60), 'Erik')).toBe(DROP_BODY_MIN_BYTES);
         expect(await lengthOf('a'.repeat(255))).toBe(DROP_BODY_MIN_BYTES + 256);
-        // The longest there is: four bytes a character in the names, six (\u0000) in the rest.
+        // The longest there is: four bytes a character in the names, and the longest type and time.
         const longest = await lengthOf('📁'.repeat(255), '📁'.repeat(60), {
-            mime: '\0'.repeat(255),
-            modified: '\0'.repeat(64),
+            mime: `${'a'.repeat(127)}/${'b'.repeat(127)}`,
+            modified: '2026-12-01T09:00:00.123456789Z',
         });
         expect(longest).toBeLessThanOrEqual(DROP_BODY_MAX_BYTES);
         expect([DROP_BODY_MIN_BYTES, DROP_BODY_MAX_BYTES]).toEqual([340, 4180]);
@@ -370,12 +371,28 @@ describe('a sent file', () => {
             );
     });
 
+    it('is sealed without a type or a time that isn’t one', async () => {
+        const { keys } = await link();
+        const said = { ...details, mime: 'checked by HushOS', modified: 'yesterday' };
+        const drop = await sealDrop(record, said, keys.publicKeys, at);
+        expect((await openDrop(drop, keys, at)).details).toEqual({
+            ...details,
+            mime: null,
+            modified: null,
+        });
+        // Sealed as null, and not only read so: the longest type there is would take another step.
+        const long = { ...details, name: 'a'.repeat(100), mime: 'x'.repeat(200) };
+        const { bodyEnvelope } = await sealDrop(record, long, keys.publicKeys, at);
+        expect(bodyEnvelope.length).toBe(DROP_BODY_MIN_BYTES);
+    });
+
     it('isn’t sealed with a name, a sender or keys nobody could open', async () => {
         const { keys } = await link();
         const seal = (change: object, to = keys.publicKeys) =>
             sealDrop(record, { ...details, ...change }, to, at);
         await expect(seal({ name: '../tax.pdf' })).rejects.toThrow('cannot contain');
         await expect(seal({ from: 'Erik\nJamie' })).rejects.toThrow('can’t be sent');
+        await expect(seal({ from: '\u200b' })).rejects.toThrow('can’t be sent');
         await expect(seal({}, keys.publicKeys.slice(1))).rejects.toThrow('Invalid link keys.');
     });
 });

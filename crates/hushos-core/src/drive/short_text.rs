@@ -26,6 +26,43 @@ fn refused(c: char) -> bool {
         || ('\u{2066}'..='\u{2069}').contains(&c)
 }
 
+/*
+ * Whether there is anything to see. Spaces show as nothing, and so do the
+ * characters Unicode lets a font leave out (joiners, fillers, variation
+ * selectors, tags). Written out, so that it is the web's list whatever version
+ * of Unicode either is built with. Joiners inside a name or an emoji are fine, a
+ * name of nothing else isn't.
+ */
+pub(crate) fn shows_something(text: &str) -> bool {
+    text.chars().any(|c| {
+        !c.is_whitespace()
+            && !matches!(
+                c,
+                '\u{AD}'
+                    | '\u{34F}'
+                    | '\u{61C}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{17B4}'
+                    | '\u{17B5}'
+                    | '\u{180B}'..='\u{180F}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{2800}'
+                    | '\u{3164}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{FFF0}'..='\u{FFFB}'
+                    | '\u{1BCA0}'..='\u{1BCA3}'
+                    | '\u{1D159}'
+                    | '\u{1D173}'..='\u{1D17A}'
+                    | '\u{E0000}'..='\u{E0FFF}'
+            )
+    })
+}
+
 /* As it is kept: NFC with its ends trimmed. */
 pub(crate) fn tidy_short_text(typed: &str, most: usize) -> Result<Zeroizing<String>, ShortTextRefusal> {
     let normal = Zeroizing::new(typed.nfc().collect::<String>());
