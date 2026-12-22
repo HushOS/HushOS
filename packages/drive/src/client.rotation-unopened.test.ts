@@ -920,6 +920,32 @@ async function keyNow(id: string, epoch?: number): Promise<Uint8Array> {
 describe('what a key change carried, and what it froze, afterwards', () => {
     const running = async () => (await server.getWorkspace(owner.userId)).rotation;
 
+    /* `item`, in `shared`, frozen in a change of it, by a device whose look was cut, say. */
+    async function frozenInPassing(item: Placed) {
+        // A walk broken off once its folder had new keys.
+        const { client: first, hooks } = await browser();
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(shared.id);
+        };
+        expect(await changeKeys(first)).toBeInstanceOf(Error);
+        const { children: before } = await server.listChildren(
+            owner.userId,
+            owner.workspaceId,
+            shared.id,
+        );
+        const changeSeq = before.find((node) => node.id === item.id)!.changeSeq!;
+        const [frozen] = (
+            await server.freezeNodes(owner.userId, owner.workspaceId, shared.id, [
+                { id: item.id, changeSeq },
+            ])
+        ).results;
+        expect(frozen!.status).toBe('ok');
+        expect(await (await browser()).client.resumeRotation()).toMatchObject({ rotated: 0 });
+        expect(await running()).toBeNull();
+    }
+
     test('a name a change carried is opened by no reader, though its key opens it', async () => {
         const plans = await folder(shared, 'Plans');
         await db.$client.query('update drive_nodes set metadata_unopened = true where id = $1', [
@@ -944,33 +970,19 @@ describe('what a key change carried, and what it froze, afterwards', () => {
             parentKeyEpoch: shared.keyEpoch,
             keyEnvelope: b64(randomBytes(72)),
         });
-        // A walk broken off once its folder had new keys; a device whose look was cut froze it then.
-        const { client: first, hooks } = await browser();
-        let reached = false;
-        hooks.beforeBatch = async (ids) => {
-            if (reached) throw new TypeError('Failed to fetch');
-            reached = ids.includes(shared.id);
-        };
-        expect(await changeKeys(first)).toMatchObject({ message: 'Failed to fetch' });
-        const { children: before } = await server.listChildren(
-            owner.userId,
-            owner.workspaceId,
-            shared.id,
-        );
-        const changeSeq = before.find((node) => node.id === item.id)!.changeSeq!;
-        const [frozen] = (
-            await server.freezeNodes(owner.userId, owner.workspaceId, shared.id, [
-                { id: item.id, changeSeq },
-            ])
-        ).results;
-        expect(frozen!.status).toBe('ok');
-        expect(await (await browser()).client.resumeRotation()).toMatchObject({ rotated: 0 });
-        expect(await running()).toBeNull();
+        await frozenInPassing(item);
 
-        const { client } = await browser(await unlocked(), { look: true });
+        const { client, api } = await browser(await unlocked(), { look: true });
         const { children } = await client.listFolder(shared.id);
         const row = children.find((node) => node.id === item.id)!;
         expect([row.frozen, client.opensNowhere(row)]).toEqual([true, false]);
+        // Asked for a rest first, it says what it finds after it.
+        restBetweenLooks(5);
+        const lookAt = api.lookAt.bind(api);
+        api.lookAt = async () => {
+            api.lookAt = lookAt;
+            throw new DriveApiError('Too many requests.', 'conflict', 429);
+        };
         expect(await client.tryAgain(row)).toBe('opened');
         expect(await running()).toBeNull();
         const { client: fresh } = await browser(await unlocked());
@@ -978,6 +990,36 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         expect([now.name, now.frozen, now.openError]).toEqual(['Item', undefined, null]);
         expect(inside.map((node) => [node.name, node.keyEpoch])).toEqual([['Inner', now.keyEpoch]]);
         expect(inner.id).toBe(inside[0]!.id);
+    });
+
+    test('a frozen item whose key and name are both kept gets both back, with new keys', async () => {
+        const item = await folder(shared, 'Item');
+        const inner = await folder(item, 'Inner');
+        const { workspaceId } = owner;
+        await server.renameNode(editor.userId, workspaceId, item.id, {
+            metadataVersion: 1,
+            keyEpoch: item.keyEpoch,
+            ...garbageName(item.id, 2),
+        });
+        await server.moveNode(editor.userId, workspaceId, item.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        await frozenInPassing(item);
+
+        const { client } = await browser(await unlocked(), { look: true });
+        const told: string[] = [];
+        await client.settleKept(workspaceId, {
+            changeKeys: client.changeKeptKeys,
+            onRestored: ({ id }) => told.push(id),
+        });
+        expect(await running()).toBeNull();
+        const { client: fresh } = await browser(await unlocked());
+        const { folder: now, children } = await fresh.listFolder(item.id);
+        expect([now.name, now.frozen, now.openError]).toEqual(['Item', undefined, null]);
+        expect(children.map(({ id, name }) => [id, name])).toEqual([[inner.id, 'Inner']]);
+        expect(told).toEqual([item.id]);
     });
 
     test('a child an app wrapped under its folder’s new key with the old one’s label gets new keys, not frozen', async () => {

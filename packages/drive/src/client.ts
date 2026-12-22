@@ -3793,7 +3793,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function tryAgain(node: NodeView): Promise<'opened' | 'shut' | 'unsure' | 'busy'> {
         const ws = node.workspaceId;
         await ready(ws);
-        const page = await api.lookAt(ws, { items: [node.id], had: [] });
+        const look = () => api.lookAt(ws, { items: [node.id], had: [] });
+        // Too many looks in a minute: a rest, and once more.
+        const page = await look().catch(async (error: unknown) => {
+            if (!(error instanceof DriveApiError) || error.status !== 429) throw error;
+            await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+            return look();
+        });
         const { looks } = await rpc('driveLookNodes', {
             workspaceId: ws,
             page: lookInput(page),
@@ -5862,7 +5868,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         });
                 for (const n of work.nodes) if (kept.has(n.id)) againAt.delete(n.id);
             }
-            if (behind) continue;
+            if (behind) {
+                // Nothing went: these are in no page of the work, and would be asked for by nothing.
+                extra.unshift(...giving);
+                continue;
+            }
             // The mark moves after every batch the server took; an empty list is put back once only.
             if (listAfter && kept.size > 0 && !unvouched)
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;

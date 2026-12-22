@@ -24,6 +24,7 @@ import { root } from '../test/fixtures';
 import type { DriveApi, NodeView } from './api';
 import { createDriveClient, RotationUnopenedError, type Rpc } from './client';
 import * as server from './server';
+import { WriteRefused } from './write-gate';
 
 /*
  * A key change in a family folder, walked by its manager's client with the real worker over the
@@ -97,6 +98,27 @@ describe('a folder a member’s batch gave a dead key', () => {
         const all = [plans, drafts, old, deep];
         expect(await f.reads(...all)).toEqual(['Plans', 'Drafts', 'Old', 'Deep']);
         for (const each of all) expect(await epochOf(each)).toBeGreaterThanOrEqual(target);
+    });
+
+    test('and once more, after a batch held back until the feed was read', async () => {
+        const drafts = await f.folder(plans, 'Drafts');
+        const target = await start(plans);
+        await f.theirs.rotates(plans.id);
+        await gives(drafts, generateKey());
+
+        const browser = await f.browser();
+        const held: string[][] = [];
+        browser.hooks.beforeBatch = (ids) => {
+            // The one that gives the folder its key again, which the server lists as no work.
+            if (held.length || !ids.includes(plans.id)) return;
+            held.push(ids);
+            throw new WriteRefused();
+        };
+        expect(await walk(browser)).toBeNull();
+        expect(held).toHaveLength(1);
+        expect(await f.running()).toBeNull();
+        expect(await f.reads(plans, drafts, old)).toEqual(['Plans', 'Drafts', 'Old']);
+        expect(await epochOf(plans)).toBeGreaterThan(target);
     });
 
     test('and taken up by another device, once only the folder has its new one', async () => {
