@@ -22,10 +22,15 @@ export const Route = createFileRoute('/register/')({
 
 /* A plan picked on the pricing page, and a code from an invite, ride along with the email request. */
 function RegisterEmail() {
-    const { plan, currency } = layout.useSearch();
+    const { plan, currency, people } = layout.useSearch();
     const invite = Route.useLoaderData();
     const intent = plan
-        ? { plan, ...(currency ? { currency } : {}), source: 'pricing' }
+        ? {
+              plan,
+              ...(currency ? { currency } : {}),
+              ...(people ? { people } : {}),
+              source: 'pricing',
+          }
         : undefined;
     return <EmailStep key={invite?.code} purpose="register" intent={intent} invite={invite} />;
 }

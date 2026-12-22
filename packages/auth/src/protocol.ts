@@ -4,12 +4,18 @@ export type AuthUser = { id: string; name: string; email: string };
 
 export type SessionUser = AuthUser & { credentialVersion: number; role: 'member' | 'admin' };
 
-/* Carried from a pricing or referral link into the account being created. */
 /*
- * What a signup carries from the page it began on: the plan chosen, a code, where it came from,
- * and the currency a family tier was shown in (three lowercase letters).
+ * What a signup carries from a pricing or referral link: the plan chosen, a code, where it came from,
+ * and, for a family tier, the currency it was shown in (three lowercase letters) and for how many
+ * people.
  */
-export type SignupIntent = { plan?: string; referral?: string; source?: string; currency?: string };
+export type SignupIntent = {
+    plan?: string;
+    referral?: string;
+    source?: string;
+    currency?: string;
+    people?: number;
+};
 
 export type DeviceKind = 'web' | 'ios' | 'android';
 export type DeviceApproval =

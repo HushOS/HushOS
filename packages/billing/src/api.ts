@@ -211,6 +211,8 @@ export type BillingSummary = {
         plan: string;
         /* The currency it was shown in on Pricing, while the plan is priced in it. */
         currency: string | null;
+        /* How many people it was priced for there, while the plan can take them. */
+        people: number | null;
     } | null;
     /*
      * The family whose plan this person's storage comes from, while their own
@@ -357,12 +359,14 @@ export interface GroupBillingApi {
      * `endLapsed`: the lapsed plans (subscription ids, `FamilyLapsedPlan.ids`) the person
      * confirmed end now. Unless they are exactly the family's, it is refused with code
      * `ends-lapsed` and nothing is ended.
+     * `units`: the places to buy; without them, the plan's included ones.
      */
     checkout(
         groupId: string,
         productId: string,
         currency?: string,
         endLapsed?: string[],
+        units?: number,
     ): Promise<{ url: string }>;
     /*
      * More places are charged at once; fewer are scheduled for the period's

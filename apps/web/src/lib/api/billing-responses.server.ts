@@ -72,7 +72,13 @@ export const summaryResponse = t.Object({
         }),
     ),
     intendedPlan: t.Nullable(t.String()),
-    intendedFamily: t.Nullable(t.Object({ plan: t.String(), currency: t.Nullable(t.String()) })),
+    intendedFamily: t.Nullable(
+        t.Object({
+            plan: t.String(),
+            currency: t.Nullable(t.String()),
+            people: t.Nullable(t.Integer()),
+        }),
+    ),
     family: t.Nullable(t.Object({ name: t.String(), planName: t.Nullable(t.String()) })),
 });
 

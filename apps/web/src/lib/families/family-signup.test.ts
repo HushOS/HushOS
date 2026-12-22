@@ -137,6 +137,15 @@ describe('familyLanding', () => {
         });
     });
 
+    test('carries how many people it was priced for, unless the tier can’t take them', () => {
+        expect(land({ people: 8 })).toMatchObject({ search: { create: everywhere.id, people: 8 } });
+        for (const people of [everywhere.maxMembers + 1, 0, 2.5])
+            expect(land({ people })).toEqual({
+                to: '/app/family',
+                search: { create: everywhere.id, currency: 'inr' },
+            });
+    });
+
     test('someone already in a family lands on it, never on a second one', () => {
         expect(land({ families: [member('active')] })).toEqual({ to: '/app/family' });
     });
@@ -179,7 +188,7 @@ describe('firstLanding', () => {
         const all: Deps = {
             summary: async () => ({
                 intendedPlan: null,
-                intendedFamily: { plan: everywhere.id, currency: null },
+                intendedFamily: { plan: everywhere.id, currency: null, people: null },
             }),
             capabilities: async () => ({ groups: true }),
             catalogue: async () => catalogue,
@@ -282,7 +291,7 @@ describe('firstLanding', () => {
         const { all } = deps({
             summary: async () => ({
                 intendedPlan: null,
-                intendedFamily: { plan: everywhere.id, currency: 'usd' },
+                intendedFamily: { plan: everywhere.id, currency: 'usd', people: null },
             }),
         });
         // Shown in dollars from India: charged in dollars, as Pricing said.
@@ -296,7 +305,7 @@ describe('firstLanding', () => {
         const { all } = deps({
             summary: async () => ({
                 intendedPlan: null,
-                intendedFamily: { plan: everywhere.id, currency: 'gbp' },
+                intendedFamily: { plan: everywhere.id, currency: 'gbp', people: null },
             }),
         });
         expect(await firstLanding(all)).toMatchObject({
@@ -308,7 +317,7 @@ describe('firstLanding', () => {
         const { all, forgotten } = deps({
             summary: async () => ({
                 intendedPlan: null,
-                intendedFamily: { plan: 'family-retired', currency: null },
+                intendedFamily: { plan: 'family-retired', currency: null, people: null },
             }),
         });
         expect(await firstLanding(all)).toEqual({

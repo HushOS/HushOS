@@ -55,7 +55,8 @@ export function CreateFamilyDialog({
     userId: string;
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    plan?: { plan: FamilyPlan; currency: string };
+    /* `places`: how many to buy; without them, the plan's included ones. */
+    plan?: { plan: FamilyPlan; currency: string; places?: number };
     /* The name filled in until they type their own (defaultFamilyName). */
     defaultName?: string;
     personalPlan?: string | null;
@@ -111,11 +112,14 @@ export function CreateFamilyDialog({
         }
         setPending(true);
         setError('');
-        // Where the dialog is: the page and the tier chosen by address (the Family page's
-        // `create`). Other parameters may go meanwhile (Plans drops a personal checkout's
-        // `checkout_id`) without the person having gone anywhere.
-        const place = () =>
-            `${window.location.pathname}?create=${new URLSearchParams(window.location.search).get('create') ?? ''}`;
+        // Where the dialog is: the page, and the tier and number of people chosen by address (the
+        // Family page's `create` and `people`): Back to the same tier for another number must not
+        // open the checkout for this one. Other parameters may go meanwhile (Plans drops a
+        // personal checkout's `checkout_id`) without the person having gone anywhere.
+        const place = () => {
+            const search = new URLSearchParams(window.location.search);
+            return `${window.location.pathname}?create=${search.get('create') ?? ''}&people=${search.get('people') ?? ''}`;
+        };
         const from = place();
         const stillHere = () => mounted.current && place() === from;
         // From here until the browser leaves for the checkout, the page under this dialog stays
@@ -132,6 +136,8 @@ export function CreateFamilyDialog({
                             groupId,
                             plan.plan.id,
                             plan.currency,
+                            undefined,
+                            plan.places,
                         );
                         if (!stillHere()) {
                             // They went elsewhere meanwhile: the family is made, and its plan is
@@ -217,7 +223,7 @@ export function CreateFamilyDialog({
                         <DialogDescription>
                             {refusal ||
                                 (plan
-                                    ? `You pay for ${familyTierName(plan.plan)}, ${formatQuota(plan.plan.quotaBytes)} for the whole family.`
+                                    ? `You pay for ${familyTierName(plan.plan)}${(plan.places ?? 0) > plan.plan.includedMembers ? ` with ${plan.places} places` : ''}, ${formatQuota(plan.plan.quotaBytes)} for the whole family.`
                                     : null)}
                         </DialogDescription>
                     )}

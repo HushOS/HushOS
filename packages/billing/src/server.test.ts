@@ -1,9 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { SignupIntent } from '@hushos/auth/protocol';
 import type * as HushosDb from '@hushos/db';
 import type * as PolarSdk from '@polar-sh/sdk/2026-10';
 import type { EndPersonalPlanJob } from './endings';
 import { PolarClientError } from '@polar-sh/sdk';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { familyPlaces } from './protocol';
 
 /*
  * Runs the billing server against the test database with Polar's client
@@ -2346,7 +2348,7 @@ describe('a family tier chosen at sign-up', () => {
         await intend(userId, PRO_FAMILY, 'FRIEND25');
         const before = await billing.getSummary(userOfId(userId));
         expect(before).toMatchObject({
-            intendedFamily: { plan: PRO_FAMILY, currency: null },
+            intendedFamily: { plan: PRO_FAMILY, currency: null, people: null },
             intendedPlan: null,
         });
         await billing.forgetIntendedFamily(userOfId(userId));
@@ -2433,6 +2435,7 @@ describe('a family tier chosen at sign-up', () => {
         expect((await billing.getSummary(userOfId(rupees.userId))).intendedFamily).toEqual({
             plan: PRO_FAMILY,
             currency: 'inr',
+            people: null,
         });
         // Not sold in yen: the app picks one as it would without.
         const yen = await createTestAccount();
@@ -2440,6 +2443,7 @@ describe('a family tier chosen at sign-up', () => {
         expect((await billing.getSummary(userOfId(yen.userId))).intendedFamily).toEqual({
             plan: PRO_FAMILY,
             currency: null,
+            people: null,
         });
     });
 
@@ -2502,7 +2506,7 @@ describe('signing up for a family tier, through to its checkout', () => {
     });
 
     /* Signs up as a person would, from the email with `intent`; the account as billing sees it. */
-    async function signUp(intent: Record<string, string>) {
+    async function signUp(intent: SignupIntent) {
         const auth = await import('@hushos/auth/server');
         const email = `family-${randomUUID()}@hushos.test`;
         await auth.requestRegistrationEmail(email, 'register', '203.0.113.7', intent);
@@ -2548,11 +2552,50 @@ describe('signing up for a family tier, through to its checkout', () => {
         });
     });
 
+    /* Quoted for eight, never sold four: the count signup carried is the places the checkout buys. */
+    test('the eight people a family tier was priced for are the places its checkout buys', async () => {
+        const user = await signUp({ plan: PRO_FAMILY, source: 'pricing', people: 8 });
+        const { plan, people } = (await billing.getSummary(user)).intendedFamily!;
+        expect(people).toBe(8);
+        const tier = (await billing.listCatalogue()).families.find(({ id }) => id === plan)!;
+        const { groupId } = await createTestFamily({ organizerId: user.id, pooled: true });
+        await billing.startGroupCheckout(user, groupId, {
+            productId: plan,
+            units: familyPlaces(tier, people)!,
+        });
+        expect(polar.checkouts.at(-1)).toMatchObject({
+            products: [PRO_FAMILY],
+            units: 8,
+            metadata: { hushos_group_id: groupId },
+        });
+    });
+
+    test('fewer people than the plan includes buy the places it includes', async () => {
+        const user = await signUp({ plan: PRO_FAMILY, source: 'pricing', people: 2 });
+        const { plan, people } = (await billing.getSummary(user)).intendedFamily!;
+        const tier = (await billing.listCatalogue()).families.find(({ id }) => id === plan)!;
+        expect(familyPlaces(tier, people)).toBe(4);
+    });
+
+    test('a count the plan can’t take, or no whole number, is dropped, and checkout refuses it', async () => {
+        const crowd = await signUp({ plan: PRO_FAMILY, source: 'pricing', people: 21 });
+        expect((await billing.getSummary(crowd)).intendedFamily).toMatchObject({ people: null });
+        const { groupId } = await createTestFamily({ organizerId: crowd.id, pooled: true });
+        await expect(
+            billing.startGroupCheckout(crowd, groupId, { productId: PRO_FAMILY, units: 21 }),
+        ).rejects.toMatchObject({ status: 400 });
+        for (const people of [0, -8, 2.5]) {
+            const odd = await signUp({ plan: PRO_FAMILY, source: 'pricing', people });
+            expect((await billing.getSummary(odd)).intendedFamily).toMatchObject({ people: null });
+        }
+    });
+
     test('a currency that isn’t three lowercase letters, or comes without a plan, is dropped', async () => {
         const shouted = await signUp({ plan: PRO_FAMILY, source: 'pricing', currency: 'INR' });
         expect((await billing.getSummary(shouted)).intendedFamily).toEqual({
             plan: PRO_FAMILY,
             currency: null,
+            people: null,
         });
         const alone = await signUp({ referral: 'FRIEND25', source: 'referral', currency: 'inr' });
         expect(

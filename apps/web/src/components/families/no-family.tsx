@@ -1,3 +1,4 @@
+import { familyPlaces } from '@hushos/billing/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { UsersIcon } from 'lucide-react';
@@ -49,7 +50,7 @@ export function NoFamily({
      * A family tier chosen on Plans or the pricing page, or at signup: Create a family opens
      * with it, and goes on to its checkout.
      */
-    create?: { planId: string; currency?: string };
+    create?: { planId: string; currency?: string; people?: number };
     /* The account's name, for the name a family made with a chosen tier starts with. */
     accountName?: string;
 }) {
@@ -63,7 +64,11 @@ export function NoFamily({
     const chosen = create ? catalogue.data?.families.find((at) => at.id === create.planId) : null;
     // Charged in the address's currency only where the tier is priced in it.
     const plan = chosen
-        ? { plan: chosen, currency: familyCheckoutCurrency(chosen, create?.currency) }
+        ? {
+              plan: chosen,
+              currency: familyCheckoutCurrency(chosen, create?.currency),
+              places: familyPlaces(chosen, create?.people) ?? undefined,
+          }
         : undefined;
     // Arrived with a tier: the dialog opens with it, until it is closed. Not for someone waiting
     // to join a family: they're about to be in one, and are shown how to finish joining instead.

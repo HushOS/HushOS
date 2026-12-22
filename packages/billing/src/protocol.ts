@@ -33,6 +33,19 @@ export const FAMILY_TIERS = ['plus', 'pro', 'max'] as const;
 export type FamilyTier = (typeof FAMILY_TIERS)[number];
 
 /*
+ * The places a family of `people` buys on `plan`: never fewer than it includes. Null for no count,
+ * or one the plan can't take (an address edited by hand): checkout then starts with those included.
+ */
+export function familyPlaces(
+    plan: { includedMembers: number; maxMembers: number },
+    people: number | null | undefined,
+) {
+    if (people == null || !Number.isInteger(people) || people < 1 || people > plan.maxMembers)
+        return null;
+    return Math.max(plan.includedMembers, people);
+}
+
+/*
  * What a personal plan's Polar status means (docs/self-hosting.md, Billing). Only a
  * live plan gives its storage and is "the current plan" for a switch, a cancel or a
  * resume; `past_due` is Polar still retrying a renewal. `unpaid` (Polar's retries ran
