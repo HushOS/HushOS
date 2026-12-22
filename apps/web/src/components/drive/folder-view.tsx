@@ -602,6 +602,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         [rows, pendingRows, order],
     );
     const drawnIds = useMemo(() => drawn.map((row) => row.id), [drawn]);
+    const empty = listing.data !== undefined && drawn.length === 0;
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -1522,29 +1523,34 @@ export function FolderView({ folderId }: { folderId: string }) {
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    <SortMenu
-                        order={order}
-                        onOrder={setOrder}
-                        open={sortMenuOpen}
-                        onOpenChange={setSortMenuOpen}
-                    />
-                    {/* The other way to see the folder: one button, named by what it does. */}
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={view === 'list' ? 'Show as grid' : 'Show as list'}
-                        title={view === 'list' ? 'Show as grid' : 'Show as list'}
-                        onClick={() => setView(view === 'list' ? 'grid' : 'list')}
-                        className="text-muted-foreground hover:text-foreground"
-                    >
-                        {view === 'list' ? (
-                            <LayoutGridIcon aria-hidden="true" />
-                        ) : (
-                            <ListIcon aria-hidden="true" />
-                        )}
-                    </Button>
+                    {/* Nothing to sort or see another way in an empty folder. */}
+                    {!empty && (
+                        <>
+                            <SortMenu
+                                order={order}
+                                onOrder={setOrder}
+                                open={sortMenuOpen}
+                                onOpenChange={setSortMenuOpen}
+                            />
+                            {/* The other way to see the folder: one button, named by what it does. */}
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={view === 'list' ? 'Show as grid' : 'Show as list'}
+                                title={view === 'list' ? 'Show as grid' : 'Show as list'}
+                                onClick={() => setView(view === 'list' ? 'grid' : 'list')}
+                                className="text-muted-foreground hover:text-foreground"
+                            >
+                                {view === 'list' ? (
+                                    <LayoutGridIcon aria-hidden="true" />
+                                ) : (
+                                    <ListIcon aria-hidden="true" />
+                                )}
+                            </Button>
+                        </>
+                    )}
                     {/* An empty folder's own buttons add to it. */}
-                    {folder && canAdd && drawn.length > 0 && (
+                    {folder && canAdd && !empty && (
                         <AddMenu
                             picker={picker}
                             onNewFolder={canMakeFolder ? () => setCreating(true) : null}
@@ -1609,7 +1615,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 </Button>
                             </EmptyState>
                         )}
-                        {listing.data && drawn.length === 0 && (
+                        {empty && (
                             <EmptyState
                                 icon={FolderOpenIcon}
                                 title="Nothing here yet"

@@ -24,7 +24,7 @@ import {
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { familyQueryOptions } from '@/lib/families/families-shell';
-import { nameWriter, writerFirstName } from '@/lib/trust/integrity-lines';
+import { nameWriter, writerName } from '@/lib/trust/integrity-lines';
 
 /*
  * Home's From others: the latest things other people shared with this person or added to their
@@ -65,7 +65,10 @@ export function FromOthers({ now }: { now: number }) {
             <SectionTitle
                 id="from-others"
                 action={
-                    <Link to="/app/shared" className="text-link text-[13px] whitespace-nowrap">
+                    <Link
+                        to="/app/shared"
+                        className="text-link text-[13px] font-semibold whitespace-nowrap"
+                    >
                         All shared
                     </Link>
                 }
@@ -174,7 +177,7 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
         const space = familySpaceOf(node);
         const writer = nameWriter(node);
         const family = { name: space?.family ?? '', members };
-        const who = writer && writerFirstName(writer, { ...names, family });
+        const who = writer && writerName(writer, { ...names, family });
         const place = space?.folder ?? space?.family ?? 'your family';
         const target = nodeTarget(node, { rootId, family: true });
         return (
@@ -188,7 +191,7 @@ function Rows({ rows, now }: { rows: Row[]; now: number }) {
                 }
                 mark={<UnverifiedMark node={node} variant="icon" />}
                 person={who ? { name: who, seed: writer.id } : null}
-                words={who ? `${who} added it to ${place}` : `Added to ${place}`}
+                words={who ? `${firstName(who)} added it to ${place}` : `Added to ${place}`}
                 when={capital(formatAgo(node.createdAt, now))}
                 entries={forAdded.entriesFor(node)}
             />

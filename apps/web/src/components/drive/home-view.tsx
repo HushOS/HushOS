@@ -477,7 +477,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                     action={
                                         <Link
                                             to="/app/recent"
-                                            className="text-link text-[13px] whitespace-nowrap"
+                                            className="text-link text-[13px] font-semibold whitespace-nowrap"
                                         >
                                             All recent files
                                         </Link>

@@ -543,11 +543,11 @@ export function nameWriter(node: {
     return verdictSigner(node.metadataSigner ?? null, integrity.rekeyed?.metadata);
 }
 
-/* The first name this person knows a writer by (their own pin, else the family's list), or null. */
-export function writerFirstName(signer: Signer, names: SignerNames): string | null {
+/* The name this person knows a writer by (their own pin, else the family's list), or null. */
+export function writerName(signer: Signer, names: SignerNames): string | null {
     const named = nameSigner(signer, names);
-    if (named.kind === 'contact') return firstName(named.vouched?.name ?? named.name);
-    return named.kind === 'member' ? firstName(named.name) : null;
+    if (named.kind === 'contact') return named.vouched?.name ?? named.name;
+    return named.kind === 'member' ? named.name : null;
 }
 
 /*
