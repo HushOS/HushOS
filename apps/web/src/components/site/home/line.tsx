@@ -7,33 +7,12 @@ import { useTheme } from '@/components/theme/theme-provider';
 /*
  * The front page's line: one folder in the app, and what our server holds of it, with a line
  * between them to drag. Our side is drawn in the picture's own places, so each photo's dots lie
- * over that photo. The line is a real slider, so the arrow keys, Home and End move it, and a
+ * over that photo. It says only that things are locked: what we do know is the list under it. The line is a real slider, so the arrow keys, Home and End move it, and a
  * finger still scrolls the page past it. The first time it is seen it moves a short way and back,
  * once, so people know it can; anything they do stops that.
  */
 
 const REST = 56;
-
-/*
- * What our server holds for each photo in the picture (drive-grid.png and ios-folder.png), in KB:
- * the photo (e2e/fixtures/photos) and the thumbnail the app makes of it, padded together and locked.
- */
-const HELD = [376, 248, 232, 200, 328, 688, 224, 224, 228, 288, 376, 416];
-/* Ids as our server makes them, made up. */
-const IDS = [
-    '0192f3a1c07e',
-    '0192f3a1c4b2',
-    '0192f3a1c9d5',
-    '0192f3a1ce18',
-    '0192f3a1d26b',
-    '0192f3a1d7f0',
-    '0192f3a1dc34',
-    '0192f3a1e1a9',
-    '0192f3a1e65c',
-    '0192f3a1eb07',
-    '0192f3a1f0d3',
-    '0192f3a1f58e',
-];
 
 /* Four fields of dots, each also used upside down, so twelve photos don't look alike. */
 const FIELD = { cols: 24, rows: 18 };
@@ -61,16 +40,13 @@ function Photo({
                 <use href={`#${ids}-${index % 4}`} transform={turn} />
             </g>
             <text x={x + 4} y={y + height + 22} fontSize={13}>
-                {IDS[index]}…
-            </text>
-            <text x={x + 4} y={y + height + 42} fontSize={12.5} className="fill-muted-foreground">
-                about {HELD[index]} KB
+                Locked
             </text>
         </>
     );
 }
 
-const WIDE = HELD.map((_, index) => ({
+const WIDE = Array.from({ length: 12 }, (_, index) => ({
     x: [273, 471, 670, 868, 1067][index % 5]!,
     y: 183 + Math.floor(index / 5) * 204,
 }));
@@ -82,13 +58,6 @@ const TALL = [
     { x: 17, y: 664 },
     { x: 227, y: 664 },
 ];
-const held = [
-    ['Account', 'maya.lindqvist@example.org'],
-    ['Family', 'Lindqvist, 2 people'],
-    ['Stored, roughly', '3.7 MB of 2 GB'],
-    ['Shared with', '1 account, 1 link'],
-];
-
 const text = { fill: 'currentColor', className: 'size-full font-mono' };
 
 function OursWide({ ids }: { ids: string }) {
@@ -106,27 +75,8 @@ function OursWide({ ids }: { ids: string }) {
                     />
                 ))}
             </defs>
-            <text x={28} y={39} fontSize={15} fontWeight={600}>
-                What HushOS holds
-            </text>
-            {held.map(([what, value], index) => (
-                <g key={what} fontSize={13}>
-                    <text x={28} y={97 + index * 81} className="fill-muted-foreground">
-                        {what}
-                    </text>
-                    <text x={28} y={124 + index * 81}>
-                        {value}
-                    </text>
-                </g>
-            ))}
-            <text x={273} y={48} fontSize={13} className="fill-muted-foreground">
-                Search: nothing reaches us
-            </text>
             <text x={273} y={108} fontSize={22} fontWeight={600}>
                 A folder, name locked
-            </text>
-            <text x={273} y={159} fontSize={13} className="fill-muted-foreground">
-                12 items, names locked
             </text>
             {WIDE.map((place, index) => (
                 <Photo key={index} index={index} {...place} width={170} ids={ids} />
@@ -152,15 +102,6 @@ function OursTall({ ids }: { ids: string }) {
             </defs>
             <text x={20} y={90} fontSize={19} fontWeight={600}>
                 A folder, name locked
-            </text>
-            <text x={20} y={136} fontSize={14} className="fill-muted-foreground">
-                12 items, names locked
-            </text>
-            <text x={20} y={210} fontSize={14}>
-                Shared with 1 account,
-                <tspan x={20} dy={20}>
-                    and 1 link
-                </tspan>
             </text>
             {TALL.map((place, index) => (
                 <Photo key={index} index={index} {...place} width={196} ids={ids} />
@@ -199,14 +140,6 @@ function Yours() {
     );
 }
 
-const captions = {
-    ours: 'All ours. This is the whole folder as we hold it: locked pieces, rounded sizes and made-up numbers for names.',
-    both: 'Same folder, same moment. On our side the names are locked, the photos are locked, and the sizes are rounded up.',
-    yours: 'All yours. Only your devices, and the people you share with, see this.',
-};
-type Side = keyof typeof captions;
-const sideAt = (at: number): Side => (at < 4 ? 'ours' : at > 96 ? 'yours' : 'both');
-
 const ease = (time: number) => (time < 0.5 ? 4 * time ** 3 : 1 - (-2 * time + 2) ** 3 / 2);
 
 export function Line() {
@@ -220,16 +153,23 @@ export function Line() {
     /* True once someone has touched the line: it never moves by itself again. */
     const touched = useRef(false);
     const [at, setAt] = useState(REST);
-    const side = sideAt(at);
 
     /* The line follows a style, not a render, so it keeps up with a finger. */
-    const place = (value: number) => root.current?.style.setProperty('--x', String(value));
+    const placed = useRef(REST);
+    const place = (value: number) => {
+        placed.current = value;
+        root.current?.style.setProperty('--x', String(value));
+    };
     function move(value: number) {
         touched.current = true;
         const next = Math.max(0, Math.min(100, value));
         place(next);
         setAt(next);
     }
+    /* Stops the opening movement where it is, and gives the slider that place as its value. */
+    const hold = () => {
+        if (!touched.current) move(Math.round(placed.current));
+    };
     const follow = (event: PointerEvent) => {
         const box = frame.current!.getBoundingClientRect();
         move(((event.clientX - box.left) / box.width) * 100);
@@ -277,20 +217,22 @@ export function Line() {
                 aria-label="The line between what you see and what we have"
                 aria-describedby={howId}
                 aria-valuetext={
-                    side === 'ours'
+                    at < 4
                         ? 'Only our side'
-                        : side === 'yours'
+                        : at > 96
                           ? 'Only your side'
                           : `${Math.round(at)} percent your side`
                 }
-                onKeyDown={() => (touched.current = true)}
+                onKeyDown={hold}
                 onChange={(event) => move(Number(event.target.value))}
                 className="sr-only"
             />
             <div
                 ref={frame}
                 onPointerDown={(event) => {
-                    touched.current = true;
+                    // A second finger is a pinch, which is the browser's.
+                    if (!event.isPrimary) return;
+                    hold();
                     event.currentTarget.setPointerCapture(event.pointerId);
                     if (event.pointerType === 'mouse') follow(event);
                     else down.current = { x: event.clientX, y: event.clientY };
@@ -312,7 +254,7 @@ export function Line() {
                     follow(event);
                 }}
                 onPointerCancel={() => (down.current = null)}
-                className="@container relative aspect-[440/900] cursor-ew-resize touch-pan-y overflow-hidden rounded-[30px] bg-white shadow-overlay select-none max-md:mx-auto max-md:max-w-[350px] md:aspect-[1280/800] md:rounded-2xl dark:bg-black"
+                className="@container relative aspect-[440/900] cursor-ew-resize touch-pan-y touch-pinch-zoom overflow-hidden rounded-[30px] bg-white shadow-overlay select-none max-md:mx-auto max-md:max-w-[350px] md:aspect-[1280/800] md:rounded-2xl dark:bg-black"
             >
                 <Yours />
                 <div
@@ -339,14 +281,9 @@ export function Line() {
                 </div>
             </div>
             <p id={howId} className="sr-only">
-                Use the left and right arrow keys. Home shows only our side, End only yours.
-            </p>
-            {/* Room for the longest of the three, so nothing below moves as they change. */}
-            <p className="mt-5 min-h-[6.4em] max-w-[41em] text-pretty sm:min-h-[3.2em]">
-                <b className="font-bold">Drag the line.</b>{' '}
-                <span aria-live="polite" className="text-muted-foreground">
-                    {captions[side]}
-                </span>
+                The same folder from both sides. On yours, twelve photos with their names. On ours,
+                every photo and every name is locked. Use the left and right arrow keys to move the
+                line. Home shows only our side, End only yours.
             </p>
         </div>
     );

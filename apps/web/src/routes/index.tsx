@@ -172,7 +172,7 @@ const faq = [
     },
     {
         q: READ_QUESTION,
-        a: 'No. Your files and their names are locked on your device before they’re uploaded. What we can see is your email, roughly how much space you use, when things are saved, and which accounts you share with. If someone who can open an item reports it, we can open that item too: its name and what’s in it.',
+        a: 'No. Your files and their names are locked on your device before they’re uploaded. What we can see is your email, roughly how much space you use, when things are saved, and which items you share with which accounts. If someone who can open an item reports it, we can open that item too: its name and what’s in it.',
     },
     {
         q: 'Can I share with people who don’t use HushOS?',
@@ -212,7 +212,7 @@ const facts = [
     },
     {
         title: 'It’s on every screen.',
-        body: 'In a browser and in the apps for iPhone and Android, the same everywhere.',
+        body: 'In a browser and in the apps for iPhone and Android.',
     },
     {
         title: 'It forgives you.',
@@ -235,10 +235,13 @@ const facts = [
 const known = [
     { what: 'Your email address.', text: 'It’s how you sign in and how we reach you.' },
     {
-        what: 'Roughly how much you keep, and when you save it.',
+        what: 'How many files you keep, roughly how big, and when you save them.',
         text: 'Each file’s size is rounded up before it reaches us.',
     },
-    { what: 'Which accounts you share with.', text: 'That you share, not what.' },
+    {
+        what: 'Who you share with, and who’s in your family.',
+        text: 'Which item, too, and that a link to it exists. Not its name, or what’s in it.',
+    },
     {
         what: 'Never a file name, a folder name, or what’s inside.',
         text: 'Unless someone who can open it reports it. And never your password: signing in proves you know it without sending it.',
@@ -355,8 +358,7 @@ function LandingPage() {
                                 What we do know.
                             </H2>
                             <p className="mt-4.5 text-pretty text-muted-foreground">
-                                Any service that says “nothing” is leaving something out. This is
-                                ours.{' '}
+                                Any service that says “nothing” is leaving something out.{' '}
                                 <Link to="/security" hash="sees" className="text-link">
                                     The full list
                                 </Link>
@@ -487,8 +489,7 @@ function LandingPage() {
                             </H2>
                             <p className="mt-4.5 text-pretty text-muted-foreground">
                                 The same HushOS that runs here can run on a machine you control, for
-                                you, your family or your team. Four commands, and a guide that walks
-                                through each one.
+                                you, your family or your team.
                             </p>
                             <TextLink
                                 href="https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md"
