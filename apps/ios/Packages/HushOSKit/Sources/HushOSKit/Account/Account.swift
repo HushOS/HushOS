@@ -131,10 +131,8 @@ public struct LapsedPlan: Sendable, Equatable {
 
     /* The card's line: "Pro’s payment didn’t go through", "Pro is paused". */
     public var line: String { paused ? "\(name) is paused" : "\(name)’s payment didn’t go through" }
-    /* Why the room is Free's, for Plan and storage and Not enough room. */
-    public var room: String {
-        paused ? "\(name) is paused, so you have Free’s storage until it resumes." : "\(name)’s payment didn’t go through, so you have Free’s storage for now."
-    }
+    /* Whose room it is, for Plan and storage and Not enough room. */
+    public var room: String { "You have Free’s storage for now." }
 }
 
 public struct BillingSummary: Codable, Sendable {

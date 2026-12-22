@@ -49,11 +49,11 @@ class GroupsApiError(
         code == "rate-limited" -> "Too many tries. Try again later."
         code == "unsupported" -> "Update HushOS to do this."
         status == 501 -> "Families aren’t available on this server."
-        else -> "HushOS couldn’t do that just now. Try again in a moment."
+        else -> "Something went wrong. Try again in a moment."
     }
 
     companion object {
-        const val NO_ANSWER = "Couldn’t reach HushOS. Check your connection, then retry."
+        const val NO_ANSWER = "Couldn’t reach HushOS. Check your connection and try again."
 
         fun refusal(status: Int, text: String): GroupsApiError {
             val body = runCatching { JSONObject(text) }.getOrNull()
@@ -87,8 +87,7 @@ data class FamilyLapsedPlan(val id: String, val name: String, val paused: Boolea
             val several = plans.size > 1
             val names = plans.joinToString(" and ") { word(it.name) } + if (several) " plans" else " plan"
             val how = if (several) "which give nothing now" else if (plans.firstOrNull()?.paused == true) "which is paused" else "whose payment didn’t go through"
-            val after = if (several) "Nothing of them is refunded: no part of them is in use." else "Nothing of it is refunded: no part of it is in use."
-            return "The $names for $family, which you pay for and $how, ${if (several) "end" else "ends"} at once when you leave. $after"
+            return "The $names for $family, which you pay for and $how, ${if (several) "end" else "ends"} at once when you leave. Nothing is refunded."
         }
 
         /*
@@ -99,8 +98,7 @@ data class FamilyLapsedPlan(val id: String, val name: String, val paused: Boolea
             val several = plans.size > 1
             val names = plans.joinToString(" and ") { word(it.name) } + if (several) " plans" else " plan"
             val how = if (several) "which give nothing now" else if (plans.firstOrNull()?.paused == true) "which is paused" else "whose payment didn’t go through"
-            val after = if (several) "Nothing of them is refunded: no part of them is in use." else "Nothing of it is refunded: no part of it is in use."
-            return "$who pays for the $names for $family, $how. ${if (several) "They end" else "It ends"} at once when they’re removed. $after"
+            return "$who pays for the $names for $family, $how. ${if (several) "They end" else "It ends"} at once when they’re removed. Nothing is refunded."
         }
 
         /* "Family Pro (monthly)" is "Family Pro"; "Family plan" is "Family", as "…’s Family plan". */

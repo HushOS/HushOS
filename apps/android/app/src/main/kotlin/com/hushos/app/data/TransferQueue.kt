@@ -88,9 +88,9 @@ object TransferQueue {
             said.contains("reach", ignoreCase = true) || said.contains("network", ignoreCase = true) -> "Couldn’t reach HushOS. Check your connection and try again."
             said.contains("gone", ignoreCase = true) || said.contains("Pick it again") -> "The file isn’t there any more. Pick it again."
             said.contains("Sign in", ignoreCase = true) -> "Sign in again to finish this."
-            said.contains("downloaded copy") -> "Couldn’t update the copy on this phone. Retry, or keep it again later."
+            said.contains("downloaded copy") -> "This phone’s copy didn’t update. Retry, or keep it again later."
             isNoRoom(said) -> NO_ROOM
-            said.isEmpty() || said == "The transfer failed." -> "This kept failing. Retry, or remove it from the list."
+            said.isEmpty() || said == "The transfer failed." -> "This didn’t finish. Retry, or remove it."
             else -> said
         }
     }

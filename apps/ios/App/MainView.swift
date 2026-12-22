@@ -221,7 +221,7 @@ struct MainView: View {
                         model.sessionLost(ended: store.vault.api.session)
                     }
                 } message: {
-                    Text("Your session ended, perhaps because your password was changed on another device. Sign in again to carry on.")
+                    Text("You were signed out. Sign in to carry on.")
                 }
                 // Notifications, in the app's own words, where iOS allows HushOS already (PhonePush.askOnce): once per account.
                 .alert("Turn on notifications?", isPresented: Binding(get: { PhonePush.shared.offer != nil }, set: { if !$0 { PhonePush.shared.offer = nil } })) {
@@ -229,7 +229,7 @@ struct MainView: View {
                     // Taken now: the alert clears `offer` as it closes, before the task runs.
                     Button("Turn on") { let offer = PhonePush.shared.offer; Task { await PhonePush.shared.accept(offer) } }
                 } message: {
-                    Text("Get told about new sign-ins, removed devices, things shared with you and family invitations, even while HushOS is closed.")
+                    Text("Get notified about sign-ins, shares and invitations")
                 }
                 .alert("That page is only on the web.", isPresented: $webOnly) {
                     Button("OK", role: .cancel) {}
@@ -276,13 +276,13 @@ struct MainView: View {
             // The tab follows the route (below); the tab's view picks the rest up once it is on screen.
             store.route = link
         case .failure(.otherServer(let host)):
-            store.notify("This link is for another HushOS server (\(host)). Sign in to that server to open it.")
+            store.notify("That link is for another HushOS server (\(host)).")
         case .failure(.webOnly):
             // Billing, pricing, the operator console, the website: said, never opened from here, so the
             // app holds no way to a page that sells plans (App Review 3.1.3(f)). Android says the same.
             webOnly = true
         case .failure(.malformed):
-            store.notify("This link doesn’t look right. Ask for a new one.")
+            store.notify("That link isn’t complete. Ask for a new one.")
         case .failure(.unsupported):
             break
         }

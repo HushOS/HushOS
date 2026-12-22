@@ -27,8 +27,9 @@ object StopWords {
     fun family(who: String?, name: String): String = over(who, name) + ", but its keys haven’t changed yet. $MANAGERS"
     const val MANAGERS = "A manager’s device finishes this later."
 
-    fun unanswered(who: String?, name: String, kept: Boolean): String {
-        val may = if (who != null) "$who may still be able to open “$name”" else "The link to “$name” may still open it"
-        return if (kept) "No answer came back. $may until the next time you open HushOS." else "No answer came back. $may. Check who can open it, then try again."
+    /* No answer to the stop: it may have gone through or not, so nothing is promised. */
+    fun unanswered(who: String?, name: String): String {
+        val may = if (who != null) "$who may still be able to open “$name”" else "the link to “$name” may still open it"
+        return "No answer came back, so $may. Check who can open it."
     }
 }

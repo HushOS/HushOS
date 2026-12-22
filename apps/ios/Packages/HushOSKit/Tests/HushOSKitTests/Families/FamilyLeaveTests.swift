@@ -86,7 +86,7 @@ extension OnFakeDrive {
             guard case .endsLapsed(let plans) = try await phone.sync.leave(family.groupId, endsLapsed: []) else { Issue.record("no plans named"); return }
             #expect(plans == [FamilyLapsedPlan(id: "sub_1", name: "Family Pro (monthly)", paused: true)])
             #expect(FamilyLapsedPlan.endsWhenYouLeave(family: "Lindqvist family", plans: plans)
-                == "The Family Pro plan for Lindqvist family, which you pay for and which is paused, ends at once when you leave. Nothing of it is refunded: no part of it is in use.")
+                == "The Family Pro plan for Lindqvist family, which you pay for and which is paused, ends at once when you leave. Nothing is refunded.")
             #expect(phone.vault.areaLedger.isArea(workspaceId: family.workspaceId))
             server.lock.withLock { server.rotations.leaveRefusal = nil }
             guard case .left = try await phone.sync.leave(family.groupId, endsLapsed: plans.map(\.id)) else { Issue.record("the confirmed leave didn't land"); return }

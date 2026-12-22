@@ -885,7 +885,7 @@ extension DriveStore {
             notify("You left \(name)")
         } else {
             // iOS has no lock: signing out is what clears what this device kept.
-            notify("You left \(name), but this device kept some of it. HushOS couldn’t clear the family’s keys and saved records on this device. Sign out to clear them.",
+            notify("Some family data is still on this device. Sign out to clear it.",
                    important: true)
         }
     }
@@ -1101,7 +1101,7 @@ struct FamilyForkSection: View {
             VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                 Label("\(name) looks different on this device", systemImage: "exclamationmark.triangle")
                     .font(Theme.Text.headline).foregroundStyle(Alpine.warning)
-                Text("HushOS has paused changes to the family here. Let \(organizer ?? "the others") know, and check each other from the family page.")
+                Text("Changes are paused here. Tell \(organizer ?? "the others"), and check each other from the family page.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
             }
             .padding(.vertical, Alpine.Space.s1)
@@ -1318,7 +1318,7 @@ struct FamilyPage: View {
             }
             if !view.ownEntryWrong && view.ownEntryBehind {
                 Section {
-                    Text("\(name) still has your account as it was before you updated it. A manager’s device catches up the next time they open the family.")
+                    Text("A manager’s device updates your account in \(name) the next time they open the family.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink).listRowBackground(Alpine.tint)
                 }
             }
@@ -1329,7 +1329,7 @@ struct FamilyPage: View {
             }
             if view.recordReset {
                 Section {
-                    Text("This device’s saved check of \(name) couldn’t be opened, so HushOS checked the family again from the start.")
+                    Text("This device lost its saved check of \(name), so HushOS checked it again.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink).listRowBackground(Alpine.tint)
                 }
             }

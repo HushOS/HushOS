@@ -769,7 +769,7 @@ private fun KeepFolderItem(model: DriveViewModel, top: com.hushos.app.data.vault
         (state.queued + state.transfers).any { it.kind == "keep" && it.node == top.id && !it.done } ->
             DropdownMenuItem(text = { Text("Keeping on this phone…") }, enabled = false, onClick = {})
         state.keptFolders.any(model.keepKey(top)::names) -> DropdownMenuItem(text = { Text("Remove from this phone") }, onClick = {
-            close(); model.setKeptDownloaded(top, false); model.notify("Removed “$name” from this phone. It’s still in HushOS.")
+            close(); model.setKeptDownloaded(top, false); model.notify("Off this phone, still in HushOS.")
         })
         else -> DropdownMenuItem(text = { Text("Keep on this phone") }, onClick = { close(); model.setKeptDownloaded(top, true) })
     }

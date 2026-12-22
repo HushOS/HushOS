@@ -51,10 +51,10 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
         default: break
         }
         if status == 501 { return "Families aren’t available on this server." }
-        return "HushOS couldn’t do that just now. Try again in a moment."
+        return "Something went wrong. Try again in a moment."
     }
 
-    public static let noAnswer = "Couldn’t reach HushOS. Check your connection, then retry."
+    public static let noAnswer = "Couldn’t reach HushOS. Check your connection and try again."
 }
 
 /* Route 14's answer: an invitation as the server describes it to the signed-in invitee. */

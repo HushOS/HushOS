@@ -84,7 +84,7 @@ public protocol FamilyJudge: AnyObject, Sendable {
 public enum KeyChangeWait {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE). */
     public static let finishing = "Finishing a key change…"
-    public static let gaveUp = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    public static let gaveUp = "This folder is being updated, so this wasn’t uploaded. Retry later."
     /* The same, in this person's own drive. */
     public static let gaveUpOwn = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     /* A replacement whose file someone gave a newer version meanwhile, whether or not it waited. */
