@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -172,7 +171,7 @@ private fun EmailStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow) 
     OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, enabled = !flow.pending,
         isError = tried && invalid, supportingText = if (tried && invalid) ({ Text("Enter your email address.") }) else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth())
-    Button(onClick = { tried = true; if (!invalid) model.sendRecoveryEmail(email) }, enabled = !flow.pending, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+    Button(onClick = { tried = true; if (!invalid) model.sendRecoveryEmail(email) }, enabled = !flow.pending, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         Text(if (flow.pending) "Sending…" else "Send link")
     }
 }
@@ -199,12 +198,12 @@ private fun LinkFailed(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow)
     FlowHeading(
         when { otherFlow -> "This link is for something else"; expired -> "This link has expired"; else -> "This link didn’t work" },
         when {
-            otherFlow -> "It’s for creating an account. Open the newest email, or send a new link."
-            expired -> "Links work once, for 30 minutes. Open the newest email, or send a new link."
+            otherFlow -> "It creates an account. Open the newest email, or send a new one."
+            expired -> "Links work once, for 30 minutes."
             else -> error
         },
     )
-    Button(onClick = model::recoveryEmailAgain, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Send a new link") }
+    Button(onClick = model::recoveryEmailAgain, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send a new link") }
 }
 
 private enum class KitMode { CHOOSE, SCAN, TYPING }
@@ -290,7 +289,7 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
 
     FlowHeading(
         if (choosing) "Use your recovery kit" else "Choose a new password",
-        if (choosing) "Your email is confirmed."
+        if (choosing) "Your recovery kit first, then a new password."
         else null,
     )
     flow.error?.let { Box(Modifier.bringIntoViewRequester(atError).semantics { liveRegion = LiveRegionMode.Polite }) { FlowNote(it) } }
@@ -311,6 +310,7 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
                 pick.launch(arrayOf("text/plain", "*/*"))
             }
             KitChoice(Icons.Outlined.Edit, "Type the 24 words") { cameraRefused = false; mode = KitMode.TYPING }
+            Text("It’s read on this phone and never uploaded.", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
         }
         mode == KitMode.TYPING -> {
             Column(Modifier.bringIntoViewRequester(atWords)) {
@@ -352,20 +352,25 @@ private fun KitStep(model: DriveViewModel, flow: DriveViewModel.RecoveryFlow, in
     }
     if (!choosing && mode != KitMode.SCAN) {
         Column(Modifier.bringIntoViewRequester(atPassword)) {
-            val strength = PasswordStrength.of(password)
             PasswordField(password, { password = it }, "New password", enabled = !flow.pending, says = true,
-                error = if (tried) passwordError else null, onGo = ::submit, note = {
-                    Text(buildAnnotatedString {
-                        if (strength.label.isNotEmpty()) {
-                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = when (strength.score) { 0 -> alpine.danger; 1 -> alpine.warning; else -> alpine.success })) { append(strength.label) }
-                            append(" · ")
-                        }
-                        append(strength.hint)
-                    })
-                })
+                error = if (tried) passwordError else null, onGo = ::submit, note = { StrengthNote(password) })
         }
-        Button(enabled = !flow.pending, modifier = Modifier.fillMaxWidth().height(48.dp), onClick = ::submit) { Text(if (flow.pending) "Resetting…" else "Reset password") }
+        Button(enabled = !flow.pending, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = ::submit) { Text(if (flow.pending) "Resetting…" else "Reset password") }
     }
+}
+
+/* How hard the password would be to guess, as it is typed; before it, what it needs. */
+@Composable
+internal fun StrengthNote(password: String) {
+    val alpine = Alpine.colors
+    val strength = PasswordStrength.of(password)
+    Text(buildAnnotatedString {
+        if (strength.label.isNotEmpty()) {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = when (strength.score) { 0 -> alpine.danger; 1 -> alpine.warning; else -> alpine.success })) { append(strength.label) }
+            append(" · ")
+        }
+        append(strength.hint)
+    })
 }
 
 /* The keyboard's way down, before what it covered can be shown. */

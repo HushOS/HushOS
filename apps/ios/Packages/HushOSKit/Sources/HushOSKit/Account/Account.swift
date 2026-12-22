@@ -360,18 +360,24 @@ extension Auth {
     public static func changePassword(as asked: SharedKeychain.Session, current: String, new: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let login = try opaqueStartLogin(password: current)
         let registration = try opaqueStartRegistration(password: new)
-        let challenge = try await call("/api/auth/security/start", method: "POST", body: [
-            "action": "password", "startLoginRequest": login.request, "registrationRequest": registration.request,
-        ], as: asked)
-        guard let attemptToken = challenge["attemptToken"] as? String, let loginResponse = challenge["loginResponse"] as? String,
+        let opened = try await TypedPassword.open(current, in: asked) { _, request in
+            let challenge = try await call("/api/auth/security/start", method: "POST", body: [
+                "action": "password", "startLoginRequest": request, "registrationRequest": registration.request,
+            ], as: asked)
+            guard let loginResponse = challenge["loginResponse"] as? String else { throw AuthError.message("Unexpected reply from HushOS.") }
+            return (loginResponse, challenge)
+        }
+        guard let opened else { throw AuthError.message("That isn’t your current password.") }
+        // Against the one that opened the account, which may be the typed one cut: no change, so nothing is sent and no device signed out.
+        if new.precomposedStringWithCanonicalMapping == opened.password.precomposedStringWithCanonicalMapping {
+            throw AuthError.message("Choose a password you haven’t used here.")
+        }
+        let (challenge, finish) = (opened.challenge, opened.finish)
+        guard let attemptToken = challenge["attemptToken"] as? String,
               let registrationResponse = challenge["registrationResponse"] as? String, let userId = challenge["userId"] as? String,
               let envelopeJson = challenge["envelope"] as? [String: Any]
         else { throw AuthError.message("Unexpected reply from HushOS.") }
-        guard let finish = try opaqueFinishLogin(password: current, state: login.state, loginResponse: loginResponse) else {
-            throw AuthError.message("That isn’t your current password.")
-        }
         let old = envelope(from: envelopeJson)
         let accountKey = try accountUnlock(userId: userId, exportKey: finish.exportKey, envelope: old)
         let registered = try opaqueFinishRegistration(password: new, state: registration.state, registrationResponse: registrationResponse)
@@ -397,15 +403,7 @@ extension Auth {
     public static func deleteAccount(password: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let login = try opaqueStartLogin(password: password)
-        let started = try await call("/api/auth/delete/start", method: "POST", body: ["startLoginRequest": login.request])
-        guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
-            throw AuthError.message("Unexpected reply from HushOS.")
-        }
-        guard let finish = try opaqueFinishLogin(password: password, state: login.state, loginResponse: loginResponse) else {
-            throw AuthError.message("That isn’t your password.")
-        }
-        var body: [String: Any] = ["attemptToken": attemptToken, "finishLoginRequest": finish.request]
+        var body = try await TypedPassword.proof(password, from: "/api/auth/delete/start", wrong: "That isn’t your password.")
         if let twoStep { body["twoStep"] = try twoStep.json() }
         let leaving = SharedKeychain.session
         try done(try await call("/api/auth/delete/finish", method: "POST", body: body, whole: true, lost: StepWords.lostDeleted), lost: StepWords.lostDeleted)
@@ -566,19 +564,22 @@ extension Auth {
     public static func rotateKeysKit(as asked: SharedKeychain.Session, email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let login = try opaqueStartLogin(password: password)
-        let registration = try opaqueStartRegistration(password: password)
-        let challenge = try await call("/api/auth/security/start", method: "POST", body: [
-            "action": "master-key", "startLoginRequest": login.request, "registrationRequest": registration.request,
-        ], as: asked)
-        guard let attemptToken = challenge["attemptToken"] as? String, let loginResponse = challenge["loginResponse"] as? String,
+        // The password goes on under the new key as it opened the old one, so each try registers the one it proves.
+        let opened = try await TypedPassword.open(password, in: asked) { password, request in
+            let registration = try opaqueStartRegistration(password: password)
+            let challenge = try await call("/api/auth/security/start", method: "POST", body: [
+                "action": "master-key", "startLoginRequest": request, "registrationRequest": registration.request,
+            ], as: asked)
+            guard let loginResponse = challenge["loginResponse"] as? String else { throw AuthError.message("Unexpected reply from HushOS.") }
+            return (loginResponse, (challenge, registration))
+        }
+        guard let opened else { throw AuthError.message("That isn’t your password.") }
+        let (password, (challenge, registration), finish) = (opened.password, opened.challenge, opened.finish)
+        guard let attemptToken = challenge["attemptToken"] as? String,
               let registrationResponse = challenge["registrationResponse"] as? String, let userId = challenge["userId"] as? String,
               let envelopeJson = challenge["envelope"] as? [String: Any], let recoveryJson = challenge["recovery"] as? [String: Any],
               let identityJson = challenge["identity"] as? [String: Any], let workspacesJson = challenge["workspaces"] as? [[String: Any]]
         else { throw AuthError.message("Unexpected reply from HushOS.") }
-        guard let finish = try opaqueFinishLogin(password: password, state: login.state, loginResponse: loginResponse) else {
-            throw AuthError.message("That isn’t your password.")
-        }
         let old = envelope(from: envelopeJson)
         let oldRoot = try accountUnlock(userId: userId, exportKey: finish.exportKey, envelope: old)
         let newRoot = try randomBytes(length: 32)

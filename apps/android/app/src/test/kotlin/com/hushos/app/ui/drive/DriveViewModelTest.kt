@@ -843,7 +843,7 @@ class DriveViewModelTest {
                 repeat(20) { main(); Thread.sleep(20) }
                 assertEquals("nothing said before the answer", null, next.state.value.notice)
                 release.countDown()
-                until(next, "decided") { next.state.value.notice != null || next.signup?.step == DriveViewModel.SignupStep.LINK_FAILED }
+                until(next, "decided") { next.state.value.notice != null || next.signup?.step is com.hushos.app.ui.account.SignupFlow.Step.LinkFailed }
                 check(next, server.requests.drop(asked).any { it.contains("auth/register/verify") })
             } finally {
                 release.countDown()

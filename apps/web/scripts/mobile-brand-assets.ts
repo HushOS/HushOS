@@ -33,6 +33,14 @@ await Promise.all([
     // through; tinted takes a white mark on black and colours it itself.
     write(ios, 'AppIcon.appiconset/icon-dark.png', logoSvg(LOGO_WHITE, undefined, 0, 0.8), 1024),
     write(ios, 'AppIcon.appiconset/icon-tinted.png', logoSvg('#ffffff', '#000000', 0, 0.8), 1024),
+    // The sign-in page's logo: white on black, and in the dark black on white.
+    write(ios, 'BrandMark.imageset/BrandMark.png', logoSvg('#ffffff', LOGO_BLACK, 0, 0.8), 192),
+    write(
+        ios,
+        'BrandMark.imageset/BrandMark-dark.png',
+        logoSvg(LOGO_BLACK, '#ffffff', 0, 0.8),
+        192,
+    ),
     // The mark in the Files sign-in sheet and the Live Activity, which cannot read the app's catalog.
     write(
         ios,

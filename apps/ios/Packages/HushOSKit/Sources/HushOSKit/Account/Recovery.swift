@@ -437,6 +437,26 @@ public enum Reset {
 extension Auth {
     static func recoveryRequest(_ origin: String, _ path: String, method: String = "POST", body: [String: Any]? = nil,
                                         enrollment: String? = nil) async throws -> (body: [String: Any], setCookie: String?) {
+        try await enrollmentReply(origin, path, method: method, body: body, enrollment: enrollment).answered()
+    }
+
+    struct EnrollmentReply {
+        let status: Int
+        let body: [String: Any]
+        let setCookie: String?
+
+        /* The answer, or the server's refusal thrown in its words. */
+        func answered() throws -> (body: [String: Any], setCookie: String?) {
+            guard (200 ..< 300).contains(status) else {
+                throw AuthError.message(body["message"] as? String ?? "Something went wrong. Try again in a moment.")
+            }
+            return (body, setCookie)
+        }
+    }
+
+    /* Whatever came back, any status; throws only when nothing did. */
+    static func enrollmentReply(_ origin: String, _ path: String, method: String = "POST", body: [String: Any]? = nil,
+                                enrollment: String? = nil) async throws -> EnrollmentReply {
         guard let url = URL(string: origin + path) else { throw AuthError.message("Bad HushOS address.") }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -451,16 +471,14 @@ extension Auth {
         request.timeoutInterval = 30
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            (data, response) = try await URLSession(configuration: testTransport ?? .ephemeral).data(for: request)
         } catch {
             if ErrorWords.isCancellation(error) { throw CancellationError() }
             throw AuthError.message("Couldn’t reach HushOS. Check your connection and try again.")
         }
         let parsed = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
-            throw AuthError.message(parsed["message"] as? String ?? "Something went wrong. Try again in a moment.")
-        }
-        return (parsed, http.value(forHTTPHeaderField: "Set-Cookie"))
+        let http = response as? HTTPURLResponse
+        return EnrollmentReply(status: http?.statusCode ?? 0, body: parsed, setCookie: http?.value(forHTTPHeaderField: "Set-Cookie"))
     }
 
     static func enrollmentCookie(_ origin: String) -> String { origin.hasPrefix("https:") ? "__Host-hushos-enrollment" : "hushos-enrollment" }

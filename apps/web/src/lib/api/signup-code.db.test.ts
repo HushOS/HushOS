@@ -36,7 +36,10 @@ test.each([
         const typed = { email, handle: asked.body.handle, code };
 
         // The right code without the right handle, as someone it was read out to would send it.
-        const stranger = await edge.call('POST', '/register/email', { email, code: true });
+        // Asked again while its code happens to be the same one, which would be right for it.
+        let stranger;
+        do stranger = await edge.call('POST', '/register/email', { email, code: true });
+        while (codeIn(edge.verifications.at(-1)!.text) === code);
         expect(
             await edge.call('POST', '/register/code', { ...typed, handle: stranger.body.handle }),
         ).toMatchObject({ status: 400, body: { code: 'code-wrong' }, enrollment: undefined });

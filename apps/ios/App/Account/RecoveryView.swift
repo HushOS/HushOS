@@ -126,10 +126,10 @@ struct RecoveryView: View {
     private func inbox(_ address: String) -> some View {
         Form {
             Section {} header: {
-                Text("We sent a link to \(Text(address).fontWeight(.semibold)). It works once, for 30 minutes.")
+                Text("We sent a link to \(Text(address: address).fontWeight(.semibold)). It works once, for 30 minutes.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
-            if resent { Section { Text("New link sent to \(address).").foregroundStyle(Alpine.success).alpineRow() } }
+            if resent { Section { Text("New link sent to \(Text(address: address)).").foregroundStyle(Alpine.success).alpineRow() } }
             if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
             Section {
                 Button(action: send) { Text(pending ? "Sending…" : "Send a new link").frame(maxWidth: .infinity) }
@@ -158,8 +158,8 @@ struct RecoveryView: View {
         let expired = why.range(of: "expired|invalid|used|not valid|no longer", options: [.regularExpression, .caseInsensitive]) != nil
         return Form {
             Section {} header: {
-                Text(otherFlow ? "It’s for creating an account. Open the newest email, or send a new link."
-                     : expired ? "Links work once, for 30 minutes. Open the newest email, or send a new link." : why)
+                Text(otherFlow ? "It creates an account. Open the newest email, or send a new one."
+                     : expired ? "Links work once, for 30 minutes." : why)
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             Section {
@@ -221,7 +221,7 @@ private struct RecoverKitStep: View {
         Form {
             if source == nil {
                 Section {} header: {
-                    Text("Your email is confirmed.")
+                    Text("Your recovery kit first, then a new password.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
                 if notKit {
@@ -231,6 +231,8 @@ private struct RecoverKitStep: View {
                     choice("qrcode.viewfinder", "Scan your kit") { scanning = true }
                     choice("doc.text", "Choose the kit file", "hushos-recovery-kit.txt") { choosingFile = true }
                     choice("character.cursor.ibeam", "Type the 24 words") { source = .typed; notKit = false }
+                } footer: {
+                    Text("It’s read on this phone and never uploaded.")
                 }
             } else {
                 if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() }.id("error") }
@@ -488,7 +490,7 @@ private struct NewPhraseStep: View {
                 // Nothing could say whether the reset was made (its reply was lost): the words are shown, and the old ones kept.
                 Text(!account.certain ? StepWords.resetUncertain
                     : held ? StepWords.newPhraseAfterReset
-                    : "Your old phrase no longer works. Save these 24 words before you leave this page.")
+                    : "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             PhraseSections(check: check) { words in

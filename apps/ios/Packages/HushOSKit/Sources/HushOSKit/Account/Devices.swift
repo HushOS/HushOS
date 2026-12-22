@@ -125,15 +125,7 @@ public enum Devices {
      * session alone cannot sign the other devices out and have them clear what they kept.
      */
     private static func passwordProof(_ password: String, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
-        let login = try opaqueStartLogin(password: password)
-        let started = try await Auth.call("/api/auth/devices/reauth", method: "POST", body: ["startLoginRequest": login.request], as: owner)
-        guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
-            throw AuthError.message("Unexpected reply from HushOS.")
-        }
-        guard let finish = try opaqueFinishLogin(password: password, state: login.state, loginResponse: loginResponse) else {
-            throw AuthError.message("That password isn’t right. Check it and try again.")
-        }
-        return ["attemptToken": attemptToken, "finishLoginRequest": finish.request]
+        try await TypedPassword.proof(password, from: "/api/auth/devices/reauth", as: owner, wrong: "That password isn’t right. Check it and try again.")
     }
 
     /*

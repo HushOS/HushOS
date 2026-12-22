@@ -201,6 +201,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - `Foreground` counts the times the app went to the background. The check, the kit's share sheet and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
     - Going to the background ends all of it: the words, an answer under way, the kit, a typed password. Coming back asks. Face ID's own prompt only makes the app inactive.
     - Words made just now are shown at once, once (`AppModel.takePhraseMade`, `PhraseCheck.made`).
+    - On the first kit's page, Continue needs no check once something took the kit: it shows nothing. The page keeps the kit's version and session for it, never the words.
     - Words only in memory, with no certain session, are shown on a phone that can't check: they are nowhere else.
     - A new screen of words uses `PhraseSections` and `phraseGate`.
     - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.
@@ -475,6 +476,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 ## Sign-in, sign-up and recovery
 
 - Change password and delete account run through OPAQUE in the core.
+- Every password typed for an account that exists goes through `TypedPassword`: sign-in, Change password, Rotate account key, Delete account, Devices and two-step.
+    - The web cut passwords at 128 UTF-16 units until December 2026, so a longer one that is wrong as typed is tried once more, cut the same way (`passwordAsBoxHeld`, in the core).
+    - Only a wrong password gets the second try: a limit, a lost connection or a second step says nothing about the password.
+    - Use `Opened.password` for the rest of the step, never what was typed.
 - A password change or key rotation ends every session on the server, so the sheets sign in again with the new password themselves.
 - `Account.swift` rotates the master key and reads the recovery key.
 
@@ -590,11 +595,17 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 ### Sign-up
 
 - "Create an account" on the sign-in screen opens `SignupView` (`App/Account/SignupView.swift`, a full-screen cover like `RecoveryView`). Steps:
-    1. Email and the terms.
-    2. The emailed link (`AppLink.register`, `/register/complete#verify=`, in the web's apple-app-site-association).
+    1. Email. Continuing agrees to the terms, named under the button.
+    2. The emailed code, or the emailed link (`AppLink.register`, `/register/complete#verify=`, in the web's apple-app-site-association).
     3. Name and password (HushOSKit `SignupRules`: lengths in UTF-16 units as the web counts them, not Swift's `count`).
     4. `AppModel.createAccount`: `Auth.register` (OPAQUE and `accountCreate` in the core; the account key never crosses the FFI), then a normal sign-in.
-- No plans, prices or codes anywhere on the way.
+    5. The recovery kit (`FirstKitView`), before the drive.
+- The steps' rules are HushOSKit's `SignupFlow`, Android's twin; the views only draw it. Change both with their tests, `SignupFlowTests`.
+    - One request at a time. An answer counts only for the visit that asked (`visit`): the person may have gone on to another address.
+    - Digits typed while a new code is on its way wait for it and then go by themselves. A refused new code leaves the old one good.
+    - The code's handle is in memory only. It is gone once the code is used or given up on, and when sign-up is left. If the app is stopped before the code is typed, the emailed link still finishes the sign-up.
+    - A link that arrives during a request waits for it. One that fails never takes away the code page or the name and password.
+- No plans, prices or invite codes anywhere on the way.
 - A sign-up link opened while signed in is not used: a notice says to sign out first.
 - An older TestFlight build that predates sign-up would catch `/register/complete` links and refuse them as web-only.
 
@@ -614,7 +625,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - `WordsWaiting` (HushOSKit, `local/words-waiting.json`) marks a new account's words, and a recovery's, as waiting.
     - It is not in `state/`, which signing in to the new account wipes.
 - `RootView` shows `FirstKitView` instead of the drive while the signed-in account is the one marked.
-- That lasts until the check (`CheckWordsView`) confirms the phrase, or the server says it was confirmed elsewhere.
+- That lasts until the phrase is recorded as saved, or the server says it was elsewhere. Two things record it: Continue after the share sheet's activity took the kit (`KitShare.present`'s `taken`; Copy and HushOS's own extension are not in that sheet), and the check of three words (`CheckWordsView`).
 
 ## Keys, trust and integrity
 

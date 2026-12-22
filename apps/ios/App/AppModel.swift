@@ -439,6 +439,7 @@ final class AppModel {
         // What lands from here on waits for the next drive on screen.
         if let driveStore { BackgroundTransfers.shared.landings.leave(driveStore) }
         driveStore = nil
+        signedUpHere = false
     }
 
     /* The session the account shown leaves with: the one stored, when that is this account's newer one (Files signed in again). */
@@ -690,10 +691,12 @@ final class AppModel {
 
     /* Create an account, in the app: shown over sign-in (or opened by the emailed link). Never over a signed-in drive. */
     var signingUp = false
-    /* The emailed sign-up link's token, until the sign-up screen trades it for the enrollment. */
+    /* The emailed sign-up link's token, until the sign-up screen takes it (SignupFlow.openLink). */
     var signupLink: String?
     /* Signed in with words this phone made that wait to be checked (WordsWaiting): the kit shows before the drive. */
     private(set) var wordsWaiting = false
+    /* The account was made here just now: its kit is sign-up's last step. At a later sign-in the kit stands alone. */
+    private(set) var signedUpHere = false
 
     /*
      * When the words waiting were asked for, if they were made here just now: only while the app has stayed in front
@@ -759,6 +762,7 @@ final class AppModel {
         await anotherAccount(since: previous)
         signupDone()
         phraseMade = asked
+        signedUpHere = true
         signedIn(user)
         return true
     }
@@ -767,6 +771,7 @@ final class AppModel {
     func wordsChecked() {
         WordsWaiting.clear()
         wordsWaiting = false
+        signedUpHere = false
     }
 
     /*

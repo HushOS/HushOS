@@ -234,20 +234,18 @@ public enum Auth {
      * key is named to this server (`passkeysUsable`). The extensions carry none and name no key.
      */
     static func passwordHalf(origin: String, email: String, password: String, by: SignInBy, linkHost: String? = Passkeys.linkHost, asksDevice: Bool = true) async throws -> Met {
-        try by.require()
-        let start = try opaqueStartLogin(password: password)
-        let begun = try await post(origin, "/api/auth/login/start", ["email": email, "startLoginRequest": start.request])
-        let started = begun.body
-        // Whether this server reads `twoStepMethods`: said in every `login/start` reply, for any address.
-        let advertised = stepMethodsAdvertised(loginStartBody: begun.text)
-        guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
-            throw AuthError.message("Unexpected reply from HushOS.")
+        let opened = try await TypedPassword.open(password, in: nil) { _, request in
+            try by.require()
+            let begun = try await post(origin, "/api/auth/login/start", ["email": email, "startLoginRequest": request])
+            guard let attemptToken = begun.body["attemptToken"] as? String, let loginResponse = begun.body["loginResponse"] as? String else {
+                throw AuthError.message("Unexpected reply from HushOS.")
+            }
+            // Whether this server reads `twoStepMethods`: said in every `login/start` reply, for any address.
+            return (loginResponse, (attemptToken: attemptToken, advertised: stepMethodsAdvertised(loginStartBody: begun.text)))
         }
-        guard let finish = try opaqueFinishLogin(password: password, state: start.state, loginResponse: loginResponse) else {
-            throw AuthError.wrongPassword
-        }
-        return try await finishHalf(origin: origin, email: email, attemptToken: attemptToken, request: finish.request, exportKey: finish.exportKey, by: by,
-                                    advertised: advertised, linkHost: linkHost, asksDevice: asksDevice)
+        guard let opened else { throw AuthError.wrongPassword }
+        return try await finishHalf(origin: origin, email: email, attemptToken: opened.challenge.attemptToken, request: opened.finish.request, exportKey: opened.finish.exportKey, by: by,
+                                    advertised: opened.challenge.advertised, linkHost: linkHost, asksDevice: asksDevice)
     }
 
     /*

@@ -189,6 +189,8 @@ struct TypedPhraseTests {
         #expect(made.text == "legal  winter thank")
         #expect(made.cursor == 14)
         #expect(phrase.completions(at: 6) == [])
+        // A word whole already is not offered as itself, only the longer ones that start with it.
+        #expect(TypedPhrase("legal act").completions(at: 9) == ["action", "actor", "actress"])
         #expect(phrase.completions(at: nil) == [])
         // Between commas too: the words round it stay.
         let commas = TypedPhrase("winn,thank,year")

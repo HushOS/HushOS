@@ -618,6 +618,14 @@ mod tests {
             ("the kit's grid", numbered(". ").join("     ")),
             ("numbers against the words", numbered(".").join(" ")),
             ("an invisible character", made.phrase.replace(' ', "\u{200b} ") + "\u{feff}"),
+            // As a Japanese keyboard writes them.
+            (
+                "full-width letters",
+                made.phrase
+                    .chars()
+                    .map(|c| if c == ' ' { '\u{3000}' } else { char::from_u32(c as u32 + 0xfee0).unwrap() })
+                    .collect(),
+            ),
             // Inside a word, as copied out of a page that may break it there.
             ("a soft hyphen", format!("{}\u{ad}{}", &made.phrase[..2], &made.phrase[2..])),
         ];
@@ -632,6 +640,9 @@ mod tests {
                 "{way}"
             );
         }
+        // "fi", "fl" and "ffi" as one character, as text copied out of a PDF may have them.
+        let joined = recovery_phrase_read("con\u{fb01}rm in\u{fb02}ict tra\u{fb03}c".into());
+        assert_eq!(joined.words.iter().map(|word| word.known).collect::<Vec<_>>(), [true; 3]);
         // A digit in a word is a mistake to name, not a number to drop.
         let digit = recovery_phrase_read("0act 7 act".into());
         assert_eq!(digit.words.iter().map(|word| word.known).collect::<Vec<_>>(), [false, true]);

@@ -1089,15 +1089,7 @@ public enum TwoStep {
 
     /* Changing the step proves the password again: an OPAQUE exchange bound to this session (`two-step/reauth`). */
     private static func passwordProof(_ password: String) async throws -> [String: Any] {
-        let login = try opaqueStartLogin(password: password)
-        let started = try await Auth.call("/api/auth/two-step/reauth", method: "POST", body: ["startLoginRequest": login.request])
-        guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
-            throw AuthError.message("Unexpected reply from HushOS.")
-        }
-        guard let finish = try opaqueFinishLogin(password: password, state: login.state, loginResponse: loginResponse) else {
-            throw AuthError.message("That password isn’t right. Check it and try again.")
-        }
-        return ["attemptToken": attemptToken, "finishLoginRequest": finish.request]
+        try await TypedPassword.proof(password, from: "/api/auth/two-step/reauth", wrong: "That password isn’t right. Check it and try again.")
     }
 
     static func change(_ password: String, _ twoStep: StepAnswer?) async throws -> [String: Any] {

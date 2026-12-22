@@ -18,8 +18,6 @@ import com.hushos.core.backupCodeNormalize
 import com.hushos.core.keyAddedReplyRead
 import com.hushos.core.keyOptionsReplyRead
 import com.hushos.core.keyRegistrationJson
-import com.hushos.core.opaqueFinishLogin
-import com.hushos.core.opaqueStartLogin
 import com.hushos.core.stepAnswerJson
 import com.hushos.core.stepChallengeReplyRead
 import com.hushos.core.stepChangeReplyRead
@@ -1030,14 +1028,10 @@ object TwoStep {
         JSONObject().put("purpose", purpose.wire).apply { methods?.let { put("twoStepMethods", org.json.JSONArray(it)) } }
 
     /* Changing the step proves the password again: an OPAQUE exchange bound to this session (`two-step/reauth`). */
-    private fun change(at: Shared.Session, password: String, twoStep: StepAnswer?): JSONObject {
-        val login = opaqueStartLogin(password)
-        val started = Auth.callAt(at, "/api/auth/two-step/reauth", JSONObject().put("startLoginRequest", login.request))
-        val finish = opaqueFinishLogin(password, login.state, started.getString("loginResponse"))
-            ?: throw AuthFailure("That password isn’t right. Check it and try again.")
-        return JSONObject().put("attemptToken", started.getString("attemptToken")).put("finishLoginRequest", finish.request)
-            .apply { twoStep?.let { put("twoStep", it.json()) } }
-    }
+    private fun change(at: Shared.Session, password: String, twoStep: StepAnswer?): JSONObject =
+        TypedPassword.open(password, at, { AuthFailure("That password isn’t right. Check it and try again.") }) { _, request ->
+            Auth.callAt(at, "/api/auth/two-step/reauth", JSONObject().put("startLoginRequest", request))
+        }.proof().apply { twoStep?.let { put("twoStep", it.json()) } }
 
     /* A pending authenticator app, good for ten minutes: the key to type and the address to open. `twoStep` once the step is on (replacing the app). */
     fun startAuthenticator(at: Shared.Session, password: String, twoStep: StepAnswer? = null): TotpEnrolment = Auth.passwordTurn {

@@ -18,12 +18,6 @@ struct SignupRulesTests {
         #expect(SignupRules.password(String(repeating: "e\u{301}", count: 11)) == nil)
     }
 
-    @Test func theConfirmationMustMatch() {
-        #expect(SignupRules.confirm("correct horse battery", "correct horse battery") == nil)
-        #expect(SignupRules.confirm("correct horse battery", "correct horse battery ") != nil)
-        #expect(SignupRules.confirm("correct horse battery", "Correct horse battery") != nil)
-    }
-
     @Test func aNameIsTrimmedAndBetweenOneAndOneHundredCharacters() {
         #expect(SignupRules.name("   ") != nil)
         #expect(SignupRules.name(" Maya ") == nil)

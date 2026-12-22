@@ -774,11 +774,12 @@ struct PasswordField: View {
     /* A new password typed only once: Show and Hide are written out, and the label has the room to stay on one line. */
     var once = false
     var wrong = false
+    var focused: Binding<Bool>? = nil
     var submit: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let field = RevealingSecureField(label: label, placeholder: "Required", text: $text, content: content, submit: submit, says: once)
+        let field = RevealingSecureField(label: label, placeholder: "Required", text: $text, content: content, focused: focused, submit: submit, says: once)
         if once, size.isAccessibilitySize {
             VStack(alignment: .leading) { Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink); field }
         } else {
@@ -797,6 +798,7 @@ struct RevealingSecureField: View {
     let placeholder: String
     @Binding var text: String
     var content: UITextContentType? = .password
+    var focused: Binding<Bool>? = nil
     var submit: (() -> Void)? = nil
     /* Show and Hide in words rather than the eye. */
     var says = false
@@ -804,7 +806,7 @@ struct RevealingSecureField: View {
 
     var body: some View {
         HStack {
-            ShowablePasswordField(label: label, placeholder: placeholder, text: $text, shown: shown, content: content, submit: submit)
+            ShowablePasswordField(label: label, placeholder: placeholder, text: $text, shown: shown, content: content, focused: focused, submit: submit)
             Button { shown.toggle() } label: {
                 if says { Text(shown ? "Hide" : "Show").fontWeight(.semibold).foregroundStyle(Alpine.primary) }
                 else { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted) }
@@ -814,11 +816,30 @@ struct RevealingSecureField: View {
     }
 }
 
-/* The 24 words, numbered, in two or three columns; not drawn while the screen is recorded or mirrored. */
+/*
+ * The 24 words, numbered: `columns` to a row, or as many fewer as leave room for the longest word there is (eight letters).
+ * They are copied by hand from here, so no word is ever cut short, at any text size. Not drawn while the screen is recorded
+ * or mirrored.
+ */
 struct PhraseGrid: View {
     let phrase: String
     var columns = 2
     @State private var capture = ScreenCapture.shared
+    @State private var width: CGFloat = 0
+    @ScaledMetric(relativeTo: .caption) private var numberWidth: CGFloat = 18
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private static let smallest: CGFloat = 0.7
+
+    /* How many fit across `width`; before that is known, the number asked for. */
+    private var fitting: Int {
+        guard width > 0, columns > 1 else { return columns }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(textSize))
+        let size = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+        let word = ("mmmmmmmm" as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: size, weight: .regular)]).width * Self.smallest
+        let around = numberWidth + 6 + Alpine.Space.s2 * 2
+        return (2 ... columns).reversed().first { (width - Alpine.Space.s2 * CGFloat($0 - 1)) / CGFloat($0) >= word + around } ?? 1
+    }
 
     var body: some View {
         if capture.active {
@@ -831,17 +852,18 @@ struct PhraseGrid: View {
 
     @ViewBuilder private var grid: some View {
         let words = phrase.split(separator: " ").map(String.init)
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Alpine.Space.s2), count: columns), alignment: .leading, spacing: Alpine.Space.s2) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Alpine.Space.s2), count: fitting), alignment: .leading, spacing: Alpine.Space.s2) {
             ForEach(words.indices, id: \.self) { index in
                 HStack(spacing: 6) {
-                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(Alpine.inkMuted).frame(width: 18, alignment: .trailing)
-                    Text(words[index]).font(.body.monospaced()).foregroundStyle(Alpine.ink).lineLimit(1).minimumScaleFactor(0.7)
+                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(Alpine.inkMuted).lineLimit(1).frame(width: numberWidth, alignment: .trailing)
+                    Text(words[index]).font(.body.monospaced()).foregroundStyle(Alpine.ink).lineLimit(1).minimumScaleFactor(Self.smallest)
                 }
                 .padding(.horizontal, Alpine.Space.s2).padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Alpine.ground, in: RoundedRectangle(cornerRadius: Alpine.Radius.control))
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .accessibilityElement(children: .combine)
     }
 }
@@ -862,20 +884,21 @@ enum KitShare {
         folder = nil
     }
 
-    /* `recovery`: the recovery key when the caller holds it (a rotation's, before any session can read it back); else it is read under `session`, the words' own. */
-    static func present(phrase: String, email: String, accountId: String, recovery: [String: Any]? = nil, as session: SharedKeychain.Session? = nil) {
+    /* `recovery`: the recovery key when the caller holds it (a rotation's, before any session can read it back); else it is read under `session`, the words' own. `taken`: something took the kit (the sheet wasn't just closed). */
+    static func present(phrase: String, email: String, accountId: String, recovery: [String: Any]? = nil, as session: SharedKeychain.Session? = nil,
+                        taken: @escaping @MainActor () -> Void = {}) {
         task?.cancel()
-        if let recovery { return show(phrase: phrase, email: email, accountId: accountId, recovery: recovery) }
+        if let recovery { return show(phrase: phrase, email: email, accountId: accountId, recovery: recovery, taken: taken) }
         let pressed = Foreground.shared.stay
         task = Task {
             let recovery = if let session { (try? await Auth.recoveryEnvelopeJSON(as: session)) ?? [:] } else { [String: Any]() }
             // The app left the screen since the button was pressed: whoever is there now didn't ask for this.
             guard !Task.isCancelled, Foreground.shared.stands(pressed) else { return }
-            show(phrase: phrase, email: email, accountId: accountId, recovery: recovery)
+            show(phrase: phrase, email: email, accountId: accountId, recovery: recovery, taken: taken)
         }
     }
 
-    private static func show(phrase: String, email: String, accountId: String, recovery envelope: [String: Any]) {
+    private static func show(phrase: String, email: String, accountId: String, recovery envelope: [String: Any], taken: @escaping @MainActor () -> Void) {
         let text = RecoveryKit.text(email: email, accountId: accountId, phrase: phrase, recovery: envelope)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("kit-" + UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -883,9 +906,13 @@ enum KitShare {
         guard (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil else { return }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         // Not onto the clipboard: every app can read it, and Universal Clipboard takes it to the person's other devices.
-        sheet.excludedActivityTypes = [.copyToPasteboard]
+        // Nor into HushOS: a kit kept in the drive it opens is no way back into it.
+        sheet.excludedActivityTypes = [.copyToPasteboard, UIActivity.ActivityType("com.hushos.app.share")]
         // The kit holds the phrase in plain text: gone once the sheet has handed it on or was dismissed.
-        sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: directory) }
+        sheet.completionWithItemsHandler = { _, completed, _, _ in
+            try? FileManager.default.removeItem(at: directory)
+            if completed { taken() }
+        }
         guard let top = TextPrompt.topController() else { try? FileManager.default.removeItem(at: directory); return }
         (Self.sheet, folder) = (sheet, directory)
         top.present(sheet, animated: true)

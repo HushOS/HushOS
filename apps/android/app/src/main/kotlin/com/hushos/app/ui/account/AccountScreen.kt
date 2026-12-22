@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -78,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -85,11 +87,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -583,10 +587,10 @@ private fun PasswordScreen(model: DriveViewModel, onBack: () -> Unit) {
  * web's kit file, through the share sheet), Copy, and, while the phrase isn't
  * confirmed as saved, the web's check: say it's saved, then pick three words back.
  * `fresh`: the phrase was just made (Rotate account key, recovery), read back from the account here; no way out but "I’ve saved it".
- * `firstKit`: a new account's first phrase (sign-up, or words this phone still waits on), in the web's setup words.
+ * A new account's first phrase has a page of its own (FirstKitScreen).
  */
 @Composable
-fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = false, onDone: () -> Unit) {
+fun PhraseScreen(model: DriveViewModel, fresh: Boolean, onDone: () -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -614,11 +618,10 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
         }
         return
     }
-    AccountPage(if (firstKit) "Save your recovery kit" else if (fresh) "Your new recovery phrase" else "Recovery phrase", onBack = if (fresh) null else onDone) {
+    AccountPage(if (fresh) "Your new recovery phrase" else "Recovery phrase", onBack = if (fresh) null else onDone) {
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             Text(
-                if (firstKit) "If you forget your password, these words are the only way back into your account."
-                else if (fresh) "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit."
+                if (fresh) "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit."
                 else "These 24 words get you back in if you forget your password. Keep them private and offline: HushOS can’t recover them.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
             )
@@ -637,8 +640,7 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                             model.notify("Copied. Paste it somewhere private, then clear your clipboard.")
                         }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
                     }
-                    Text(if (firstKit) "Print it, save it or write it down, and keep it somewhere safe."
-                        else "Anyone with these words and access to your email can open your account. HushOS can’t recover them.",
+                    Text("Anyone with these words and access to your email can open your account. HushOS can’t recover them.",
                         style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
                     if (checkOffered) {
                         Row(Modifier.fillMaxWidth().toggleable(value = saved, role = Role.Checkbox) { saved = it }, verticalAlignment = Alignment.CenterVertically) {
@@ -646,7 +648,7 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                             Text("I’ve saved my recovery phrase somewhere private. HushOS can’t recover it for me.", modifier = Modifier.padding(start = AlpineSpace.S3))
                         }
                         Button(enabled = saved, onClick = { checking = current }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                            Text(if (firstKit) "Continue" else if (fresh) "I’ve saved it" else "Check three words")
+                            Text(if (fresh) "I’ve saved it" else "Check three words")
                         }
                     }
                 }
@@ -655,19 +657,34 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
     }
 }
 
-/* Twenty-four words, numbered, two to a row. */
+/*
+ * Twenty-four words, numbered: `columns` to a row, or as many fewer as leave room for the longest word there is (eight
+ * letters). They are copied by hand from here, so no word and no number is ever broken over two lines, at any text size.
+ */
 @Composable
-internal fun PhraseWords(phrase: String) {
+internal fun PhraseWords(phrase: String, columns: Int = 2) {
     val alpine = Alpine.colors
     val words = phrase.trim().split(Regex("\\s+"))
-    Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-        words.chunked(2).forEachIndexed { row, pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                pair.forEachIndexed { column, word ->
-                    Row(Modifier.weight(1f).background(alpine.surface, RoundedCornerShape(10.dp)).then(if (alpine.high) Modifier.border(1.dp, alpine.edge, RoundedCornerShape(10.dp)) else Modifier)
-                        .padding(horizontal = AlpineSpace.S3, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${row * 2 + column + 1}", style = MaterialTheme.typography.labelSmall, color = alpine.inkMuted, modifier = Modifier.width(22.dp))
-                        Text(word, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace))
+    val number = MaterialTheme.typography.labelSmall
+    val small = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+    val large = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        fun wide(text: String, style: TextStyle) = with(density) { measurer.measure(text, style, softWrap = false).size.width.toDp() }
+        val numberWidth = maxOf(18.dp, wide("24", number) + 6.dp)
+        fun side(count: Int) = if (count > 2) 6.dp else AlpineSpace.S3
+        fun style(count: Int) = if (count > 2) small else large
+        val count = (columns downTo 2).firstOrNull { (maxWidth - AlpineSpace.S2 * (it - 1)) / it >= side(it) * 2 + numberWidth + wide("m".repeat(8), style(it)) } ?: 1
+        Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+            words.chunked(count).forEachIndexed { row, line ->
+                Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                    line.forEachIndexed { column, word ->
+                        Row(Modifier.weight(1f).background(alpine.surface, RoundedCornerShape(10.dp)).then(if (alpine.high) Modifier.border(1.dp, alpine.edge, RoundedCornerShape(10.dp)) else Modifier)
+                            .padding(horizontal = side(count), vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${row * count + column + 1}", style = number, color = alpine.inkMuted, softWrap = false, modifier = Modifier.width(numberWidth))
+                            Text(word, style = style(count), softWrap = false)
+                        }
                     }
                 }
             }
@@ -676,11 +693,11 @@ internal fun PhraseWords(phrase: String) {
 }
 
 /* The kit as the web writes it (hushos-recovery-kit.txt), handed to the share sheet: print, save to Files, any app. */
-private fun shareKit(context: Context, user: com.hushos.app.data.account.SessionUser?, kit: DriveViewModel.RecoveryKit) =
-    shareKit(context, user?.email.orEmpty(), user?.id.orEmpty(), kit)
+internal fun shareKit(context: Context, user: com.hushos.app.data.account.SessionUser?, kit: DriveViewModel.RecoveryKit, picked: android.content.IntentSender? = null) =
+    shareKit(context, user?.email.orEmpty(), user?.id.orEmpty(), kit, picked)
 
 /* The same, for an account named by the caller: new words held with no session name it themselves. */
-private fun shareKit(context: Context, email: String, userId: String, kit: DriveViewModel.RecoveryKit) {
+private fun shareKit(context: Context, email: String, userId: String, kit: DriveViewModel.RecoveryKit, picked: android.content.IntentSender? = null) {
     val words = kit.phrase.trim().split(Regex("\\s+"))
     val numbered = words.mapIndexed { i, w -> "${(i + 1).toString().padStart(2, ' ')}. $w".padEnd(16, ' ') }
     val lines = numbered.chunked(4).map { it.joinToString("").trimEnd() }
@@ -725,7 +742,7 @@ private fun shareKit(context: Context, email: String, userId: String, kit: Drive
     file.writeText(text.joinToString("\n"))
     val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(shareChooser(context, send, "Save your recovery kit"))
+    context.startActivity(shareChooser(context, send, "Save your recovery kit", picked))
 }
 
 /* Three words picked back out of the kit before the phrase counts as saved, as on the web: each offered with two other words of the same phrase. */
@@ -750,7 +767,7 @@ internal fun CheckWordsScreen(phrase: String, onBack: () -> Unit, onDone: () -> 
                 val choice = picked[at]
                 if (choice != null && choice != words[at]) Text("That isn’t word ${at + 1}. Look at your kit again.", style = MaterialTheme.typography.bodySmall, color = alpine.danger)
             }
-            Button(enabled = right, onClick = onDone, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Finish") }
+            Button(enabled = right, onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Finish") }
             TextButton(onClick = onBack) { Text("Show my words again") }
         }
     }

@@ -525,7 +525,7 @@ class TwoStepTest {
         val userId = "0d8f3a52-5a0e-4a6a-9a3e-6a5b4b1f2c11"
         val fresh = recoveryCreate(userId, randomBytes(32u), 2uL, 1uL)
         val memory = com.hushos.core.deviceRemember(userId, randomBytes(32u), 2uL, 4uL, java.util.UUID.randomUUID().toString())
-        val made = Auth.ResetMade(userId, fresh.phrase, JSONObject().put("recoveryVersion", 2).put("wrappingSalt", fresh.envelope.wrappingSalt), Reset.Sent.Accepted, "this-change", fresh.envelope.wrappingSalt, memory)
+        val made = Auth.ResetMade(userId, fresh.phrase, JSONObject().put("recoveryVersion", 2).put("wrappingSalt", fresh.envelope.wrappingSalt), Reset.Sent.Accepted, "this-change", fresh.envelope.wrappingSalt, "a new password", memory)
         var tried = 0
         val keys = Auth.rotated(made, Reset.Settled.Show(null, certain = true)) { tried++; throw java.io.IOException("No space left on device") }
         assertEquals(1, tried)
