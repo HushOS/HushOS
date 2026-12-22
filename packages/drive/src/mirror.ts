@@ -43,6 +43,10 @@ export interface TreeMirror {
      * purge job reaches it. Never drop it with the folder: one of those rows may have been moved
      * out first, with its own change on a later page that may not come in this pull, and what is
      * inside it did not change, so the feed never names it again.
+     *
+     * `confirmed`: this page is the pull's last, and the workspace was confirmed when it began
+     * (`DriveClientOptions.confirms`). Every other page takes the mark back in the same write, so
+     * rows of a pull that broke off are never read by `confirmed`.
      */
     apply(
         workspaceId: string,
@@ -50,7 +54,13 @@ export interface TreeMirror {
         changes: NodeChange[],
         nextCursor: number,
         database?: DatabaseId,
+        confirmed?: boolean,
     ): Promise<boolean>;
+    /*
+     * The rows, only as a confirmed pull left them at the server's head: what a family folder may be
+     * drawn from before the server is asked (docs/family-fast-open-design.md 3.2). Null otherwise.
+     */
+    confirmed(workspaceId: string): Promise<NodeView[] | null>;
     rows(workspaceId: string): Promise<NodeView[]>;
     /* Whether the node's row is here, without reading the others: a tree of thousands takes a while. */
     holds?(workspaceId: string, nodeId: string): Promise<boolean>;
@@ -126,6 +136,8 @@ type CursorRecord = {
     workspaceId: string;
     cursor: number;
     purged?: string[];
+    /* A tab still running an earlier version writes the record without it, which takes it back. */
+    confirmed?: true;
     /* Only on a saved workspace's record (`SAVED_WORKSPACE`). */
     view?: WorkspaceView;
     /* Only on `MADE`; none in a database an earlier version of the app made. */
@@ -216,7 +228,7 @@ export function createIndexedDbMirror(
         async cursor(workspaceId) {
             return (await (await open.existing())?.get('cursors', workspaceId))?.cursor ?? 0;
         },
-        async apply(workspaceId, from, changes, nextCursor, database) {
+        async apply(workspaceId, from, changes, nextCursor, database, confirmed) {
             const db = await openFor(database);
             if (!db) throw new MirrorWiped();
             const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
@@ -244,9 +256,23 @@ export function createIndexedDbMirror(
             }
             const next: CursorRecord = { workspaceId, cursor: Math.max(current, nextCursor) };
             if (!record || record.purged) next.purged = [...purged];
+            // Never behind another tab's pull, which may be partway past where this one ended.
+            if (confirmed && nextCursor >= current) next.confirmed = true;
             await cursors.put(next);
             await tx.done;
             return true;
+        },
+        async confirmed(workspaceId) {
+            const db = await open.existing();
+            if (!db) return null;
+            const tx = db.transaction(['nodes', 'cursors']);
+            const record = await tx.objectStore('cursors').get(workspaceId);
+            const rows =
+                record?.confirmed && record.purged
+                    ? asServed(await tx.objectStore('nodes').index('workspace').getAll(workspaceId))
+                    : null;
+            await tx.done;
+            return rows;
         },
         async rows(workspaceId) {
             const db = await open.existing();
@@ -319,6 +345,7 @@ export function createMemoryMirror(): TreeMirror {
     const cursors = new Map<string, number>();
     const deleted = new Map<string, Set<string>>();
     const saved = new Map<string, WorkspaceView>();
+    const confirmedAt = new Set<string>();
     let made = crypto.randomUUID();
     return {
         async database() {
@@ -327,7 +354,7 @@ export function createMemoryMirror(): TreeMirror {
         async cursor(workspaceId) {
             return cursors.get(workspaceId) ?? 0;
         },
-        async apply(workspaceId, from, changes, nextCursor, database) {
+        async apply(workspaceId, from, changes, nextCursor, database, confirmed) {
             if (database !== undefined && database !== made) throw new MirrorWiped();
             const current = cursors.get(workspaceId) ?? 0;
             if (from > current) return false;
@@ -343,7 +370,13 @@ export function createMemoryMirror(): TreeMirror {
             }
             cursors.set(workspaceId, Math.max(current, nextCursor));
             deleted.set(workspaceId, purged);
+            if (confirmed && nextCursor >= current) confirmedAt.add(workspaceId);
+            else confirmedAt.delete(workspaceId);
             return true;
+        },
+        async confirmed(workspaceId) {
+            if (!confirmedAt.has(workspaceId)) return null;
+            return [...nodes.values()].filter((node) => node.workspaceId === workspaceId);
         },
         async rows(workspaceId) {
             return [...nodes.values()].filter((node) => node.workspaceId === workspaceId);
@@ -366,9 +399,11 @@ export function createMemoryMirror(): TreeMirror {
                 cursors.clear();
                 deleted.clear();
                 saved.clear();
+                confirmedAt.clear();
                 made = crypto.randomUUID();
             } else {
                 cursors.delete(workspaceId);
+                confirmedAt.delete(workspaceId);
                 deleted.delete(workspaceId);
             }
         },

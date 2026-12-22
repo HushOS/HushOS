@@ -64,6 +64,10 @@ export const GROUP_OPERATIONS = [
     'groupPreviousRoot',
     'groupForeignListings',
     'groupGuardKept',
+    'groupKeepArea',
+    'groupOpenDevice',
+    'groupReadDevice',
+    'groupCloseDevice',
 ] as const;
 
 /*

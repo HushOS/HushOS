@@ -321,6 +321,46 @@ describe('checking writers again', () => {
     });
 });
 
+describe('rows a later launch may draw before its own check (a family folder)', () => {
+    function family(s: ReturnType<typeof server>, mirror: TreeMirror, confirms: () => boolean) {
+        return createDriveClient(rpc, s.api, { mirror, confirms, verify: async () => [] });
+    }
+    test('are a pull’s that began with the family checked and still was at the head', async () => {
+        const s = drive();
+        const mirror = createMemoryMirror();
+        let checked = false;
+        const client = family(s, mirror, () => checked);
+        // Pulled before the family was checked: a later launch waits for its check.
+        await client.buildCatalogue(WS);
+        expect(await mirror.confirmed(WS)).toBeNull();
+        checked = true;
+        s.file('lease.pdf', 'root');
+        await client.catchUp();
+        expect((await mirror.confirmed(WS))!.map((row) => row.id)).toContain('lease.pdf');
+
+        // Refused while the pull was out (removed from the family): what it brought is kept from a launch.
+        s.file('secret.pdf', 'root');
+        const changes = s.api.changes.bind(s.api);
+        s.api.changes = async (...args) => {
+            const page = await changes(...args);
+            checked = false;
+            return page;
+        };
+        await client.catchUp();
+        expect((await mirror.rows(WS)).map((row) => row.id)).toContain('secret.pdf');
+        expect(await mirror.confirmed(WS)).toBeNull();
+        // Checked again only while the next one is out: that one began unchecked.
+        s.api.changes = async (...args) => {
+            const page = await changes(...args);
+            checked = true;
+            return page;
+        };
+        s.file('later.pdf', 'root');
+        await client.catchUp();
+        expect(await mirror.confirmed(WS)).toBeNull();
+    });
+});
+
 describe('a tab that slept past the tombstones', () => {
     test('starts over rather than keep what was deleted while it slept', async () => {
         const s = drive();
