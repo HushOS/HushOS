@@ -17,7 +17,7 @@ public enum Unbacked {
     }
 
     /* The app group's folders that hold any of it. */
-    static let names = ["offline", "transfers", "share-staging", "state", "local", finderDownloads, finderFamilies]
+    static let names = ["offline", "kept", "transfers", "share-staging", "state", "local", finderDownloads, finderFamilies]
 
     /*
      * On a Mac, where the Finder extension decrypts a file before the system takes it: in the shared folder, so the app's

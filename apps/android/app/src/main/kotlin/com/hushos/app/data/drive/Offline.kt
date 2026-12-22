@@ -53,6 +53,8 @@ object Offline {
         val seq: Int = 0,
         /* A newer version than the one kept is known to exist: what another app builds on is never this copy (ProviderFamilies.keptRead). */
         val behind: Boolean = false,
+        /* Its file is sealed (KeptStore); without it, readable in `offline/`, where an earlier version put it. */
+        val sealed: Boolean = false,
     ) {
         val key get() = Key(id, workspaceId, family?.groupId)
     }
@@ -86,6 +88,27 @@ object Offline {
         return (0 until array.length()).map { array.getJSONObject(it) }
     }
 
+    // Each record as JSON and back: in this list, and in the sealed one (KeptStore).
+
+    internal fun entry(json: JSONObject) = Entry(json.getString("id"), json.getString("name"), json.getString("versionId"), if (json.isNull("size")) null else json.getLong("size"),
+        json.text("mime"), json.getString("keptAt"), json.text("workspaceId"), json.text("via"), json.family(), json.optInt("seq"), json.optBoolean("behind"), json.optBoolean("sealed"))
+
+    internal fun json(e: Entry): JSONObject = JSONObject().put("id", e.id).put("name", e.name).put("versionId", e.versionId)
+        .put("size", e.size ?: JSONObject.NULL).put("mime", e.mime ?: JSONObject.NULL).put("keptAt", e.keptAt)
+        .put("workspaceId", e.workspaceId ?: JSONObject.NULL).put("via", e.via ?: JSONObject.NULL).put(e.family, e.seq).put("behind", e.behind).put("sealed", e.sealed)
+
+    internal fun folder(json: JSONObject) = Folder(json.getString("id"), json.getString("name"), json.getString("keptAt"), json.getString("workspaceId"),
+        json.text("shareRoot")?.ifEmpty { null }, json.family(), json.optInt("seq"))
+
+    internal fun json(f: Folder): JSONObject = JSONObject().put("id", f.id).put("name", f.name).put("keptAt", f.keptAt).put("workspaceId", f.workspaceId)
+        .put("shareRoot", f.shareRoot ?: JSONObject.NULL).put(f.family, f.seq)
+
+    internal fun failure(json: JSONObject) = KeepFailure(json.getString("fileId"), json.getString("folderId"), json.getString("name"), json.getString("reason"),
+        json.getInt("attempts"), json.getLong("nextAt"), json.text("workspaceId"), json.text("group"))
+
+    internal fun json(f: KeepFailure): JSONObject = JSONObject().put("fileId", f.fileId).put("folderId", f.folderId).put("name", f.name).put("reason", f.reason)
+        .put("attempts", f.attempts).put("nextAt", f.nextAt).put("workspaceId", f.workspaceId ?: JSONObject.NULL).put("group", f.groupId ?: JSONObject.NULL)
+
     /* The records as last read, by the text they were read from: asked for once per row of a folder. */
     @Volatile private var read: Pair<String, List<Entry>>? = null
 
@@ -98,10 +121,7 @@ object Offline {
     private fun recorded(context: Context): List<Entry> {
         val json = prefs(context).getString(KEY, null) ?: return emptyList()
         read?.let { if (it.first === json) return it.second }
-        return objects(json).map {
-            Entry(it.getString("id"), it.getString("name"), it.getString("versionId"), if (it.isNull("size")) null else it.getLong("size"),
-                it.text("mime"), it.getString("keptAt"), it.text("workspaceId"), it.text("via"), it.family(), it.optInt("seq"), it.optBoolean("behind"))
-        }.sortedByDescending { it.keptAt }.also { read = json to it }
+        return objects(json).map(::entry).sortedByDescending { it.keptAt }.also { read = json to it }
     }
 
     /* Written beside and moved over, so a process dying mid-write never leaves half a record. */
@@ -122,15 +142,10 @@ object Offline {
         return recordedFolders(context).filter { f -> f.family == null || removing.isEmpty() || !KeptRemovals.covers(context, f.family.groupId, f.workspaceId) }
     }
 
-    private fun recordedFolders(context: Context): List<Folder> = objects(readText(foldersFile(context)))
-        .map { Folder(it.getString("id"), it.getString("name"), it.getString("keptAt"), it.getString("workspaceId"), it.text("shareRoot")?.ifEmpty { null }, it.family(), it.optInt("seq")) }
-        .sortedByDescending { it.keptAt }
+    private fun recordedFolders(context: Context): List<Folder> = objects(readText(foldersFile(context))).map(::folder).sortedByDescending { it.keptAt }
 
     private fun writeFolders(context: Context, list: List<Folder>) {
-        val array = JSONArray()
-        for (f in list) array.put(JSONObject().put("id", f.id).put("name", f.name).put("keptAt", f.keptAt).put("workspaceId", f.workspaceId)
-            .put("shareRoot", f.shareRoot ?: JSONObject.NULL).put(f.family, f.seq))
-        save(foldersFile(context), array)
+        save(foldersFile(context), JSONArray(list.map(::json)))
     }
 
     fun folder(context: Context, key: Key): Folder? = folders(context).firstOrNull(key::names)
@@ -158,16 +173,10 @@ object Offline {
     /* Files of kept folders that couldn't be kept, beside the folders' record. */
     private fun failuresFile(context: Context) = File(root(context), "failures.json")
 
-    fun failures(context: Context): List<KeepFailure> = objects(readText(failuresFile(context))).map {
-        KeepFailure(it.getString("fileId"), it.getString("folderId"), it.getString("name"), it.getString("reason"), it.getInt("attempts"), it.getLong("nextAt"),
-            it.text("workspaceId"), it.text("group"))
-    }
+    fun failures(context: Context): List<KeepFailure> = objects(readText(failuresFile(context))).map(::failure)
 
     private fun writeFailures(context: Context, list: List<KeepFailure>) {
-        val array = JSONArray()
-        for (f in list) array.put(JSONObject().put("fileId", f.fileId).put("folderId", f.folderId).put("name", f.name).put("reason", f.reason)
-            .put("attempts", f.attempts).put("nextAt", f.nextAt).put("workspaceId", f.workspaceId ?: JSONObject.NULL).put("group", f.groupId ?: JSONObject.NULL))
-        save(failuresFile(context), array)
+        save(failuresFile(context), JSONArray(list.map(::json)))
     }
 
     fun recordFailure(context: Context, failure: KeepFailure) = synchronized(LOCK) {
@@ -189,11 +198,7 @@ object Offline {
 
     @android.annotation.SuppressLint("ApplySharedPref")
     private fun write(context: Context, list: List<Entry>, atOnce: Boolean = false) {
-        val array = JSONArray()
-        for (e in list) array.put(JSONObject().put("id", e.id).put("name", e.name).put("versionId", e.versionId)
-            .put("size", e.size ?: JSONObject.NULL).put("mime", e.mime ?: JSONObject.NULL).put("keptAt", e.keptAt)
-            .put("workspaceId", e.workspaceId ?: JSONObject.NULL).put("via", e.via ?: JSONObject.NULL).put(e.family, e.seq).put("behind", e.behind))
-        val edit = prefs(context).edit().putString(KEY, array.toString())
+        val edit = prefs(context).edit().putString(KEY, JSONArray(list.map(::json)).toString())
         if (atOnce) edit.commit() else edit.apply()
     }
 
