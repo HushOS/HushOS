@@ -147,11 +147,12 @@ jobs:
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       echo "relay=true" >> "$GITHUB_OUTPUT"
-                      # A push of one commit is a pull request landing: what it changed is known, no deploy
-                      # waits for the kit or the Android app, and runners are few. Any other push runs both.
+                      # A pull request, and a push of one commit (one landing): what it changed is known, no
+                      # deploy waits for the kit or the Android app, and runners are few, Macs above all. So
+                      # `full-ci` runs these two only where the change can reach them. Any other push runs both.
                       kit=true
                       android=true
-                      if [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; then
+                      if [ "$EVENT" = pull_request ] || { [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; }; then
                           landed=$(git diff --name-only --no-renames HEAD^1 HEAD)
                           if [ -n "$landed" ] && ! touches_kit <<< "$landed"; then
                               kit=false
