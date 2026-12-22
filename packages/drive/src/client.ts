@@ -6924,6 +6924,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             keyEpoch === undefined ? openedNodes.has(nodeId) : holdsKey(nodeId, keyEpoch),
         /* Whether this client has seen the node listed (which workspace holds it is known). */
         knows: (nodeId: string) => workspaceOf.has(nodeId),
+        /* The same of this device's copy of the workspace, which may not have been read yet. */
+        keeps: async (workspaceId: string, nodeId: string) =>
+            (await options.mirror?.holds?.(workspaceId, nodeId).catch(() => false)) ?? false,
         /* The node as this client's catalogue holds it, opened; null when it has not seen it. */
         catalogued: (nodeId: string) => catalogue.get(nodeId) ?? null,
         endFamilyGrant,
