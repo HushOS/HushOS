@@ -1993,45 +1993,42 @@ const removedWords = (first: string) => `You removed ${first}. Open this to add 
 type Granter = { id: string; name: string; email: string } & Served;
 
 /*
- * The people of one listing, each decided on their own, in one turn of the account's lock and over
- * one settings read, taken inside it and so after the listing they came with. Whatever may have
- * changed the settings (a pin saved for one of them, another tab, a lock) moves
- * `settingsGeneration`, and the next of them is judged on a read of its own. Nothing is opened in
- * here: other readers wait for the lock, and a long listing would keep a family's check waiting.
+ * The people of one listing, each decided on their own, over a settings read taken under the
+ * account's lock and so after the listing they came with. One read, and one turn of the lock, serve
+ * everybody who needs nothing saved. Whatever may have changed the settings (a pin saved for one of
+ * them, another tab, a lock) moves `settingsGeneration` and ends the turn: the next of them is
+ * decided in a new one on a read of its own, and whoever waits for the lock goes first, so a listing
+ * with many new people keeps no family's check and no other tab waiting for all of their saves.
+ * Nothing is opened in here for the same reason.
  */
 export async function trustGranters(
     asked: { granter: Granter; explicit: boolean }[],
 ): Promise<({ keys: TrustedGranter } | { error: unknown })[]> {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId) throw new Error('Unlock your account first.');
-    let read: { generation: number; loaded: LoadedSettings } | undefined;
-    const settings = async () => {
-        if (read?.generation !== settingsGeneration) {
-            const generation = settingsGeneration;
-            read = { generation, loaded: await loadSettingsNow(userId) };
-        }
-        return read.loaded;
-    };
-    if (!asked.length) return [];
-    return withGuardLock(userId, async () => {
-        const answers: ({ keys: TrustedGranter } | { error: unknown })[] = [];
-        for (const { granter, explicit } of asked) {
-            let again = false;
-            const decide = () => {
-                // Another device moved this pin since the read: the second decision meets what it saved.
-                if (again) read = undefined;
-                again = true;
-                return granterKeys(userId, granter, explicit, settings);
-            };
+    const answers: ({ keys: TrustedGranter } | { error: unknown })[] = [];
+    const turn = async () => {
+        const generation = settingsGeneration;
+        let read: LoadedSettings | undefined;
+        const settings = async () => {
+            // Never a copy older than this browser has seen, as for the shared one (readSettings):
+            // another tab saved since, and its message isn't in yet, or a save here met what another
+            // device had saved and is decided again.
+            if (read && (await settingsSeen(userId)) > read.version) read = undefined;
+            return (read ??= await loadSettingsNow(userId));
+        };
+        while (answers.length < asked.length && settingsGeneration === generation) {
+            const { granter, explicit } = asked[answers.length]!;
             answers.push(
-                await decidedAgain(decide).then(
+                await decidedAgain(() => granterKeys(userId, granter, explicit, settings)).then(
                     (keys) => ({ keys }),
                     (error: unknown) => ({ error }),
                 ),
             );
         }
-        return answers;
-    });
+    };
+    while (answers.length < asked.length) await withGuardLock(userId, turn);
+    return answers;
 }
 
 async function granterKeys(

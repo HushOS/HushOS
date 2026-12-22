@@ -18,7 +18,7 @@ import {
     withGuardLock,
 } from './contact-guard';
 import { account } from '@/lib/groups/worker-testkit';
-import { MARKS_UNREADABLE } from './rollback-marks';
+import { MARKS_UNREADABLE, rememberSettingsSeen } from './rollback-marks';
 
 /*
  * Sharing on first use (docs/optional-verification.md 2, 8 "PR 3"), against a
@@ -1250,6 +1250,41 @@ describe('a listing with shares from several people', () => {
         const answers = await trustGranters(listed(w.maya, jonas));
         expect(answers[1]).toEqual({ error: expect.any(GranterWaitingError) });
         expect((await w.stored()).contacts[JONAS]).toBeUndefined();
+    });
+
+    test('a removal another tab saved meanwhile holds, though its message is not in yet', async () => {
+        const w = await world();
+        const jonas = await person(JONAS, JONAS_EMAIL, 'Jonas Weber');
+        await trustGranters(listed(w.maya, jonas));
+        // As Maya is looked at, after the one read: saved, and noted in this browser by that tab.
+        let saved = false;
+        const entry: ContactGuardStore['entry'] = async (...args) => {
+            if (!saved) {
+                saved = true;
+                const settings = await w.stored();
+                await w.replace({
+                    ...settings,
+                    contacts: { [MAYA]: settings.contacts[MAYA]! },
+                    removedContacts: { [JONAS]: new Date().toISOString() },
+                });
+                await rememberSettingsSeen(ME, w.server.version);
+            }
+            return w.store.entry(...args);
+        };
+        setContactGuard({ store: { ...w.store, entry }, persist: w.persist });
+        const answers = await trustGranters(listed(w.maya, jonas));
+        expect(signers(answers)).toEqual([w.maya.signingPublicKey, null]);
+        expect(answers[1]).toEqual({ error: expect.any(GranterWaitingError) });
+    });
+
+    test('whoever waits for the lock goes before the next new person is saved', async () => {
+        const w = await world();
+        const jonas = await person(JONAS, JONAS_EMAIL, 'Jonas Weber');
+        const listing = trustGranters(listed(w.maya, jonas));
+        const waiting = withGuardLock(ME, async () => Object.keys((await w.stored()).contacts));
+        expect(signers(await listing)).toEqual([w.maya.signingPublicKey, jonas.signingPublicKey]);
+        expect(await waiting).toEqual([MAYA]);
+        expect(Object.keys((await w.stored()).contacts).sort()).toEqual([MAYA, JONAS].sort());
     });
 
     test('keys another device pinned after that one read are met, not saved over', async () => {
