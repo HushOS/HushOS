@@ -1,9 +1,9 @@
 import type { Enrollment } from '@hushos/auth/api';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
+import { PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CircleCheckIcon, FileTextIcon } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { AuthInput, StrengthHint } from '@/components/auth/auth-input';
 import {
     AuthActions,
@@ -19,10 +19,16 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { getRecoveryEnrollment } from '@/lib/auth/auth';
 import { authClient } from '@/lib/auth/auth-client';
-import { authError } from '@/lib/platform/form';
+import { authError, newPasswordError } from '@/lib/platform/form';
 import { whenPageLeaves } from '@/lib/account/new-phrase';
 import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
-import { phraseFromKit, WORDS } from '@/lib/account/recovery-kit';
+import {
+    isPlainWord,
+    lineFromKit,
+    phraseFromKit,
+    WORDS,
+    wordsOf,
+} from '@/lib/account/recovery-kit';
 import { cue } from '@/lib/platform/sounds';
 
 export const Route = createFileRoute('/recover/complete')({
@@ -43,8 +49,6 @@ export const Route = createFileRoute('/recover/complete')({
  * then a new password. The kit file comes first, read on this device and never
  * uploaded; typing the 24 words is the second way, for a kit written by hand.
  */
-
-const wordsOf = (text: string) => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
 function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChanged: () => void }) {
     const router = useRouter();
@@ -83,32 +87,54 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
     const words = mode === 'kit' ? (kit?.words ?? null) : wordsOf(typed);
     const ready = mode === 'kit' ? kit !== null : true;
 
+    // A kit's words that can't be a phrase, opened for typing so the damaged one can be put right.
+    function correct(line: string) {
+        setKit(null);
+        setTyped(line);
+        setMode('typing');
+    }
+
+    // The newest choice of where the words come from: a file still being read when another is
+    // chosen, or when typing begins, says nothing any more.
+    const choice = useRef(0);
+
     async function read(file: File) {
+        const mine = ++choice.current;
         setError('');
         // A kit is a few kilobytes; anything much larger isn't one.
-        const found = file.size < 64 * 1024 ? phraseFromKit(await file.text()) : null;
-        if (!found) {
+        const text = file.size < 64 * 1024 ? await file.text() : '';
+        if (mine !== choice.current) return;
+        const line = lineFromKit(text);
+        if (!line) {
             cue('error');
             setNotKit(true);
             setKit(null);
             return;
         }
-        cue('success', { volume: 0.4 });
         setNotKit(false);
+        const found = phraseFromKit(text);
+        if (!found) return correct(line);
+        cue('success', { volume: 0.4 });
         setKit({ file: file.name, words: found });
     }
 
+    const damaged = mode === 'typing' ? wordsOf(typed).findIndex((word) => !isPlainWord(word)) : -1;
+    // Known as soon as it is there, so said at once; a missing word waits for the button.
+    const wrongWord =
+        damaged >= 0 && count === WORDS
+            ? `Word ${damaged + 1}, “${wordsOf(typed)[damaged]}”, isn’t a recovery word.`
+            : '';
     const errors = {
         typed:
-            mode === 'typing' && count !== WORDS
+            wrongWord ||
+            (mode === 'typing' && count !== WORDS
                 ? `${count < WORDS ? `${WORDS - count} ${WORDS - count === 1 ? 'word' : 'words'} missing.` : 'Too many words.'} Type all ${WORDS}, in order, with spaces between them.`
-                : '',
-        password:
-            password.length < PASSWORD_MIN_LENGTH
-                ? `Use at least ${PASSWORD_MIN_LENGTH} characters.`
-                : '',
+                : ''),
+        password: newPasswordError(password),
         confirm: confirm === password ? '' : 'The passwords don’t match.',
     };
+
+    const typedError = tried ? errors.typed : wrongWord;
 
     async function submit() {
         setTried(true);
@@ -131,6 +157,12 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
             else {
                 setError(authError(cause));
                 setPending(false);
+                // Letters, but not the list's words in an order they can have: put right by hand.
+                if (
+                    kit &&
+                    (cause as Error).message?.startsWith('That is not a valid recovery phrase')
+                )
+                    correct(kit.words.join(' '));
             }
         }
     }
@@ -238,7 +270,10 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                             <button
                                 type="button"
                                 className={cn(authLink, 'self-center text-sm')}
-                                onClick={() => setMode('typing')}
+                                onClick={() => {
+                                    choice.current++;
+                                    setMode('typing');
+                                }}
                             >
                                 Type the 24 words instead
                             </button>
@@ -259,11 +294,12 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 </span>
                                 <button
                                     type="button"
+                                    disabled={pending}
                                     onClick={() => {
                                         setKit(null);
                                         setError('');
                                     }}
-                                    className="shrink-0 cursor-pointer font-semibold text-foreground underline underline-offset-4"
+                                    className="shrink-0 cursor-pointer font-semibold text-foreground underline underline-offset-4 disabled:pointer-events-none disabled:opacity-50"
                                 >
                                     Use a different kit
                                 </button>
@@ -283,7 +319,9 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 <span
                                     className={cn(
                                         'text-[13px] tabular-nums',
-                                        count === WORDS ? 'text-success' : 'text-muted-foreground',
+                                        count === WORDS && !wrongWord
+                                            ? 'text-success'
+                                            : 'text-muted-foreground',
                                     )}
                                 >
                                     {count} of {WORDS} words
@@ -300,27 +338,27 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                     setTyped(event.target.value);
                                     setError('');
                                 }}
-                                aria-invalid={tried && Boolean(errors.typed)}
+                                aria-invalid={Boolean(typedError)}
                                 aria-describedby={`${id}-words-note`}
                                 className="min-h-24 font-mono text-[15px]"
                             />
                             <p
                                 id={`${id}-words-note`}
-                                role={tried && errors.typed ? 'alert' : undefined}
+                                role={typedError ? 'alert' : undefined}
                                 className={cn(
-                                    'text-[13px]',
-                                    tried && errors.typed
-                                        ? 'text-destructive'
-                                        : 'text-muted-foreground',
+                                    'text-[13px] wrap-anywhere',
+                                    typedError ? 'text-destructive' : 'text-muted-foreground',
                                 )}
                             >
-                                {tried && errors.typed
-                                    ? errors.typed
-                                    : `All ${WORDS} words, in order.`}
+                                {typedError || `All ${WORDS} words, in order.`}
                             </p>
                             <button
                                 type="button"
-                                className={cn(authLink, 'self-start text-sm')}
+                                disabled={pending}
+                                className={cn(
+                                    authLink,
+                                    'self-start text-sm disabled:pointer-events-none disabled:opacity-50',
+                                )}
                                 onClick={() => setMode('kit')}
                             >
                                 Use your recovery kit instead
@@ -334,7 +372,6 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 id={`${id}-password`}
                                 type="password"
                                 autoComplete="new-password"
-                                maxLength={PASSWORD_MAX_LENGTH}
                                 value={password}
                                 disabled={pending}
                                 onChange={(event) => setPassword(event.target.value)}
@@ -348,7 +385,6 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 id={`${id}-confirm`}
                                 type="password"
                                 autoComplete="new-password"
-                                maxLength={PASSWORD_MAX_LENGTH}
                                 value={confirm}
                                 disabled={pending}
                                 onChange={(event) => setConfirm(event.target.value)}

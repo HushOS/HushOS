@@ -4,7 +4,7 @@ import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useState } from 'react';
 import { z } from 'zod';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
+import { PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { AuthInput, StrengthHint } from '@/components/auth/auth-input';
 import { AuthActions, AuthFields, AuthLayout, AuthNote } from '@/components/auth/auth-layout';
 import { VerifiedEmailStep } from '@/components/auth/verified-email-step';
@@ -184,7 +184,6 @@ function CompleteForm({
                                     errors={field.state.meta.errors}
                                     disabled={pending}
                                     required
-                                    maxLength={PASSWORD_MAX_LENGTH}
                                 />
                                 {field.state.meta.errors.length === 0 && (
                                     <StrengthHint
