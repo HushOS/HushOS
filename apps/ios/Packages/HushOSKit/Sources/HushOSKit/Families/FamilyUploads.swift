@@ -86,7 +86,7 @@ public enum FamilyUploadStep: Sendable {
     case landed
     /* Completed on the server, but its row doesn't open in this process (`UploadLanded`): nothing of it to show here. */
     case landedUnopened
-    /* Aborted after a key change reached it in flight, or closed by the server: to be sealed again (its `sealed` and `etags` are cleared). */
+    /* Aborted after a key change reached it in flight, or closed by the server: to be sealed again (its `sealed` and `etags` are cleared). What it left goes once that is saved (`QueuedFile`). */
     case reseal
     /* No answer or a busy server: nothing changed. */
     case retry(Error)
@@ -186,8 +186,11 @@ public struct FamilyUploads: Sendable {
         }
     }
 
-    /* Finishes the upload once every part landed (`upload.etags`), from the stored record in any process. */
-    public func finish(_ upload: inout FamilyUpload, in directory: URL) async -> FamilyUploadStep {
+    /*
+     * Finishes the upload once every part landed (`upload.etags`), from the stored record in any process. `asked`: it was
+     * asked for before (UploadSetback).
+     */
+    public func finish(_ upload: inout FamilyUpload, in directory: URL, asked: Bool) async -> FamilyUploadStep {
         guard let sealed = upload.sealed else { return .reseal }
         if let published = upload.published { return await repair(&upload, sealed, published, in: directory) }
         do {
@@ -209,18 +212,19 @@ public struct FamilyUploads: Sendable {
                 await discard(upload, in: directory)
                 return .failed(error)
             }
-            let refused = Self.refusedInFlight(error) && QueuedFile.isKept(in: directory)
-            let setback = UploadSetback.of(error, expiresAt: sealed.expiresAt, restarts: upload.restarts ?? 0, in: directory, now: now())
-            if refused || setback == .startAgain {
-                await vault.abortUpload(sealed)
+            let rekeyed = Self.refusedInFlight(error)
+            switch await vault.setback(of: error, on: sealed, rekeyed: rekeyed, restarts: upload.restarts ?? 0, asked: asked, in: directory, now: now()) {
+            case .startAgain:
                 // Sealed under the keys a change replaced, or for an upload that is closed: none of the parts is sent again.
-                QueuedFile.dropAttempt(in: directory)
                 upload.sealed = nil
                 upload.etags = [:]
-                if refused { upload.keyChangeSince = upload.keyChangeSince ?? now() } else { upload.restarts = (upload.restarts ?? 0) + 1 }
+                if rekeyed { upload.keyChangeSince = upload.keyChangeSince ?? now() } else { upload.restarts = (upload.restarts ?? 0) + 1 }
                 return .reseal
+            case .wait: return .retry(error)
+            case .landed: return .retry(UploadLanded())
+            case .unsure: return .failed(UploadSetback.unsureWords)
+            case .fail: return .failed(error)
             }
-            return setback == .wait ? .retry(error) : .failed(error)
         }
     }
 

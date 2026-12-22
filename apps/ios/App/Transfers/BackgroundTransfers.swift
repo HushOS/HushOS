@@ -90,6 +90,8 @@ final class BackgroundTransfers {
         var published: Vault.Published?
         /* How often the upload was begun again because the server closed it (UploadSetback.limit). */
         var restarts: Int?
+        /* The server's upload it was last asked to finish: what an answer that never came may have made (UploadSetback.unsure). */
+        var asked: String?
         /* A family's keep: the family's mark as it was asked for, moved once what was kept from the family is let go of (Offline.mark). */
         var keepMark: String?
 
@@ -107,6 +109,8 @@ final class BackgroundTransfers {
                                 node: sealed.map { NodeRef(workspaceId: $0.workspaceId, nodeId: $0.nodeId) }, owner: owner)
         }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
+        /* Whether only another pass moves it on: a sending one's pieces go by themselves, but not one waiting for a new address. */
+        var waitsForPass: Bool { state == .waiting || state == .finishing || (state == .sending && !expired.isEmpty) }
     }
 
     private(set) var records: [Record] = []
@@ -193,7 +197,7 @@ final class BackgroundTransfers {
 
     /* Asks iOS for background time with a network while something still waits to be sealed or planned. */
     func scheduleIfWaiting() {
-        guard records.contains(where: { $0.state == .waiting || $0.state == .finishing }) else { return }
+        guard records.contains(where: \.waitsForPass) else { return }
         let request = BGProcessingTaskRequest(identifier: Self.taskIdentifier)
         request.requiresNetworkConnectivity = true
         request.requiresExternalPower = false
@@ -402,6 +406,7 @@ final class BackgroundTransfers {
             takeLanded(id)
             guard outdated == nil else { continue }
             guard let record = records.first(where: { $0.id == id }), runnable(record) else { continue }
+            var asked = false
             do {
                 switch (record.kind, record.state) {
                 case (.upload, .waiting):
@@ -422,16 +427,18 @@ final class BackgroundTransfers {
                     // A family's keep gets its fresh address through its family; its other chunks go on meanwhile.
                     if record.kind == .keep, let family = record.family, !record.expired.isEmpty {
                         keepFamily(family.groupId, vault)
-                    } else {
+                    } else if NetworkWatch.shared.online {
                         try await refreshExpired(record, vault)
                     }
                     start(id, skipping: running)
                 case (.upload, .finishing):
-                    guard let sealed = record.sealed else { continue }
+                    guard NetworkWatch.shared.online, let sealed = record.sealed else { continue }
                     if record.family != nil {
                         finishFamily(record, vault)
                         continue
                     }
+                    guard let before = asking(id) else { continue }
+                    asked = before
                     _ = try await vault.finishUpload(sealed, etags: record.etags)
                     land(id)
                 case (.keep, .finishing):
@@ -449,7 +456,7 @@ final class BackgroundTransfers {
                 // The server completed it; only its row didn't open in this process.
                 land(id, opened: false)
             } catch {
-                if await !startAgain(id, after: error, vault) { fail(id, error) }
+                await refused(id, error, asked: asked, vault)
             }
         }
         save()
@@ -464,7 +471,7 @@ final class BackgroundTransfers {
 
     /* Something could not start for a reason that passes (the server or its storage down): look again shortly. */
     private func scheduleRetry() {
-        if records.contains(where: { ($0.state == .waiting || $0.state == .finishing) && $0.failures > 0 }), !retryScheduled {
+        if records.contains(where: { $0.waitsForPass && $0.failures > 0 }), !retryScheduled {
             retryScheduled = true
             Task {
                 try? await Task.sleep(for: .seconds(30))
@@ -519,22 +526,59 @@ final class BackgroundTransfers {
         if unkept.contains(id), let version = record(id)?.replacingVersionId { try goesOver(version, id) }
     }
 
-    /* An upload the server closed before it landed, begun again from its file by the next pass. False: not such an upload. */
-    private func startAgain(_ id: UUID, after error: Error, _ vault: Vault) async -> Bool {
-        guard let record = record(id), let sealed = record.sealed,
-              UploadSetback.of(error, expiresAt: sealed.expiresAt, restarts: record.restarts ?? 0, in: folder(id)) == .startAgain else { return false }
-        // Whatever the server still holds for it is room the new one needs.
-        await vault.abortUpload(sealed)
-        guard self.record(id)?.sealed?.uploadId == sealed.uploadId else { return true }
+    /*
+     * Notes that the server is about to be asked to finish an upload, before it is: from then on only its answer says whether
+     * the upload landed. Whether it had been asked already; nil when that couldn't be written down, and then it isn't asked.
+     */
+    private func asking(_ id: UUID) -> Bool? {
+        guard let record = record(id), let upload = record.sealed?.uploadId else { return nil }
+        if record.asked == upload { return true }
+        update(id) { $0.asked = upload }
+        guard save() else {
+            update(id) { $0.asked = nil; $0.failures += 1 }
+            return nil
+        }
+        return false
+    }
+
+    /* What a refusal means for a transfer (UploadSetback); one that isn't a sealed upload has nothing to begin again. */
+    private func refused(_ id: UUID, _ error: Error, asked: Bool, _ vault: Vault) async {
+        guard let record = record(id), let sealed = record.sealed else { return fail(id, error) }
+        let setback = await vault.setback(of: error, on: sealed, restarts: record.restarts ?? 0, asked: asked, in: folder(id))
+        // Cancelled, or sealed again, meanwhile.
+        guard let now = self.record(id), now.sealed?.uploadId == sealed.uploadId else { return }
+        // Refused before anything was done, and now it waits, maybe for days: nothing had landed by then.
+        if !asked, refusedOutright(error) { update(id) { $0.asked = nil } }
+        switch setback {
+        case .startAgain:
+            await startAgain(now)
+        case .wait where !Resumable.retryable(error):
+            // Its answer came: nothing had landed by then.
+            update(id) { $0.failures += 1; if !asked { $0.asked = nil } }
+        case .landed where now.landed == now.total:
+            update(id) { $0.state = .finishing; $0.failures += 1 }
+        case .landed:
+            land(id, opened: false)
+        case .unsure:
+            fail(id, UploadSetback.unsureWords)
+        case .wait, .fail:
+            fail(id, error)
+        }
+    }
+
+    /* Refused for the session or for the app's version, which the server looks at before anything else. */
+    private func refusedOutright(_ error: Error) -> Bool { endsSession(error) || AppUpdate.needed(error) }
+
+    /* An upload the server closed before it landed, begun again from its file by the next pass. */
+    private func startAgain(_ record: Record) async {
+        let id = record.id
         update(id) {
-            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.restarts = (record.restarts ?? 0) + 1
+            $0.state = .waiting; $0.sealed = nil; $0.asked = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.restarts = (record.restarts ?? 0) + 1
         }
         inFlight[id] = nil
-        save()
-        QueuedFile.dropAttempt(in: folder(id))
+        QueuedFile.dropAttempt(in: folder(id), once: save)
         for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
         pumpAgain = true
-        return true
     }
 
     /*
@@ -577,11 +621,18 @@ final class BackgroundTransfers {
     private func finishFamily(_ record: Record, _ vault: Vault) {
         guard var upload = record.familyUpload, sealing[record.id] == nil, let families = FamilySync.shared(for: vault) else { return }
         let id = record.id
+        guard let asked = asking(id) else { return }
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
-            let step = await FamilyUploads(vault: vault, families: families).finish(&upload, in: directory)
+            let step = await FamilyUploads(vault: vault, families: families).finish(&upload, in: directory, asked: asked)
             guard self.record(id) != nil, !Task.isCancelled else { return }
+            // Its answer came: nothing had landed by then.
+            switch step {
+            case .retry(let error) where !asked && !Resumable.retryable(error) && !(error is UploadLanded): update(id) { $0.asked = nil }
+            case .failed(let error) where !asked && refusedOutright(error): update(id) { $0.asked = nil }
+            default: break
+            }
             apply(step, upload, to: id)
         }
     }
@@ -601,8 +652,8 @@ final class BackgroundTransfers {
         case .reseal:
             // Sealed again from the kept file, waiting out a key change as before; none of the old parts goes (their
             // tasks are stopped, and a late callback names the old upload, so its ETag is dropped).
-            update(id) { $0.state = .waiting; $0.expired = []; $0.failures = 0 }
-            save()
+            update(id) { $0.state = .waiting; $0.expired = []; $0.failures = 0; $0.asked = nil }
+            QueuedFile.dropAttempt(in: folder(id), once: save)
             Task {
                 for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
                 await pump()
@@ -792,13 +843,15 @@ final class BackgroundTransfers {
      */
     private func retry(_ id: UUID, piece: Int, status: Int) {
         guard let record = record(id) else { return }
-        switch pause.part(status: status, failures: record.failures + 1) {
+        switch pause.part(status: status, failures: record.failures + 1, looking: record.kind == .upload ? !record.expired.isEmpty : nil) {
         case .waits:
             break
         case .signAgain:
             update(id) { $0.expired.insert(piece) }
             Task { await pump() }
-        case .again where status == 404 && record.kind == .upload:
+        case .joins:
+            update(id) { $0.expired.insert(piece) }
+        case .looks:
             update(id) { $0.expired.insert(piece); $0.failures += 1 }
             Task { await pump() }
         case .again(let delay):
@@ -973,7 +1026,8 @@ final class BackgroundTransfers {
         // same account signed in again), and a 401 that only suspended the session: the transfer is this account's, and the
         // next pass that has a session in use runs it.
         if Resumable.retryable(error) || (endsSession(error) && (SharedKeychain.sessionInUse.map { !endsSession(error, current: $0) } ?? true)) {
-            update(id) { $0.failures += 1 }
+            // A look for a sending one's addresses that got no answer is no failure of its parts, which have a limit of their own.
+            update(id) { $0.failures = $0.state == .sending ? max($0.failures, 1) : $0.failures + 1 }
             return
         }
         let message = record(id)?.kind == .keep ? TransferWords.keepReason(error) : TransferWords.reason(error)
@@ -999,7 +1053,7 @@ final class BackgroundTransfers {
             }
         }
         // An upload's file stays for a retry; the rest goes.
-        QueuedFile.dropAttempt(in: folder(id))
+        QueuedFile.dropAttempt(in: folder(id), once: save)
         if let record = record(id) { ended(record, reason: message) }
     }
 
@@ -1023,7 +1077,7 @@ final class BackgroundTransfers {
     func retry(_ id: UUID) {
         guard let record = records.first(where: { $0.id == id }), canRetry(record) else { return }
         update(id) {
-            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil
+            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil; $0.asked = nil
         }
         save()
         Task { await pump() }
