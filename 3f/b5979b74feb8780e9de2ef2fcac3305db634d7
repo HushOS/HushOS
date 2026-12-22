@@ -1,0 +1,97 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_8c68c5787845e5::t_e8b61eae7336eb 93
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_8c68c5787845e5::t_c2ac8bcd16508d 217
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_8c68c5787845e5::t_3356c0822f13fe 45
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_71b83cc1600301 21-22,41,44-45,65,74
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_fff69a4da92f77 371,964,1290,1379,2465,2761,2825,2937,3694,3731,3738-3739,3744-3745
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_97a2610aef1ab6 841,851
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_e1e02e56cddf03 247,269,500-501
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_9c0c5da18296bc 293,444,463,612-613,634-635,640,823,928,972
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/AddMenu.kt
+  s_4677cab5ae2f49::t_a0911d5889eb31 168,189,320,338,344-345,353,361
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_8c68c5787845e5::t_a1f4a732d39db9 3618,5143
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_4677cab5ae2f49::t_62be89f4173f96 503,512
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_06a84fee448f1f 278,287,291,701
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_bb610425074325 772
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_f92f60d1bc885f 498,578,610,644,791,812,849,897,917,922,969,1018,1139,1267-1268,1277,1321,1323-1324,1326,1487,1512
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_0af961ff0cab55 311,350,367
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ProblemsTest.kt
+  s_4677cab5ae2f49::t_a50f1a729145ab 39,41-42,94
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  s_4677cab5ae2f49::t_cdfef2ebd20f2b 566
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_a44b5fffbb0615 162,410,412,439,517,540,803,866,947,1143,1205
+apps/ios/App/Account/RecoveryView.swift
+  s_8c68c5787845e5::t_e49f8e36d10af6 464
+apps/ios/App/Drive/ActionSheets.swift
+  s_8c68c5787845e5::t_f1159b774a8762 404
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_03512d00a03ede 2067,2077
+apps/ios/App/HushOSApp.swift
+  s_8c68c5787845e5::t_59c539333d658d 102
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_c6eb7f5dd72b82 363,386,388,509,561,583,603,778-779,786
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_55ee353f9cb4a1 259,339,355,479,817,832,838,856,950,1050,1221,1225
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_45ef9de49110c8 37,68,74,86,444-445,468,473,540
+apps/ios/App/Viewers/Viewer.swift
+  s_8c68c5787845e5::t_815f1b17baeba0 269,524
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Recovery.swift
+  s_8c68c5787845e5::t_c0f39fc7b7ffcc 331
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_15900701f318ec 69,79,238,240,262
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/RotationsOwed.swift
+  s_4677cab5ae2f49::t_d56efdaa2c83cb 220,222
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_8c68c5787845e5::t_03c545624f7ffc 306
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_8c68c5787845e5::t_51ab96fa3c9399 197
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_67e51d3f35d473 68,133,224,253,317-318,1119,1861,1868
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_8c68c5787845e5::t_c94ac1f1359c46 1270,1285,1390,1660
+crates/hushos-core/src/groups/area_ledger.rs
+  s_8c68c5787845e5::t_9b2f8404b3ea9e 98
+docs/optional-verification.md
+  s_4677cab5ae2f49::t_d2565b967c0eb2 373
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_7551f5520d0c21 491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3fb5979b74feb8780e9de2ef2fcac3305db634d7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8c68c5787845e5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29c44-f17f-73b1-8e2c-c8103c66cc26",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
