@@ -1,0 +1,81 @@
+apps/web/src/components/account/new-phrase-gate.test.tsx
+  s_4677cab5ae2f49::t_95851398c3726d 139,141-153
+apps/web/src/components/account/new-phrase.tsx
+  s_4677cab5ae2f49::t_f4acdced6f7b8d 22
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_4145171017f990 789-791,851-852,1374,1676
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_4677cab5ae2f49::t_24a49f059c8194 100
+apps/web/src/components/families/family-sharing.tsx
+  s_4677cab5ae2f49::t_1823b8ac2cf6c7 290-294,336
+apps/web/src/components/families/members.tsx
+  s_4677cab5ae2f49::t_9e20fcf63c7ff6 504
+apps/web/src/dev/demos/overlays.tsx
+  s_4677cab5ae2f49::t_290f7ffd93ee52 117
+apps/web/src/lib/compress/make.ts
+  s_4677cab5ae2f49::t_2452ff82bde5b3 2,281,287-289
+apps/web/src/lib/drive/space-registry.ts
+  s_4677cab5ae2f49::t_f2af4a788d2446 26-27
+apps/web/src/lib/drive/trash-batch.test.ts
+  s_4677cab5ae2f49::t_e0b41890c527a6 83-87
+apps/web/src/lib/extract/entry.ts
+  s_4677cab5ae2f49::t_1c2295227fccde 16-17
+apps/web/src/lib/extract/make.ts
+  s_4677cab5ae2f49::t_48242cb5f72f17 2,381,389
+apps/web/src/lib/families/family-leave.test.ts
+  s_4677cab5ae2f49::t_b1e8fb64c6f903 47
+apps/web/src/lib/families/family-leave.ts
+  s_4677cab5ae2f49::t_59eb27de6acdc0 42
+apps/web/src/lib/groups/copy.test.ts
+  s_4677cab5ae2f49::t_04eb82cc9f9790 30-39
+apps/web/src/lib/groups/copy.ts
+  s_4677cab5ae2f49::t_51caafebc5c895 202,228,242-243
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_bac802bf97d8b4 587
+apps/web/src/lib/groups/without-words.test.ts
+  s_4677cab5ae2f49::t_2e682a076029d3 362
+apps/web/src/lib/images-pdf/make.ts
+  s_4677cab5ae2f49::t_8d80d34c864c2f 4,174,177-179
+apps/web/src/lib/images/convert.ts
+  s_4677cab5ae2f49::t_6e8d2688887ae7 4,263,267-269
+apps/web/src/lib/pdf-tools/make.ts
+  s_4677cab5ae2f49::t_fc49c69790d248 3,438,443
+apps/web/src/routes/_authenticated/app/_drive/families/$groupId/join.tsx
+  s_4677cab5ae2f49::t_e515f57a94bf16 149
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_7c3789db575453 639,641
+apps/web/src/routes/_authenticated/app/settings/storage.tsx
+  s_4677cab5ae2f49::t_3b1d53feb4635f 362
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_6b949ab545db7b 2106
+packages/billing/src/groups.ts
+  s_4677cab5ae2f49::t_183e799278ad7c 2126-2127
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_1ac1f457f52dee 5681,5698
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_894615022fa497 692-694
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_73e7ca5ef4619f 504,936-940,1415
+packages/groups/src/server.billing.test.ts
+  s_4677cab5ae2f49::t_3765d1d15bbaf0 750-753,971,996-997,1037
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_5694ccf1a08e65 53,1203-1228
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_52b8ae9a0013ba 182,889-892,1190,2400-2402,2406-2407,2507,2665,2705
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fc942b1b3c48b0bbce9dd8e8792ed8cb14eb672d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
