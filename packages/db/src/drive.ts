@@ -2508,6 +2508,14 @@ async function beginUploadOnce(input: UploadBegin) {
     });
 }
 
+/* An upload that carries no name record, or no longer. */
+const NO_NAME = {
+    nameVersion: null,
+    nameKeyEpoch: null,
+    nameEnvelope: null,
+    nameSignature: null,
+    nameChangeSeq: null,
+};
 const uploadColumns = {
     id: driveUploads.id,
     workspaceId: driveUploads.workspaceId,
@@ -2527,6 +2535,11 @@ const uploadColumns = {
     status: driveUploads.status,
     completingAt: driveUploads.completingAt,
     createdAt: driveUploads.createdAt,
+    nameVersion: driveUploads.nameVersion,
+    nameKeyEpoch: driveUploads.nameKeyEpoch,
+    nameEnvelope: driveUploads.nameEnvelope,
+    nameSignature: driveUploads.nameSignature,
+    nameChangeSeq: driveUploads.nameChangeSeq,
     objectKey: driveUploads.objectKey,
     chunkSize: driveObjects.chunkSize,
     chunkCount: driveObjects.chunkCount,
@@ -2543,12 +2556,18 @@ export type UploadRow = Omit<
     | 'editSessionId'
     | 'editedBy'
     | 'amendsVersionId'
+    | keyof typeof NO_NAME
 > & {
     expectedVersionId: string | null;
     expectedParentId: string | null;
     editSessionId: string | null;
     editedBy: string | null;
     amendsVersionId: string | null;
+    nameVersion: number | null;
+    nameKeyEpoch: number | null;
+    nameEnvelope: Buffer | null;
+    nameSignature: Buffer | null;
+    nameChangeSeq: number | null;
     chunkSize: number | null;
     chunkCount: number | null;
     ciphertextSize: bigint | null;
@@ -2563,13 +2582,34 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
     return (row as UploadRow | undefined) ?? null;
 }
 
+/* A file's name record sent with its completion: renameNode's fields. */
+export type CompletedName = {
+    metadataVersion: number; // the version it replaces
+    keyEpoch: number; // the epoch it was encrypted under
+    metadataEnvelope: Buffer;
+    /* Signed over the version it will have: the one it replaces, plus one. */
+    metadataSignature: Buffer;
+    /* As moveNode's: never for a new file, which has none. */
+    changeSeq?: number;
+};
+
 /*
  * Step one of complete: open -> completing. A repeat while completing is allowed (a retry).
  * With the writer named, a group area re-checks under the area's lock that they may still
  * write there; the area row first, as finishCompleting takes it, then the upload.
  * And what the upload came to is told only to someone who may still write its file.
+ *
+ * `name` is the file's name record sealed again now that all its bytes were read. Only whoever
+ * began the upload may send one, and only the first request's counts: a repeat's is ignored, as
+ * its parts are once the store has them. It is kept with the upload, so that the expiry job
+ * publishes it as the route would, and looked at again when it is (nameToPublish).
  */
-export async function startCompleting(workspaceId: string, uploadId: string, writer?: string) {
+export async function startCompleting(
+    workspaceId: string,
+    uploadId: string,
+    writer?: string,
+    name?: CompletedName,
+) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
         const [upload] = await tx
@@ -2593,9 +2633,31 @@ export async function startCompleting(workspaceId: string, uploadId: string, wri
         if (upload.status === 'open' && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
         if (upload.status === 'open') {
+            if (name) {
+                const by = await uploaderOf(tx, upload.versionId);
+                const statement = metadataSigned(
+                    workspaceId,
+                    upload.nodeId,
+                    'file',
+                    name.metadataVersion + 1,
+                    name,
+                );
+                if (!by || by !== writer || !(await signedBy(tx, by, [statement])))
+                    return { status: 'bad-signature' as const };
+            }
             await tx
                 .update(driveUploads)
-                .set({ status: 'completing', completingAt: new Date() })
+                .set({
+                    status: 'completing',
+                    completingAt: new Date(),
+                    ...(name && {
+                        nameVersion: name.metadataVersion,
+                        nameKeyEpoch: name.keyEpoch,
+                        nameEnvelope: name.metadataEnvelope,
+                        nameSignature: name.metadataSignature,
+                        nameChangeSeq: name.changeSeq ?? null,
+                    }),
+                })
                 .where(eq(driveUploads.id, uploadId));
         }
         // Fail early on a version race; the authoritative check runs again under the lock.
@@ -2667,7 +2729,7 @@ async function releaseUpload(tx: Tx, upload: UploadRow, status: 'aborted' | 'com
         .where(eq(fileVersions.id, upload.versionId));
     await tx
         .update(driveUploads)
-        .set({ status, reservedBytes: 0n })
+        .set({ status, reservedBytes: 0n, ...NO_NAME })
         .where(eq(driveUploads.id, upload.id));
     if (upload.objectId) await retireObjectIfUnreferenced(tx, upload.objectId);
     if (upload.newNode) await dropUnseenNode(tx, upload.nodeId);
@@ -2977,6 +3039,7 @@ async function settleCompletion(
             currentVersionId: driveNodes.currentVersionId,
             parentId: driveNodes.parentId,
             parentKeyEpoch: driveNodes.parentKeyEpoch,
+            metadataVersion: driveNodes.metadataVersion,
         })
         .from(driveNodes)
         .where(eq(driveNodes.id, row.nodeId));
@@ -3010,9 +3073,40 @@ async function settleCompletion(
         };
     }
 
-    const published = await publishUpload(tx, row, chain.ancestors, node.currentVersionId);
+    const name = await nameToPublish(tx, row, chain, node.metadataVersion);
+    const published = await publishUpload(tx, row, chain.ancestors, node.currentVersionId, name);
     if (move) await settleMove(tx, row, move);
     return published;
+}
+
+/*
+ * The name record this upload came with, as the file's row takes it, or null: none was sent, or a
+ * rename or a key change came between. The file lands either way, under the name it has. Asked in
+ * the transaction that publishes, under the workspace's lock, which every rename and key change
+ * takes; asked only when completing started, one that came while the store worked would be written
+ * over, or left with a name no key opens. The uploader, who signed it, may still write here (standing).
+ */
+async function nameToPublish(tx: Tx, row: UploadRow, chain: Walk, metadataVersion: number) {
+    if (row.nameEnvelope === null || row.nameVersion !== metadataVersion) return null;
+    if (row.nameKeyEpoch !== chain.node.key_epoch || chain.trashed) return null;
+    const writer = await uploaderOf(tx, row.versionId);
+    if (!writer) return null;
+    // As a rename: what someone else would write over is kept for the owner's device to judge. A
+    // new file's first name, which nobody but its uploader has, is replaced without a trace.
+    if (!row.newNode) {
+        const seen = row.nameChangeSeq;
+        if (!asSeen(chain, seen ?? undefined)) return null;
+        const { workspaceId, nodeId } = row;
+        if (!(await keepName(tx, { workspaceId, nodeId, writer, seen: seen !== null })))
+            return null;
+    }
+    return {
+        metadataEnvelope: row.nameEnvelope,
+        metadataVersion: metadataVersion + 1,
+        metadataSignerId: writer,
+        metadataSignature: row.nameSignature,
+        ...NO_METADATA_ORIGIN,
+    };
 }
 
 /*
@@ -3048,6 +3142,8 @@ async function publishUpload(
     row: UploadRow,
     ancestors: Ancestor[],
     displacedId: string | null,
+    /* The file's name record goes in with its version, in one step and one change number (nameToPublish). */
+    name: Awaited<ReturnType<typeof nameToPublish>> = null,
 ) {
     const changeSeq = await nextChangeSeq(tx, row.workspaceId);
     const now = new Date();
@@ -3115,12 +3211,12 @@ async function publishUpload(
     }
     await tx
         .update(driveNodes)
-        .set({ currentVersionId: row.versionId, changeSeq, updatedAt: now })
+        .set({ currentVersionId: row.versionId, changeSeq, updatedAt: now, ...name })
         .where(eq(driveNodes.id, row.nodeId));
     if (row.newNode) await raiseHeightBounds(tx, ancestors, 0);
     await tx
         .update(driveUploads)
-        .set({ status: 'completed', reservedBytes: 0n })
+        .set({ status: 'completed', reservedBytes: 0n, ...NO_NAME })
         .where(eq(driveUploads.id, row.id));
     const [withVersion] = await selectNodes(tx, [row.nodeId]);
     return {

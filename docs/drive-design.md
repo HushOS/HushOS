@@ -1119,6 +1119,7 @@ It is that encrypting different bytes under a key and nonce that already produce
 1. In a short transaction, the upload moves from `open` to `completing` and records the time.
     - An upload in any other state is refused.
     - The version precondition is checked here to fail early.
+    - The request may bring the file's name record, sealed again now that all its bytes were read (`docs/photos-design.md` section 11). Its signature has to be that of the account that began the upload, over the version after the one it replaces, or nothing starts. It is kept with the upload; a repeated request can't replace it.
 2. The server completes the multipart upload at the store and reads the object's size.
     - If it differs from `ciphertextSize`, the object is deleted and the upload aborted as below.
 3. Under the workspace lock, the server rechecks everything the upload assumed:
@@ -1127,6 +1128,14 @@ It is that encrypting different bytes under a key and nonce that already produce
     - for a new file, the node's `parent_key_epoch` is the parent's current epoch;
     - the file's `current_version_id` is still the one the upload named;
     - the account that began the upload may still write there, whoever or whatever completes it: an editor's share still live, or a family member who hasn't left and whom no manager has paused. Otherwise the upload is released and refused as any other write would be (404, 403, `held`), and the folder's owner is charged nothing.
+
+The name record goes in with the file's version, in the same transaction and under the same change number, whether the route or the expiry job finishes it. It is left out, and the file lands under the name it has, when a rename or a key change came between, when the item has moved past the change number the request named, or when the file is in the Trash. What it replaces is kept as before a rename. Attach never uses it: it has a name of its own to give.
+
+**Before and after this** (columns `name_*` on `drive_uploads`, all null for an upload without one):
+
+- **An app from before it** sends none, and nothing changes for it.
+- **An app that sends one to an older server:** the server ignores it and the file lands under the name it began with. The app can tell from the `metadataVersion` of the file it gets back.
+- **An older server beside the new columns** (during a deploy, or after going back a release) never writes them. It finishes an upload that has a name record without looking at it. The file lands under the name it began with, and the sealed record stays on the finished row, where nothing reads it.
 
 The answer is for whoever asks. Someone who completes another's upload and lost the folder while the store worked is refused, in the same transaction, whatever became of the upload.
 

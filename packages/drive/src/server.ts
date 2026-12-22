@@ -2006,6 +2006,21 @@ export async function getUploadState(userId: string, workspaceId: string, upload
 }
 
 /*
+ * A file's name record sealed again as its upload ends, by whoever began it: renameNode's fields.
+ * It lands with the file, or not at all when the name or the keys changed meanwhile: the node
+ * answered says which, by its version.
+ */
+export type CompletedNameInput = {
+    metadataVersion: number;
+    keyEpoch: number;
+    metadataEnvelope: string;
+    /* Over the version the envelope will have: `metadataVersion + 1`. */
+    metadataSignature: string;
+    /* A replaced file's change number, from a member's device; a new file has none. */
+    changeSeq?: number;
+};
+
+/*
  * Complete, in the design's three steps. Between one and three the store does the
  * work; a failure there leaves the upload `completing`, which expiry resolves.
  */
@@ -2014,8 +2029,10 @@ export async function completeUpload(
     workspaceId: string,
     uploadId: string,
     parts: { partNumber: number; etag: string }[],
+    name?: CompletedNameInput,
 ) {
-    await requireUploadAccess(userId, workspaceId, uploadId);
+    const access = await requireUploadAccess(userId, workspaceId, uploadId);
+    requireOwnNumber(access, name?.changeSeq);
     /* Seen as whoever asks stands when it was settled, not when they asked. */
     const completed = (result: {
         status: 'published' | 'completed';
@@ -2027,7 +2044,16 @@ export async function completeUpload(
         published: result.status === 'published',
         node: result.node ? viewFor(result)(result.node) : null,
     });
-    const started = await driveRepository.startCompleting(workspaceId, uploadId, userId);
+    const started = await driveRepository.startCompleting(
+        workspaceId,
+        uploadId,
+        userId,
+        name && {
+            ...name,
+            metadataEnvelope: metadataEnvelope(name.metadataEnvelope),
+            metadataSignature: signature(name.metadataSignature),
+        },
+    );
     switch (started.status) {
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
@@ -2035,6 +2061,8 @@ export async function completeUpload(
             throw forbidden();
         case 'held':
             throw new driveRepository.AccessEndedError('held');
+        case 'bad-signature':
+            throw badSignature();
         case 'aborted':
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':

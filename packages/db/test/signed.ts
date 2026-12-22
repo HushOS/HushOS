@@ -151,6 +151,30 @@ export function beginUpload(
     });
 }
 
+/* A name record to send with an upload's completion: over `metadataVersion`, by `userId`. */
+export async function completedName(
+    userId: string,
+    uploadId: string,
+    name: Omit<drive.CompletedName, 'metadataSignature'>,
+): Promise<drive.CompletedName> {
+    const [upload] = await db
+        .select({ workspaceId: driveUploads.workspaceId, nodeId: driveUploads.nodeId })
+        .from(driveUploads)
+        .where(eq(driveUploads.id, uploadId));
+    return {
+        ...name,
+        metadataSignature: signerFor(userId).sign(
+            metadataStatement({
+                workspaceId: upload!.workspaceId,
+                nodeId: upload!.nodeId,
+                kind: 'file',
+                metadataVersion: name.metadataVersion + 1,
+                metadataEnvelope: name.metadataEnvelope,
+            }),
+        ),
+    };
+}
+
 export async function copyFile(
     input: Omit<drive.CopyFile, 'node' | 'version'> & {
         node: { id: string; parentId: string; envelopes: Unsigned };

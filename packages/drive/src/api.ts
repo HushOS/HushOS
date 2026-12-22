@@ -641,6 +641,17 @@ export type UploadNodeInput =
       };
 
 /* Either way a fresh envelope, signed over the version where it lands (the sibling's id, if so). */
+/*
+ * A file's name record as it is once its upload lands, sealed by whoever began it: a rename's
+ * fields, the envelope signed over `metadataVersion + 1`. `changeSeq`: a replaced file's, never in a share.
+ */
+export type CompletedNameInput = {
+    metadataVersion: number;
+    keyEpoch: number;
+    metadataEnvelope: string;
+    metadataSignature: string;
+    changeSeq?: number;
+};
 export type UploadAttachInput =
     | { mode: 'same-node'; keyEpoch: number; contentKeyEnvelope: string; versionSignature: string }
     | {
@@ -868,6 +879,12 @@ export interface DriveApi {
         workspaceId: string,
         uploadId: string,
         parts: { partNumber: number; etag: string }[],
+        /*
+         * The file's name record sealed again, now that all its bytes were read. A server that takes
+         * none ignores it, and one that takes it leaves it out when the name or the keys changed
+         * meanwhile: only the answered node's `metadataVersion` says that it landed.
+         */
+        name?: CompletedNameInput,
     ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     attachUpload(
         workspaceId: string,
