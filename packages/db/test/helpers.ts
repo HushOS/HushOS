@@ -17,6 +17,7 @@ import type { BeginSentFile } from '../src/sent-files';
 import {
     accountKeys,
     accountIdentities,
+    accountIdentityHistory,
     driveAddLinks,
     driveLinks,
     driveShares,
@@ -266,6 +267,51 @@ export async function createTestIdentity(
     const signer = { ...key, userId };
     testSigners.set(userId, signer);
     return signer;
+}
+
+/*
+ * Moves an account createTestIdentity gave its keys to the larger ones, as the upgrade does
+ * (docs/identity-v3-design.md 2): the same signing key, the old identity in the history, and a link
+ * beside it that only has the length of one.
+ */
+export const onVersion3 = (userId: string) => nextIdentity(userId, 8000);
+/* And replaces those by hand, signing key and all, with the longer link that takes. */
+export const replacedVersion3 = (userId: string) =>
+    nextIdentity(userId, 9382, { signingPublicKey: randomBytes(32) });
+async function nextIdentity(
+    userId: string,
+    linkBytes: number,
+    signing: { signingPublicKey?: Buffer } = {},
+) {
+    const [old] = await db
+        .select()
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    const next = {
+        encryptionPublicKey: randomBytes(32),
+        kemPublicKey: randomBytes(1568),
+        mlDsaPublicKey: randomBytes(2592),
+    };
+    await db.insert(accountIdentityHistory).values({
+        ...old!,
+        replacedByKeyVersion: old!.keyVersion + 1,
+        newEncryptionPublicKey: next.encryptionPublicKey,
+        newSigningPublicKey: signing.signingPublicKey ?? old!.signingPublicKey,
+        newKemPublicKey: next.kemPublicKey,
+        newMlDsaPublicKey: next.mlDsaPublicKey,
+        successionSignature: randomBytes(linkBytes),
+    });
+    await db
+        .update(accountIdentities)
+        .set({
+            ...next,
+            ...signing,
+            version: 3,
+            keyVersion: old!.keyVersion + 1,
+            keysSignature: randomBytes(4691),
+            kemSignature: null,
+        })
+        .where(eq(accountIdentities.userId, userId));
 }
 
 /*

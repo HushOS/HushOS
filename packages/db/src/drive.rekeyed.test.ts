@@ -1569,7 +1569,7 @@ describe('a report of a re-keyed record', () => {
             reporterUserId: null,
             reporterEmail: null,
             reporterAddressHash: createHash('sha256').update('1.2.3.4').digest(),
-            keys: [{ operatorUserId: operator.userId, keyEnvelope: randomBytes(112) }],
+            keys: [{ operatorUserId: operator.userId, keyEnvelope: randomBytes(1224) }],
         });
         if (filed.status !== 'ok') throw new Error(filed.status);
         const [item] = await db

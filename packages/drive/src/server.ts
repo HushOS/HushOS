@@ -36,6 +36,7 @@ import type {
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
+import { encodeLink, type UpgradeLink } from '@hushos/crypto/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
 import {
     ANCESTOR_WALK_CAP,
@@ -54,7 +55,8 @@ import {
     MAX_TRASH_BATCH,
     MAX_PART_URLS_PER_REQUEST,
     RETIRED_SHARE_ENVELOPE_BYTES,
-    SHARE_ENVELOPE_BYTES,
+    MAX_SHARE_ENVELOPE_BYTES,
+    SHARE_ENVELOPE_LENGTHS,
     THUMBNAIL_BATCH,
     THUMBNAIL_MAX_BYTES,
     VERSION_ENVELOPE_BYTES,
@@ -382,15 +384,16 @@ function publicIdentity(i: {
     };
 }
 /*
- * A share envelope as written now: suite 4, with the granter's hybrid signature. An older
- * suite is a client that has not updated, told so with 409; anything else is
- * not a share envelope at all.
+ * A share envelope as written now: suite 4 or 5, with the granter's hybrid signature; the
+ * repository holds its form to the two people's keys. An older suite is a client that has not
+ * updated, told so with 409; anything else is not a share envelope at all.
  */
 function shareEnvelope(value: string) {
-    const bytes = decodeEnvelope(value, undefined, SHARE_ENVELOPE_BYTES);
+    const bytes = decodeEnvelope(value, undefined, MAX_SHARE_ENVELOPE_BYTES);
     if (RETIRED_SHARE_ENVELOPE_BYTES.includes(bytes.length))
         throw new DriveError('unsupported', 'Update HushOS to share.', 409);
-    if (bytes.length !== SHARE_ENVELOPE_BYTES) throw new DriveError('invalid', 'Invalid envelope.');
+    if (!SHARE_ENVELOPE_LENGTHS.includes(bytes.length))
+        throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
 /* A version envelope for an upload of the current suite: the key sealed with the sizes. */
@@ -1407,8 +1410,8 @@ function shareView(row: Awaited<ReturnType<typeof driveRepository.listNodeShares
         keyEpoch: row.keyEpoch,
         createdAt: row.createdAt.toISOString(),
         // Told apart by length in the query. Only the granter sees a row of suite 1, 2 or 3,
-        // which grants nothing now, so they can re-seal it in suite 4 or revoke it.
-        suite: row.suite as 1 | 2 | 3 | 4,
+        // which grants nothing now, so they can re-seal it or revoke it.
+        suite: row.suite as 1 | 2 | 3 | 4 | 5,
         grantee: row.grantee,
         sharedById: row.sharedById ?? null,
         // The digest the family folder's list holds for it, and the record itself: a client
@@ -1520,7 +1523,7 @@ export async function listNodeShares(userId: string, workspaceId: string, nodeId
     return { shares: (await driveRepository.listNodeShares(workspaceId, nodeId)).map(shareView) };
 }
 
-/* The granter re-seals a live share at the current epoch in suite 4: to a grantee's new keys, or a row left in an older suite. */
+/* The granter re-seals a live share at the current epoch: to a grantee's new keys, or a row left in an older suite. */
 export async function resealShare(
     userId: string,
     workspaceId: string,
@@ -1621,6 +1624,55 @@ export async function listSharedWithMe(userId: string) {
                     : null,
         })),
     };
+}
+
+/*
+ * The same two lists with everybody named once beside the rows, their keys and the link that
+ * brought them to those keys with them, and an id in each row (docs/identity-v3-design.md 2): a
+ * person's keys are several times the size of what is shared with them. The link is always there,
+ * for asking for it would tell the server whose older keys a device still has.
+ */
+export async function listSharedWithMeByPerson(userId: string) {
+    const { shares } = await listSharedWithMe(userId);
+    const people = new Map<string, PersonIdentity>();
+    const named = (person: PersonIdentity) => {
+        people.set(person.id, person);
+        return person.id;
+    };
+    const rows = shares.map(({ granter, family, ...share }) => ({
+        ...share,
+        granterId: named(granter),
+        family: family
+            ? {
+                  name: family.name,
+                  sharedById: family.sharedBy && named(family.sharedBy),
+                  record: family.record,
+              }
+            : null,
+    }));
+    return { shares: rows, people: await withUpgrades(people) };
+}
+export async function listSharedByMeByPerson(userId: string) {
+    const { shares, links } = await listSharedByMe(userId);
+    const people = new Map<string, PersonIdentity>();
+    const rows = shares.map(({ grantee, granteeIdentity, ...share }) => {
+        people.set(grantee.id, { ...grantee, ...granteeIdentity });
+        return { ...share, granteeId: grantee.id };
+    });
+    return { shares: rows, links, people: await withUpgrades(people) };
+}
+type PersonIdentity = { id: string; name: string; email: string } & ReturnType<
+    typeof publicIdentity
+>;
+async function withUpgrades(people: Map<string, PersonIdentity>) {
+    const links = await authRepository.upgradeLinksOf([...people.keys()]);
+    return [...people.values()].map((person) => {
+        const link = links.get(person.id);
+        // Not once those keys were replaced too: then a contact walks the links instead.
+        return link && link.newKeyVersion === person.keyVersion
+            ? { ...person, upgrade: encodeLink(link)[0] as { kind: 'upgrade' } & UpgradeLink }
+            : person;
+    });
 }
 
 /* Bytes a person could free: the trash, and earlier versions of files. */
@@ -3079,7 +3131,7 @@ export const REPORT_CATEGORIES = [
 ] as const;
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
 const RETIRED_REPORT_ENVELOPE_BYTES = SIZES.report[1];
-const HYBRID_REPORT_ENVELOPE_BYTES = SIZES.report[2];
+const REPORT_ENVELOPE_BYTES: readonly number[] = [SIZES.report[2], SIZES.reportV3];
 const REPORTS_PER_HOUR = 20;
 
 type ReportRow =
@@ -3198,18 +3250,22 @@ function servedOperator(o: Parameters<typeof publicIdentity>[0] & { userId: stri
 }
 
 /*
- * A report key envelope as sealed now: suite 2, 1224 bytes, X25519 and ML-KEM-768 together.
+ * A report key envelope as sealed now: suite 2, 1224 bytes, X25519 and ML-KEM-768 together, or
+ * suite 3, 1704 bytes, to an operator on version 3 keys; the repository holds it to theirs.
  * Suite 1, 112 bytes under X25519 alone, is a client that has not updated, told so with 409.
  * Those stored before are still served to the operators they were sealed to.
  */
 function reportEnvelope(value: string) {
-    const bytes = decodeEnvelope(value, undefined, HYBRID_REPORT_ENVELOPE_BYTES);
+    const bytes = decodeEnvelope(value, undefined, SIZES.reportV3);
     if (bytes.length === RETIRED_REPORT_ENVELOPE_BYTES)
         throw new DriveError('unsupported', 'Update HushOS to report this.', 409);
-    if (bytes.length !== HYBRID_REPORT_ENVELOPE_BYTES)
+    if (!REPORT_ENVELOPE_BYTES.includes(bytes.length))
         throw new DriveError('invalid', 'Invalid report envelope.');
     return bytes;
 }
+
+const operatorsChanged = () =>
+    new DriveError('stale', 'Something changed while you were writing. Try again.', 409);
 
 export async function reportOperators() {
     const operators = await reportsRepository.listOperators();
@@ -3286,11 +3342,7 @@ export async function fileReport(
         case 'stale':
             throw stale();
         case 'operators-changed':
-            throw new DriveError(
-                'stale',
-                'Something changed while you were writing. Try again.',
-                409,
-            );
+            throw operatorsChanged();
         case 'conflict':
             throw new DriveError('conflict', 'A report with this id already exists.', 409);
         case 'duplicate':
@@ -3479,6 +3531,7 @@ export async function resealReport(
         })),
     );
     if (result.status === 'released') throw reportReleased();
+    if (result.status === 'operators-changed') throw operatorsChanged();
     if (result.status !== 'ok') throw reportGone();
     return { added: result.added };
 }

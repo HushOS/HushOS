@@ -124,7 +124,7 @@ const linkCommon = {
     signature: t.String(),
 };
 /* From version 2 to 3: one Ed25519 key, before and after. */
-const upgradeLink = t.Object({
+export const upgradeLink = t.Object({
     kind: t.Literal('upgrade'),
     ...linkCommon,
     signingPublicKey: t.String(),

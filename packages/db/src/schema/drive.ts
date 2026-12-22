@@ -18,7 +18,7 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
-import { bytes, personSignature } from './bytes';
+import { bytes, oneOf, personSignature } from './bytes';
 import { bytea, users } from './auth';
 import { workspaces } from './workspaces';
 
@@ -568,6 +568,15 @@ export const driveSweeps = pgTable('drive_sweeps', {
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/* A share's envelope of any suite: 1 to 4, and 5 by the versions of the two people's keys. */
+const SHARE_ENVELOPES = oneOf(
+    SIZES.share[1],
+    SIZES.share[2],
+    SIZES.share[3],
+    SIZES.share[4],
+    ...Object.values(SIZES.shareV5),
+);
+
 /*
  * A share: one node's key sealed to one grantee, with a role. The envelope's
  * length names its suite: 72 bytes sealed between the two identities' X25519
@@ -629,7 +638,7 @@ export const driveShares = pgTable(
         ),
         check(
             'drive_shares_envelopes_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) in (${bytes(SIZES.share[1])}, ${bytes(SIZES.share[2])}, ${bytes(SIZES.share[3])}, ${bytes(SIZES.share[4])}) and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) in (${bytes(SIZES.share[1])}, ${bytes(SIZES.share[2])}, ${bytes(SIZES.share[3])}, ${bytes(SIZES.share[4])}))`,
+            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) ${SHARE_ENVELOPES} and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) ${SHARE_ENVELOPES})`,
         ),
     ],
 );
@@ -1195,7 +1204,7 @@ export const driveReports = pgTable(
     ],
 );
 
-/* The node key sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it. */
+/* The node key sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it, 1704 with an ML-KEM-1024 one for an operator on version 3 keys. */
 export const driveReportKeys = pgTable(
     'drive_report_keys',
     {
@@ -1211,7 +1220,7 @@ export const driveReportKeys = pgTable(
         primaryKey({ columns: [table.reportId, table.operatorUserId] }),
         check(
             'drive_report_keys_envelope_valid',
-            sql`octet_length(${table.keyEnvelope}) in (${bytes(SIZES.report[1])}, ${bytes(SIZES.report[2])})`,
+            sql`octet_length(${table.keyEnvelope}) ${oneOf(SIZES.report[1], SIZES.report[2], SIZES.reportV3)}`,
         ),
     ],
 );

@@ -2,7 +2,7 @@ import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import {
     MAX_TOP_LINKS,
     MAX_TOP_SHARES,
-    SHARE_ENVELOPE_BYTES,
+    MAX_SHARE_ENVELOPE_BYTES,
     WORKSPACE_DOCUMENT_BYTES,
     WORKSPACE_DOCUMENT_KINDS,
 } from '@hushos/drive/protocol';
@@ -100,13 +100,13 @@ export const ROTATION_DOCUMENTS_BODY_BYTES =
  * key and once more for the old one, each as base64, with its id and the JSON around them. And
  * one link: its envelope (96), its secret (at most 182), its id and the JSON.
  */
-export const ROTATION_SHARE_BODY_BYTES = 2 * Math.ceil((SHARE_ENVELOPE_BYTES * 4) / 3) + 256;
+export const ROTATION_SHARE_BODY_BYTES = 2 * Math.ceil((MAX_SHARE_ENVELOPE_BYTES * 4) / 3) + 256;
 export const ROTATION_LINK_BODY_BYTES = 512;
 /*
  * Room for the shares and links on all of a group's top folders together, which a roster's
  * rotations seal again in the call: as many as Drive lets them hold (MAX_TOP_SHARES,
  * MAX_TOP_LINKS), and one more of each per area, since two folders' limits may be checked at the
- * same moment. About 13.6 MiB.
+ * same moment. About 17.8 MiB.
  */
 export const ROTATION_GRANTS_BODY_BYTES =
     (MAX_TOP_SHARES + GROUP_AREA_LIMIT_MAX) * ROTATION_SHARE_BODY_BYTES +
@@ -132,7 +132,7 @@ export const MAX_ROSTER_BODIES_IN_FLIGHT = 2;
  * workspace documents the route's rotations re-seal at Drive's limits (every
  * area, one, or none). Derived from the limits, never from what is stored, and
  * the area count clamped to the most an operator may allow, so it is a hard
- * ceiling: about 50 MiB at the default of ten areas, about 156 MiB at 50 (Bun's
+ * ceiling: about 54 MiB at the default of ten areas, about 161 MiB at 50 (Bun's
  * own limit, 128 MiB, comes first past 40 areas full of documents).
  * Kept outside the 10 MiB on purpose: documents any member may write must never
  * be able to crowd out the roster that removes them, nor may the shares and

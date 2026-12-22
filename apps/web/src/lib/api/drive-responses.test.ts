@@ -65,6 +65,8 @@ import {
     shareResponse,
     sharedByMeResponse,
     sharedWithMeResponse,
+    sharesGivenResponse,
+    sharesReceivedResponse,
     spacesResponse,
     startRotationResponse,
     storageResponse,
@@ -303,6 +305,32 @@ const identityV2 = {
     mlDsaPublicKey: b64(1952),
     kemPublicKey: b64(1184),
     keysSignature: b64(3373),
+};
+const identityV3 = {
+    ...identityV2,
+    identityVersion: 3 as const,
+    mlDsaPublicKey: b64(2592),
+    kemPublicKey: b64(1568),
+    keysSignature: b64(4691),
+};
+/* Somebody in a list that names everybody once, their upgrade's link with them. */
+const upgraded = {
+    id: owner,
+    name: 'Ada',
+    email: 'ada@example.com',
+    ...identityV3,
+    upgrade: {
+        kind: 'upgrade' as const,
+        oldKeyVersion: 2,
+        newKeyVersion: 3,
+        signingPublicKey: b64(32, 8),
+        oldEncryptionPublicKey: b64(32, 9),
+        oldMlDsaPublicKey: b64(1952, 9),
+        newEncryptionPublicKey: b64(32),
+        newMlDsaPublicKey: b64(2592),
+        newKemPublicKey: b64(1568),
+        signature: b64(8000),
+    },
 };
 // Not yet upgraded: no ML-DSA key, no statement, and the oldest have no KEM key either.
 const identityV1 = {
@@ -672,6 +700,77 @@ const cases: Record<string, Case> = {
         },
         stray: (v) => [...v.shares, ...v.links].flatMap((s: any) => [s, s.node, s.grantee ?? s]),
         required: ['both', (v) => delete v.links[0].useCount],
+    },
+    'GET /drive/shares/received': {
+        schema: sharesReceivedResponse,
+        samples: {
+            both: {
+                shares: [
+                    {
+                        id: shareId,
+                        workspaceId: ws,
+                        role: 'viewer',
+                        keyEpoch: 3,
+                        shareEnvelope: b64(6363),
+                        prevShareEnvelope: b64(4565, 8),
+                        prevKeyEpoch: 2,
+                        createdAt: iso(9),
+                        cursor: b64(44),
+                        granterId: owner,
+                        node: granteeView(nodes.file),
+                        family: null,
+                    },
+                    {
+                        id: linkId,
+                        workspaceId: area,
+                        role: 'editor',
+                        keyEpoch: 1,
+                        shareEnvelope: b64(5883),
+                        prevShareEnvelope: null,
+                        prevKeyEpoch: null,
+                        createdAt: iso(8),
+                        cursor: b64(44, 2),
+                        granterId: owner,
+                        node: granteeView(nodes.legacyFile),
+                        family: {
+                            name: 'Family',
+                            sharedById: editor,
+                            record: {
+                                statement: b64(300),
+                                signature: b64(4691),
+                                granterMlDsaPublicKey: b64(2592),
+                            },
+                        },
+                    },
+                ],
+                people: [
+                    upgraded,
+                    { id: editor, name: 'Grace', email: 'g@example.com', ...identityV1 },
+                ],
+            } satisfies Reply<typeof drive.listSharedWithMeByPerson>,
+            none: { shares: [], people: [] } satisfies Reply<typeof drive.listSharedWithMeByPerson>,
+        },
+        stray: (v) =>
+            [...v.shares, ...v.people].flatMap((s: any) => [s, s.node ?? s, s.upgrade ?? s]),
+        required: ['both', (v) => delete v.people[0].upgrade.signature],
+    },
+    'GET /drive/shares/given': {
+        schema: sharesGivenResponse,
+        samples: {
+            both: {
+                shares: (() => {
+                    const { grantee, ...row } = share;
+                    return [{ ...row, suite: 5, node: nodes.folder, granteeId: grantee.id }];
+                })(),
+                links: [{ ...link, node: nodes.rekeyed }],
+                people: [{ ...upgraded, ...share.grantee }],
+            } satisfies Reply<typeof drive.listSharedByMeByPerson>,
+            none: { shares: [], links: [], people: [] } satisfies Reply<
+                typeof drive.listSharedByMeByPerson
+            >,
+        },
+        stray: (v) => [...v.shares, ...v.links, ...v.people].flatMap((s: any) => [s, s.node ?? s]),
+        required: ['both', (v) => delete v.shares[0].granteeId],
     },
     'GET /drive/nodes/:id/children': {
         schema: listingResponse,
@@ -1719,7 +1818,7 @@ test('refuses a role, a node kind or a suite outside its set', async () => {
     listing.children[0].kind = 'symlink';
     expect((await serve(listingResponse, listing)).status).toBe(500);
     const mine = clone(cases['GET /drive/shares/mine']!.samples.both) as any;
-    mine.shares[0].suite = 5;
+    mine.shares[0].suite = 6;
     expect((await serve(sharedByMeResponse, mine)).status).toBe(500);
 });
 
@@ -1732,6 +1831,8 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/spaces': spacesResponse,
     'GET /api/drive/shares': sharedWithMeResponse,
     'GET /api/drive/shares/mine': sharedByMeResponse,
+    'GET /api/drive/shares/received': sharesReceivedResponse,
+    'GET /api/drive/shares/given': sharesGivenResponse,
     'GET /api/drive/nodes/:id/children': listingResponse,
     'GET /api/drive/nodes/:id/versions': versionsResponse,
     'GET /api/drive/nodes/:id/shares': nodeSharesResponse,

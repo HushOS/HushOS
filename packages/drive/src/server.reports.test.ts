@@ -6,6 +6,7 @@ import {
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    onVersion3,
     resetDatabase,
     setTestAdmin,
 } from '../../db/test/helpers';
@@ -75,6 +76,23 @@ describe('the suite of a report key', () => {
         expect(await stored()).toEqual([]);
         await file(1224).filed;
         expect(await stored()).toEqual([1224]);
+    });
+
+    test('to an operator on version 3 keys it is sealed to those, or told to try again', async () => {
+        await onVersion3(operator.userId);
+        expect(await refusal(file(1224).filed)).toEqual({ status: 409, code: 'stale' });
+        expect(await refusal(file(1703).filed)).toEqual({ status: 400, code: 'invalid' });
+        const { id, filed } = file(1704);
+        await filed;
+        expect(await stored()).toEqual([1704]);
+        const later = await admin();
+        const copy = (length: number) =>
+            server.resealReport(operator.userId, id, [
+                { operatorUserId: later.userId, keyEnvelope: b64(randomBytes(length)) },
+            ]);
+        expect(await refusal(copy(1704))).toEqual({ status: 409, code: 'stale' });
+        await copy(1224);
+        expect(await stored()).toEqual([1224, 1704]);
     });
 
     test('an old report still opens for its operator, whose copy for another must be the new suite', async () => {

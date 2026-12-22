@@ -413,10 +413,11 @@ export const bytesSchema = (bytes: number) => b64Schema(base64urlLength(bytes));
 /* nonce || wrapped key; metadata is bounded by its column. */
 export const keyEnvelopeSchema = bytesSchema(SIZES.keyEnvelope);
 export const MAX_REPORT_OPERATORS = 500;
-/* A report key envelope: hybrid, or the retired suite's, which the domain answers with 409. */
+/* A report key envelope: hybrid, of either size, or the retired suite's, which the domain answers with 409. */
 export const reportEnvelopeSchema = t.Union([
     bytesSchema(SIZES.report[1]),
     bytesSchema(SIZES.report[2]),
+    bytesSchema(SIZES.reportV3),
 ]);
 /* What a person of either identity version signs in a family, and an ML-DSA key of either set. */
 export const personSignatureSchema = t.Union([
@@ -446,6 +447,9 @@ export const shareEnvelopeSchema = t.Union([
     bytesSchema(SIZES.share[2]),
     bytesSchema(SIZES.share[3]),
     bytesSchema(SIZES.share[4]),
+    bytesSchema(SIZES.shareV5['87-1024']),
+    bytesSchema(SIZES.shareV5['87-768']),
+    bytesSchema(SIZES.shareV5['65-1024']),
 ]);
 /* A version envelope of suites 2 and 3: the content key sealed with the sizes. */
 export const versionEnvelopeSchema = bytesSchema(SIZES.versionEnvelope[3]);

@@ -83,7 +83,7 @@ describe('a reported folder', () => {
             reporterAddressHash: null,
             keys: (await reportsRepository.listOperators()).map((operator) => ({
                 operatorUserId: operator.userId,
-                keyEnvelope: randomBytes(112),
+                keyEnvelope: randomBytes(1224),
             })),
         });
         expect(made.status).toBe('ok');

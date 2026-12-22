@@ -16,6 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
@@ -80,7 +81,7 @@ import {
     workspaceDocuments,
 } from './schema';
 import type { UploadRefusal } from './schema/drive';
-import { bytes } from './schema/bytes';
+import { bytes, oneOf } from './schema/bytes';
 
 /*
  * The Drive tree, as docs/drive-design.md fixes it. Every write is one
@@ -5717,12 +5718,55 @@ export async function authorizeUpload(userId: string, workspaceId: string, uploa
 }
 
 /*
- * A suite 4 share envelope, 4565 bytes (the granter's hybrid signature,
- * docs/identity-pq-design.md), the only kind written or served: a row of suite
- * 1, 2 or 3 left from before grants nothing and is shown to nobody but its
- * granter, whose next upgrade pass re-seals it, or who revokes it.
+ * A share envelope of suite 4 (docs/identity-pq-design.md), between two people on version 2 keys,
+ * and of suite 5, between two of whom one or both are on version 3 (docs/identity-v3-design.md 3).
+ * Nothing else is written or served: a row of suite 1, 2 or 3 left from before grants nothing and
+ * is shown to nobody but its granter, whose next upgrade pass re-seals it, or who revokes it.
  */
 export const SHARE_ENVELOPE_BYTES = SIZES.share[4];
+export const SHARE_ENVELOPE_LENGTHS: readonly number[] = [
+    SIZES.share[4],
+    ...Object.values(SIZES.shareV5),
+];
+
+/*
+ * The length a share between these two has to have, by the identity version each is on: the ML-DSA
+ * key the granter signs with, and the ML-KEM key the grantee is sealed to. A share made just before
+ * one of them upgraded has another, and is made again.
+ */
+function shareEnvelopeBytes(granterVersion: number, granteeVersion: number) {
+    if (granterVersion < 3) return granteeVersion < 3 ? SIZES.share[4] : SIZES.shareV5['65-1024'];
+    return SIZES.shareV5[granteeVersion < 3 ? '87-768' : '87-1024'];
+}
+/* The identity version each of these people is on; whoever has no identity is left out. */
+async function identityVersions(tx: Tx, userIds: string[]) {
+    const rows = await tx
+        .select({ userId: accountIdentities.userId, version: accountIdentities.version })
+        .from(accountIdentities)
+        .where(inArray(accountIdentities.userId, userIds));
+    return new Map(rows.map((row) => [row.userId, row.version]));
+}
+/* Whether each envelope is of the form its granter's and grantee's present keys ask for. */
+export async function shareFormsHold(
+    tx: Tx,
+    granterUserId: string,
+    shares: { granteeUserId: string; shareEnvelope: Buffer }[],
+) {
+    if (!shares.length) return true;
+    const versions = await identityVersions(tx, [
+        granterUserId,
+        ...new Set(shares.map((share) => share.granteeUserId)),
+    ]);
+    const granter = versions.get(granterUserId);
+    return shares.every((share) => {
+        const grantee = versions.get(share.granteeUserId);
+        return (
+            granter !== undefined &&
+            grantee !== undefined &&
+            share.shareEnvelope.length === shareEnvelopeBytes(granter, grantee)
+        );
+    });
+}
 
 /*
  * The most shares, and links, not yet ended that one item may have: what a key change
@@ -5736,10 +5780,15 @@ export const SHARE_ENVELOPE_BYTES = SIZES.share[4];
  */
 export const MAX_SHARES_PER_NODE = 1000;
 export const MAX_LINKS_PER_NODE = 1000;
-const servedShare = sql`octet_length(${driveShares.shareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`;
+export const ofServedLength = (envelope: AnyPgColumn) =>
+    sql`octet_length(${envelope}) ${oneOf(...SHARE_ENVELOPE_LENGTHS)}`;
+const servedShare = ofServedLength(driveShares.shareEnvelope);
 
-/* A share's suite, told apart by length (SIZES.share): 2 is hybrid, 3 signed, 4 has the hybrid signature. */
-const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when ${bytes(SIZES.share[1])} then 1 when ${bytes(SIZES.share[2])} then 2 when ${bytes(SIZES.share[3])} then 3 else 4 end`;
+/*
+ * A share's suite, told apart by length: 2 is hybrid, 3 signed, 4 has the hybrid signature, and 5
+ * is the three lengths with a version 3 identity on either side.
+ */
+const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when ${bytes(SIZES.share[1])} then 1 when ${bytes(SIZES.share[2])} then 2 when ${bytes(SIZES.share[3])} then 3 when ${bytes(SIZES.share[4])} then 4 else 5 end`;
 
 /*
  * Someone's public identity as a share shows it (docs/identity-pq-design.md):
@@ -5852,7 +5901,7 @@ async function versionMoved(tx: Tx, nodeId: string, expected: string | null | un
  * or a fresh seal), never duplicated. Refused for a node in the trash.
  */
 export async function createShare(input: CreateShare) {
-    if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
+    if (!SHARE_ENVELOPE_LENGTHS.includes(input.shareEnvelope.length))
         return { status: 'unsupported' as const };
     return transactionKeeping(['ok'], async (tx) => {
         const family = await familySharing(tx, input.workspaceId, input.granterUserId);
@@ -5870,6 +5919,8 @@ export async function createShare(input: CreateShare) {
         // membership, and a key change walked by them could not seal it to themselves.
         if (family.kind === 'family' && (await inFamily(tx, family.groupId, input.granteeUserId)))
             return { status: 'member' as const };
+        if (!(await shareFormsHold(tx, input.granterUserId, [input])))
+            return { status: 'stale' as const };
         if (
             family.kind === 'family' &&
             (!input.record ||
@@ -6033,21 +6084,21 @@ export async function listSharesForGrantee(userId: string) {
                 role: driveShares.role,
                 keyEpoch: driveShares.keyEpoch,
                 shareEnvelope: driveShares.shareEnvelope,
-                // The envelope a rotation in flight replaced, served only when it is suite 3
-                // too: a rotation that re-seals a row left from before keeps its suite 1 or 2
-                // envelope here, which opens on no client now.
+                // The envelope a rotation in flight replaced, served only when it is of a suite
+                // that opens too: a rotation that re-seals a row left from before keeps its suite
+                // 1, 2 or 3 envelope here, which opens on no client now.
                 prevShareEnvelope:
-                    sql<Buffer | null>`case when octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES} then ${driveShares.prevShareEnvelope} end`.mapWith(
+                    sql<Buffer | null>`case when ${ofServedLength(driveShares.prevShareEnvelope)} then ${driveShares.prevShareEnvelope} end`.mapWith(
                         driveShares.prevShareEnvelope,
                     ),
                 prevKeyEpoch: sql<
                     number | null
-                >`case when octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES} then ${driveShares.prevKeyEpoch} end`.mapWith(
+                >`case when ${ofServedLength(driveShares.prevShareEnvelope)} then ${driveShares.prevKeyEpoch} end`.mapWith(
                     driveShares.prevKeyEpoch,
                 ),
                 createdAt: driveShares.createdAt,
                 changeSeq: workspaces.changeSeq,
-                // A suite 4 share is signed by the granter: the grantee checks both halves
+                // A share is signed by the granter: the grantee checks both halves
                 // against the pin, and after a succession asks for the chain from the pinned version.
                 granter: {
                     id: users.id,
@@ -6139,7 +6190,7 @@ export async function listSharesByGranter(userId: string) {
                 suite: shareSuite,
                 grantee: { id: users.id, name: users.name, email: users.email },
                 // The grantee's served identity, for the owner to check against the pin
-                // before re-sealing an older share in suite 4.
+                // before re-sealing an older share.
                 granteeIdentity: publicIdentityColumns,
                 sharedById: driveShares.sharedBy,
                 record: driveShares.record,
@@ -6169,9 +6220,9 @@ export async function listSharesByGranter(userId: string) {
 }
 
 /*
- * Replaces a live share's envelope under the node's current key epoch with a
- * suite 3 one: how a share is sealed to a grantee's new keys, or a suite 1 or
- * 2 row left from before is brought back into service. Only the granter,
+ * Replaces a live share's envelope under the node's current key epoch: how a
+ * share is sealed to a grantee's new keys, or a row of suite 1, 2 or 3 left
+ * from before is brought back into service. Only the granter,
  * only the current epoch (a rotation in flight re-seals on its own), and
  * never a share that is revoked or on a purged node.
  */
@@ -6182,7 +6233,7 @@ export async function resealShare(input: {
     keyEpoch: number;
     shareEnvelope: Buffer;
 }) {
-    if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
+    if (!SHARE_ENVELOPE_LENGTHS.includes(input.shareEnvelope.length))
         return { status: 'unsupported' as const };
     return transactionKeeping(['ok'], async (tx) => {
         // A family share is sealed again only by a key change, which checks its record.
@@ -6193,6 +6244,7 @@ export async function resealShare(input: {
                 id: driveShares.id,
                 nodeId: driveShares.nodeId,
                 granterUserId: driveShares.granterUserId,
+                granteeUserId: driveShares.granteeUserId,
             })
             .from(driveShares)
             .where(
@@ -6209,6 +6261,9 @@ export async function resealShare(input: {
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (await inFrozen(tx, share.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        const sealed = { ...share, shareEnvelope: input.shareEnvelope };
+        if (!(await shareFormsHold(tx, input.granterUserId, [sealed])))
+            return { status: 'stale' as const };
         await sealedOnNode(tx, share.nodeId, changeSeq);
         await tx
             .update(driveShares)

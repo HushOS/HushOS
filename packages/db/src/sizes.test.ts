@@ -22,11 +22,12 @@ const kems = [kem.publicKey, SIZES.mlKem[1024].publicKey];
 const mlDsas = [mlDsa.publicKey, SIZES.mlDsa[87].publicKey];
 const hybrids = [...hybrid, SIZES.identity[3].hybridSignature];
 const mlDsaSignatures = [mlDsa.signature, SIZES.mlDsa[87].signature];
+const ascending = (sizes: number[]) => sizes.sort((a, b) => a - b);
 /* A family's seals: between two people on version 2, and with one or both on 3. */
 const pairs = (smaller: number, larger: Record<string, number>) =>
-    [smaller, ...Object.values(larger)].sort((a, b) => a - b);
+    ascending([smaller, ...Object.values(larger)]);
 const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3]];
-const shares = Object.values(SIZES.share);
+const shares = ascending([...Object.values(SIZES.share), ...Object.values(SIZES.shareV5)]);
 const writer = [SIZES.writerSignature[1]];
 const key = [SIZES.keyEnvelope];
 
@@ -92,7 +93,7 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_report_items.content_key_envelope': versions,
     'drive_report_items.metadata_signature': writer,
     'drive_report_items.version_signature': writer,
-    'drive_report_keys.key_envelope': Object.values(SIZES.report),
+    'drive_report_keys.key_envelope': [...Object.values(SIZES.report), SIZES.reportV3],
     'drive_shares.share_envelope': shares,
     'drive_shares.prev_share_envelope': shares,
     'drive_shares.record_ml_dsa_key': mlDsas,
