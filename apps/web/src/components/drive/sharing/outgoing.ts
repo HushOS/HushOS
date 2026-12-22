@@ -1,0 +1,114 @@
+import type { LinkView, ShareView } from '@hushos/drive/api';
+import type { DriveNode } from '@hushos/drive/client';
+import { formatDay } from '@/lib/drive/drive';
+
+/*
+ * What this person shares, one entry per item: everyone they share it with and every link they made
+ * to it, for Shared's By me, and the words that say so. Only what this person shared: a folder above
+ * it, or someone else in the family, may open it to more, so nothing here says who can open it.
+ */
+export type OutgoingShare = ShareView & { node: DriveNode };
+export type OutgoingLink = LinkView & { node: DriveNode };
+export type Outgoing = {
+    node: DriveNode;
+    shares: OutgoingShare[];
+    links: OutgoingLink[];
+    /* When the first of them was made. */
+    since: string;
+};
+
+/* The one shared last first, by its newest share or link; its people and links in the order they were added. */
+export function outgoingItems(mine: { shares: OutgoingShare[]; links: OutgoingLink[] }) {
+    const items = new Map<string, Outgoing & { latest: number }>();
+    const entry = (node: DriveNode, createdAt: string) => {
+        const made = Date.parse(createdAt);
+        const at = items.get(node.id) ?? {
+            node,
+            shares: [],
+            links: [],
+            since: createdAt,
+            latest: made,
+        };
+        if (made < Date.parse(at.since)) at.since = createdAt;
+        at.latest = Math.max(at.latest, made);
+        items.set(node.id, at);
+        return at;
+    };
+    const byAge = <T extends { createdAt: string }>(list: readonly T[]) =>
+        [...list].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    for (const share of byAge(mine.shares)) entry(share.node, share.createdAt).shares.push(share);
+    for (const link of byAge(mine.links)) entry(link.node, link.createdAt).links.push(link);
+    return [...items.values()]
+        .sort((a, b) => b.latest - a.latest)
+        .map(({ latest: _latest, ...item }): Outgoing => item);
+}
+
+const first = (name: string) => name.trim().split(/\s+/)[0] ?? name;
+/*
+ * How a row names each of an item's people: by first name, or whole where two of them share one.
+ * Counted once for the item, which may have a thousand of them.
+ */
+export function shortNames(shares: readonly OutgoingShare[]) {
+    const known = new Map<string, number>();
+    for (const { grantee } of shares) {
+        const name = first(grantee.name);
+        known.set(name, (known.get(name) ?? 0) + 1);
+    }
+    return ({ grantee }: OutgoingShare) => {
+        const name = first(grantee.name);
+        return (known.get(name) ?? 0) > 1 ? grantee.name : name;
+    };
+}
+
+/* Whether a link still opens: one past its end is only there to be turned off. */
+export const opensStill = (link: Pick<LinkView, 'expiresAt'>, now = Date.now()) =>
+    !link.expiresAt || Date.parse(link.expiresAt) > now;
+
+/* "until 31 Jan", when the last of them ends; nothing while one has no end. */
+function until(links: readonly OutgoingLink[]) {
+    const ends = links.map((link) => link.expiresAt);
+    if (ends.includes(null)) return '';
+    const last = ends.reduce((a, b) => (Date.parse(b!) > Date.parse(a!) ? b : a));
+    return ` until ${formatDay(last!)}`;
+}
+
+const inWords = (names: string[]) =>
+    names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+/*
+ * Whom an item is shared with, to follow "Shared with": "Sam and Ana to view, Lee to edit, and
+ * anyone with the link until 31 Jan". Past `most` people the first two are named and the rest
+ * counted, so the words still reach their end, where the links are. A link that asks for a password
+ * is said apart from one that opens to anyone, and one past its end isn't said. Null when nothing
+ * is left but links that ended.
+ */
+export function sharedWith(
+    { shares, links }: Pick<Outgoing, 'shares' | 'links'>,
+    { most = 4, now = Date.now() }: { most?: number; now?: number } = {},
+) {
+    const nameOf = shortNames(shares);
+    const names = (list: readonly OutgoingShare[]) => inWords(list.map(nameOf));
+    const viewers = shares.filter((share) => share.role !== 'editor');
+    const editors = shares.filter((share) => share.role === 'editor');
+    const live = links.filter((link) => opensStill(link, now));
+    const open = live.filter((link) => !link.hasPassword);
+    const locked = live.filter((link) => link.hasPassword);
+    const parts = [
+        ...(shares.length > most
+            ? [`${shares.slice(0, 2).map(nameOf).join(', ')} and ${shares.length - 2} others`]
+            : [
+                  ...(viewers.length ? [`${names(viewers)} to view`] : []),
+                  ...(editors.length ? [`${names(editors)} to edit`] : []),
+              ]),
+        ...(open.length ? [`anyone with the link${until(open)}`] : []),
+        ...(locked.length
+            ? [
+                  open.length
+                      ? `anyone with the password for another link${until(locked)}`
+                      : `anyone with the link and its password${until(locked)}`,
+              ]
+            : []),
+    ];
+    if (parts.length < 2) return parts[0] ?? null;
+    return `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
+}

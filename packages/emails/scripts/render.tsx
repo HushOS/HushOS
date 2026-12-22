@@ -47,23 +47,27 @@ const plain = (html: string) => {
 
 export const PLACEHOLDERS = {
     verificationUrl: '{{verificationUrl}}',
+    code: '{{code}}',
     logoUrl: '{{logoUrl}}',
     marker: '{{marker}}',
 } as const;
 
-const purposes = ['register', 'recover'] as const;
+/* `register-code`: a web sign-up's, with the code to type. The phone apps' has the link alone. */
+const purposes = ['register', 'register-code', 'recover'] as const;
 const rendered: Record<string, { html: string; text: string }> = {};
 for (const purpose of purposes) {
     const html = await render(
         <VerifyEmail
-            purpose={purpose}
+            purpose={purpose === 'recover' ? 'recover' : 'register'}
+            code={purpose === 'register-code' ? PLACEHOLDERS.code : undefined}
             verificationUrl={PLACEHOLDERS.verificationUrl}
             logoUrl={PLACEHOLDERS.logoUrl}
             marker={PLACEHOLDERS.marker}
         />,
     );
     for (const token of Object.values(PLACEHOLDERS))
-        if (!html.includes(token)) throw new Error(`Rendered ${purpose} email lacks ${token}.`);
+        if (html.includes(token) !== (token !== PLACEHOLDERS.code || purpose === 'register-code'))
+            throw new Error(`Rendered ${purpose} email has the wrong use of ${token}.`);
     rendered[purpose] = { html, text: plain(html) };
 }
 

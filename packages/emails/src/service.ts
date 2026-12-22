@@ -157,21 +157,25 @@ export function composeVerificationEmail(
     to: string,
     verificationUrl: string,
     purpose: 'register' | 'recover' = 'register',
+    /* The code to type where the web's sign-up asked. Never in the subject: a locked screen shows it. */
+    code?: string,
 ) {
-    return compose(
-        to,
-        purpose === 'recover' ? 'Recover your account · HushOS' : 'Verify your email · HushOS',
-        verifyEmail[purpose],
-        { verificationUrl, logoUrl: logoUrl(verificationUrl) },
-    );
+    const values = { verificationUrl, logoUrl: logoUrl(verificationUrl) };
+    if (purpose === 'recover')
+        return compose(to, 'Recover your account · HushOS', verifyEmail.recover, values);
+    const subject = 'Verify your email · HushOS';
+    return code
+        ? compose(to, subject, verifyEmail['register-code'], { ...values, code })
+        : compose(to, subject, verifyEmail.register, values);
 }
 
 export async function sendVerificationEmail(
     to: string,
     verificationUrl: string,
     purpose: 'register' | 'recover' = 'register',
+    code?: string,
 ) {
-    await deliver(composeVerificationEmail(to, verificationUrl, purpose));
+    await deliver(composeVerificationEmail(to, verificationUrl, purpose, code));
 }
 
 export type AccountNoticeKind = keyof typeof accountNotice;

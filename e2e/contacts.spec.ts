@@ -35,8 +35,9 @@ test('everyone sees their own twelve words, and the code they come from', async 
     await bob.goto('/app/contacts');
     await expect(bob).toHaveURL(/\/app\/contacts$/);
     await expect(bob.getByRole('heading', { name: 'Contacts' })).toBeVisible();
-    // One click from the page's header, however many people are listed under it.
-    await bob.getByRole('button', { name: 'Your twelve words' }).click();
+    // In the page's menu, with nobody listed under it too.
+    await bob.getByRole('button', { name: 'Contacts menu' }).click();
+    await bob.getByRole('menuitem', { name: 'Your twelve words' }).click();
     const own = bob.getByRole('dialog', { name: 'Your twelve words' });
     const words = own.locator('[data-fingerprint-words]');
     await expect(words.getByRole('listitem')).toHaveCount(12, { timeout: 60_000 });

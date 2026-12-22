@@ -285,6 +285,11 @@ export const accountEnrollments = pgTable(
         normalizedEmail: text('normalized_email').notNull(),
         verificationTokenHash: bytea('verification_token_hash').unique(),
         enrollmentTokenHash: bytea('enrollment_token_hash').unique(),
+        // The code beside the link, on a web sign-up only (docs/opaque-auth-design.md, "The
+        // sign-up code"): the asking tab's handle, and the code itself under a key the
+        // database never holds. The handle stays once the code is used, to say it was.
+        codeHandleHash: bytea('code_handle_hash').unique(),
+        codeHash: bytea('code_hash'),
         verifiedAt: timestamp('verified_at', { withTimezone: true }),
         // What the person came for (a plan, a referral), carried until the account exists.
         intent: jsonb().$type<SignupIntent>(),
@@ -299,6 +304,10 @@ export const accountEnrollments = pgTable(
         index('account_enrollments_expiry_idx').on(table.expiresAt),
         index('account_enrollments_email_idx').on(table.normalizedEmail),
         check('account_enrollments_expiry_valid', sql`${table.expiresAt} > ${table.createdAt}`),
+        check(
+            'account_enrollments_code_valid',
+            sql`(${table.codeHandleHash} is null and ${table.codeHash} is null) or (${table.purpose} = 'register' and ${table.codeHandleHash} is not null and octet_length(${table.codeHandleHash}) = 32 and (${table.codeHash} is null or octet_length(${table.codeHash}) = 32))`,
+        ),
         check(
             'account_enrollments_state_valid',
             sql`(${table.verifiedAt} is null and octet_length(${table.verificationTokenHash}) = 32 and ${table.verificationTokenHash} is not null and ${table.enrollmentTokenHash} is null) or (${table.verifiedAt} is not null and ${table.verificationTokenHash} is null and octet_length(${table.enrollmentTokenHash}) = 32 and ${table.enrollmentTokenHash} is not null)`,

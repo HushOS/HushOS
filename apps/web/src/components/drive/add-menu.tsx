@@ -47,3 +47,31 @@ export function AddMenu({
         </DropdownMenu>
     );
 }
+
+/* Under an empty place's title, where files can be dropped: not to a finger, which can't. */
+export const DROP_HINT = 'Drop files anywhere on this page';
+
+/*
+ * What an empty folder or a new account's Home offers in place of Add: the same three, on the
+ * page. Upload files is its one blue button.
+ */
+export function AddFirst({ picker, onNewFolder }: Parameters<typeof AddMenu>[0]) {
+    return (
+        <>
+            <Button onClick={() => picker.current?.pickFiles()}>
+                <FileUpIcon />
+                Upload files
+            </Button>
+            {onNewFolder && (
+                <Button variant="outline" onClick={onNewFolder}>
+                    <FolderPlusIcon />
+                    New folder
+                </Button>
+            )}
+            <Button variant="ghost" onClick={() => picker.current?.pickFolder()}>
+                <FolderUpIcon />
+                Upload folder
+            </Button>
+        </>
+    );
+}

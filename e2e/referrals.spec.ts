@@ -74,8 +74,8 @@ test('someone who joins through the link gives both sides the bonus', async ({ b
     expect(href).toBe(`/register?ref=${code}`);
     await joiner.goto(href!, { waitUntil: 'networkidle' });
     // A code the link filled in is shown open, so the person can see it was applied.
-    await expect(joiner.getByLabel('Code', { exact: true })).toBeVisible();
-    await expect(joiner.getByLabel('Code', { exact: true })).toHaveValue(code);
+    await expect(joiner.getByLabel('Invite code', { exact: true })).toBeVisible();
+    await expect(joiner.getByLabel('Invite code', { exact: true })).toHaveValue(code);
     // The sign-up flow from here is the ordinary one; the code rides along.
     await registerAccount(joiner, 'Jo Joiner', undefined, { viaCurrentPage: true });
     await expect(storageMeter(joiner).first()).toBeVisible({ timeout: 60_000 });
@@ -100,18 +100,16 @@ test('someone who types the code at sign-up gets the bonus the same way', async 
     test.setTimeout(300_000);
     const typer = await (await newContext(browser)).newPage();
     await typer.goto('/register', { waitUntil: 'networkidle' });
-    // The code waits behind "Have a code?", so it never reads as a password or a sign-in code.
-    await expect(typer.getByLabel('Code', { exact: true })).toBeHidden();
-    await typer.getByRole('button', { name: 'Have a code?' }).click();
+    // The code waits behind "I have an invite code", so it never reads as a password or as the
+    // code from the email.
+    await expect(typer.getByLabel('Invite code', { exact: true })).toBeHidden();
+    await typer.getByRole('button', { name: 'I have an invite code' }).click();
     // A code nobody issued is refused before any email goes out.
-    await typer.getByLabel('Code', { exact: true }).fill('nobody-has-this');
+    await typer.getByLabel('Invite code', { exact: true }).fill('nobody-has-this');
     await typer.getByRole('textbox', { name: /^email/i }).fill('typo@hushos.local');
-    await typer.getByRole('checkbox').click();
     await typer.locator('form button[type=submit]').click();
     await expect(typer.getByText(/don’t recognise that code/)).toBeVisible();
-    // The helper ticks the consent box itself; hand it the form as it found it.
-    await typer.getByRole('checkbox').click();
-    await typer.getByLabel('Code', { exact: true }).fill(code);
+    await typer.getByLabel('Invite code', { exact: true }).fill(code);
     await registerAccount(typer, 'Ty Typer', undefined, { viaCurrentPage: true });
     await expect(storageMeter(typer).first()).toBeVisible({ timeout: 60_000 });
     expect(await quotaOf(typer)).toBe(baseGB + 1);

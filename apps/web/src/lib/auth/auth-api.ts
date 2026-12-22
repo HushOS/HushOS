@@ -6,7 +6,13 @@ const api = () => apiClient().auth;
 
 export const authApi: AuthApi = {
     requestEmail: (purpose, email, intent) =>
-        unwrap(api()[purpose].email.post(intent ? { email, intent } : { email })),
+        purpose === 'register'
+            ? // `code`: this page can take the emailed code, so the server may send one.
+              unwrap(
+                  api().register.email.post({ email, code: true, ...(intent ? { intent } : {}) }),
+              )
+            : unwrap(api().recover.email.post({ email })),
+    verifySignupCode: (input) => unwrap(api().register.code.post(input)),
     verifyEmail: (token) => unwrap(api().register.verify.post({ token })),
     enrollment: (purpose) => unwrap(api()[purpose].get()),
     registerStart: (input) => unwrap(api().register.start.post(input)),

@@ -41,7 +41,7 @@ policies = [[name,value],...]   sorted by name, each name once
     - It refuses to change policies at all, and says "Update HushOS to change these settings".
     - What the unknown policy governs is enforced by the server and by newer clients.
 - **For companies:** they add policies to the registry: link expiry limits, downloads, outside sharing by role, and the child policies already proposed (`publicLinks`, `sharesOutsideFamily`, §3.6 of the groups design). None needs a new roster format. Later, per-member policies can be a policy whose value names members.
-- **In the apps:** family settings show the family's policies as plain settings ("Sharing: Off / Managers / Everyone"). A company's admin pages would list more.
+- **In the apps:** family settings show the family's policies as plain settings ("Who can share outside the family: No one / Managers / Everyone"). A company's admin pages would list more.
 
 ### 2. Each share carries a record signed by whoever made it
 
@@ -81,7 +81,7 @@ This is the new part, and it is what makes rule 3 (shares outlive the sharer) sa
 
 - **Managers:** a "Shared outside the family" list in family settings, with each item, who shared it, to whom or by link, and an End button.
 - **Members:** see and end their own shares.
-- **Who can open:** the column and Info on an item list the family plus everyone it is shared with.
+- **Who can open:** the column ("Shared with" on the web) and Info on an item list the family plus everyone it is shared with.
 - **Recipients (owner, 2026-12-02):** someone outside the family sees a share from a family folder as "<sharer> in <family>", whoever sealed it last, and their device checks the share's record against the sharer's identity it trusts (a pin, or one pinned on first sight): signed by them, for this item, this recipient and their keys. "Unverified" shows only when that check fails. The recipient learns the family's name and the sharer's, nothing more.
 
 ### 6. What changes where

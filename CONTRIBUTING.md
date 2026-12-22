@@ -183,10 +183,10 @@ bunx shadcn@latest add dialog --cwd apps/web
 ### Sign up
 
 1. Open `/register` and enter your email. You land on `/register/check-email`.
-2. Open the verification message in [Mailpit](http://localhost:8025). It leads to `/register/complete`.
+2. Type the six-digit code from the message in [Mailpit](http://localhost:8025), or open its link in any browser. Either leads to `/register/complete`.
 3. Choose your name and a password of 12–128 characters.
-4. On `/setup/recovery-key`, save the 24-word recovery phrase or download its recovery kit. The QR code holds the same private phrase.
-5. Confirm it is saved and choose "Continue to HushOS".
+4. On `/setup/recovery-key`, download or print the recovery kit, or pick another way to keep the 24 words. The QR code holds the same private phrase.
+5. Choose Continue. After any way but Download and Print it asks for three of the words first.
 
 ### What a new account gets
 

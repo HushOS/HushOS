@@ -483,7 +483,7 @@ describe('a sign-in that stops at its second step', () => {
             registerStart: async () => ({}),
             registerFinish: async () => ({ user }),
         });
-        await expect(client.register(user.email, 'Maya', 'correct horse')).rejects.toThrow(
+        await expect(client.register(user, 'Maya', 'correct horse')).rejects.toThrow(
             'Your account was created. Please sign in to unlock it.',
         );
         expect(client.isAuthenticating()).toBe(false);

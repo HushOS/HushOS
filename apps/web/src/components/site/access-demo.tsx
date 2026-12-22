@@ -125,6 +125,7 @@ export function AccessDemo() {
                                         : undefined
                                 }
                                 inherited={false}
+                                alone="Only you"
                             />
                         </span>
                     </div>

@@ -91,11 +91,31 @@ test.beforeAll(async ({ request }) => {
 
 type Person = { page: Page; email: string; name: string };
 
-/* Opens "Technical details and leaving" on the family page, if it isn't open already. */
+/* The family page's own menu: Rename family, Family Trash, Technical details, Leave family. */
+async function openFamilyMenu(page: Page) {
+    const button = page.getByRole('button', { name: 'Family menu' });
+    await expect(button).toBeVisible({ timeout: 60_000 });
+    await button.click();
+}
+
+/* Opens Technical details, from the family page's menu. */
 async function openTechnical(page: Page) {
-    const toggle = page.getByRole('button', { name: 'Technical details and leaving' });
-    await expect(toggle).toBeVisible({ timeout: 60_000 });
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+    await openFamilyMenu(page);
+    await page.getByRole('menuitem', { name: 'Technical details' }).click();
+    await expect(page.getByRole('dialog', { name: 'Technical details' })).toBeVisible();
+}
+
+/* Someone nobody checked reads Not verified in their row's menu, and nothing on the row. */
+async function expectNotVerified(who: Person, other: { name: string; email: string }) {
+    const row = who.page.locator(`[data-member="${other.email}"]`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await expect(row.locator('[data-checked]')).toHaveCount(0);
+    await who.page.getByRole('button', { name: `More for ${other.name}` }).click();
+    await expect(who.page.getByRole('menu').locator('[data-checked]')).toHaveText('Not verified', {
+        timeout: 60_000,
+    });
+    await who.page.keyboard.press('Escape');
+    await expect(who.page.getByRole('menu')).toHaveCount(0);
 }
 
 async function person(browser: Browser, name: string) {
@@ -283,7 +303,9 @@ async function letThemIn(admin: Person, newcomer: Person, family: string) {
     const said = await pressLetIn(admin, newcomer);
     await expect(admin.page.getByText(`${first} is in ${family}`)).toBeVisible({ timeout: 90_000 });
     await expect(row).toHaveCount(0, { timeout: 60_000 });
-    await expect(newcomer.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+    await expect(
+        newcomer.page.getByRole('heading', { level: 1, name: family, exact: true }),
+    ).toBeVisible({
         timeout: 90_000,
     });
     await noWords(newcomer.page);
@@ -347,7 +369,9 @@ test.describe.serial('two people', () => {
         for (const old of ['/app/families', `/app/families/${randomUUID()}`]) {
             await maya.page.goto(old);
             await expect(maya.page).toHaveURL(/\/app\/family$/);
-            await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+            await expect(
+                maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+            ).toBeVisible({
                 timeout: 60_000,
             });
         }
@@ -387,16 +411,10 @@ test.describe.serial('two people', () => {
             'data-variant',
             'outline',
         );
-        await expect(sam.page.getByText('Maya lets you in from the family’s page.')).toBeVisible();
+        await expect(sam.page.getByText('Maya needs to let you in.')).toBeVisible();
         await letThemIn(maya, sam, family);
-        await expect(maya.page.locator(`[data-member="${sam.email}"] [data-checked]`)).toHaveText(
-            'Not verified',
-            { timeout: 60_000 },
-        );
-        await expect(sam.page.locator(`[data-member="${maya.email}"] [data-checked]`)).toHaveText(
-            'Not verified',
-            { timeout: 60_000 },
-        );
+        await expectNotVerified(maya, sam);
+        await expectNotVerified(sam, maya);
         await expect(
             sam.page.locator(`[data-member="${maya.email}"] [data-roles] [data-slot=badge]`),
         ).toHaveText(['Organizer']);
@@ -407,21 +425,33 @@ test.describe.serial('two people', () => {
         );
         await openTechnical(sam.page);
         await expect(sam.page.getByText('Member list version')).toBeVisible();
-        // A plain member may leave: offered, under Technical details and leaving.
-        await expect(sam.page.getByRole('button', { name: 'Leave family' })).toBeEnabled();
-        // The organizer is never offered Leave family only to be refused: it says why up front.
-        await openTechnical(maya.page);
-        await expect(maya.page.getByRole('button', { name: 'Leave family' })).toBeDisabled();
+        await sam.page.keyboard.press('Escape');
+        // A plain member may leave: offered, last in the family's menu.
+        await openFamilyMenu(sam.page);
+        await expect(sam.page.getByRole('menuitem', { name: 'Leave family' })).toBeEnabled();
+        await sam.page.keyboard.press('Escape');
+        // The organizer is never offered Leave family only to be refused: it says why up front,
+        // and the keyboard reaches it, its reason part of what is read.
+        await openFamilyMenu(maya.page);
+        const leaving = maya.page.getByRole('menuitem', { name: 'Leave family' });
+        await expect(leaving).toBeDisabled();
         await expect(maya.page.locator('#leave-blocked')).toHaveText(
             'Make someone else the organizer first.',
         );
-        await maya.page.getByRole('button', { name: 'Technical details and leaving' }).click();
+        await maya.page.keyboard.press('End');
+        await expect(leaving).toBeFocused();
+        await expect(leaving).toHaveAccessibleName(
+            'Leave family Make someone else the organizer first.',
+        );
+        await maya.page.keyboard.press('Escape');
         await expect(
             sam.page.getByRole('link', { name: family, exact: true }).first(),
         ).toBeVisible();
         // A reload holds: the family is checked on this device now, not joined again.
         await sam.page.reload();
-        await expect(sam.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            sam.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(sam.page.getByText(/looks different/)).toHaveCount(0);
@@ -463,8 +493,9 @@ test.describe.serial('two people', () => {
         await tagFile(sam, 'from-maya.txt', 'Receipts');
         // Not in Sam's own list: My files has no tags.
         await sam.page.goto('/app/tags');
-        const samMine = sam.page.locator('[data-tag-place="My files"]');
-        await expect(samMine.getByText('No tags yet')).toBeVisible({ timeout: 60_000 });
+        await sam.page.getByRole('button', { name: 'My files', exact: true }).click();
+        await expect(sam.page.getByText('No tags yet')).toBeVisible({ timeout: 60_000 });
+        await expect(sam.page.locator('[data-tag-id]')).toHaveCount(0);
 
         // Maya's client reads the family's list, sealed under the folder's key, and shows it.
         await openFamilyFolder(maya, family, 'Family');
@@ -484,16 +515,20 @@ test.describe.serial('two people', () => {
 
         // Tags lists it under the family folder; a tag of the same name in My files is another.
         const place = maya.page.locator(`[data-tag-place="${family} › Family"]`);
-        await expect(place.getByRole('heading', { name: `${family} › Family` })).toBeVisible({
-            timeout: 90_000,
-        });
         const entry = place.locator('[data-tag-id]').filter({ hasText: 'Receipts' });
-        await expect(entry).toContainText('1', { timeout: 60_000 });
+        // Its row says where it is used.
+        await expect(
+            entry.getByRole('cell', { name: `${family} › Family`, exact: true }),
+        ).toBeVisible({ timeout: 90_000 });
+        await expect(entry.getByRole('cell').nth(2)).toHaveText('1', { timeout: 60_000 });
         const mine = maya.page.locator('[data-tag-place="My files"]');
-        await mine.getByPlaceholder('New tag').fill('Receipts');
-        await mine.getByRole('button', { name: 'Add' }).click();
+        await maya.page.getByRole('button', { name: 'New tag' }).click();
+        const making = maya.page.getByRole('dialog', { name: 'New tag' });
+        await making.getByLabel('Name').fill('Receipts');
+        await expect(making.getByRole('combobox', { name: 'Used in' })).toContainText('My files');
+        await making.getByRole('button', { name: 'Add tag' }).click();
         const myEntry = mine.locator('[data-tag-id]').filter({ hasText: 'Receipts' });
-        await expect(myEntry).toContainText('0', { timeout: 30_000 });
+        await expect(myEntry.getByRole('cell').nth(2)).toHaveText('0', { timeout: 30_000 });
         expect(await myEntry.getAttribute('data-tag-id')).not.toBe(
             await entry.getAttribute('data-tag-id'),
         );
@@ -525,7 +560,7 @@ test.describe.serial('two people', () => {
         await openFamilyPage(sam, '/app/family', family);
         const mayaSide = await openCheck(maya, sam);
         await expect(mayaSide).toContainText(
-            'Ask Sam to open Lindqvist family and choose Check it’s Maya beside your name.',
+            'Ask Sam to choose Check it’s Maya beside your name in Lindqvist family.',
         );
         const samSide = await openCheck(sam, maya);
         const mayaWords = await words(mayaSide.locator('[data-kind=pair-code]'));
@@ -535,12 +570,10 @@ test.describe.serial('two people', () => {
         // Sam says they don't match: what to do, and nothing saved on either side.
         await samSide.getByRole('button', { name: 'They don’t match' }).click();
         await expect(samSide).toContainText(
-            'These don’t match. Make sure you’re both in Lindqvist family, reload, and compare again. If they still don’t match, ask Maya to help.',
+            'These don’t match. Reload on both sides and compare again. If they still don’t match, ask Maya to help.',
         );
         await samSide.getByRole('button', { name: 'Done' }).click();
-        await expect(sam.page.locator(`[data-member="${maya.email}"] [data-checked]`)).toHaveText(
-            'Not verified',
-        );
+        await expectNotVerified(sam, maya);
 
         // Compared again, the same words: They match on each side.
         const again = await openCheck(sam, maya);
@@ -772,7 +805,9 @@ async function openSubfolder(who: Person, name: string) {
 /* The family's own page (`/app/family`, Account → Family), where its members and Technical details are. */
 async function openFamilyPage(who: Person, path: string, family: string) {
     await who.page.goto(path);
-    await expect(who.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+    await expect(
+        who.page.getByRole('heading', { level: 1, name: family, exact: true }),
+    ).toBeVisible({
         timeout: 90_000,
     });
 }
@@ -969,9 +1004,10 @@ test.describe.serial('removal, leaving and key changes', () => {
             timeout: 90_000,
         });
         // A new folder would be wrapped under Trips' old key: not offered while it waits.
-        await ana.page.getByRole('button', { name: 'Add', exact: true }).click();
-        await expect(ana.page.getByRole('menuitem', { name: /new folder/i })).toBeDisabled();
-        await ana.page.keyboard.press('Escape');
+        // Trips is empty, so its own buttons add to it, in Add's place.
+        await expect(ana.page.getByRole('button', { name: 'Upload files' })).toBeVisible();
+        await expect(ana.page.getByRole('button', { name: 'New folder' })).toHaveCount(0);
+        await expect(ana.page.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
         await ana.page
             .locator('input[type=file]')
             .first()
@@ -1262,9 +1298,9 @@ test.describe.serial('removal, leaving and key changes', () => {
     test('leaving: the member goes, and the manager’s device marks them left with every folder’s keys replaced', async () => {
         test.setTimeout(360_000);
         await openFamilyPage(ana, groupPath, family);
-        // Under Technical details and leaving, the quietest place on the page.
-        await openTechnical(ana.page);
-        await ana.page.getByRole('button', { name: 'Leave family' }).click();
+        // Last in the family's menu.
+        await openFamilyMenu(ana.page);
+        await ana.page.getByRole('menuitem', { name: 'Leave family' }).click();
         const dialog = ana.page.getByRole('alertdialog', { name: `Leave ${family}?` });
         await expect(dialog.getByText('You’ll lose the family folders.')).toBeVisible();
         await ana.page.screenshot({ path: test.info().outputPath('leave.png') });
@@ -1543,7 +1579,7 @@ test.describe.serial('a member’s account changes', () => {
         await expect(notice).toBeVisible({ timeout: 120_000 });
         await expect(notice).toContainText('Sam’s account changed');
         await expect(notice).toContainText(
-            'This happens when someone starts their HushOS account over. Continue to give Sam the family folders again.',
+            'This happens when someone starts their account over. Continue to give Sam the family folders again.',
         );
         // Calm: never the alarm colour; Continue the blue button, the check beside it.
         await expect(notice).not.toHaveAttribute('data-variant', 'destructive');
@@ -1575,9 +1611,7 @@ test.describe.serial('a member’s account changes', () => {
             'Account changed',
             { timeout: 60_000 },
         );
-        await expect(maya.page.locator(`[data-member="${sam.email}"] [data-checked]`)).toHaveText(
-            'Not verified',
-        );
+        await expectNotVerified(maya, sam);
     });
 
     test('a manager whose account changed gets the folders back on Continue, without the role, in that one roster', async () => {
@@ -1713,9 +1747,7 @@ test.describe.serial('a member’s account changes', () => {
         await create.getByLabel('Name').fill('Photos');
         await create.getByRole('button', { name: 'Create folder' }).click();
         await expect(
-            create.getByText(
-                'Update HushOS to do this. Reload the page to get the latest version.',
-            ),
+            create.getByText('Reload the page to update HushOS, then try again.'),
         ).toBeVisible({ timeout: 90_000 });
         expect(
             answers.filter((answer) => /\/api\/groups\/[0-9a-f-]+\/areas$/.test(answer.path)),
@@ -1775,7 +1807,7 @@ test.describe.serial('Invite someone with Let them manage the family', () => {
             'Manages the family',
             { timeout: 90_000 },
         );
-        await expect(row.locator('[data-checked]')).toHaveText('Not verified');
+        await expectNotVerified(maya, sam);
         await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
         await expect(maya.page.getByText('Will manage the family once checked')).toHaveCount(0);
         // Sam's own page: he manages it, so he can invite someone himself.
@@ -1833,7 +1865,9 @@ test.describe.serial('three people', () => {
         const familyPath = new URL(maya.page.url()).pathname;
         const other = await signIn(browser, maya);
         await other.page.goto(familyPath);
-        await expect(other.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            other.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
 
@@ -1866,14 +1900,13 @@ test.describe.serial('three people', () => {
         // Refused as stale once, then stored once.
         expect(admits).toEqual([409, 200]);
         await maya.page.unroute('**/members/*/admit');
-        await expect(ana.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            ana.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
         await noWords(ana.page);
-        for (const who of [ana, ben])
-            await expect(
-                maya.page.locator(`[data-member="${who.email}"] [data-checked]`),
-            ).toHaveText('Not verified', { timeout: 60_000 });
+        for (const who of [ana, ben]) await expectNotVerified(maya, who);
         await other.page.context().close();
 
         // The invitation is used up now.
@@ -1986,7 +2019,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
     });
 
     let clocked = false;
-    async function show(summary: unknown, path = '/app/family') {
+    // Plan and storage by default, where Billing and Storage are; with no plan it leads to People,
+    // where one is chosen.
+    async function show(summary: unknown, path = '/app/family/plan') {
         answer = summary;
         // A faked clock moved on by an earlier step comes back to now: the summaries are dated
         // from now, as the server dates them.
@@ -2077,7 +2112,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
     }
 
     test('before a plan: Choose a plan comes first, priced monthly and yearly, and nobody can be invited or a folder made', async () => {
-        await show(none);
+        await show(none, '/app/family');
         const choose = maya.page.locator('[data-choose-plan]');
         await expect(choose.getByRole('heading', { name: 'Choose a plan' })).toBeVisible({
             timeout: 60_000,
@@ -2101,15 +2136,22 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(cards.nth(1)).toContainText('4 members, then $15 a year each, up to 20');
         for (const name of ['Choose Family Plus', 'Choose Family Pro', 'Choose Family Max'])
             await expect(choose.getByRole('button', { name, exact: true })).toBeEnabled();
-        // Invite sits under the member list: wait for the list, or its absence proves nothing.
+        // Invite waits for the plan: once the members are in, its absence means something.
         await expect(
             maya.page.getByRole('heading', { name: 'Members', exact: true }),
         ).toBeVisible();
         await expect(maya.page.getByRole('button', { name: 'Invite someone' })).toHaveCount(0);
         await expect(maya.page.locator('[data-family-plan]')).toHaveCount(0);
+        // Nor is there anything in Plan and storage: no tab, and its address leads here.
+        await expect(maya.page.getByRole('tab')).toHaveText(['Folders', 'People', 'Sharing']);
+        await show(none);
+        await expect(maya.page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
+        await expect(choose.getByRole('heading', { name: 'Choose a plan' })).toBeVisible();
 
         await show(none, '/app/family/folders');
-        await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(maya.page.getByRole('button', { name: 'New family folder' })).toHaveCount(0);
@@ -2118,19 +2160,24 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
     });
 
     test('a live plan the person pays for: the facts, places quoted as Polar charges them, and every control', async () => {
-        await show(live());
+        // People first: the places taken, Invite someone, and no plan to choose.
+        await show(live(), '/app/family');
+        // The page reads the same paid limit as Billing, not the family row's default.
+        await expect(maya.page.getByText('1 of 8 places taken.')).toBeVisible({ timeout: 60_000 });
+        await expect(maya.page.locator('[data-choose-plan]')).toHaveCount(0);
+        await expect(maya.page.getByRole('button', { name: 'Invite someone' })).toBeVisible();
+        // An address from when Billing was a section of this page goes on to its tab.
+        await maya.page.goto('about:blank');
+        await show(live(), '/app/family#billing');
+        await expect(maya.page).toHaveURL(/\/app\/family\/plan/, { timeout: 60_000 });
         const billing = maya.page.locator('[data-family-plan="billing"]');
         await expect(billing).toContainText('Family Pro · 2 TB', { timeout: 60_000 });
         await expect(billing).toContainText('$26 a month · renews');
         await expect(billing).toContainText('1 of 8 taken · 4 included');
-        // The header reads the same paid limit, not the family row's default.
-        await expect(maya.page.getByText('1 of 8 places taken.')).toBeVisible();
         // Storage is said once, under Storage, as the organizer sees it: not in Billing too.
         await expect(billing).not.toContainText('used');
         await expect(maya.page.locator('[data-usage-free]')).toHaveText('Free1.71 TB');
         await expect(billing).toContainText('Paid by');
-        await expect(maya.page.locator('[data-choose-plan]')).toHaveCount(0);
-        await expect(maya.page.getByRole('button', { name: 'Invite someone' })).toBeVisible();
         for (const name of [
             'Card and invoices',
             'Change plan',
@@ -2148,7 +2195,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         await billing.getByRole('button', { name: 'Add places' }).click();
         const dialog = maya.page.getByRole('dialog', { name: 'Add places' });
-        await expect(dialog).toContainText('Each place past the 4 included is $1.50 a month.');
+        await expect(dialog).toContainText('Each extra place is $1.50 a month.');
         await expect(dialog).toContainText('Charged now$0.96');
         await dialog.getByRole('button', { name: 'More' }).click();
         // Truncated once over the raise, not per place.
@@ -2178,7 +2225,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await billing.getByRole('button', { name: 'Change plan' }).click({ timeout: 60_000 });
         await change.getByText('Family Plus · 800 GB').click();
         await expect(change.locator('[data-tier-over]')).toContainText(
-            'Your family stores 900 GB, more than Family Plus’s 800 GB. Free at least 100 GB before changing to it.',
+            'Your family stores 900 GB. Free at least 100 GB to change to Family Plus.',
         );
         await expect(change.getByRole('button', { name: /^Change on / })).toBeDisabled();
         await change.getByRole('button', { name: 'Cancel' }).click();
@@ -2226,7 +2273,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             await dialog.getByRole('button', { name: 'More' }).click();
             await dialog.getByRole('button', { name: 'Add 2 places' }).click();
             await expect(dialog).toContainText(
-                'Your bank wants you to confirm this payment. The places open once you do.',
+                'Confirm this payment with your bank. The places open then.',
             );
             // The card has caught up with the held raise, so this is after the summary changed.
             await expect(billing).toContainText('2 places wait for the bank');
@@ -2237,9 +2284,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(dialog).toContainText('Then$44 a month');
         // Only the raise the bank holds: no room left to offer, nor the limit it was made under.
         await expect(dialog).not.toContainText(/can add up to/i);
-        await expect(dialog).toContainText(
-            'Before any discount. Plus tax where it applies; Polar adds it to each charge.',
-        );
+        await expect(dialog).toContainText('Before any discount, plus tax where it applies.');
         await expect(dialog.getByRole('button', { name: 'Confirm with your bank' })).toBeVisible();
         await expect(dialog.getByRole('button', { name: /^Add / })).toHaveCount(0);
         await maya.page.screenshot({ path: test.info().outputPath('raise-to-limit-confirm.png') });
@@ -2288,12 +2333,12 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(dialog).toHaveCount(0);
         // The held charge is still findable: the page's notice sends the payer to the portal.
         await expect(maya.page.locator('[data-plan-notice="places-waiting"]')).toContainText(
-            'Your bank hasn’t confirmed the charge for 1 place yet',
+            '1 place opens once your bank confirms the charge.',
         );
 
         await billing.getByRole('button', { name: 'Add places' }).click();
         await expect(dialog.getByRole('button', { name: 'Add 1 place' })).toBeEnabled();
-        await expect(dialog).not.toContainText('Your bank wants you to confirm this payment.');
+        await expect(dialog).not.toContainText('Confirm this payment with your bank.');
         await expect(dialog.getByRole('button', { name: 'Confirm with your bank' })).toHaveCount(0);
         await expect(dialog.getByRole('button', { name: 'More' })).toBeEnabled();
         await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -2330,7 +2375,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             await billing.getByRole('button', { name: 'Change plan' }).click({ timeout: 60_000 });
             await change.getByRole('button', { name: 'Change to Family Max' }).click();
             await expect(change).toContainText(
-                'Your bank wants you to confirm this payment. The plan changes once you do.',
+                'Confirm this payment with your bank. The plan changes then.',
             );
             // The page has caught up with the held upgrade, so this is after the summary changed.
             await expect(maya.page.locator('[data-plan-notice="upgrade-waiting"]')).toBeVisible();
@@ -2371,7 +2416,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const add = maya.page.getByRole('dialog', { name: 'Add places' });
         const change = maya.page.getByRole('dialog', { name: 'Change plan' });
-        const bankStep = 'Your bank wants you to confirm';
+        const bankStep = 'Confirm this payment with your bank';
 
         // A raise of one (8 to 9), held; then paid in another tab, the summary read on refocus.
         const raise = await heldByBank('units', live({ units: 9, paidUnits: 8 }));
@@ -2450,7 +2495,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const add = maya.page.getByRole('dialog', { name: 'Add places' });
         const change = maya.page.getByRole('dialog', { name: 'Change plan' });
-        const bankStep = 'Your bank wants you to confirm';
+        const bankStep = 'Confirm this payment with your bank';
 
         // Polar refused the raise with PaymentActionRequired: the summary is as it was.
         const raise = await heldByBank('units', live());
@@ -2460,9 +2505,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(add).toContainText(bankStep);
         // Nobody has seen Polar apply a raise it refused this way once confirmed: no promise.
         await expect(add).toContainText(
-            'Your bank wants you to confirm this payment. If the places don’t open after you confirm, add them again.',
+            'Confirm this payment with your bank. If the places don’t open, add them again.',
         );
-        await expect(add).not.toContainText('The places open once you do.');
+        await expect(add).not.toContainText('The places open then.');
         const unrelated = oneMore(live());
         answer = unrelated;
         await refocus();
@@ -2607,8 +2652,10 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await refocus();
         await expect(maya.page.locator('[data-plan-notice="lapsed"]')).toBeVisible();
         await expect(add).toHaveCount(0);
+        // With no plan the page went on to People, where one is chosen; with one again, its tab is back.
         answer = live();
         await refocus();
+        await maya.page.getByRole('tab', { name: 'Plan and storage' }).click();
         await expect(billing).toBeVisible();
         await expect(add).toHaveCount(0);
         await expect(billing.getByRole('button', { name: 'Add places' })).toBeVisible();
@@ -2690,7 +2737,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         const ending = maya.page.locator('[data-plan-notice="ending"]');
         await expect(ending).toContainText('The family’s plan ends on', { timeout: 60_000 });
         await expect(ending).toContainText(
-            'After that, nobody can upload to the family folders, and everyone’s own files count against their own storage again. Nothing is deleted.',
+            'After that, nobody can add to the family folders, and everyone uses their own storage. Nothing is deleted.',
         );
         const billing = maya.page.locator('[data-family-plan="billing"]');
         await expect(billing.getByRole('button', { name: 'Card and invoices' })).toBeVisible();
@@ -2724,7 +2771,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             },
             '/app/family/folders',
         );
-        await expect(maya.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await canStillDelete();
@@ -2782,7 +2831,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         // 2 TB less the 300 GB the family stores.
         await expect(usage.locator('[data-usage-free]')).toHaveText('Free1.71 TB');
         await expect(
-            maya.page.getByText('Each person’s own files, rounded up to the whole GB.'),
+            maya.page.getByText('Each person’s own files, rounded up to the GB.'),
         ).toBeVisible();
         // One format for a manager: no exact total beside the rounded rows.
         await expect(usage.locator('[data-usage-total]')).toHaveCount(0);
@@ -2810,7 +2859,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         );
         await expect(
             maya.page.getByText(
-                `The people who manage ${family} see only how much your files take, rounded up to the whole GB.`,
+                'Managers see only how much your files take, rounded up to the GB.',
             ),
         ).toBeVisible();
     });
@@ -2854,13 +2903,15 @@ test.describe.serial('Family in the sidebar', () => {
         // One way to the family, never a second Family beside its name.
         await expect(nia.page.locator('[data-family-place]')).toHaveCount(0);
         // It opens the family's folders, and stays the active place on the family's own page,
-        // which Family settings there leads to.
+        // which its People tab leads to.
         await item.click();
         await expect(nia.page).toHaveURL(/\/app\/family\/folders$/);
         await expect(item).toHaveAttribute('data-active', '');
-        await nia.page.getByRole('link', { name: 'Family settings', exact: true }).click();
+        await nia.page.getByRole('tab', { name: 'People', exact: true }).click();
         await expect(nia.page).toHaveURL(/\/app\/family$/);
-        await expect(nia.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            nia.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(item).toHaveAttribute('data-active', '');
@@ -3208,7 +3259,7 @@ test.describe.serial('deleting a family folder', () => {
         await ida.page.getByRole('menuitem', { name: 'Delete family folder' }).click();
         const confirm = ida.page.getByRole('alertdialog', { name: 'Delete “Photos”?' });
         await expect(confirm).toContainText('can’t be restored');
-        await expect(confirm).toContainText('anyone who kept copies or keys keeps them');
+        await expect(confirm).toContainText('Copies people kept stay with them.');
         const deleted = ida.page.waitForResponse(
             (response) =>
                 response.request().method() === 'POST' &&
@@ -3593,13 +3644,15 @@ test.describe.serial('one view for a family member, with one pool', () => {
         const dialog = rosa.page.getByRole('dialog', { name: 'Create a family' });
         const gib = Number(plus.quotaBytes) / 1024 ** 3;
         await expect(dialog).toContainText(
-            `You pay for ${tier}, ${gib >= 1024 ? `${gib / 1024} TB` : `${gib} GB`} for everyone’s own files and the family folders`,
+            `You pay for ${tier}, ${gib >= 1024 ? `${gib / 1024} TB` : `${gib} GB`} for the whole family`,
         );
         await dialog.getByLabel('Name').fill(family);
         await dialog.getByRole('button', { name: 'Create and pay' }).click();
         // Where the checkout sent it, not the page a checkout that didn't open falls back to.
         await expect(rosa.page).toHaveURL(/\/app\/family#from-checkout$/, { timeout: 90_000 });
-        await expect(rosa.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            rosa.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 90_000,
         });
         expect(asked).toMatchObject({ productId: plus.id });
@@ -3676,7 +3729,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await upload(rosa, 'household.txt', 'Bins on Tuesday\n');
 
         // The manager: one row each, rounded up to the whole GB, largest first; then the folders.
-        await rosa.page.goto('/app/family');
+        await rosa.page.goto('/app/family/plan');
         const managed = rosa.page.locator('[data-family-usage="manager"]');
         await expect(managed.locator('[data-usage-member]')).toHaveCount(2, { timeout: 60_000 });
         await expect(managed.locator('[data-usage-member]').filter({ hasText: 'You' })).toHaveText(
@@ -3688,7 +3741,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await expect(managed.locator('[data-usage-folders]')).toHaveText('Family folders1 GB');
 
         // The member: his own files exactly, the folders, what is free; nobody else's.
-        await theo.page.goto('/app/family');
+        await theo.page.goto('/app/family/plan');
         const own = theo.page.locator('[data-family-usage="member"]');
         await expect(own.locator('[data-usage-own]')).toContainText('Your files', {
             timeout: 60_000,
@@ -3714,11 +3767,11 @@ test.describe.serial('one view for a family member, with one pool', () => {
         ).toBeVisible();
 
         // Leaving says what it does to his files: back on his own allowance, which they fit.
-        await openTechnical(theo.page);
-        await theo.page.getByRole('button', { name: 'Leave family' }).click();
+        await openFamilyMenu(theo.page);
+        await theo.page.getByRole('menuitem', { name: 'Leave family' }).click();
         const leave = theo.page.getByRole('alertdialog', { name: `Leave ${family}?` });
         await expect(leave.locator('[data-leave-storage="fits"]')).toHaveText(
-            /^Your files take \S+ \S+\. After you leave they count against the \S+ \S+ you have of your own\.$/,
+            /^Your files take \S+ \S+ of your own \S+ \S+\.$/,
         );
         await leave.getByRole('button', { name: 'Cancel' }).click();
 
@@ -3911,7 +3964,9 @@ test.describe.serial('creating a family from Plans: where it stops', () => {
             nora.page.getByText(`${family} created, but the checkout didn’t open`),
         ).toBeVisible({ timeout: 90_000 });
         await expect(nora.page).toHaveURL(/\/app\/family$/);
-        await expect(nora.page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+        await expect(
+            nora.page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
             timeout: 60_000,
         });
         await expect(nora.page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
@@ -4048,7 +4103,9 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             await restored(page);
             await expect(page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
             await expect(dialog).toHaveCount(0);
-            await expect(page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+            await expect(
+                page.getByRole('heading', { level: 1, name: family, exact: true }),
+            ).toBeVisible({
                 timeout: 60_000,
             });
             await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
@@ -4067,7 +4124,9 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             await page.waitForURL('about:blank', { timeout: 60_000 });
             await page.goBack();
             await expect(page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
-            await expect(page.getByRole('heading', { level: 1, name: family })).toBeVisible({
+            await expect(
+                page.getByRole('heading', { level: 1, name: family, exact: true }),
+            ).toBeVisible({
                 timeout: 60_000,
             });
             await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
@@ -4204,10 +4263,9 @@ test.describe
             timeout: 60_000,
         });
         await expect(
-            ben.page.getByText(
-                'You’re in Aalto family. To join Strand family, leave yours first, from its page.',
-                { exact: false },
-            ),
+            ben.page.getByText('You’re in Aalto family. Leave it first to join Strand family.', {
+                exact: false,
+            }),
         ).toBeVisible();
         await expect(ben.page.getByRole('button', { name: 'Join', exact: true })).toBeDisabled();
         // Nothing about storage for someone who can't join yet.

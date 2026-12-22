@@ -1,12 +1,12 @@
 import { cn } from 'cn';
 import { Link } from '@tanstack/react-router';
 import { useHotkey } from '@tanstack/react-hotkeys';
-import { useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { DriveNode } from '@hushos/drive/client';
-import { RotateCcwIcon } from 'lucide-react';
+import { RotateCcwIcon, SearchIcon, SearchXIcon } from 'lucide-react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { useDrive } from '@/components/drive/drive-shell';
-import { LIST_COLUMN } from '@/components/drive/file-list';
+import { EmptyState, LIST_COLUMN, useCoarsePointer } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
 import { useListActions } from '@/components/drive/list-actions';
 import {
@@ -17,12 +17,14 @@ import {
 } from '@/components/drive/node-actions';
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
+import { FirstPaintContext } from '@/components/drive/first-paint';
 import { Highlight } from '@/components/drive/viewers/highlight';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { nodeKind } from '@/lib/viewers/previews';
 import { Spinner } from '@/components/shared/motion';
 import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
     driveClient,
     formatBytes,
@@ -36,21 +38,50 @@ import {
     useCataloguesVersion,
 } from '@/lib/drive/drive';
 import type { PlacedHit } from '@/lib/drive/everywhere';
+import { usePaletteOpen } from '@/lib/drive/palette';
 
 /*
- * The full list of matches for a query, from the catalogues: every folder and
+ * The search page: its box, and the full list of matches for what is in it, from the catalogues: every folder and
  * file whose name, extension, kind ("photos"), tags or path the words land on, best first,
  * in My files and in every family folder opened on this device, opened where it lives.
  * Each row offers what its folder offers for it (components/drive/list-actions.tsx): a family
  * folder's item is renamed, tagged or trashed from here through that folder's own client.
  * Nothing is asked of the server, and the answer is as complete as the builds are; while
  * rows are still opening the footer says so. Shared folders are not part of a catalogue
- * yet, so they are not searched.
+ * yet, so they are not searched, which is said where nothing was found. The words live in the
+ * address after the # (lib/platform/search.ts): `onQuery` puts what is typed there.
  */
 
 const LIMIT = 200;
 
-export function SearchView({ query }: { query: string }) {
+export function SearchView({
+    query,
+    onQuery,
+}: {
+    query: string;
+    onQuery: (query: string) => void;
+}) {
+    // What is typed, which the address follows a moment later. An address the box didn't ask for
+    // (the palette's, a link's) fills the box; its own never do, so no letter typed meanwhile is lost.
+    const [typed, setTyped] = useState(query);
+    const asked = useRef([query]);
+    useEffect(() => {
+        const at = asked.current.indexOf(query);
+        if (at < 0) setTyped(query);
+        asked.current = at < 0 ? [query] : asked.current.slice(at);
+    }, [query]);
+    const box = useRef<HTMLInputElement>(null);
+    // Not over results on a touch screen, where the keyboard would cover them.
+    const coarse = useCoarsePointer();
+    const takesFocus = useRef(!query || !coarse);
+    // Once the drive shows the page: what is hidden can't take the focus.
+    const shown = useContext(FirstPaintContext) === null;
+    useEffect(() => {
+        if (!shown || !takesFocus.current) return;
+        takesFocus.current = false;
+        box.current?.focus({ preventScroll: true });
+    }, [shown]);
+    const paletteOpen = usePaletteOpen();
     const catalogue = useCatalogueState();
     const { workspaceId } = useDrive();
     const { open, nodeLink } = useOpenNode();
@@ -70,27 +101,32 @@ export function SearchView({ query }: { query: string }) {
     const [contextOpen, setContextOpen] = useState(false);
     const menuNode = menuFor ? (hits.find((hit) => hit.node.id === menuFor)?.node ?? null) : null;
 
-    // A row's dialog keeps the keys: arrows and Enter there are its controls'.
-    const enabled = hits.length > 0 && !list.open;
+    // A row's dialog keeps the keys: arrows and Enter there are its controls'. In the box they move
+    // through the matches and open one, as they do in the palette.
+    const enabled = hits.length > 0 && !list.open && !paletteOpen;
     useHotkey(
         'ArrowDown',
         () => setFocus({ query, index: Math.min(focused + 1, hits.length - 1) }),
-        { enabled },
+        { enabled, ignoreInputs: false },
     );
     useHotkey('ArrowUp', () => setFocus({ query, index: Math.max(focused - 1, 0) }), {
         enabled,
+        ignoreInputs: false,
     });
     useHotkey(
         'Enter',
         (event) => {
-            // A row's open menu takes its own Enter.
-            if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
+            // A link, a button or a menu that has the keys takes its own Enter.
+            const at = event.target instanceof Element ? event.target : null;
+            if (at !== box.current && at?.closest('a, button, input, [tabindex]')) return;
+            // Enter that ends a composed word (Japanese, say) is the keyboard's own.
+            if (event.isComposing) return;
             const hit = hits[focused];
             if (!hit) return;
             event.preventDefault();
             open(hit.node);
         },
-        { enabled, preventDefault: false },
+        { enabled, preventDefault: false, ignoreInputs: false },
     );
 
     // One's own catalogue, a family folder's, or family folders yet to open: a partial answer.
@@ -99,38 +135,65 @@ export function SearchView({ query }: { query: string }) {
     const failures = searchFailures();
     return (
         // Columns by the list's own width, as in a folder (LIST_COLUMN).
-        <div className="@container/list flex flex-col">
-            <PageHeader
-                title={query ? <>Results for “{query}”</> : 'Search your files'}
-                description="Names, tags, folders and file types, matched word by word on this device. Shared folders are not searched yet."
-            />
-            {!query && (
-                <p className="px-5 py-12 text-sm text-muted-foreground sm:px-8">
-                    Press / or ⌘K anywhere in the app, or choose Search in the sidebar.
-                </p>
-            )}
+        <div className="@container/list flex flex-1 flex-col">
+            <PageHeader title="Search" />
+            <search className="relative mb-5 px-5 sm:px-8">
+                <SearchIcon
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-8.5 size-4 -translate-y-1/2 text-muted-foreground sm:left-11.5"
+                />
+                <Input
+                    ref={box}
+                    type="search"
+                    aria-label="Search files and folders"
+                    placeholder="Search files and folders"
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={200}
+                    value={typed}
+                    onChange={(event) => {
+                        const next = event.target.value.trim();
+                        setTyped(event.target.value);
+                        if (next === asked.current.at(-1)) return;
+                        asked.current.push(next);
+                        onQuery(next);
+                    }}
+                    className="pl-10"
+                />
+            </search>
             {query && catalogue.phase === 'idle' && (
                 <div className="flex items-center justify-center py-24 text-muted-foreground">
                     <Spinner />
                 </div>
             )}
             {query && failures.length > 0 && (
-                <div className="flex flex-col items-start gap-3 px-5 py-12 sm:px-8">
-                    <p className="text-sm text-muted-foreground">
-                        {catalogue.phase === 'failed'
-                            ? 'Search couldn’t get ready in this browser.'
-                            : 'Search couldn’t get ready for every family folder.'}
-                        {failures[0]!.error ? ` ${failures[0]!.error}` : ''}
-                    </p>
-                    <Button variant="outline" onClick={() => retrySearch(workspaceId)}>
+                <EmptyState
+                    icon={SearchXIcon}
+                    title={
+                        catalogue.phase === 'failed'
+                            ? 'Search couldn’t get ready in this browser'
+                            : 'Search couldn’t get ready for every family folder'
+                    }
+                    body={failures[0]!.error}
+                    className={hits.length > 0 ? 'flex-none' : undefined}
+                >
+                    <Button onClick={() => retrySearch(workspaceId)}>
                         <RotateCcwIcon />
                         Try again
                     </Button>
-                </div>
+                </EmptyState>
             )}
             {query && catalogue.phase !== 'idle' && !failures.length && hits.length === 0 && (
-                <output className="block px-5 py-12 text-sm text-muted-foreground sm:px-8">
-                    {building ? 'Nothing yet. Search is still getting ready.' : 'No matches.'}
+                <output className="flex flex-1 flex-col">
+                    <EmptyState
+                        icon={SearchIcon}
+                        title={building ? 'Nothing yet' : 'No matches'}
+                        body={
+                            building
+                                ? 'Search is still getting ready.'
+                                : 'Shared folders aren’t searched yet.'
+                        }
+                    />
                 </output>
             )}
             {hits.length > 0 && (
@@ -162,7 +225,7 @@ export function SearchView({ query }: { query: string }) {
                                         scope="col"
                                         className={cn(LIST_COLUMN.access, 'w-44 text-left')}
                                     >
-                                        Who can open
+                                        Shared with
                                     </th>
                                     <th
                                         scope="col"
@@ -271,17 +334,13 @@ export function SearchView({ query }: { query: string }) {
                     return hit ? list.entriesFor(hit.node) : null;
                 }}
             />
-            {query && catalogue.phase !== 'idle' && (!failures.length || hits.length > 0) && (
-                <p
-                    // Over an empty list, the line above it is the one that is read out.
-                    role={hits.length > 0 ? 'status' : undefined}
-                    className="px-5 py-3 text-[13px] text-muted-foreground tabular-nums sm:px-8"
-                >
+            {query && catalogue.phase !== 'idle' && hits.length > 0 && (
+                <output className="block px-5 py-3 text-[13px] text-muted-foreground tabular-nums sm:px-8">
                     {hits.length === LIMIT
                         ? `First ${LIMIT} matches`
                         : `${hits.length} ${hits.length === 1 ? 'match' : 'matches'}`}
                     {building && ' · search is still getting ready'}
-                </p>
+                </output>
             )}
             {list.dialogs}
         </div>

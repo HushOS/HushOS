@@ -91,6 +91,12 @@ const HISTORY: Record<string, number> = {
     "Grandma's lasagne.md": 170,
     Recipes: 171,
     'Reading list.md': 200,
+    // The family's files, older than the week above: Home's pictures stay Maya's own.
+    'Meal plan.md': 210,
+    'Birthdays.md': 220,
+    'Summer 2027 ideas.md': 230,
+    'Utilities 2026.csv': 240,
+    'Home insurance.pdf': 250,
 };
 const ago = (name: string) => new Date(NOW - (HISTORY[name] ?? 0) * 3_600_000);
 
@@ -348,7 +354,7 @@ async function familyFolder(p: Page, name: string) {
 }
 /*
  * Maya and Jonas as a family: she makes it, invites him by email, he accepts while signed in,
- * she lets him in, and they check each other's words, so neither row reads Not verified. Then
+ * she lets him in, and they check each other's words, so both rows read Verified. Then
  * a second family folder, and a few files in each.
  */
 async function makeFamily(maya: Page, jonas: Page, jonasEmail: string) {
@@ -543,10 +549,10 @@ async function wideShots(p: Page, suffix: string, scale: Scale) {
     await settle(p);
     await shoot(p, `drive-wide${suffix}`, scale);
 
-    // The family's page, from Family settings on its folders: who is in it, checked.
+    // The family's page, from its folders' People tab: who is in it, checked.
     await familyItem(p).click();
     await expect(p).toHaveURL(/\/app\/family\/folders$/);
-    await p.getByRole('link', { name: 'Family settings', exact: true }).click();
+    await p.getByRole('tab', { name: 'People', exact: true }).click();
     await expect(p).toHaveURL(/\/app\/family$/);
     await expect(p.getByRole('heading', { level: 1, name: FAMILY })).toBeVisible({
         timeout: 60_000,
@@ -565,10 +571,11 @@ async function wideShots(p: Page, suffix: string, scale: Scale) {
     await settle(p);
     await shoot(p, `family-folders${suffix}`, scale);
 
-    // Home: Add on the title row, then Recent with its filters.
+    // Home: Add on the title row, then the latest files as pictures.
     await p.getByRole('link', { name: 'Home', exact: true }).click();
     await expect(p.getByRole('heading', { name: 'Recent' })).toBeVisible({ timeout: 30_000 });
-    await expect(row(p, 'Holidays')).toBeVisible({ timeout: 60_000 });
+    // On its own at the top level: what is in a folder may show as that folder.
+    await expect(row(p, 'Lease agreement.pdf')).toBeVisible({ timeout: 60_000 });
     await settle(p);
     await shoot(p, `home-wide${suffix}`, scale);
     await p.getByRole('link', { name: 'My files', exact: true }).click();

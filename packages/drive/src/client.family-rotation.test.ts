@@ -1,10 +1,28 @@
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createCryptoSession } from '@hushos/crypto';
+import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { generateKey } from '../../crypto/src/drive/drive';
-import { closeDatabase, resetDatabase } from '../../db/test/helpers';
+import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
+import {
+    createIdentity,
+    openIdentityMlDsaKey,
+    openIdentitySigningKey,
+    publicIdentity,
+} from '../../crypto/src/account/identity';
+import { sealShareKey } from '../../crypto/src/drive/shares';
+import {
+    closeDatabase,
+    createTestAccount,
+    createTestIdentity,
+    holdOwnWorkspace,
+    insertLegacyShare,
+    resetDatabase,
+} from '../../db/test/helpers';
 import { rowOf } from '../../db/test/kept-device';
 import { family, type Family } from '../test/family';
-import type { NodeView } from './api';
-import { RotationUnopenedError } from './client';
+import { root } from '../test/fixtures';
+import type { DriveApi, NodeView } from './api';
+import { createDriveClient, RotationUnopenedError, type Rpc } from './client';
 import * as server from './server';
 
 /*
@@ -185,6 +203,114 @@ describe('a folder a member’s batch gave a dead key', () => {
         expect(now.metadataOriginEnvelope).toEqual(was.metadataOriginEnvelope);
         expect(now.metadataOriginSignerId).toBe(f.manager.userId);
         expect(now.prevMetadataEnvelope).toBeNull();
+    });
+});
+
+describe('a folder shared outside the family, set aside after a member’s batch', () => {
+    const raw = (text: string) => Buffer.from(text, 'base64url');
+    /* An account with an identity of its own: what it signs with, and its browser. */
+    async function person() {
+        const account = await createTestAccount();
+        const { userId, workspaceId } = account;
+        const secret = crypto.getRandomValues(new Uint8Array(32));
+        const identity = await createIdentity(secret, userId);
+        await holdOwnWorkspace(account);
+        await createTestIdentity(userId);
+        await root(account);
+        const grant = await createWorkspaceGrant(secret, userId, workspaceId, 1);
+        const signs = {
+            signingKey: await openIdentitySigningKey(secret, userId, identity),
+            mlDsaSecretKey: (await openIdentityMlDsaKey(secret, userId, identity))!.secretKey,
+        };
+        /* `trusts`: whose shares it opens. */
+        async function browser(trusts: ReturnType<typeof publicIdentity>) {
+            const deviceKey = await createDeviceKey();
+            const bundle = await rememberAccountKey(secret, deviceKey, {
+                userId,
+                keyVersion: 1,
+                credentialVersion: 1,
+                deviceKeyId: crypto.randomUUID(),
+            });
+            const session = createCryptoSession();
+            let id = 0;
+            const rpc = ((operation: string, input: unknown) =>
+                session.handle({ id: ++id, operation, input } as never)) as unknown as Rpc;
+            await rpc('restore', { deviceKey, bundle });
+            await rpc('identityOpen', { userId, identity, history: [] });
+            const api = {
+                workspace: async () => ({ ...(await server.getWorkspace(userId)), grant }),
+                sharedWithMe: () => server.listSharedWithMe(userId),
+                children: (ws: string, at: string, after?: string) =>
+                    server.listChildren(userId, ws, at, after),
+            } as unknown as DriveApi;
+            const client = createDriveClient(rpc, api, {
+                signers: async () => ({}),
+                trustGranter: async () => ({
+                    signingPublicKey: trusts.signingPublicKey,
+                    mlDsaPublicKey: trusts.mlDsaPublicKey,
+                }),
+            });
+            await client.open(userId);
+            return client;
+        }
+        return { userId, keys: publicIdentity(identity), signs, browser };
+    }
+
+    test('is still read by who it is shared with, on a device that never opened it', async () => {
+        const [guest, hers] = [await person(), await person()];
+        const grantee = {
+            encryptionPublicKey: raw(guest.keys.encryptionPublicKey),
+            kemPublicKey: raw(guest.keys.kemPublicKey),
+        };
+        const sealed = async (key: Uint8Array, keyEpoch: number) =>
+            Buffer.from(
+                await sealShareKey(key, grantee, hers.signs, {
+                    workspaceId: f.ws,
+                    nodeId: plans.id,
+                    keyEpoch,
+                    granteeUserId: guest.userId,
+                    granterUserId: f.member.userId,
+                }),
+            );
+        const key = await f.keyOf(plans.id);
+        const share = await insertLegacyShare({
+            workspaceId: f.ws,
+            nodeId: plans.id,
+            granterUserId: f.member.userId,
+            granteeUserId: guest.userId,
+            role: 'viewer',
+            keyEpoch: plans.keyEpoch,
+            shareEnvelope: await sealed(key, plans.keyEpoch),
+        });
+        const names = async () => {
+            const client = await guest.browser(hers.keys);
+            const mounts = await client.mountShares();
+            const { folder, children } = await client.listFolder(plans.id);
+            return [
+                ...mounts.map(({ error }) => error),
+                folder.name,
+                ...children.map((n) => n.name),
+            ];
+        };
+        expect(await names()).toEqual([null, 'Plans', 'Old']);
+
+        // Her batch seals the share under a key the folder's envelope doesn't hold.
+        const target = await start(plans);
+        const shareEnvelope = await sealed(generateKey(), target);
+        await f.theirs.rotates(plans.id, { shares: [{ id: share.id, shareEnvelope }] });
+        const { changeSeq } = await rowOf(plans.id);
+        const { results } = await server.freezeNodes(f.manager.userId, f.ws, plans.id, [
+            { id: plans.id, changeSeq: changeSeq! },
+        ]);
+        expect(results[0]!.status).toBe('ok');
+        await closes();
+        expect(await epochOf(plans)).toBe(plans.keyEpoch);
+        expect(await names()).toEqual([null, 'Plans', 'Old']);
+
+        await server.revokeShare(f.manager.userId, f.ws, share.id);
+        const later = await guest.browser(hers.keys);
+        expect(await later.mountShares()).toEqual([]);
+        await expect(later.listFolder(plans.id)).rejects.toThrow('no longer exists');
     });
 });
 

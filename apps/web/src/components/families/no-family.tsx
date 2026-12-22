@@ -25,7 +25,7 @@ const until = (iso: string) =>
     new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
 
 /*
- * Account → Family (/app/family) for someone in no family
+ * The Family page (/app/family) for someone in no family
  * (docs/families-shared-pool.md 7.2). With nothing waiting for them, the page is its
  * empty state, centred in the pane: the place's icon, "No family yet", one line, and
  * Create a family. The families they wait to join and the invitations sent to their

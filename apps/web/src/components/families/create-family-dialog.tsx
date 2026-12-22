@@ -111,7 +111,7 @@ export function CreateFamilyDialog({
         }
         setPending(true);
         setError('');
-        // Where the dialog is: the page and the tier chosen by address (Account → Family's
+        // Where the dialog is: the page and the tier chosen by address (the Family page's
         // `create`). Other parameters may go meanwhile (Plans drops a personal checkout's
         // `checkout_id`) without the person having gone anywhere.
         const place = () =>
@@ -139,7 +139,7 @@ export function CreateFamilyDialog({
                             toast.add({
                                 type: 'info',
                                 title: `${trimmed} created`,
-                                description: 'Choose its plan on its page, under Account → Family.',
+                                description: 'Choose its plan on the family’s page, under People.',
                             });
                             if (mounted.current) {
                                 setPending(false);
@@ -190,7 +190,7 @@ export function CreateFamilyDialog({
                     type: 'info',
                     title: 'Saved on this device',
                     description:
-                        'HushOS couldn’t reach the server. It finishes creating the family when it can.',
+                        'HushOS couldn’t reach the server. It creates the family when it can.',
                 });
                 onOpenChange(false);
                 setPending(false);
@@ -217,7 +217,7 @@ export function CreateFamilyDialog({
                         <DialogDescription>
                             {refusal ||
                                 (plan
-                                    ? `You pay for ${familyTierName(plan.plan)}, ${formatQuota(plan.plan.quotaBytes)} for everyone’s own files and the family folders.`
+                                    ? `You pay for ${familyTierName(plan.plan)}, ${formatQuota(plan.plan.quotaBytes)} for the whole family.`
                                     : null)}
                         </DialogDescription>
                     )}
@@ -252,7 +252,7 @@ export function CreateFamilyDialog({
                             role={error ? 'alert' : undefined}
                             className={`text-[13px] ${error ? 'text-destructive' : 'text-muted-foreground'}`}
                         >
-                            {error || 'Everyone you invite sees this name, and so does the server.'}
+                            {error || 'The people you invite and the server see this name.'}
                         </p>
                     </div>
                     <div className="flex justify-end gap-2">

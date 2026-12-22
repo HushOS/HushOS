@@ -34,14 +34,13 @@ The findings are numbered again by rank. The first audit's number is under each 
 
 ## Top ten
 
-Ranked by what a person notices, how often, and what the change costs.
+Ranked by what a person notices, how often, and what the change costs. 4, Leave family inside Technical details, is fixed since (2026-12-22): it is the last item of the family's menu.
 
 | #   | Noun              | Verb            | Today                                                                         | The rules call for                                                       | Family                  |
 | --- | ----------------- | --------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------- |
 | 1   | Waiting to join   | Let in          | One click on the row buys a place when the family is full                     | A confirm whenever letting someone in charges for a place                | Yes                     |
 | 2   | File, folder      | Rename          | Dialog                                                                        | Inline, in the row or tile, as Account's Name already is                 | Also in family folders  |
 | 3   | File, folder      | Move            | The Move dialog closes with no toast; a drag gets a toast with Undo           | One ending: a toast with Undo either way                                 | Also in family folders  |
-| 4   | Family            | Leave           | Under "Technical details and leaving"                                         | Last on the family page, in its own words, outside any disclosure        | Yes                     |
 | 5   | Family            | (a failed wipe) | A toast says "Lock or sign out to clear them" and goes after 3.5 seconds      | An inline alert that stays until the step is done                        | Yes                     |
 | 6   | Toast, bar, panel | (height)        | Toasts, the selection bar and the transfers panel use `xl`, a dialog's height | `lg` for all three; `xl` only for what stops the page                    | Shows on family screens |
 | 7   | Place             | (naming)        | The Move dialog's heading "Places" lists My files and family folders          | One noun, one word: "places" stay the plan's room for people             | Yes                     |
@@ -79,23 +78,6 @@ First audit: 3, partly fixed.
 **Cost or benefit.** Small. A payer never spends money from a button that looks like every other day's button.
 
 **Test.** This touches billing, so CONTRIBUTING asks for a test beside it. A component test that a full family's Let them in asks before it calls the server would fail on this defect. Not added; say if you want it with the fix.
-
-### 4. Leave family is inside Technical details
-
-First audit: 6.
-
-**Today.**
-
-- Leave family sits in a folded section titled "Technical details and leaving".
-- Where: `apps/web/src/components/families/family-page.tsx` 430–525.
-- The confirm itself is right.
-
-**The rules call for.**
-
-- A noun's own destructive verb sits last on its page, labelled plainly.
-- Technical details hold only what a layperson needn't see.
-
-**Cost or benefit.** Small. People find the way out without opening a section that says it's technical.
 
 ### 8. Remove from family shows its internal steps in a dialog
 
@@ -355,8 +337,8 @@ First audit: 22, now with Rename family too.
 **Today.** Each is a one-field dialog, beside Account's inline Name.
 
 - Rename device: `apps/web/src/components/account/account-devices.tsx` 210–300.
-- Rename tag: `apps/web/src/components/drive/tags/tag-view.tsx` 348–436, also opened from `tags-view.tsx` 263.
-- Rename family (**Family**): `apps/web/src/components/families/rename-dialog.tsx`, opened from the page title in `family-page.tsx` 230–235.
+- Rename tag: `RenameTagDialog` in `apps/web/src/components/drive/tags/tag-view.tsx`, also opened from a row's menu in `tags-view.tsx`.
+- Rename family (**Family**): `apps/web/src/components/families/rename-dialog.tsx`, opened from the family's menu in `family-page.tsx`.
 
 **The rules call for.** Inline, as Name.
 

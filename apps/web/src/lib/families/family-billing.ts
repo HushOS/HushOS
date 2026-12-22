@@ -122,9 +122,7 @@ export function lapsedEndsWords(
     const several = plans.length > 1;
     const names = `${plans.map((plan) => planWord(plan.name)).join(' and ')} ${several ? 'plans' : 'plan'}`;
     const how = several ? 'which give nothing now' : standingWords(plans[0]!.standing);
-    const after = several
-        ? 'Nothing of them is refunded: no part of them is in use.'
-        : 'Nothing of it is refunded: no part of it is in use.';
+    const after = 'Nothing is refunded.';
     return goer.you
         ? `The ${names} for ${family}, which you pay for and ${how}, ${several ? 'end' : 'ends'} at once when you leave. ${after}`
         : `${goer.name} pays for the ${names} for ${family}, ${how}. ${several ? 'They end' : 'It ends'} at once when they’re removed. ${after}`;
@@ -161,6 +159,27 @@ export function needsPlan(summary: FamilyBilling | undefined) {
     return summary.view === 'member' ? !summary.hasPlan : summary.subscription === null;
 }
 
+/* The family has a pool to share, and the server said who stores what in it: Storage shows. */
+export function poolShown(data: FamilyBilling | undefined): data is FamilyBilling & {
+    usage: NonNullable<FamilyBilling['usage']>;
+    storage: NonNullable<FamilyBilling['storage']>;
+} {
+    return Boolean(data?.enabled && data.usage && data.storage && data.storage.quotaBytes !== '0');
+}
+
+/*
+ * Whether the family's page has a Plan and storage tab for this person: only when it would have
+ * something in it, Billing for whoever holds it (a live plan), the plan's name for a member, or
+ * Storage. Choosing a plan is on People, so a family without one has no such tab.
+ */
+export function planTabShown(data: FamilyBilling | undefined) {
+    if (!data?.enabled) return false;
+    if (poolShown(data)) return true;
+    return data.view === 'member'
+        ? data.hasPlan && Boolean(data.planName)
+        : data.subscription !== null;
+}
+
 /*
  * The places every surface shows (the page header, Billing, Let them in):
  * where plans are sold, the paid limit from the billing summary, which the
@@ -183,8 +202,7 @@ export function placesOf(
  * a discounted family is told the figure is before it, never a wrong total.
  */
 export { TAX_LINE } from '@/lib/billing/plans';
-export const TAX_ON_CHARGES =
-    'Before any discount. Plus tax where it applies; Polar adds it to each charge.';
+export const TAX_ON_CHARGES = 'Before any discount, plus tax where it applies.';
 
 /*
  * How much of the plan this person sees: the payer, a `billing` holder, or
