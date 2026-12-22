@@ -41,7 +41,7 @@ const at = (time: string) => new Date(time).getTime();
 /* How often one run asks for a Mac: GitHub gives up on a job after a quarter of an hour, so two
    hours in all. The next attempt, started here, skips the Mac jobs (the same number is in kit.yml
    and webkit.yml), which leaves the run neither failed nor cancelled. */
-export const MAC_TRIES = 8;
+export const MAC_TRIES = 2;
 
 /* GitHub gave up looking for a machine. A job stopped by a person or by a newer push has no runner
    and no steps either, but another annotation or none. */

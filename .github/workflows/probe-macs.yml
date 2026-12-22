@@ -1,0 +1,38 @@
+name: Probe Macs
+# workflow_run only fires from main's copy, so this waits for the runs itself; the script, the
+# token and the permissions are those of macs.yml.
+on:
+    pull_request:
+        types: [opened]
+permissions: {}
+jobs:
+    again:
+        strategy:
+            fail-fast: false
+            matrix:
+                workflow: [kit.yml, webkit.yml]
+        name: Watch ${{ matrix.workflow }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 80
+        permissions: { contents: read, pull-requests: read, actions: write, checks: write }
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - env:
+                  GH_TOKEN: ${{ github.token }}
+                  HEAD: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  sleep 60
+                  seen=0
+                  while true; do
+                      read -r RUN_ID attempt conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${{ matrix.workflow }}/runs?event=pull_request&head_sha=$HEAD" --jq '[.workflow_runs[]|select(.conclusion!="skipped")][0]|"\(.id) \(.run_attempt) \(.conclusion)"')
+                      if [ "$conclusion" != null ] && [ "$attempt" -gt "$seen" ]; then
+                          seen=$attempt
+                          echo "$(date -u +%T) attempt $attempt ended: $conclusion"
+                          if [ "$conclusion" != failure ]; then exit 0; fi
+                          RUN_ID=$RUN_ID bun scripts/ci-runs.ts macs
+                      fi
+                      sleep 20
+                  done
