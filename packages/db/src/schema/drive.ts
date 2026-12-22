@@ -139,9 +139,12 @@ export const driveNodes = pgTable(
             columns: [table.parentId, table.workspaceId],
             foreignColumns: [table.id, table.workspaceId],
         }), // no cascade: tombstones are removed leaves first
-        index('drive_nodes_parent_idx')
-            .on(table.parentId)
-            .where(sql`trashed_at is null`),
+        // Every row, and not only what is outside Trash: deleting a node looks for what is still in it.
+        index('drive_nodes_in_parent_idx').on(table.parentId),
+        // Deleting a version looks for the node it is the current one of.
+        index('drive_nodes_current_version_idx')
+            .on(table.currentVersionId)
+            .where(sql`current_version_id is not null`),
         // Unique: a change feed pages on change_seq alone, so two rows sharing one would let a
         // page end between them and the next page, asking for what follows, skip the other.
         uniqueIndex('drive_nodes_change_idx')

@@ -1,0 +1,112 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "4beb1917-7b22-4db2-a93c-0c977f25c36c",
+    "prevIds": ["c66a1930-ba5c-4c7d-8f33-c3338d699b08"],
+    "footprints": [
+        {
+            "statementType": "drop_index",
+            "statementTarget": ["index", "public", "drive_nodes", "drive_nodes_parent_idx"],
+            "writes": [
+                "s|idx|public.drive_nodes_parent_idx",
+                "n|idx|public.drive_nodes_parent_idx",
+                "e|idx|public.drive_nodes_parent_idx",
+                "n|rel|public.drive_nodes_parent_idx"
+            ],
+            "reads": [
+                "e|tbl|public.drive_nodes",
+                "n|sch|public",
+                "e|col|public.drive_nodes.parent_id"
+            ],
+            "sharedWrites": []
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_nodes", "drive_nodes_in_parent_idx"],
+            "writes": [
+                "s|idx|public.drive_nodes_in_parent_idx",
+                "n|idx|public.drive_nodes_in_parent_idx",
+                "e|idx|public.drive_nodes_in_parent_idx",
+                "n|rel|public.drive_nodes_in_parent_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_nodes.parent_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_nodes",
+                "drive_nodes_current_version_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_nodes_current_version_idx",
+                "n|idx|public.drive_nodes_current_version_idx",
+                "e|idx|public.drive_nodes_current_version_idx",
+                "n|rel|public.drive_nodes_current_version_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_nodes.current_version_id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "drive_nodes_in_parent_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "parent_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "drive_nodes_current_version_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "current_version_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "current_version_id is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "drop",
+            "key": "indexes\u0000[\"public\",\"drive_nodes_parent_idx\"]"
+        }
+    ]
+}

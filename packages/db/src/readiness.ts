@@ -11,7 +11,7 @@ import * as schema from './schema';
  */
 
 /* The newest migration this build knows; `readiness.test.ts` keeps it honest. */
-export const LATEST_MIGRATION = '20261222163738_keep_replaced_keys';
+export const LATEST_MIGRATION = '20261222180931_drive_node_references';
 
 /* Every application table, in name order. */
 export const APP_TABLES = Object.values(schema)

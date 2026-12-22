@@ -720,9 +720,10 @@ describe('deleting what was made, and nothing else', () => {
             await tx.execute(sql`select set_config('hushos.numbers_by_hand', 'on', true)`);
             const { rows: inside } = await tx.execute<{ id: string }>(sql`
                 insert into drive_nodes
-                select (jsonb_populate_record(n, jsonb_build_object(
-                    'id', gen_random_uuid(), 'change_seq', ${seq}::int + i))).*
-                from drive_nodes n, generate_series(1, ${count - 2}::int) i
+                select made.*
+                from drive_nodes n, generate_series(1, ${count - 2}::int) i,
+                    jsonb_populate_record(n, jsonb_build_object(
+                        'id', gen_random_uuid(), 'change_seq', ${seq}::int + i)) made
                 where n.id = ${one!.id}
                 returning id`);
             await tx.execute(
