@@ -165,8 +165,8 @@ const RESERVED = { used: 0n, reserved: MiB };
 const NOTHING = { used: 0n, reserved: 0n };
 const until = (answer: UploadLandedView | UploadRefusedView) =>
     new Date((answer as UploadRefusedView).data!.keptUntil!).getTime();
-const row = async (id: string) =>
-    (await driveRepository.getUpload(owner.workspaceId, id))! as driveRepository.UploadRow;
+const row = async (id: string, drive = owner) =>
+    (await driveRepository.getUpload(drive.workspaceId, id))! as driveRepository.UploadRow;
 
 const moved = async () => {
     await server.moveNode(owner.userId, owner.workspaceId, photos.id, {
@@ -283,11 +283,11 @@ describe('beginning', () => {
         expect(await storage()).toEqual({ used: MiB, reserved: MiB });
     });
 
-    test('its uploads last three days and their addresses half a day; one alone, as before', async () => {
+    test('its uploads last two and a half days and their addresses half a day; one alone, as before', async () => {
         const hours = (at: string) => Math.round((new Date(at).getTime() - Date.now()) / HOUR);
         const [answer] = await begin([await photo()]);
         const upload = begun(answer);
-        expect(hours(upload.expiresAt)).toBe(72);
+        expect(hours(upload.expiresAt)).toBe(60);
         expect(hours((answer as UploadBegunView).urlExpiresAt)).toBe(12);
         await server.uploadPartUrls(owner.userId, owner.workspaceId, upload.id, 1, 1);
         expect([...store.ttls]).toEqual([12 * 3600]);
@@ -771,13 +771,20 @@ describe('someone who left the family and only has a share of the folder now', (
                 shareEnvelope: randomBytes(4565),
             });
         const audience = yes(family);
-        const files = [await photo(summer, area, sam)];
-        const asked = { parentId: summer.id, audience, files };
+        const files = [await photo(summer, area, sam), await photo(summer, area, sam)];
+        const send = async (some: typeof files) =>
+            (
+                await server.beginUploads(sam.userId, area.workspaceId, {
+                    parentId: summer.id,
+                    audience,
+                    files: some,
+                })
+            ).results;
         return {
             area,
             audience,
-            begin: async () =>
-                (await server.beginUploads(sam.userId, area.workspaceId, asked)).results[0],
+            both: () => send(files),
+            begin: async () => (await send(files.slice(0, 1)))[0],
             leaves: async () => {
                 await shares(sam);
                 await shares(erik);
@@ -795,14 +802,14 @@ describe('someone who left the family and only has a share of the folder now', (
         expect(answer).not.toHaveProperty('data');
     });
 
-    test('as it finishes: kept, without who else can open it, and no guess gets it through', async () => {
+    test('as it finishes: kept, not said why, and no guess gets it through', async () => {
         const { area, audience, begin: beginTheirs, leaves, everyone } = await leaving();
         const { id } = begun(await beginTheirs());
         store.meanwhile = leaves;
-        expect(await complete(id, audience, area, sam)).toMatchObject({
-            code: 'audience-changed',
-            data: { audience: [] },
-        });
+        const answer = await complete(id, audience, area, sam);
+        expect(answer).toMatchObject({ code: 'not-found' });
+        expect(answer).not.toHaveProperty('data');
+        expect((await row(id, area)).refusedFor).toBe('audience');
         const digest = driveRepository.audienceDigest(everyone);
         expect(
             await driveRepository.startCompleting(
@@ -823,6 +830,24 @@ describe('someone who left the family and only has a share of the folder now', (
         expect(
             await driveRepository.attachUpload(area.workspaceId, id, { ...keys, audience: digest }),
         ).toEqual({ status: 'not-found' });
+    });
+
+    test('what is kept for them still counts toward their limit, though they aren’t told', async () => {
+        const { area, audience, both, leaves } = await leaving();
+        const [first, second] = (await both()).map((one) => begun(one).id) as [string, string];
+        await complete(first, yes(), area, sam);
+        await db.$client.query('update drive_uploads set reserved_bytes = $1 where id = $2', [
+            (10n * GiB).toString(),
+            first,
+        ]);
+        await db.$client.query(
+            'update workspace_storage set reserved_bytes = $1 where workspace_id = $2',
+            [(10n * GiB + MiB).toString(), area.workspaceId],
+        );
+        store.meanwhile = leaves;
+        expect(await complete(second, audience, area, sam)).toMatchObject({ code: 'not-found' });
+        expect(await driveRepository.getUpload(area.workspaceId, first)).toBeNull();
+        expect(await storage(area)).toEqual(RESERVED);
     });
 });
 
@@ -901,6 +926,20 @@ describe('new keys for a waiting upload', () => {
             { status: 'completed', published: false, node: { id: keys.node.id } },
         ]);
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+    });
+
+    test('past its time, new keys come too late, also before the job has run', async () => {
+        const id = await sent();
+        const now = await rekeyed();
+        await complete(id);
+        const upload = { id, audience: yes(), attach: await newKeys(id, now) };
+        const ends = (at: string) =>
+            db.$client.query(`update drive_uploads set expires_at = ${at} where id = $1`, [id]);
+        await ends('now()');
+        expect(await attach(upload)).toMatchObject([{ code: 'expired' }]);
+        expect(await shown()).toBe(0);
+        await ends(`now() + interval '1 minute'`);
+        expect(await attach(upload)).toMatchObject([{ status: 'completed' }]);
     });
 
     test('a key change and a new person together: new keys don’t get it past the question', async () => {

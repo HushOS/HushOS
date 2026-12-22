@@ -605,6 +605,7 @@ const audienceChanged = (audience: string[]) =>
     );
 /* One begun with an audience, finished without, or the other way round: no app of ours sends it. */
 const noAudience = () => new DriveError('invalid', 'This upload can’t be finished this way.', 409);
+const uploadExpired = () => new DriveError('expired', 'This upload expired. Start it again.', 409);
 /* As the API says AccessEndedError's `held` for Drive: here for an upload that was kept. */
 const paused = () =>
     new DriveError('held', 'A group manager has paused changes to this folder.', 403);
@@ -2154,7 +2155,7 @@ async function startCompletion({
         case 'aborted':
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':
-            throw new DriveError('expired', 'This upload expired. Start it again.', 409);
+            throw uploadExpired();
         case 'completed':
             return completed(started);
         case 'conflicted':
@@ -2309,6 +2310,8 @@ async function attachOne(
             throw noAudience();
         case 'audience-changed':
             throw audienceChanged(result.audience);
+        case 'expired':
+            throw uploadExpired();
         case 'not-conflicted':
             throw new DriveError('conflict', `This upload is ${result.uploadStatus}.`, 409, {
                 status: result.uploadStatus,
@@ -2465,6 +2468,8 @@ export async function beginUploads(
                 (row) => row.versionId === file.versionId && row.objectKey === key,
             );
             if (before) return { row: before };
+            // Only a new file: a new version is asked of the file as well as the folder, and one
+            // shared by itself always differs from `open`. beginUploadOnce asks that.
             if (changed && !node.existing) throw audienceChanged(open);
             return { asked, multipartId: await primaryStore().createMultipart(key) };
         }),
@@ -2483,8 +2488,7 @@ export async function beginUploads(
             // Sent already, or let go of since: nothing more to send.
             if (row.status !== 'open')
                 return { parts: [], urlExpiresAt: row.expiresAt.toISOString(), row };
-            if (row.expiresAt.getTime() <= Date.now())
-                throw new DriveError('expired', 'This upload expired. Start it again.', 409);
+            if (row.expiresAt.getTime() <= Date.now()) throw uploadExpired();
             return { ...(await presignParts(row, 1, BATCH_PART_URLS)), row };
         }),
     );

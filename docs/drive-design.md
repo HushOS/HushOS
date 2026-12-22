@@ -1211,9 +1211,10 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - It is kept for 72 hours from its first refusal, and a later refusal doesn't start that again. Its bytes stay reserved.
 - One account may have 10 GiB waiting so, over every drive. Past that the oldest are let go. The newest stays, however large.
 - A folder deleted for good, or access that ended, releases it as before.
+- What waits counts against whoever owns the folder's space, for all that time. So a person a manager has paused still takes up to 10 GiB of a family's storage (or one larger upload) until their time is up.
 - The expiry job leaves one alone until its time is up, also when the job itself was the one that found it refused.
 
-An upload begun in a batch may take 72 hours instead of 24. A server from before these routes answers them with 501.
+An upload begun in a batch may take 60 hours instead of 24. The store drops unfinished ones after 3 days, and ours must be over before that. One that is never finished holds its reservation for those 60 hours, two and a half times as long as a single one. A server from before these routes answers them with 501.
 
 #### Retries and purge
 
@@ -2034,7 +2035,7 @@ The store is the only copy of every file, and the ciphertext cannot be regenerat
 
 The worker is the first:
 
-- `drive.expire-uploads` aborts multipart uploads past their expiry, 24 hours or 72 for a batch's;
+- `drive.expire-uploads` aborts multipart uploads past their expiry, 24 hours or 60 for a batch's;
 - `drive.purge` removes trash and superseded versions past 30 days;
 - `drive.delete-objects` drains the deletion queue with retries.
 

@@ -3042,11 +3042,11 @@ export async function finishCompleting(
     asker?: string,
 ) {
     const move = await moveOfUpload(workspaceId, uploadId);
-    const outcome = await settlingPool(() =>
+    const { outcome, kept } = await settlingPool(() =>
         finishCompletingOnce(workspaceId, uploadId, storedSize, move, asker),
     );
     // What this one was answered is settled already; a failure here leaves too much until the next.
-    if ('keptUntil' in outcome)
+    if (kept)
         await dropOldestKept(uploadId).catch((error: unknown) =>
             log.warn({
                 message: 'Could not let go of refused uploads',
@@ -3071,19 +3071,24 @@ async function finishCompletingOnce(
             .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
-        if (!upload) return { status: 'not-found' as const };
+        if (!upload) return { outcome: { status: 'not-found' as const }, kept: false };
         const row = upload as UploadRow;
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const outcome = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
-        if (asks?.refused)
-            return outcome.status === 'held' && asks.refused === 'held'
-                ? outcome
-                : { status: asks.refused };
-        // Who else can open the folder is for its members: never someone who writes through a share.
-        if (outcome.status === 'audience-changed' && asks?.shareId !== null)
-            return { ...outcome, audience: [] };
-        return 'node' in outcome ? { ...outcome, shareId: asks?.shareId ?? null } : outcome;
+        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
+        const answer = () => {
+            if (asks?.refused)
+                return settled.status === 'held' && asks.refused === 'held'
+                    ? settled
+                    : { status: asks.refused };
+            // Whether others can open the folder is for its members: as begin answers someone who
+            // writes through a share.
+            if (settled.status === 'audience-changed' && asks && asks.shareId !== null)
+                return { status: 'not-found' as const };
+            return 'node' in settled ? { ...settled, shareId: asks?.shareId ?? null } : settled;
+        };
+        // Whether it was kept, whatever the answer says of it: its bytes count (dropOldestKept).
+        return { outcome: answer(), kept: 'keptUntil' in settled };
     });
 }
 
@@ -3455,6 +3460,9 @@ async function attachUploadOnce(
             (shareId !== null || (await uploaderOf(tx, row.versionId)) !== input.userId)
         )
             return { status: 'not-found' as const };
+        // Kept, and past its time: the expiry job is about to let it go, as startCompleting says.
+        if (row.refusedAt && row.expiresAt.getTime() <= Date.now())
+            return { status: 'expired' as const };
         /* Begin's question, asked again of the place it is published in; the upload stays as it is. */
         const openedUp = async (place: Walk) => {
             if (!input.audience) return null;

@@ -66,9 +66,10 @@ export const UPLOAD_TTL_HOURS = 24;
 export const PART_URL_TTL_SECONDS = 60 * 60;
 /*
  * The same for uploads begun in a batch, which a phone's system sends when it likes. The store
- * drops an unfinished upload 3 days after it began (scripts/garage-init.ts), so never longer.
+ * drops an unfinished upload 3 days after it began (scripts/garage-init.ts). Ours end
+ * half a day before that, in case it counts a day short: the parts must not go while we call it open.
  */
-export const QUEUED_UPLOAD_TTL_HOURS = 72;
+export const QUEUED_UPLOAD_TTL_HOURS = 60;
 export const QUEUED_PART_URL_TTL_SECONDS = 12 * 60 * 60;
 export const DOWNLOAD_URL_TTL_SECONDS = 60 * 60;
 export const SHARE_URL_TTL_SECONDS = 15 * 60;
