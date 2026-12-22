@@ -191,6 +191,8 @@ extension OnFakeDrive {
                 return try await slow.value
             }
             #expect(try await overtaken("read elsewhere") { try await vault.markerLooked() } == "first")
+            // Nor are its contacts put back for the push notices and pickers: the later ones may have removed somebody.
+            #expect(await vault.knownPins()["marker"] == nil)
             #expect(try await vault.markerLooked() == "read elsewhere")
             #expect(try await overtaken("read elsewhere again") { try await vault.markerNow() } == "read elsewhere again")
             older()

@@ -578,12 +578,14 @@ extension Vault {
         guard document || !kept.settingsDocument else { throw ContactError.message(SettingsMarks.rolledBack) }
         if let latestSettings, latestSettings.version > reply.version { return (latestSettings, latestSettings.version < kept.settings) }
         latestSettings = settings
+        // Late: the later ones, which another process read, may have removed somebody. Their names and pins aren't put back.
+        if reply.version < kept.settings { return (settings, late: true) }
         lastPins = settings.contacts
         // The names a push's notice may give a sharer, for the Notification Service Extension (PushContactNames).
         PushContactNames.remember(settings.contacts.values, session: session)
         // The area ledger takes the families' marks from every settings read, as the web's worker does.
         try? useForFamilies(settings)
-        return (settings, reply.version < kept.settings)
+        return (settings, late: false)
     }
 
     /*

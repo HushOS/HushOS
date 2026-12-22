@@ -267,7 +267,7 @@ class FamilyFixture(val server: FakeDrive) {
         pinAfter(emptyList(), accepted(rosters), checkedAt)
 
     /* A check of the family that ended without storing its guard (a newer list's, so nothing stored covers it): owed in `vault`'s session. */
-    fun leaveGuardOwed(vault: Vault): GuardDebt = vault.oweFamilyGuard(groupId).also { vault.familyGuardLeft(it, pin(listOf(r1, r2, r3))) }
+    fun leaveGuardOwed(vault: Vault): GuardDebt = vault.oweFamilyGuard(groupId).also { vault.familyGuardLeft(it, pin(listOf(r1, r2, r3)), accepted(listOf(r1, r2, r3)).pinHistory()) }
 
     /* The family's pin in the stored settings, as another device saved it. */
     fun storePin(pin: GroupPin) = server.editSettings { it.setGroupPin(groupId, pin) }

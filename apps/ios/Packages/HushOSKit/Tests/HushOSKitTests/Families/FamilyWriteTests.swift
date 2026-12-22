@@ -608,12 +608,13 @@ extension OnFakeDrive {
             let (named, first, second) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
             await vault.holdAsFamilyWorkspaces([named], of: first)
             await vault.holdAsFamilyWorkspaces([named], of: second)
-            await vault.oweFamilyGuard(second)
-            await #expect(throws: GuardError.unsaved) { try await vault.sendingIntoFamily(named) }
-            await vault.familyGuardKept(second)
-            await vault.oweFamilyGuard(first)
-            await #expect(throws: GuardError.unsaved) { try await vault.sendingIntoFamily(named) }
-            await vault.familyGuardKept(first)
+            let (pin, history) = (try family.pin(through: [family.r1, family.r2]), try family.chain(through: [family.r1, family.r2]).pinHistory())
+            for groupId in [second, first] {
+                let debt = await vault.oweFamilyGuard(groupId)
+                await vault.familyGuardLeft(debt, pin, of: history)
+                await #expect(throws: GuardError.unsaved) { try await vault.sendingIntoFamily(named) }
+                await vault.familyGuardKept(debt)
+            }
             try await vault.sendingIntoFamily(named)
         }
 
@@ -914,11 +915,12 @@ extension OnFakeDrive {
             let vault = phone.vault
             let named = UUID().uuidString.lowercased()
             await vault.holdAsFamilyWorkspaces([named], of: family.groupId)
-            await vault.oweFamilyGuard(family.groupId)
+            let debt = await vault.oweFamilyGuard(family.groupId)
+            await vault.familyGuardLeft(debt, try family.pin(through: [family.r1, family.r2]), of: try family.chain(through: [family.r1, family.r2]).pinHistory())
             server.clearRequests()
             await #expect(throws: GuardError.unsaved) { _ = try await vault.api.trash(nodeId: family.fileId, workspaceId: named) }
             #expect(server.writes.isEmpty)
-            await vault.familyGuardKept(family.groupId)
+            await vault.familyGuardKept(debt)
         }
 
         /*
@@ -1130,11 +1132,13 @@ extension OnFakeDrive {
             _ = try await phone.vault.children(of: family.rootId)
             server.clearRequests()
             let (vault, root) = (phone.vault, family.rootId)
-            _ = await vault.beginGuardTurn(family.groupId)
+            let debt = await vault.oweFamilyGuard(family.groupId)
             let write = Task { try await vault.createFolder(in: root, name: "Trips") }
             try await Task.sleep(for: .milliseconds(200))
             #expect(server.writes.isEmpty, "a write went out before the family's guard was stored: \(server.writes)")
-            await vault.endGuardTurn(family.groupId, kept: stored)
+            // Couldn't be stored: a newer member list's, which nothing kept here covers.
+            let newer = [family.r1, family.r2, family.r3]
+            if stored { await vault.familyGuardKept(debt) } else { await vault.familyGuardLeft(debt, try family.pin(through: newer), of: try family.chain(through: newer).pinHistory()) }
             let ended = ContinuousClock.now
             if stored {
                 #expect(try await write.value.name == "Trips")
@@ -1143,6 +1147,30 @@ extension OnFakeDrive {
                 #expect(server.writes.isEmpty)
             }
             #expect(ContinuousClock.now - ended < .seconds(5))
+        }
+
+        /*
+         * Two checks of the family at once: the first commits nothing and ends after the second committed a newer member
+         * list whose guard couldn't be stored. Writes stay held until a stored guard covers that list, and one that doesn't
+         * lets nothing go. Fails if one check's end takes down what another owes.
+         */
+        @Test func aCheckThatEndsNeverLetsGoOfWhatAnotherOwes() async throws {
+            let family = try FamilyFixture()
+            let two = [family.r1, family.r2], three = [family.r1, family.r2, family.r3]
+            let server = family.server(chain: two, pin: try family.pin(through: two))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            let first = await vault.oweFamilyGuard(family.groupId), second = await vault.oweFamilyGuard(family.groupId)
+            await vault.familyGuardLeft(second, try family.pin(through: three), of: try family.chain(through: three).pinHistory())
+            await vault.familyGuardKept(first)
+            await #expect(throws: GuardError.unsaved) { try await vault.requireGuardKept(family.workspaceId) }
+            // A later check stores the newer list's guard: both are covered.
+            let third = await vault.oweFamilyGuard(family.groupId)
+            try await vault.keepFamilyGuard(family.groupId, try family.pin(through: three), of: try family.chain(through: three).pinHistory())
+            await vault.familyGuardKept(third)
+            try await vault.requireGuardKept(family.workspaceId)
         }
 
         /*
@@ -1158,7 +1186,7 @@ extension OnFakeDrive {
             _ = try await phone.vault.children(of: family.rootId)
             server.clearRequests()
             await phone.vault.setGuardWait(.milliseconds(50))
-            _ = await phone.vault.beginGuardTurn(family.groupId)
+            _ = await phone.vault.oweFamilyGuard(family.groupId)
             await #expect(throws: GuardError.late) { _ = try await phone.vault.createFolder(in: family.rootId, name: "Trips") }
             #expect(server.writes.isEmpty)
         }

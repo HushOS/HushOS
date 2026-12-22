@@ -119,19 +119,19 @@ extension OnFakeDrive {
                                       name: "Rye.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
             let uploads = queue(phone)
 
-            _ = await phone.vault.beginGuardTurn(family.groupId)
+            let first = await phone.vault.oweFamilyGuard(family.groupId)
             guard case .retry(GuardError.late) = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not kept for later"); return }
             #expect(server.allBegins.isEmpty)
-            await phone.vault.endGuardTurn(family.groupId, kept: true)
+            await phone.vault.familyGuardKept(first)
             guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: phone.vault)
             let id = try #require(upload.sealed).uploadId
 
-            _ = await phone.vault.beginGuardTurn(family.groupId)
+            let second = await phone.vault.oweFamilyGuard(family.groupId)
             guard case .retry(GuardError.late) = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("its finish wasn't kept for later"); return }
             #expect(upload.sealed?.uploadId == id && !server.requested("/api/drive/uploads/\(id)/abort", method: "POST"))
             #expect(server.count("/api/drive/uploads/\(id)/complete", method: "POST") == 0)
-            await phone.vault.endGuardTurn(family.groupId, kept: true)
+            await phone.vault.familyGuardKept(second)
             guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("not landed"); return }
             #expect(server.allBegins.count == 1)
         }

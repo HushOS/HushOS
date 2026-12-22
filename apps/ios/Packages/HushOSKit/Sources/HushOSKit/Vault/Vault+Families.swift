@@ -484,33 +484,52 @@ extension Vault {
     }
 
     private func guardStoring(_ id: String) -> Bool {
-        if familyGuardTurns.isEmpty { return false }
+        let running = Set(familyGuardDebts.filter { $0.value.left == nil }.map(\.key.groupId))
+        if running.isEmpty { return false }
         guard isFamilyWorkspace(id) || heldAreaGroups[id] != nil else { return false }
         let groups = (heldAreaGroups[id] ?? []).union(familyAreaGroup[id].map { [$0] } ?? [])
         // A family folder whose family isn't known here is held by any family's guard (`requireGuardKept`).
-        return groups.isEmpty || groups.contains { familyGuardTurns[$0] != nil }
+        return groups.isEmpty || !groups.isDisjoint(with: running)
     }
 
-    /* A check of the family is about to commit: the barrier goes up, and writes into it wait until `endGuardTurn`. Whether it was up already. */
-    func beginGuardTurn(_ groupId: String) -> Bool {
-        familyGuardTurns[groupId.lowercased(), default: 0] += 1
-        return oweFamilyGuard(groupId)
+    /*
+     * Raised before an acceptance of `groupId` commits: this acceptance's own debt, ended by it alone (`familyGuardKept`,
+     * `familyGuardLeft`). Two checks of a family overlap (FamilySync is re-entrant), and one that ends says nothing of the other.
+     */
+    func oweFamilyGuard(_ groupId: String) -> GuardDebt {
+        let debt = GuardDebt(groupId: groupId.lowercased())
+        familyGuardDebts[debt] = .running
+        return debt
     }
 
-    /* That check is over: its guard is stored, or it committed nothing (`kept`: the barrier comes down), or it couldn't be. */
-    func endGuardTurn(_ groupId: String, kept: Bool) {
-        let id = groupId.lowercased()
-        let left = (familyGuardTurns[id] ?? 1) - 1
-        familyGuardTurns[id] = left > 0 ? left : nil
-        if kept { familyGuardKept(id) }
+    /*
+     * This acceptance's guard is stored (or it handed none back, or it never committed): its debt goes, and so does any left
+     * owed that the guard now stored covers. Never another acceptance's that still runs.
+     */
+    func familyGuardKept(_ debt: GuardDebt) async {
+        familyGuardDebts[debt] = nil
+        guard familyGuardDebts.contains(where: { $0.key.groupId == debt.groupId && $0.value.left != nil }),
+              case .held(let stored) = await heldFamilyGuard(debt.groupId) else { return }
+        for case (let other, .left(let pin, let history)) in familyGuardDebts where other.groupId == debt.groupId {
+            if Self.guardCovers(debt.groupId, stored, pin, history) { familyGuardDebts[other] = nil }
+        }
     }
 
-    /* Raised before an acceptance of `groupId` commits; whether it was raised already (an earlier guard still owed). */
-    @discardableResult
-    func oweFamilyGuard(_ groupId: String) -> Bool { !familyGuardOwed.insert(groupId.lowercased()).inserted }
+    /* The guard this acceptance's core handed back couldn't be stored: it stays owed, the barrier up, until a stored one covers it. */
+    func familyGuardLeft(_ debt: GuardDebt, _ pin: GroupPin, of history: PinHistory) { familyGuardDebts[debt] = .left(pin, history) }
 
-    /* The guard an acceptance handed back is stored (or there was none): writes into the family go on. */
-    func familyGuardKept(_ groupId: String) { familyGuardOwed.remove(groupId.lowercased()) }
+    /* The core let go of the family: what was left owed is owed no more (nothing is written under its chains). */
+    func familyGuardsForgotten(_ groupId: String) {
+        familyGuardDebts = familyGuardDebts.filter { $0.key.groupId != groupId.lowercased() || $0.value.left == nil }
+    }
+
+    private static func guardCovers(_ groupId: String, _ stored: GroupPin, _ owed: GroupPin, _ history: PinHistory) -> Bool {
+        switch try? mergePin(groupId: groupId, current: stored, next: owed, history: history, opened: []) {
+        case .behind?: true
+        case .merged(let pin)?: !pinAhead(current: stored, next: pin)
+        case .conflict?, nil: false
+        }
+    }
 
     /* The key of a family folder node a write puts something under (its metadata, a version), at the epoch it was opened at. */
     func writableKey(of item: Opened) async throws -> Data {
@@ -583,4 +602,17 @@ enum WriteIntent {
     @TaskLocal static var entry: WriteEntry?
     static func record(_ workspaceId: String, family: Bool) { entry?.record(workspaceId, family: family) }
     static func decision(_ workspaceId: String) -> Bool? { entry?.decision(workspaceId) }
+}
+
+/* One acceptance's guard debt: raised before its core commits, and that acceptance's alone to end. */
+struct GuardDebt: Hashable, Sendable {
+    let groupId: String
+    private let id = UUID()
+
+    enum Standing: Sendable {
+        case running
+        /* The guard its core handed back and couldn't be stored, with its chain's history: owed until a stored guard covers it. */
+        case left(GroupPin, PinHistory)
+        var left: GroupPin? { if case .left(let pin, _) = self { pin } else { nil } }
+    }
 }
