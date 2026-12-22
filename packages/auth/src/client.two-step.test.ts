@@ -1148,7 +1148,7 @@ describe.each(['recovery-key', 'master-key'] as const)(
         const notRotated =
             action === 'master-key'
                 ? 'Nothing changed. Your recovery phrase is still the same. Try again.'
-                : 'Nothing changed. Your recovery phrase is still the same. Try again.';
+                : 'Your recovery phrase wasn’t replaced. The one you have still works. Try again.';
 
         test('only a refusal in the server’s own words says nothing changed: then no new words are handed over, and nothing is cleared', async () => {
             const { change, reached } = rotating({
