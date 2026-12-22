@@ -769,7 +769,9 @@ class FakeDrive : AutoCloseable {
                 send(exchange, 404, JSONObject().put("message", "No such route here: $method $path"))
             } else send(exchange, reply.first, reply.second)
         } catch (error: Throwable) {
-            unknown.add("$method $path threw $error")
+            // Not an I/O error: the connection went while this answered. A test can end once the app has read the status, and
+            // stop the server before the body is written.
+            if (error !is java.io.IOException) unknown.add("$method $path threw $error")
             failed(error)
             send(exchange, 500, JSONObject().put("message", error.toString()))
         }
