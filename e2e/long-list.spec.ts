@@ -414,23 +414,29 @@ test('the grid draws only the tiles near the screen, each placed in the whole li
 
 test('as Info opens and closes, the item it is about stays where it is, and the top does when that is off screen', async () => {
     const sheet = '[data-scroll-restoration-id="app-sheet"]';
-    /* The items wholly on screen, in order, by name. */
-    const whole = () =>
-        page.evaluate((sheet) => {
-            const box = document.querySelector(sheet)!.getBoundingClientRect();
-            return [...document.querySelectorAll<HTMLElement>('[data-node-id]')]
-                .filter((item) => {
-                    const rect = item.getBoundingClientRect();
-                    return rect.top >= box.top && rect.bottom <= box.bottom;
-                })
-                .map((item) => {
-                    // A tile's button is named by its label, a row's link by its words.
-                    const named = item.querySelector('[data-row-name]')!;
-                    return Number(
-                        (named.getAttribute('aria-label') ?? named.textContent!).slice(4),
-                    );
-                });
-        }, sheet);
+    /* The items on screen, in order, by name: those with at least `part` of them showing. */
+    const showing = (part: number) =>
+        page.evaluate(
+            ({ sheet, part }) => {
+                const box = document.querySelector(sheet)!.getBoundingClientRect();
+                return [...document.querySelectorAll<HTMLElement>('[data-node-id]')]
+                    .filter((item) => {
+                        const rect = item.getBoundingClientRect();
+                        const shown =
+                            Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
+                        return shown >= rect.height * part - 0.5;
+                    })
+                    .map((item) => {
+                        // A tile's button is named by its label, a row's link by its words.
+                        const named = item.querySelector('[data-row-name]')!;
+                        return Number(
+                            (named.getAttribute('aria-label') ?? named.textContent!).slice(4),
+                        );
+                    });
+            },
+            { sheet, part },
+        );
+    const whole = () => showing(1);
     const topOf = (index: number) =>
         row(page, index).evaluate(
             (item, sheet) =>
@@ -503,6 +509,23 @@ test('as Info opens and closes, the item it is about stays where it is, and the 
         const first = (await whole()).at(-1)!;
         await pick(first);
         await staysPut(first);
+        // Let go of while Info is open, it is held no longer: the top of the screen is, as Info closes.
+        await scrollTo(1 / 2);
+        await pick((await whole()).at(-1)!);
+        await page.keyboard.press('i');
+        await expect.poll(columns).toBeLessThan(wide);
+        await settledItems(page);
+        await page.keyboard.press('Escape');
+        await expect(selection(page)).toHaveCount(0);
+        const top = (await showing(1 / 2))[0]!;
+        const was = await topOf(top);
+        await page.keyboard.press('i');
+        await expect.poll(columns).toBe(wide);
+        await settledScroll(page);
+        await settledItems(page);
+        expect(Math.abs((await topOf(top)) - was)).toBeLessThan(20);
+        await scrollTo(0);
+        await pick(first);
         // Scrolled away from the tile picked, the first one on screen keeps its place instead.
         await scrollTo(1 / 2);
         await expect(selection(page)).toBeVisible();
@@ -634,6 +657,53 @@ test('at a phone’s width the window scrolls and the rows drawn follow it', asy
         await expect(row(page, 0)).toHaveCount(0);
     } finally {
         await page.setViewportSize(size);
+    }
+});
+
+test('a window made as narrow as a phone puts Info away and keeps what is on screen, not the item picked far above', async () => {
+    await reset(page);
+    const size = page.viewportSize()!;
+    const info = page.locator('[data-details]');
+    await page.getByRole('button', { name: 'Show as grid' }).click();
+    try {
+        await expect(rows(page).first()).toBeVisible();
+        await nameOf(page, 0).click();
+        await expect(row(page, 0)).toHaveAttribute('data-selected', 'true');
+        await page.keyboard.press('i');
+        await expect(info).toHaveCount(1);
+        await page.evaluate(() => {
+            const sheet = document.querySelector('[data-scroll-restoration-id="app-sheet"]')!;
+            sheet.scrollTop = sheet.scrollHeight / 2;
+        });
+        await settledScroll(page);
+        await settledItems(page);
+        // The first tile wholly on screen.
+        const seen = await page.evaluate(() => {
+            const { top } = document
+                .querySelector('[data-scroll-restoration-id="app-sheet"]')!
+                .getBoundingClientRect();
+            return Number(
+                [...document.querySelectorAll<HTMLElement>('[data-node-id]')]
+                    .find((item) => item.getBoundingClientRect().top >= top)!
+                    .querySelector('[data-row-name]')!
+                    .getAttribute('aria-label')!
+                    .slice(4),
+            );
+        });
+        // Below md the window scrolls rather than the app's sheet, from its own top, where the
+        // item picked is.
+        await page.setViewportSize({ width: 390, height: size.height });
+        await expect(info).toHaveCount(0);
+        await settledItems(page);
+        await expect(row(page, seen)).toBeInViewport();
+        await expect(row(page, 0)).not.toBeInViewport();
+    } finally {
+        // Info comes back with the room for it; before that the key would open it as a dialog.
+        await page.setViewportSize(size);
+        await expect(info).toHaveCount(1);
+        await page.keyboard.press('i');
+        await expect(info).toHaveCount(0);
+        await page.getByRole('button', { name: 'Show as list' }).click();
     }
 });
 
