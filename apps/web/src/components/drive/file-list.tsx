@@ -877,7 +877,7 @@ export const LIST_COLUMN = {
     size: 'hidden @min-[52rem]/list:table-cell',
     changedAlone: 'hidden @min-[34rem]/list:table-cell',
     sizeAlone: 'hidden @min-[41rem]/list:table-cell',
-    tags: '@min-[58rem]/list:flex-row @min-[58rem]/list:items-center @min-[58rem]/list:justify-start @min-[58rem]/list:gap-2.5',
+    tags: '@min-[58rem]/list:flex-row @min-[58rem]/list:items-center @min-[58rem]/list:justify-start @min-[58rem]/list:gap-2.5 @min-[58rem]/list:pr-4',
 } as const;
 
 /*
@@ -901,7 +901,7 @@ export function useListColumns(element: HTMLElement | null, alone: boolean) {
         /* RowName's `tagsClass`, the same way. */
         tags:
             rem === null || rem >= (alone ? 47 : 58)
-                ? 'flex-row items-center justify-start gap-2.5'
+                ? 'flex-row items-center justify-start gap-2.5 pr-4'
                 : '',
     };
 }
