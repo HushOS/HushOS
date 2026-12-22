@@ -477,10 +477,18 @@ class FamiliesModelRacesTest {
         val open = host.vault!!.listChildren(family.rootId, family.workspaceId).single { it.id == trips }
         assertFalse(model.waiting(open))
         family.replaceKeys()
-        runBlocking { model.refreshFamilies(force = true) }
-        assertTrue("the change hasn't reached it", model.waiting(open))
-        server.rekeyedElsewhere(family.rootId, trips)
-        host.vault!!.listChildren(trips, family.workspaceId)
-        assertFalse("judged by the row it was opened with", model.waiting(open))
+        // The check starts this phone's own walk too, which re-keys the folder and drops its row to be read again: held, so
+        // the only re-key is the other device's, whenever the walk would have come to it.
+        val walk = CountDownLatch(1)
+        server.beforeAnswer = { method, path -> if (method == "GET" && path == "drive/nodes/${family.rootId}/rotation/work") walk.await(30, TimeUnit.SECONDS) }
+        try {
+            runBlocking { model.refreshFamilies(force = true) }
+            assertTrue("the change hasn't reached it", model.waiting(open))
+            server.rekeyedElsewhere(family.rootId, trips)
+            host.vault!!.listChildren(trips, family.workspaceId)
+            assertFalse("judged by the row it was opened with", model.waiting(open))
+        } finally {
+            walk.countDown()
+        }
     }
 }
