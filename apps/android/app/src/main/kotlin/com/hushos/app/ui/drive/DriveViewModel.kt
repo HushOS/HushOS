@@ -4738,7 +4738,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (ownDrive(folder) || family != null) {
                 // Queued: it waits for a network and finishes even if the app is closed; the panel shows it.
                 val job = com.hushos.app.data.TransferQueue.upload(context, staged.first, name, staged.third, folder, item.replacing?.id, family,
-                    pick?.from?.api?.session ?: Shared.session(context))
+                    pick?.from?.api?.session ?: Shared.session(context), item.replacing?.node?.currentVersion?.id)
                 if (item.replacing == null) pendingUploads.claim(job, folder, name)
                 if (name != item.name) pick?.renamed?.add(item.name to name)
                 // The queue moved the copy into its own folder; the one it was staged in is empty now.

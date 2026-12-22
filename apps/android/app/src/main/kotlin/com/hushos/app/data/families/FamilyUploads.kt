@@ -1,9 +1,12 @@
 package com.hushos.app.data.families
 
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeyChangeConflict
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
@@ -24,6 +27,8 @@ object FamilyUploads {
     const val GAVE_UP = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     const val GAVE_UP_OWN = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     const val GIVE_UP_MS = 30 * 60 * 1000L
+    /* A replacement whose file someone gave a newer version meanwhile (the web's VERSION_MOVED, iOS's KeyChangeWait.versionMoved). */
+    const val VERSION_MOVED = "This file changed before it was uploaded. Upload it again to replace the newer version."
 
     private const val KEY_CHANGE_PENDING = "This folder’s keys changed: the key change has not reached it yet."
     private const val OLDER_WORKSPACE_KEY = "This folder was wrapped under an older workspace key."
@@ -83,31 +88,57 @@ object FamilyUploads {
      * and listed afresh on every look (a key change finishing between looks re-keys it; a row held from an earlier look
      * would be refused for good): where this vault last saw it, else the folder it was queued from, else where the feed
      * puts it (another member moved it, and those folders may be gone or in the trash). A new file goes into its folder.
+     * `chosen` hears the file found before anything is sent (`notMoved`).
      */
     fun upload(vault: Vault, groupId: String, workspaceId: String, file: File, name: String, mime: String?, folderId: String, replacingId: String?,
-               job: String, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
+               job: String, chosen: (Opened) -> Unit = {}, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
         open(vault, groupId, workspaceId, folderId.takeIf { replacingId == null })
         val replacing = replacingId?.let { id ->
             val last = vault.item(workspaceId, id)?.node?.parentId
             listedIn(vault, workspaceId, last, id) ?: listedIn(vault, workspaceId, folderId.takeIf { it != last }, id)
                 ?: relocated(vault, workspaceId, id) ?: throw NotFound("This item no longer exists.")
-        }
+        }?.also(chosen)
         return vault.upload(file, name, mime, folderId, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+    }
+
+    /*
+     * `given`, a file of this account's own (or a share's), as the server serves it now, never the row held here: in its folder,
+     * else where the change feed has it since (another device moved it). A key change between two looks re-keys it, and the row
+     * held would be refused for good.
+     */
+    fun served(vault: Vault, given: Opened): Opened {
+        val ws = given.node.workspaceId
+        val gone = { NotFound("This item no longer exists.") }
+        listedIn(vault, ws, given.node.parentId, given.id)?.let { return it }
+        if (!ws.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
+        vault.sync()
+        val moved = vault.item(ws, given.id)?.node?.parentId?.takeIf { it != given.node.parentId } ?: throw gone()
+        return listedIn(vault, ws, moved, given.id) ?: throw gone()
+    }
+
+    /*
+     * Refuses a replacement of any version but the one the person chose to replace: someone's newer one is never written over
+     * unseen. Its own words, never the server's `stale`, which a waiting upload takes for a key change (`waits`).
+     */
+    fun notMoved(found: Opened, chosen: String) {
+        if (found.node.currentVersion?.id != chosen) throw Refused("Something changed", VERSION_MOVED)
     }
 
     /* A folder the server says is gone or in the trash: it holds nothing to look for (never the network's failure). */
     fun folderGone(error: Throwable): Boolean = error is NotFound || (error is ApiError && (error.status == 404 || error.code == "trashed"))
 
-    /* `nodeId` as `folderId`, listed through the ledger now, holds it; null when it doesn't, or the folder is gone or in the trash. */
+    /* `nodeId` as `folderId`, listed by the server now, holds it; null when it doesn't, or the folder is gone or in the trash. */
     private fun listedIn(vault: Vault, workspaceId: String, folderId: String?, nodeId: String): Opened? {
         folderId ?: return null
         val listed = try {
-            vault.listChildren(folderId, workspaceId)
+            vault.list(folderId, workspaceId, fresh = true)
         } catch (error: Exception) {
             if (folderGone(error)) return null
             throw error
         }
-        return listed.firstOrNull { it.id.equals(nodeId, ignoreCase = true) && it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
+        // There, and not opening here: never said as gone.
+        if (listed.unread.any { it.id.equals(nodeId, ignoreCase = true) }) throw ItemUnreadable()
+        return listed.rows.firstOrNull { it.id.equals(nodeId, ignoreCase = true) && it.node.workspaceId.equals(workspaceId, ignoreCase = true) }
     }
 
     /*

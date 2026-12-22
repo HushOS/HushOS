@@ -453,13 +453,15 @@ final class BackgroundTransfers {
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
-                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
+                replacingVersionId: record.replacingVersionId, thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory, since: record.keyChangeSince
             )
         }
         switch look {
-        case .waits(let since):
-            // Counted, so the next pass comes by itself (`scheduleRetry`).
-            update(record.id) { $0.keyChangeSince = since; $0.failures += 1 }
+        case .waits(let since, let replacing):
+            // Counted, so the next pass comes by itself (`scheduleRetry`). A wait that begins, and the version it goes over, reach
+            // the disk now: the rest of the pass may be long, and the app ended in it would start the wait over.
+            update(record.id) { $0.keyChangeSince = since; $0.replacingVersionId = replacing; $0.failures += 1 }
+            if record.keyChangeSince != since || record.replacingVersionId != replacing { save() }
         case .sealed(let sealed):
             // The looks of a wait are no failures of the parts, which have a limit of their own.
             update(record.id) { $0.sealed = sealed; $0.state = .sending; $0.keyChangeSince = nil; $0.failures = 0 }

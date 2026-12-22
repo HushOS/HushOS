@@ -490,6 +490,75 @@ class UploadWorkerTest {
         assertNotNull("the wait wasn't the job's own", waits.since(worker))
     }
 
+    /* A job of the account's own drive as WorkManager would start it, replacing `replacing` over `version` when given. */
+    private fun ownWorker(id: UUID, replacing: String?, version: String?): UploadWorker {
+        val request = TransferQueue.uploadRequest(id, staged(id), "text/plain", server.root, replacing, null,
+            session = TransferQueue.accountTag(Shared.session(app)!!), replacingVersion = version)
+        JobNames.of(app).put(id.toString(), "Plan.txt")
+        return TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+    }
+
+    /*
+     * A queued replacement whose file has a newer version by the time it runs fails without writing over it, and so does its
+     * Retry: the version the person chose is in the job, in its failed row and in the job the Retry queues. Fails if any of
+     * them drops it and the next run replaces whatever the server holds.
+     */
+    @Test
+    fun aReplacementsChosenVersionOutlivesItsFailureAndItsRetry() {
+        val file = server.file(server.root, "Plan.txt", ByteArray(64) { 1 })
+        val chosen = server.node(file).version!!.id
+        server.newVersion(file, "theirs".toByteArray())
+        val theirs = server.node(file).version!!.id
+        val id = UUID.randomUUID()
+        assertTrue(run(ownWorker(id, file, chosen)) is ListenableWorker.Result.Failure)
+        val row = FailedTransfers.of(app).all().single { it.id == id.toString() }
+        assertEquals(FamilyUploads.VERSION_MOVED, row.reason)
+        val before = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().map { it.id }.toSet()
+        assertTrue(TransferQueue.retry(app, row))
+        val again = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().single { it.id !in before }
+        // The input WorkManager stored for it, which its WorkInfo doesn't show (its database's supertype is on no class path here).
+        val works = WorkManager.getInstance(app).let { it.javaClass.getMethod("getWorkDatabase").invoke(it)!! }
+        val specs = works.javaClass.getMethod("workSpecDao").apply { isAccessible = true }.invoke(works)!!
+        val spec = specs.javaClass.getMethod("getWorkSpec", String::class.java).apply { isAccessible = true }.invoke(specs, again.id.toString()) as androidx.work.impl.model.WorkSpec
+        val retried = TestListenableWorkerBuilder<UploadWorker>(app).setId(again.id).setInputData(spec.input).setTags(again.tags.toList()).build()
+        assertTrue(run(retried) is ListenableWorker.Result.Failure)
+        assertEquals("the other person's version was replaced", theirs, server.node(file).version!!.id)
+        assertEquals(0, begins())
+    }
+
+    /*
+     * The account signs out, and another signs in, while an upload's begin is being refused for a key change: the wait is not
+     * written into the next account's files, and nothing more is sent. Fails if the wait is marked whichever account is there.
+     */
+    @Test
+    fun aWaitThatBeginsAsTheAccountLeavesWritesNothingForTheNextOne() {
+        val id = UUID.randomUUID()
+        val job = ownWorker(id, null, null)
+        val inner = server.extraRoutes!!
+        // A second begin, which must never come, is refused for good, so a job that went on ends and is seen.
+        var refused = 0
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) {
+                if (refused++ == 0) 409 to org.json.JSONObject().put("code", "rotating").put("message", "Keys are changing.")
+                else 400 to org.json.JSONObject().put("message", "Invalid upload.")
+            } else inner(method, segments, query, body)
+        }
+        var left = false
+        server.beforeAnswer = { method, path ->
+            if (!left && method == "POST" && path == "drive/uploads") {
+                left = true
+                Shared.clearSession(app)
+                AccountStore(app.filesDir, app.cacheDir, app.noBackupFilesDir).wipe()
+                Shared.writeSession(app, Shared.Session(server.origin, "another-token", UUID.randomUUID().toString(), "sam@example.org"))
+            }
+        }
+        run(job)
+        assertTrue(left)
+        assertEquals("the old account's wait was written for the new one", null, KeyChangeWaits.of(app).since(id.toString()))
+        assertEquals(1, begins())
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+    }
+
     /*
      * #251 last pass: a job's account signs out, and another signs in, while the job's abort is on its way (its first
      * sweep). The job finds the family gone and ends, but writes nothing for the account that left: the new account's

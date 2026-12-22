@@ -561,6 +561,33 @@ class FamilyUploadsTest {
     }
 
     /*
+     * Another member saves a newer version of a family's file while a replacement of it waits out a key change, and the app is
+     * killed there: the next run never writes over it, and says why. Fails if each look replaces whichever version it finds.
+     */
+    @Test
+    fun aVersionAnotherMemberSavedDuringTheWaitIsNeverReplaced() {
+        val vault = job()
+        val original = upload(vault)
+        val chosen = server.node(original.id).version!!.id
+        val job = UUID.randomUUID().toString()
+        val familyOf = TransferQueue.Family(family.groupId, family.workspaceId)
+        fun replace(vault: Vault, pause: (Long) -> Unit) = TransferQueue.runUpload(app, vault, job, local("Notes.txt", "mine"), "Notes.txt", "text/plain", family.rootId, original.id,
+            familyOf, com.hushos.app.data.KeyChangeWaits.of(app), pause = pause, waiting = {}, progress = {})
+        answering(1, { method, segments -> method == "POST" && segments == listOf("drive", "uploads") }) {
+            server.newVersion(original.id, "theirs".toByteArray())
+            409 to org.json.JSONObject().put("code", "rotating").put("message", "This folder’s keys are changing. Try again in a moment.")
+        }
+        assertThrows(Killed::class.java) { replace(vault) { throw Killed() } }
+        val theirs = server.node(original.id).version!!.id
+        assertTrue(theirs != chosen)
+        val sent = begins()
+        val error = assertThrows(Exception::class.java) { replace(job()) {} }
+        assertEquals(FamilyUploads.VERSION_MOVED, com.hushos.app.data.platform.Problems.of(error).body)
+        assertEquals("the other member's version was replaced", theirs, server.node(original.id).version!!.id)
+        assertEquals(sent, begins())
+    }
+
+    /*
      * #251 review 6, item 3: the app's sync wiped the family, then the process died before the family's queued uploads
      * ended, so no device record is left and route 2 no longer lists it. The job asks route 5 about its family directly: a
      * dropped route is the network's, not-member ends the upload as a removal, and its reservation settles through the

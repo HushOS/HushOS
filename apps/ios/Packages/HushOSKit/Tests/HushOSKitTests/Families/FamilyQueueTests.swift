@@ -202,6 +202,24 @@ extension OnFakeDrive {
         }
 
         /*
+         * Another member saved a newer version of the file than the one the person chose to replace: nothing is sent,
+         * whether or not the upload waited for a key change. Fails if it goes over their version.
+         */
+        @Test(arguments: [false, true]) func aNewerVersionThanTheChosenOneIsNeverReplaced(waited: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let directory = try queued(Data("Rye bread.".utf8))
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "Recipes.txt", mime: "text/plain", replacingId: family.fileId, replacingVersionId: UUID().uuidString.lowercased())
+            if waited { upload.keyChangeSince = Date() }
+            guard case .failed(let error) = await queue(phone).seal(&upload, in: directory, thumbnail: nil) else { Issue.record("it went"); return }
+            #expect(error.localizedDescription == KeyChangeWait.versionMoved)
+            #expect(server.allBegins.isEmpty)
+        }
+
+        /*
          * A group manager paused this member's writes: the server answers 403 `forbidden`. The begin
          * and the completion each fail with the server's words, at once, never retried (an expired
          * part address shares the status, without a code); the plaintext stays for Retry. Fails if

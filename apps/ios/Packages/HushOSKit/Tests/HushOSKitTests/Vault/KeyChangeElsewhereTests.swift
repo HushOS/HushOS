@@ -54,12 +54,87 @@ extension OnFakeDrive {
     }
 
     /* What the queue's look at one file of its own came to (`Vault.sealQueued`); nil when it sealed it. */
-    func look(_ vault: Vault, _ content: URL, in folder: String, replacing: String? = nil, since: Date?, now: Date) async throws -> Date? {
-        switch try await vault.sealQueued(fileURL: content, name: "late.txt", mime: "text/plain", in: folder, replacingId: replacing, thumbnail: nil,
-                                          into: content.deletingLastPathComponent(), since: since, now: { now }) {
+    func look(_ vault: Vault, _ content: URL, in folder: String, replacing: String? = nil, over version: String? = nil, since: Date?, now: Date) async throws -> Date? {
+        switch try await vault.sealQueued(fileURL: content, name: "late.txt", mime: "text/plain", in: folder, replacingId: replacing, replacingVersionId: version,
+                                          thumbnail: nil, into: content.deletingLastPathComponent(), since: since, now: { now }) {
         case .sealed: nil
-        case .waits(let since): since
+        case .waits(let since, _): since
         }
+    }
+
+    /* A vault with nothing of this account open but the folders of the file replaced, as a launch or a sync leaves it. */
+    func launched(_ server: FakeDrive) async throws -> Vault {
+        let vault = try await RotationTests().readyVault(server)
+        _ = try await vault.listChildren(of: server.root)
+        _ = try await vault.listChildren(of: server.a)
+        return vault
+    }
+
+    func refused(_ look: () async throws -> Date?) async -> String? {
+        do { _ = try await look(); return nil } catch { return error.localizedDescription }
+    }
+
+    /*
+     * Another device saves a newer version of the file while its replacement waits out a key change, and the app ends there. The
+     * next pass, in a new process whose rows are the server's of now, never goes over it, and says why. So too for a record that
+     * named no version (one an older app queued): the wait hands back the one its first look found. Fails if each pass takes the
+     * version it finds for the one to replace, and the other save is gone from the file unseen.
+     */
+    @Test(arguments: [true, false]) func aVersionSavedElsewhereDuringTheWaitIsNeverReplaced(named: Bool) async throws {
+        let server = try FakeDrive()
+        let vault = try await launched(server)
+        refusingOnce(server)
+        let content = try file()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        guard case .waits(let since, let kept) = try await vault.sealQueued(
+            fileURL: content, name: "late.txt", mime: "text/plain", in: server.a, replacingId: server.f, replacingVersionId: named ? server.fVersion : nil,
+            thumbnail: nil, into: content.deletingLastPathComponent(), since: nil, now: { start }) else { Issue.record("it didn't wait"); return }
+        #expect(kept == server.fVersion)
+        try server.locked { try server.rekeyHeld(server.f); try server.savedElsewhere(server.f) }
+        let next = try await launched(server)
+        let began = server.begins.count
+        #expect(await refused { try await look(next, content, in: server.a, replacing: server.f, over: kept, since: since, now: start.addingTimeInterval(60)) } == KeyChangeWait.versionMoved)
+        #expect(server.begins.count == began, "it was sent over the newer version")
+        #expect(FileManager.default.fileExists(atPath: content.path))
+    }
+
+    /* The newer version came before the first look, with no wait: refused too. */
+    @Test func aVersionSavedElsewhereBeforeTheFirstLookIsNeverReplaced() async throws {
+        let server = try FakeDrive()
+        try server.locked { try server.savedElsewhere(server.f) }
+        let vault = try await launched(server)
+        #expect(await refused { try await look(vault, try file(), in: server.a, replacing: server.f, over: server.fVersion, since: nil, now: Date()) } == KeyChangeWait.versionMoved)
+        #expect(server.begins.isEmpty)
+    }
+
+    /* This phone's row is the one behind, and the person chose the version the server holds: it goes. Fails if a stale row alone refuses it. */
+    @Test func aRowBehindTheChosenVersionIsReadAgainNotRefused() async throws {
+        let server = try FakeDrive()
+        let vault = try await launched(server)
+        let chosen = try server.locked { try server.savedElsewhere(server.f) }
+        #expect(await vault.item(server.f)?.node.currentVersion?.id == server.fVersion)
+        #expect(try await look(vault, try file(), in: server.a, replacing: server.f, over: chosen, since: nil, now: Date()) == nil)
+        #expect((server.begins.last?["node"] as? [String: Any])?["expectedVersionId"] as? String == chosen)
+    }
+
+    /*
+     * The file is moved to another folder, and re-keyed, while its replacement waits: found by its node, it goes to the file
+     * where it is, under its new key. Fails if it is looked for only where it was, and waits until it gives up.
+     */
+    @Test func aQueuedNewVersionFollowsItsFileMovedDuringTheWait() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        refusingOnce(server)
+        let content = try file()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        #expect(try await look(vault, content, in: server.a, replacing: server.f, over: server.fVersion, since: nil, now: start) == start)
+        try server.locked { try server.movedElsewhere(server.f, to: server.b); try server.rekeyHeld(server.f) }
+        feed.show(server.f, at: 9)
+        #expect(try await look(vault, content, in: server.a, replacing: server.f, over: server.fVersion, since: start, now: start.addingTimeInterval(60)) == nil)
+        let node = try #require(server.begins.last?["node"] as? [String: Any])
+        #expect(node["expectedParentId"] as? String == server.b && (node["keyEpoch"] as? NSNumber)?.uint64Value == server.nodes[server.f]?.keyEpoch)
     }
 
     /*

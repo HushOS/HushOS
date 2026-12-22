@@ -35,6 +35,7 @@ import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.JobEnd
 import com.hushos.app.data.transfers.JobLocks
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.transfers.LandedJobs
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
@@ -102,14 +103,17 @@ object TransferQueue {
     /* A queued upload's or keep's family folder: its family and workspace (FamilyUploads, FamilyKeeps open the family in the job). */
     data class Family(val groupId: String, val workspaceId: String)
 
-    /* Queues `staged` (moved into the queue's own folder) for upload into `folderId`, as `session`'s account's; returns the job's id. */
+    /*
+     * Queues `staged` (moved into the queue's own folder) for upload into `folderId`, as `session`'s account's; returns the job's id.
+     * `replacingVersion`: the version of `replacingId` the person chose to replace, the only one it goes over (FamilyUploads.notMoved).
+     */
     fun upload(context: Context, staged: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
-               session: Shared.Session? = Shared.session(context)): UUID {
+               session: Shared.Session? = Shared.session(context), replacingVersion: String? = null): UUID {
         val id = UUID.randomUUID()
         val dir = File(context.filesDir, "queue/$id").also { it.mkdirs() }
         val file = File(dir, "content")
         if (!staged.renameTo(file)) { staged.copyTo(file, overwrite = true); staged.delete() }
-        return enqueueUpload(context, id, file, name, mime, folderId, replacingId, family, session = session)
+        return enqueueUpload(context, id, file, name, mime, folderId, replacingId, family, session = session, replacingVersion = replacingVersion)
     }
 
     /* Tests: runs as a Retry of a save kept aside has checked for anything newer, before it takes its number. */
@@ -459,7 +463,7 @@ object TransferQueue {
                 enqueueSlot(context, failed.slot, failed.name, failed.family, generation)
             } else if (!retryUpload(failed) { id, ledger ->
                     enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
-                        failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
+                        failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger, replacingVersion = failed.replacingVersion)
                 }) return Retry.GONE
             KEEP -> keep(context, failed.node ?: return Retry.GONE, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot,
                 family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
@@ -516,31 +520,50 @@ object TransferQueue {
      * not reached yet waited out here, a look every half minute for half an hour from when the wait began (`waits`, kept
      * across runs), the row saying so (`waiting`); or the account's own, which waits out a key change the same way. This
      * job's own records are settled again before it reserves (Vault.upload), or nothing new is reserved.
+     *
+     * A replacement goes over one version alone, whatever comes while it waits: `replacingVersion`, the one the person chose
+     * (a job that says none, as a save from another app or one an older version queued: the one its first look found, kept
+     * with the wait across runs). `marking`: how the wait is written, only for the account the job runs for; refused, that
+     * account has left and the attempt stops, with nothing of it kept.
      */
     internal fun runUpload(context: Context, vault: Vault, job: String, file: File, name: String, mime: String?, folder: String, replacingId: String?,
                            family: Family?, waits: KeyChangeWaits, pause: (Long) -> Unit, waiting: () -> Unit, progress: (Float) -> Unit,
-                           now: () -> Long = System::currentTimeMillis, waitKey: String = job, onBegun: (String) -> Unit = {}): Opened {
+                           now: () -> Long = System::currentTimeMillis, waitKey: String = job, onBegun: (String) -> Unit = {}, replacingVersion: String? = null,
+                           marking: (() -> Unit) -> Boolean = { write -> write(); true }): Opened {
         Reservations.settleAll(context) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }
         if (Reservations.landed(context, job)) throw Reservations.Landed()
+        var over = replacingVersion ?: waits.version(waitKey)
+        val mark = { at: Long -> if (!marking { waits.mark(waitKey, at, over) }) throw JobStopped() }
+        // The file as a look found it: refused once it is at another version than the one this goes over.
+        val chosen: (Opened) -> Unit = { found ->
+            over?.let { FamilyUploads.notMoved(found, it) }
+            over = found.node.currentVersion?.id
+            // Found only now that it waits (its family's folder couldn't be opened before): kept with the wait too.
+            waits.since(waitKey)?.let { if (waits.version(waitKey) != over) mark(it) }
+        }
         if (family != null) {
             // The wait is this job's own (`waitKey`, the worker's id, as the panel and the job's end read it), never its ledger key's:
             // a Retry starts its half hour afresh and its row says it is finishing a key change.
-            return FamilyUploads.waitingOutKeyChanges(since = { waits.since(waitKey) }, mark = { waits.mark(waitKey, it) }, now = now, pause = pause, waiting = waiting) {
-                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, onBegun = onBegun, progress = progress)
+            return FamilyUploads.waitingOutKeyChanges(since = { waits.since(waitKey) }, mark = mark, now = now, pause = pause, waiting = waiting) {
+                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, onBegun, progress)
             }
         }
         // The account's own: a key change that hasn't reached the folder or the file yet (409 `rotating`, while another device or
-        // this one walks it) is waited out the same way, the row saying so, and each try after a pause looks the folder up
-        // afresh, so a new file is sealed under the key the change gave it. Nothing refused is sent again.
-        return FamilyUploads.waitingOutKeyChanges(since = { waits.since(waitKey) }, mark = { waits.mark(waitKey, it) }, now = now, pause = pause, waiting = waiting,
+        // this one walks it) is waited out the same way, the row saying so, and each try after a pause looks the folder, or the
+        // file replaced, up afresh, so it is sealed under the key the change gave it. Nothing refused is sent again.
+        return FamilyUploads.waitingOutKeyChanges(since = { waits.since(waitKey) }, mark = mark, now = now, pause = pause, waiting = waiting,
             gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
             val waited = waits.since(waitKey) != null
             if (replacingId == null && (waited || vault.item(folder) == null)) {
                 if (waited) vault.list(folder, fresh = true) else vault.resolve(folder)
             }
-            // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone);
-            // one refused as stale (its key moved meanwhile) is looked up again by the upload itself.
-            val replacing = replacingId?.let { vault.resolve(it) }
+            // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone). After
+            // a wait, or when the row held here is at another version than the one it goes over (this phone may be the one
+            // behind), as the server has it now.
+            val replacing = replacingId?.let { id ->
+                val held = vault.resolve(id)
+                if (waited || (over != null && held.node.currentVersion?.id != over)) FamilyUploads.served(vault, held) else held
+            }?.also(chosen)
             vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
         }
     }
@@ -629,8 +652,8 @@ object TransferQueue {
     internal fun queuedHere(id: UUID): Boolean = id in queuedHere
 
     private fun enqueueUpload(context: Context, id: UUID, file: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
-                              ledger: String = id.toString(), session: Shared.Session? = Shared.session(context)): UUID {
-        val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag))
+                              ledger: String = id.toString(), session: Shared.Session? = Shared.session(context), replacingVersion: String? = null): UUID {
+        val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag), replacingVersion)
         JobNames.of(context).put(id.toString(), name)
         queuedHere.add(id)
         WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request)
@@ -641,13 +664,13 @@ object TransferQueue {
     /* An upload's job as WorkManager keeps it: ids and paths only, never the file's name (JobNames holds that). */
     /* `ledger`: the key its reservations are kept under (Reservations), the job's own id unless a Retry carries the first job's. */
     internal fun uploadRequest(id: UUID, file: File, mime: String?, folderId: String, replacingId: String?, family: Family? = null, ledger: String = id.toString(),
-                               session: String? = null) =
+                               session: String? = null, replacingVersion: String? = null) =
         OneTimeWorkRequestBuilder<UploadWorker>()
             .setId(id)
             .setConstraints(constraints())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .setInputData(workDataOf("kind" to UPLOAD, "file" to file.path, "mime" to mime, "folder" to folderId, "replacing" to replacingId,
-                "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase(), "ledger" to ledger))
+                "replacingVersion" to replacingVersion, "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase(), "ledger" to ledger))
             // The panel reads these: a job's input is not visible once it is queued. The name is the app's (JobNames).
             .addTag(TAG).addTag("kind:$UPLOAD").addTag("file:${file.path}").addTag("ledger:$ledger")
             // The folder it lands in (an id, never a name), and whether it adds a file there: the panel's pending row and the
@@ -995,7 +1018,7 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
         file = file ?: inputData.getString("file"), mime = inputData.getString("mime"), folder = inputData.getString("folder"), replacing = inputData.getString("replacing"),
         node = inputData.getString("node"), isFolder = kind == TransferQueue.KEEP && inputData.getBoolean("folder", false), shareRoot = inputData.getString("share"),
         family = inputData.getString("family"), familyWorkspace = inputData.getString("familyWorkspace"), ledger = inputData.getString("ledger"),
-        slot = inputData.getString("slot"),
+        slot = inputData.getString("slot"), replacingVersion = inputData.getString("replacingVersion"),
     ))
     KeyChangeWaits.of(applicationContext).forget(id.toString())
     TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
@@ -1062,6 +1085,10 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     runCatching { FamilyUploads.open(vault, familyOf, workspace, target.folder) }.exceptionOrNull()?.let(FamilyUploads::removed) == true) return removed()
                 return Result.retry()
             }
+            // An earlier save that landed after all ended its wait, and the version that wait held is the one it replaced.
+            if (runCatching { Reservations.all(applicationContext).any { it.landed && WriteBacks.ledgerOf(slot, it.job) } }.getOrDefault(false)) {
+                forItsAccount(generation) { waits.forget(this@UploadWorker.id.toString()) }
+            }
             // A save after the first in a run, or after an earlier save of the file was settled, goes out from a vault opened
             // afresh (its catalogue pulled again, after the settling): it replaces the version the server holds now, never
             // the one this vault held before an earlier save landed (its answer perhaps lost).
@@ -1122,7 +1149,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         TransferQueue.runUpload(applicationContext, vault, ledger, sending, target.name, target.mime, target.folder, target.nodeId,
                             if (target.family != null && target.familyWorkspace != null) TransferQueue.Family(target.family, target.familyWorkspace) else null, waits,
                             pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
-                            waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, waitKey = this@UploadWorker.id.toString())
+                            waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, waitKey = this@UploadWorker.id.toString(),
+                            marking = { write -> forItsAccount(generation, write) })
                     }
                 }
                 // Its completion landed, whatever the end says (stopped by a cancel mid-completion, a step after it failing):
@@ -1217,7 +1245,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     if (family != null && familyWorkspace != null) TransferQueue.Family(family, familyWorkspace) else null, waits,
                     pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
                     waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, waitKey = this@UploadWorker.id.toString(),
-                    onBegun = { node -> begun = node; setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.NODE to node)) })
+                    onBegun = { node -> begun = node; setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.NODE to node)) },
+                    replacingVersion = inputData.getString("replacingVersion"), marking = { write -> forItsAccount(generation, write) })
             }
             when (end) {
                 is JobEnd.Done -> {
@@ -1264,16 +1293,19 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 }
 
 /*
- * When each queued family upload began waiting out a key change (iOS's Record.keyChangeSince), kept across runs and
- * process deaths: what its row says while it waits, and when the wait gives up.
+ * When each queued upload began waiting out a key change (iOS's Record.keyChangeSince), kept across runs and process
+ * deaths: what its row says while it waits, and when the wait gives up. And for a replacement the version it goes over,
+ * so a run after the wait began never takes a newer one for it.
  */
 class KeyChangeWaits private constructor(private val prefs: android.content.SharedPreferences) {
     fun since(jobId: String): Long? = prefs.getLong(jobId, 0L).takeIf { it > 0L }
-    fun mark(jobId: String, at: Long) = prefs.edit().putLong(jobId, at).apply()
-    fun forget(jobId: String) = prefs.edit().remove(jobId).apply()
-    fun forgetAll(jobIds: Collection<String>) = prefs.edit().apply { jobIds.forEach { remove(it) } }.apply()
+    fun version(jobId: String): String? = prefs.getString(jobId + VERSION, null)
+    fun mark(jobId: String, at: Long, version: String? = null) = prefs.edit().putLong(jobId, at).putString(jobId + VERSION, version).apply()
+    fun forget(jobId: String) = forgetAll(listOf(jobId))
+    fun forgetAll(jobIds: Collection<String>) = prefs.edit().apply { jobIds.forEach { remove(it).remove(it + VERSION) } }.apply()
 
     companion object {
+        private const val VERSION = "/version"
         fun of(context: Context) = KeyChangeWaits(context.getSharedPreferences("key-change-waits", Context.MODE_PRIVATE))
     }
 }

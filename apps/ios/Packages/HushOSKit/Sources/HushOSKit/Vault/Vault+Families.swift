@@ -87,7 +87,8 @@ public enum KeyChangeWait {
     public static let gaveUp = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     /* The same, in this person's own drive. */
     public static let gaveUpOwn = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
-    public static let versionMoved = "This file changed while the upload waited for a key change. Upload it again to replace the newer version."
+    /* A replacement whose file someone gave a newer version meanwhile, whether or not it waited. */
+    public static let versionMoved = "This file changed before it was uploaded. Upload it again to replace the newer version."
     public static let pause: TimeInterval = 5
     public static let giveUp: TimeInterval = 30 * 60
 

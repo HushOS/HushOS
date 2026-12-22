@@ -2,15 +2,22 @@ package com.hushos.app.data.vault
 
 import android.content.Context
 import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.freshMirror
 import com.hushos.app.data.KeyChangeWaits
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.platform.Problems
+import com.hushos.app.data.transfers.JobStopped
+import com.hushos.core.VersionContext
+import com.hushos.core.base64urlDecode
 import com.hushos.core.deviceRemember
+import com.hushos.core.versionOpen
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -44,6 +51,7 @@ class KeyChangeElsewhereTest {
 
     @Before
     fun signIn() {
+        freshMirror()
         Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }.set(null, context.getSharedPreferences("key-change-elsewhere-test", Context.MODE_PRIVATE))
         Shared.writeSession(context, Shared.Session(server.origin, server.token, server.userId, "me@example.org"))
         Shared.writeDevice(context, deviceRemember(server.userId, server.accountKey, 1uL, 1uL, UUID.randomUUID().toString()))
@@ -56,7 +64,10 @@ class KeyChangeElsewhereTest {
     }
 
     @After
-    fun close() = server.close()
+    fun close() {
+        freshMirror()
+        server.close()
+    }
 
     private val rotating get() = 409 to JSONObject().put("code", "rotating").put("message", Problems.KEY_CHANGE)
 
@@ -89,25 +100,120 @@ class KeyChangeElsewhereTest {
         assertEquals("late.txt", server.record(landed.id).name)
     }
 
-    /* A new version waits the same way, and goes under the file's new key. Fails if it is begun again under the key it had. */
-    @Test
-    fun aNewVersionRefusedForAKeyChangeWaitsAndGoes() {
-        var refused = 0
+    /*
+     * The first begin refused as another device's key change runs through Plans, which has ended by the next try: everything
+     * under it is under a new key by then. `meanwhile` is what else that device did before the next try.
+     */
+    private fun keyChangeAtTheFirstBegin(meanwhile: () -> Unit = {}): () -> Int {
+        var begun = 0
         server.extraRoutes = { method, segments, _, _ ->
-            if (method == "POST" && segments == listOf("drive", "uploads") && refused == 0) {
-                refused++
-                server.startRun(plansId, server.node(plansId).keyEpoch + 1)
+            if (method == "POST" && segments == listOf("drive", "uploads") && begun++ == 0) {
+                server.startRun(plansId, maxOf(server.node(plansId).keyEpoch, server.node(planId).keyEpoch) + 1)
                 server.finishedElsewhere(plansId)
+                meanwhile()
                 rotating
             } else null
         }
-        var clock = 1_000_000L
-        val file = File(context.cacheDir, "plan.md").apply { writeText("marker-plan-two") }
-        val landed = TransferQueue.runUpload(context, vault, "job", file, "plan.md", "text/plain", plansId, planId, null, KeyChangeWaits.of(context),
-            pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock })
-        assertEquals(1, refused)
+        return { begun }
+    }
+
+    private var clock = 1_000_000L
+
+    /* plan.md replaced as its queued job does, `chosen` the version the person chose to replace. */
+    private fun replacePlan(chosen: String?, vault: Vault = this.vault, job: String = "job", pause: (Long) -> Unit = { clock += 60_000L }) =
+        TransferQueue.runUpload(context, vault, job, File(context.cacheDir, "plan.md").apply { writeText("marker-plan-two") }, "plan.md", "text/plain", plansId, planId, null,
+            KeyChangeWaits.of(context), pause = pause, waiting = {}, progress = {}, now = { clock }, replacingVersion = chosen)
+
+    private fun current(id: String) = server.node(id).version!!.id
+
+    /*
+     * A new version waits the same way, and goes under the file's new key at the next try. Fails if it is begun again from the
+     * row it had, under the key from before, which the server refuses until the wait gives up.
+     */
+    @Test
+    fun aNewVersionRefusedForAKeyChangeWaitsAndGoesUnderTheNewKey() {
+        val before = server.node(planId).keyEpoch
+        val begun = keyChangeAtTheFirstBegin()
+        val landed = replacePlan(current(planId))
+        assertTrue("the key change never reached the file", server.node(planId).keyEpoch > before)
+        assertEquals("one try refused, then one that lands", 2, begun())
         assertEquals(planId, landed.id)
-        assertEquals("plan.md", server.record(planId).name)
+        val node = server.node(planId)
+        val version = node.version!!
+        assertEquals(landed.node.currentVersion!!.id, version.id)
+        versionOpen(VersionContext(node.workspaceId, planId, version.id, version.objectId), version.suite, server.keyOf(planId), base64urlDecode(version.contentKeyEnvelope), null)
+    }
+
+    /* The file is moved to another folder while its replacement waits: it goes to the file where it is. Fails if it is looked for only where it was. */
+    @Test
+    fun aNewVersionFollowsItsFileMovedDuringTheWait() {
+        val otherId = server.folder(server.root, "Other")
+        vault.listChildren(server.root)
+        val begun = keyChangeAtTheFirstBegin { server.moveAs(planId, otherId) }
+        val landed = replacePlan(current(planId))
+        assertEquals(2, begun())
+        assertEquals(otherId, server.node(planId).parentId)
+        assertEquals(landed.node.currentVersion!!.id, current(planId))
+    }
+
+    /* The process killed while an upload waits, as a test can. */
+    private class Killed : Error()
+
+    /*
+     * Someone saves a newer version of the file while its replacement waits out a key change, and the app is killed there: the
+     * next run, from a vault that holds nothing, never writes over it, and says why. Fails if each look takes the version it
+     * finds for the one to replace, and the other person's save is gone from the file unseen.
+     */
+    private fun aNewerVersionIsNeverReplaced(said: Boolean) {
+        val chosen = current(planId)
+        var theirs = ""
+        val begun = keyChangeAtTheFirstBegin { server.newVersion(planId, "theirs".toByteArray()); theirs = current(planId) }
+        assertThrows(Killed::class.java) { replacePlan(chosen.takeIf { said }) { throw Killed() } }
+        val error = assertThrows(Exception::class.java) { replacePlan(chosen.takeIf { said }, Vault(context, DriveApi(Shared.session(context)!!))) }
+        assertEquals(FamilyUploads.VERSION_MOVED, Problems.of(error).body)
+        assertEquals("a newer version was replaced", theirs, current(planId))
+        assertEquals("another try was sent", 1, begun())
+    }
+
+    @Test fun aVersionSavedElsewhereDuringTheWaitIsNeverReplaced() = aNewerVersionIsNeverReplaced(said = true)
+    /* A job that doesn't say which version it replaces (an older app version's): the one its first look found. */
+    @Test fun aJobThatSaysNoVersionHoldsTheOneItFoundFirst() = aNewerVersionIsNeverReplaced(said = false)
+
+    /* The file has a newer version by the job's first try, with no wait: refused too. */
+    @Test
+    fun aVersionSavedElsewhereBeforeTheFirstTryIsNeverReplaced() {
+        val chosen = current(planId)
+        server.newVersion(planId, "theirs".toByteArray())
+        val theirs = current(planId)
+        val error = assertThrows(Exception::class.java) { replacePlan(chosen, Vault(context, DriveApi(Shared.session(context)!!))) }
+        assertEquals(FamilyUploads.VERSION_MOVED, Problems.of(error).body)
+        assertEquals(theirs, current(planId))
+    }
+
+    /* This phone's row is the one behind, and the person chose the version the server holds: it goes. Fails if a stale row alone refuses it. */
+    @Test
+    fun aRowBehindTheChosenVersionIsReadAgainNotRefused() {
+        server.newVersion(planId, "seen by the person".toByteArray())
+        val chosen = current(planId)
+        assertTrue(vault.item(planId)!!.node.currentVersion!!.id != chosen)
+        assertEquals(replacePlan(chosen).node.currentVersion!!.id, current(planId))
+    }
+
+    /*
+     * The account signs out as an upload is told to wait: nothing of it is written for whoever signs in next, and nothing more
+     * is tried. Fails if the wait is marked whatever account is there.
+     */
+    @Test
+    fun aWaitIsNeverMarkedForAnAccountThatLeft() {
+        val waits = KeyChangeWaits.of(context)
+        var begun = 0
+        server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) { begun++; rotating } else null }
+        assertThrows(JobStopped::class.java) {
+            TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "late.txt").apply { writeText("marker-late") }, "late.txt", "text/plain", plansId, null, null, waits,
+                pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock }, marking = { false })
+        }
+        assertNull(waits.since("job"))
+        assertEquals(1, begun)
     }
 
     /* Waited half an hour, it fails in words that say what it waited for, never that something was changed elsewhere. */
@@ -234,4 +340,78 @@ class KeyChangeElsewhereTest {
         assertThrows(Unreachable::class.java) { vault.rotate(vault.item(plansId)!!) }
         assertNotNull(owed.entry(server.workspace, plansId))
     }
+
+    /*
+     * An answer that doesn't say whether a change runs (nothing in it, another drive's, or one not as it should be) says
+     * nothing: the change stays owed. Fails if anything but the server's own "none" is taken for the end of it, and a person
+     * removed keeps keys that still open the folder.
+     */
+    @Test
+    fun anAnswerThatDoesNotSayLeavesTheChangeOwed() {
+        val own = JSONObject().put("workspaceId", server.workspace)
+        val unsaid = listOf(
+            JSONObject(),
+            JSONObject(own.toString()),
+            JSONObject().put("workspaceId", UUID.randomUUID().toString()).put("rotation", JSONObject.NULL),
+            JSONObject(own.toString()).put("rotation", "none"),
+            JSONObject(own.toString()).put("rotation", JSONObject()),
+            JSONObject(own.toString()).put("rotation", JSONObject().put("nodeId", "").put("targetEpoch", 9)),
+            JSONObject(own.toString()).put("rotation", JSONObject().put("nodeId", UUID.randomUUID().toString())),
+        )
+        val owed = PendingRotations.of(context)
+        for (answer in unsaid) {
+            owed.add(server.workspace, plansId)
+            var ended = false
+            server.extraRoutes = { method, segments, _, _ ->
+                when {
+                    method == "POST" && segments == listOf("drive", "nodes", plansId, "rotation", "nodes") -> {
+                        ended = true
+                        404 to JSONObject().put("code", "not-found").put("message", "No key change is running.")
+                    }
+                    ended && method == "GET" && segments == listOf("drive", "workspace") -> 200 to answer
+                    else -> null
+                }
+            }
+            assertThrows("$answer", Exception::class.java) { vault.rotate(vault.resolve(plansId)) }
+            assertTrue(ended)
+            assertNotNull("$answer was taken for the end", owed.entry(server.workspace, plansId))
+        }
+    }
+
+    /*
+     * A change another device ended before any batch of this phone's, on a phone whose folders come from its catalogue: they
+     * still list what they hold. Fails if the catalogue stays the answer over rows that are gone, and every folder shows empty.
+     */
+    @Test
+    fun foldersStillListAfterAChangeEndedElsewhere() {
+        vault.buildCatalogue()
+        assertEquals(CatalogueState.READY, vault.catalogueState)
+        ownChange(unanswered = false, route = "work") {
+            server.finishedElsewhere(plansId)
+            404 to JSONObject().put("code", "not-found").put("message", "No key change is running.")
+        }
+        vault.rotate(vault.item(plansId)!!)
+        assertEquals(listOf("Plans"), vault.listChildren(server.root).map { it.name })
+        assertEquals(listOf("plan.md"), vault.listChildren(plansId).map { it.name })
+    }
+
+    /*
+     * Someone whose account changed is left out of the shares this phone seals again. Said once the server took the folder from
+     * this phone; never when the change ended elsewhere, whose device may have kept them. Fails if it is said of a batch
+     * nothing of which landed, or not said of one that did.
+     */
+    private fun leftOut(refused: Boolean): List<String> {
+        server.pinGrace()
+        val made = vault.share(vault.item(plansId)!!, vault.contacts().single(), "viewer")
+        server.startOverGrace()
+        server.rotationShares[plansId] = mutableListOf(JSONObject().put("id", made.share.id).put("granteeUserId", server.grace.id).put("grantee", server.grace.served.toJson()))
+        if (refused) ownChange(unanswered = false) {
+            server.finishedElsewhere(plansId)
+            404 to JSONObject().put("code", "not-found").put("message", "No key change is running.")
+        }
+        return vault.rotate(vault.item(plansId)!!).skipped
+    }
+
+    @Test fun someoneLeftOutOfALandedBatchIsSaid() = assertEquals(1, leftOut(refused = false).size)
+    @Test fun someoneLeftOutOfARefusedBatchIsNotSaid() = assertEquals(emptyList<String>(), leftOut(refused = true))
 }
