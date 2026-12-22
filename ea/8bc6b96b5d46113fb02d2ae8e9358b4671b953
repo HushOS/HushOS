@@ -1,0 +1,71 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_6fd9c2d4dbe7a7 190-197
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_4357839fa66f2a 891-899
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/PhraseCheckTests.swift
+  s_4677cab5ae2f49::t_61f7ef31e75a3e 1-183
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_a5e9d072d9e6f8 474-484
+apps/ios/App/Account/PhraseSections.swift
+  s_4677cab5ae2f49::t_83d250d0e850bd 1-81
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_e0b85a118f76dd 832-842,858-860,869-870,873,882-883,900-901,910-911,913-914,927-928,930,947,956-967,969,971,999-1008,1010-1025,1056
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/PhraseGate.kt
+  s_4677cab5ae2f49::t_d77aa1d47059a9 1-114
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/PhraseCheck.swift
+  s_4677cab5ae2f49::t_a456a0941b6615 1-167
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_b4e0b801b6ee2c 4,96,586-588,590-591,593,596-598,600,618-619,621,641,905,907,919-921
+apps/ios/project.yml
+  s_4677cab5ae2f49::t_f5d85ef524d6ea 95
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/PhraseCheck.kt
+  s_4677cab5ae2f49::t_0d3e99c941dfb7 1-128
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_066d6796890651 689-696,752
+apps/android/app/src/main/AndroidManifest.xml
+  s_4677cab5ae2f49::t_399f6a28c3482d 10-11
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_fe79bd39f10325 2336,2522,3068,3247-3248,3256-3287
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/PhraseCheckTest.kt
+  s_4677cab5ae2f49::t_50e6b98ebaef52 1-186
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_b4673aca20c82d 35
+apps/ios/App/Info.plist
+  s_53a3f33e2f60ea::t_582097f92ce820 54-55
+apps/android/app/src/main/kotlin/com/hushos/app/MainActivity.kt
+  s_4677cab5ae2f49::t_fdf5a490bc9759 42-52
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_2e74b558c6c2f3 2112
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_6465689513fbd3 828-833,835
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Devices.swift
+  s_4677cab5ae2f49::t_884737b41ddab0 139-148
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_1a3f8d2a374724 321-322,324,333-334,346,352-356,358-360,364-365,367-378,380-391
+apps/ios/App/Account/RecoveryView.swift
+  s_4677cab5ae2f49::t_27bd789273df90 454-456,460-466,476-491,496-497,499
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ea8bc6b96b5d46113fb02d2ae8e9358b4671b953",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_53a3f33e2f60ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02abd143-4565-4920-b34f-0acf9ebeead5",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
