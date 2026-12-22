@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { Button } from '@/components/ui/button';
@@ -15,10 +16,12 @@ export function FamiliesGate({ children }: { children: ReactNode }) {
     if (capabilities.isError)
         return (
             <EmptyState
+                icon={UsersIcon}
                 title="This page couldn’t be opened"
                 body="Couldn’t reach HushOS. Check your connection, then retry."
             >
                 <Button variant="outline" onClick={() => void capabilities.refetch()}>
+                    <RotateCcwIcon />
                     Try again
                 </Button>
             </EmptyState>
@@ -26,6 +29,7 @@ export function FamiliesGate({ children }: { children: ReactNode }) {
     if (capabilities.data?.groups !== true)
         return (
             <EmptyState
+                icon={UsersIcon}
                 title="Families aren’t available here"
                 body="This HushOS server doesn’t offer families."
             />
