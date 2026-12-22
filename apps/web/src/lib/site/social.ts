@@ -1,5 +1,5 @@
 import { appEnv } from '@hushos/env/app';
-import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { queryOptions } from '@tanstack/react-query';
 import { createIsomorphicFn, createServerFn } from '@tanstack/react-start';
 
 export const publicOrigin = createIsomorphicFn()
@@ -19,17 +19,6 @@ export const readOperator = createIsomorphicFn()
             : null,
     )
     .client((): Operator => null);
-/*
- * Whose name the copyright line carries: the operator of this instance, as the
- * legal pages name them, or HushOS when none is set. Asked once per visit and
- * kept, since every public page draws the footer.
- */
-const getOperatorNameServerFn = createServerFn().handler(() => appEnv.OPERATOR_NAME ?? null);
-export const operatorNameQueryOptions = queryOptions({
-    queryKey: ['operator', 'name'],
-    queryFn: () => getOperatorNameServerFn(),
-    staleTime: Number.POSITIVE_INFINITY,
-});
 /* Where Help in the account menu writes to (HELP_CONTACT), or nothing when unset. */
 const getHelpContactServerFn = createServerFn().handler(() => appEnv.HELP_CONTACT ?? null);
 export const helpContactQueryOptions = queryOptions({
@@ -44,34 +33,6 @@ export const salesContactQueryOptions = queryOptions({
     queryFn: () => getSalesContactServerFn(),
     staleTime: Number.POSITIVE_INFINITY,
 });
-/*
- * The Android app's Google Play listing (PLAY_STORE_URL), for StoreLinks, or nothing when unset,
- * as on most self-hosted servers: the store listings are hushos.com's own. Known on the server, so
- * the first document already has the badge, and never refetched.
- */
-const getPlayStoreServerFn = createServerFn().handler(() => appEnv.PLAY_STORE_URL ?? null);
-export const playStoreQueryOptions = queryOptions({
-    queryKey: ['stores', 'play'],
-    queryFn: () => getPlayStoreServerFn(),
-    staleTime: Number.POSITIVE_INFINITY,
-});
-export function playStoreHint(queryClient: QueryClient) {
-    return queryClient.ensureQueryData(playStoreQueryOptions);
-}
-/* The iPhone app's App Store listing (APP_STORE_URL), the same way. */
-const getAppStoreServerFn = createServerFn().handler(() => appEnv.APP_STORE_URL ?? null);
-export const appStoreQueryOptions = queryOptions({
-    queryKey: ['stores', 'apple'],
-    queryFn: () => getAppStoreServerFn(),
-    staleTime: Number.POSITIVE_INFINITY,
-});
-export function appStoreHint(queryClient: QueryClient) {
-    return queryClient.ensureQueryData(appStoreQueryOptions);
-}
-export function operatorHint(queryClient: QueryClient) {
-    return queryClient.ensureQueryData(operatorNameQueryOptions);
-}
-
 /* The address of a page's card image, or the site's own. */
 export const cardUrl = (origin: string, card?: string) =>
     new URL(card ? `/og/${card}.jpg` : '/og.jpg', origin).href;

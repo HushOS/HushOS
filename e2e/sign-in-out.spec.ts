@@ -113,8 +113,11 @@ test('signing out and back in never redraws the page being left', async ({ brows
     await field.fill(email);
     await page.locator('input[autocomplete=current-password]').fill(PASSWORD);
     await watch(page);
+    const asked = serverFunctions(page);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await landedOnHome(page);
+    // The app's own two (the sidebar's state, where Help writes to), and none of what the page knew.
+    expect(asked.length).toBeLessThanOrEqual(2);
     await expect(page.locator('[data-node-id]')).toHaveCount(1);
     const recorded = await frames(page);
     const signingIn = recorded.filter((frame) => frame.email !== null);
@@ -131,4 +134,33 @@ test('signing out and back in never redraws the page being left', async ({ brows
     const reloaded = await frames(page);
     expect(reloaded.some((frame) => frame.opening)).toBe(true);
     openedWithoutSwap(reloaded);
+});
+
+/* Every question the page asks of a server function from now on. */
+function serverFunctions(page: Page) {
+    const asked: string[] = [];
+    page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith('/_serverFn/')) asked.push(pathname);
+    });
+    return asked;
+}
+
+/*
+ * What the server says of itself on every page (whether it sells plans, the store links) comes with
+ * the document and is kept. The browser used to ask for it again, six requests one after another, on
+ * the first move after five minutes and after signing in, and nothing on screen moved until then.
+ */
+test('moving after five minutes of rest asks again for nothing the page brought', async ({
+    page,
+}) => {
+    await page.clock.install();
+    await page.goto('/security');
+    const signIn = page.getByRole('banner').getByRole('link', { name: 'Sign in' });
+    await hydrated(signIn);
+    await page.clock.fastForward('06:00');
+    const asked = serverFunctions(page);
+    await signIn.click();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+    expect(asked).toEqual([]);
 });

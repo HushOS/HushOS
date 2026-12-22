@@ -43,9 +43,7 @@ export const Route = createFileRoute('/sitemap.xml')({
                 // names a store listing.
                 const listed = [
                     ...pages,
-                    ...((await readBillingEnabled())
-                        ? [{ path: '/pricing' }, { path: '/teams' }]
-                        : []),
+                    ...(readBillingEnabled() ? [{ path: '/pricing' }, { path: '/teams' }] : []),
                     ...(appEnv.APP_STORE_URL || appEnv.PLAY_STORE_URL ? [{ path: '/apps' }] : []),
                     ...((await readFamiliesSold()) ? [{ path: '/family-cloud-storage' }] : []),
                 ];

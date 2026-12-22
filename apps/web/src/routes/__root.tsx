@@ -41,9 +41,8 @@ import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { trackMoved } from '@/lib/platform/moved';
-import { billingHint, familiesHint, freeQuotaHint } from '@/lib/billing/billing';
 import { sessionHint } from '@/lib/auth/session';
-import { appStoreHint, operatorHint, playStoreHint } from '@/lib/site/social';
+import { keepSiteFacts, siteFacts } from '@/lib/site/site-facts';
 import { initSounds } from '@/lib/platform/sounds';
 import { getContrastServerFn, getThemeServerFn } from '@/lib/platform/theme';
 import { isAppleTouch, viewportContent } from '@/lib/platform/viewport';
@@ -71,15 +70,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         // Into a private page from one that loaded analytics: a full load leaves the script behind.
         if (leaveAnalytics(location.pathname))
             throw redirect({ href: location.href, reloadDocument: true });
-        return {
-            hasSession: await sessionHint(context.queryClient, location.pathname),
-            billingEnabled: await billingHint(context.queryClient),
-            familiesSold: await familiesHint(context.queryClient),
-            freeQuotaBytes: await freeQuotaHint(context.queryClient),
-            operatorName: await operatorHint(context.queryClient),
-            playStoreUrl: await playStoreHint(context.queryClient),
-            appStoreUrl: await appStoreHint(context.queryClient),
-        };
+        const [hasSession, facts] = await Promise.all([
+            sessionHint(context.queryClient, location.pathname),
+            siteFacts(),
+        ]);
+        return { ...facts, hasSession };
     },
     // Then the loader, so `head` knows its shape: the theme, and whether analytics may load here.
     loader: async ({ location }) => ({
@@ -203,6 +198,9 @@ function StatusPage({
 
 function RootDocument({ children }: { children: ReactNode }) {
     const data = Route.useLoaderData();
+    const context = Route.useRouteContext();
+    // The document brought them; without this the browser's first move would ask for them again.
+    useEffect(() => keepSiteFacts(context), [context]);
     return (
         <ThemeProvider theme={data?.theme ?? 'system'} contrast={data?.contrast ?? false}>
             <Document release={data?.release ?? null}>{children}</Document>
