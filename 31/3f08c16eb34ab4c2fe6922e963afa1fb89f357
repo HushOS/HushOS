@@ -1,0 +1,37 @@
+.github/workflows/android-release.yml
+  s_4677cab5ae2f49::t_1cf21e0265fb0d 20
+.github/workflows/ios-release.yml
+  s_4677cab5ae2f49::t_c7b85ce5431195 11-14,37,75-76,221-245,248-249
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_0cbffe6edb69e7 934,943-944
+apps/android/scripts/play-publish.sh
+  s_4677cab5ae2f49::t_852bcd04d5390c 184
+apps/ios/scripts/submit-review.ts
+  s_4677cab5ae2f49::t_9369eec78df316 24
+apps/ios/scripts/testflight-note.ts
+  s_4677cab5ae2f49::t_03a276c12a8ed0 4-5,91-95
+docs/release/README.md
+  s_4677cab5ae2f49::t_2ae5a7e5f1e9d3 12,24,32
+docs/release/apple.md
+  s_4677cab5ae2f49::t_6ec2849659f83a 122,221
+docs/release/google-play-ci.md
+  s_4677cab5ae2f49::t_20b75362fbebd3 3
+docs/release/google.md
+  s_4677cab5ae2f49::t_b0710178743d98 147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "313f08c16eb34ab4c2fe6922e963afa1fb89f357",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
