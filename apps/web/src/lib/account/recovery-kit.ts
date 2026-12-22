@@ -6,13 +6,28 @@
 
 export const WORDS = 24;
 
-/* The phrase from a kit this app downloaded: the line after "The same phrase on one line". */
-export function phraseFromKit(text: string): string[] | null {
+/* The words someone typed or pasted: lower case, any spacing, nothing empty. */
+export const wordsOf = (text: string) => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+/* A recovery word is letters only; the list itself is in the worker, which checks each at the reset. */
+export const isPlainWord = (word: string) => /^[a-z]+$/.test(word);
+
+/*
+ * The phrase's line in a kit, as it is. A kit is known by its own marks (how it starts, and "The
+ * same phrase on one line"), as on the phones, so one with a damaged word is still a kit and the
+ * word can be put right. Null for any other file.
+ */
+export function lineFromKit(text: string): string | null {
     if (!text.trimStart().startsWith('HushOS recovery kit')) return null;
-    const lines = text.split(/\r?\n/);
+    const lines = text.split(/\r?\n/).map((line) => line.trim());
     const at = lines.findIndex((line) => line.startsWith('The same phrase on one line'));
-    const words = (at >= 0 ? lines[at + 1] : undefined)?.trim().toLowerCase().split(/\s+/) ?? [];
-    return words.length === WORDS && words.every((word) => /^[a-z]+$/.test(word)) ? words : null;
+    return (at >= 0 && lines[at + 1]) || null;
+}
+
+/* The phrase from a kit whose line holds 24 plain words. */
+export function phraseFromKit(text: string): string[] | null {
+    const words = wordsOf(lineFromKit(text) ?? '');
+    return words.length === WORDS && words.every(isPlainWord) ? words : null;
 }
 
 /*
