@@ -1,5 +1,6 @@
 import sodium from 'libsodium-wrappers';
 import { CryptoError } from './errors';
+import { copyOf } from './keys';
 import { decryptKey, encryptKey } from './aead';
 import { hybridKeyWithSalt } from './hybrid';
 import {
@@ -150,12 +151,13 @@ export async function sealHybrid(
  * nothing is decapsulated before.
  */
 export async function openHybrid(
-    envelope: Uint8Array,
+    served: Uint8Array,
     payloadBytes: number,
     sealers: readonly HybridPublicKey[],
     recipient: GranteeSecrets,
     kind: HybridSealKind,
 ) {
+    const envelope = copyOf(served);
     await sodium.ready;
     if (envelope.length !== hybridSealBytes(payloadBytes)) throw new CryptoError(kind.invalid);
     const signed = envelope.length - HYBRID_SIGNATURE_BYTES;

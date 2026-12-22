@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { encode } from '../primitives/keys';
+import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
 import { checkedHashes, chunkHash, contentRoot } from './content-root';
 import {
     decryptSignedChunk,
@@ -125,8 +126,9 @@ describe('a stored file', () => {
 
     it('is held to the list that was checked, whatever becomes of the caller’s copy', async () => {
         const { parts, hashes, object, root } = await store(CHUNK_SIZE + 1, null);
-        const checking = checkedHashes(object, hashes, root);
-        hashes.fill(0);
+        const buffer = Buffer.from(hashes);
+        const checking = checkedHashes(object, buffer, root);
+        buffer.fill(0);
         const list = await checking;
         expect(await list.holds(0, parts[0]!)).toBe(true);
     });
@@ -262,26 +264,6 @@ async function listOf(parts: Uint8Array[]) {
     return checkedHashes(object, hashes, await contentRoot(object, hashes));
 }
 
-/*
- * A caller that fills its buffer again while the hash is awaited: `buffer` becomes `next` once the bytes
- * were hashed. Both are sealed with the file's key, so what was never checked would open.
- */
-async function reused<T>(buffer: Uint8Array, next: Uint8Array, open: () => Promise<T>) {
-    const real = crypto.subtle.digest.bind(crypto.subtle);
-    const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (name, data) => {
-        const hash = await real(name, data);
-        buffer.set(next);
-        return hash;
-    });
-    try {
-        const opened = await open();
-        expect(same(buffer, next)).toBe(true);
-        return opened;
-    } finally {
-        spy.mockRestore();
-    }
-}
-
 describe('a buffer the caller uses again', () => {
     it('gives the chunk that was checked, not the one that came after it', async () => {
         const { chunk, parts } = await store(10, null);
@@ -289,8 +271,7 @@ describe('a buffer the caller uses again', () => {
         const at = { ...chunk, index: 0 };
         const other = new Uint8Array(chunkPlaintextLength(signedContentLength(10, 0), 0)).fill(7);
         const next = await encryptSignedChunk(other, contentKey, contentNonce, at);
-        const buffer = parts[0]!.slice();
-        const opened = await reused(buffer, next, () =>
+        const opened = await reusedWhileHashing(parts[0]!, next, (buffer) =>
             decryptSignedChunk(buffer, list, contentKey, contentNonce, at),
         );
         expect(opened[0]).toBe(1);
@@ -307,8 +288,7 @@ describe('a buffer the caller uses again', () => {
             { ...ctx, plaintextSize: 10 },
         );
         next.set(sealed, next.length - sealed.length);
-        const buffer = parts[0]!.slice();
-        const opened = await reused(buffer, next, () =>
+        const opened = await reusedWhileHashing(parts[0]!, next, (buffer) =>
             decryptSignedThumbnail(buffer, version, contentNonce, ctx),
         );
         expect(opened).toEqual(new Uint8Array(500).fill(9));

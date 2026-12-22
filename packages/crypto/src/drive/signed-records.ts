@@ -1,4 +1,5 @@
 import { CryptoError } from '../primitives/errors';
+import { copyOf } from '../primitives/keys';
 import {
     digestText,
     sameWriter,
@@ -289,11 +290,11 @@ export async function keptIntegrity(
 ): Promise<OriginVerdicts> {
     const { writer, signature, form, proofs } = row;
     // It is opened first and checked after an await, so both go by the same copy of it.
-    const signed: SignedRecord = { ...row.signed, envelope: row.signed.envelope.slice() };
+    const signed: SignedRecord = { ...row.signed, envelope: copyOf(row.signed.envelope) };
     const origin: KeptOrigin = {
         ...row.origin,
-        envelope: row.origin.envelope.slice(),
-        keyEnvelope: row.origin.keyEnvelope.slice(),
+        envelope: copyOf(row.origin.envelope),
+        keyEnvelope: copyOf(row.origin.keyEnvelope),
     };
     if (isNewer(signed)) return { origin: 'newer-app', rekeyer: 'newer-app', bound: null };
     if (!nodeKey || !trust) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };

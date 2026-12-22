@@ -1,5 +1,5 @@
 import { CryptoError } from '../primitives/errors';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { digest, statement } from '../primitives/signatures';
 import { CHUNK_SIZE, CONTENT_NONCE_BYTES, id, validObjectSize } from './drive';
 
@@ -83,7 +83,7 @@ export async function checkedHashes(
 ): Promise<CheckedHashes> {
     decode(root, CHUNK_HASH_BYTES);
     // A copy of its own, taken first: what is checked is what is kept, whatever becomes of the caller's.
-    const list = hashes.slice();
+    const list = copyOf(hashes);
     let found: string;
     try {
         found = await contentRoot(object, list);

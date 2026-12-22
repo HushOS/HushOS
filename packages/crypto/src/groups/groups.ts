@@ -13,7 +13,7 @@ import {
 import { requireAccepted } from '../trust/accepted';
 import { CryptoError } from '../primitives/errors';
 import { digestHex, fingerprintWords } from '../primitives/fingerprint';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import {
     decodeMlDsaPublicKey,
     identityMlDsaPublicKey,
@@ -564,18 +564,16 @@ export function activeWith(entry: RosterMember | undefined, role?: GroupRole) {
 const NOT_LISTED = 'This person’s keys are not the ones on the group’s member list.';
 
 /* A member's hybrid signature keys through a roster: the entry's Ed25519 key, and the served ML-DSA key only if the entry names it. */
-async function signerOnRoster(roster: Roster, userId: string, servedMlDsaPublicKey: Uint8Array) {
+async function signerOnRoster(roster: Roster, userId: string, served: Uint8Array) {
+    const mlDsaPublicKey = copyOf(served);
     const entry = rosterEntry(roster, userId);
     if (!entry) throw new CryptoError('This person is not on the group’s member list.');
     if (
-        !isMlDsaPublicKey(servedMlDsaPublicKey) ||
-        (await digest(servedMlDsaPublicKey)) !== entry.mlDsaPublicKeyDigest
+        !isMlDsaPublicKey(mlDsaPublicKey) ||
+        (await digest(mlDsaPublicKey)) !== entry.mlDsaPublicKeyDigest
     )
         throw new CryptoError(NOT_LISTED);
-    return {
-        signingPublicKey: decode(entry.signingPublicKey, 32),
-        mlDsaPublicKey: servedMlDsaPublicKey,
-    };
+    return { signingPublicKey: decode(entry.signingPublicKey, 32), mlDsaPublicKey };
 }
 
 /*
@@ -613,21 +611,19 @@ export type SignerHistory = { served: ServedKeys; links: MemberLink[] };
 async function signersThrough(
     chain: AcceptedRosters,
     userId: string,
-    servedMlDsaPublicKey: Uint8Array | null,
+    served: Uint8Array | null,
     history: SignerHistory | null,
 ) {
     const entry = rosterEntry(chain.roster, userId);
     if (!entry) throw new CryptoError('This person is not on the group’s member list.');
     const signers: HybridPublicKey[] = [];
+    const mlDsaPublicKey = served && copyOf(served);
     if (
-        servedMlDsaPublicKey &&
-        isMlDsaPublicKey(servedMlDsaPublicKey) &&
-        (await digest(servedMlDsaPublicKey)) === entry.mlDsaPublicKeyDigest
+        mlDsaPublicKey &&
+        isMlDsaPublicKey(mlDsaPublicKey) &&
+        (await digest(mlDsaPublicKey)) === entry.mlDsaPublicKeyDigest
     )
-        signers.push({
-            signingPublicKey: decode(entry.signingPublicKey, 32),
-            mlDsaPublicKey: servedMlDsaPublicKey,
-        });
+        signers.push({ signingPublicKey: decode(entry.signingPublicKey, 32), mlDsaPublicKey });
     if (history) {
         const own = signers.length;
         const first = chain.keyHistory[userId]?.[0] ?? entry;
@@ -739,8 +735,9 @@ export async function verifyMemberSignature(
 /* What a seal is sealed to: the entry's X25519 key, and the served ML-KEM key only if the entry names it. */
 export async function memberRecipient(
     entry: RosterMember,
-    kemPublicKey: Uint8Array,
+    served: Uint8Array,
 ): Promise<GranteeKeys & { kemPublicKey: Uint8Array }> {
+    const kemPublicKey = copyOf(served);
     if (!isKemPublicKey(kemPublicKey) || (await digest(kemPublicKey)) !== entry.kemPublicKeyDigest)
         throw new CryptoError(NOT_LISTED);
     return { encryptionPublicKey: decode(entry.encryptionPublicKey, 32), kemPublicKey };
