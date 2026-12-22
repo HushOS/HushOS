@@ -204,6 +204,9 @@ type Over =
     | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' }
     | { kind: 'replace'; act: ReplaceAct };
 
+/* Counts the sheet's openings, each with its own answer on what may be replaced (ShareForm). */
+let openings = 0;
+
 function ShareForm({
     node,
     made: madeBefore,
@@ -254,12 +257,15 @@ function ShareForm({
         : null;
     const offered = cleanPlan(node);
     const [clean, setClean] = useState(false);
-    // Replacing deletes the original, so it is offered once the server says all of it is theirs to delete.
+    // Replacing deletes the original, so it is offered once the server says all of it is theirs to delete,
+    // in answer to this opening: what an earlier one was told may no longer hold (versions-dialog.tsx).
+    const [opening] = useState(() => ++openings);
     const versions = useQuery({
-        queryKey: [...driveKeys.versions(node.id), 'mine'],
+        queryKey: [...driveKeys.versions(node.id), 'mine', opening],
         queryFn: () => clientFor(node.workspaceId).versionsNow(node),
         enabled: inFamily && clean && offered?.replaceable === true,
         staleTime: 0,
+        gcTime: 0,
     });
     const plan =
         !offered || (inFamily && !may?.tools)
@@ -272,6 +278,7 @@ function ShareForm({
                         !!may?.edit &&
                         !!may.change &&
                         !!may.versions &&
+                        versions.isSuccess &&
                         mayReplaceOriginal(versions.data),
                 }
               : offered;

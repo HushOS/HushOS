@@ -822,6 +822,30 @@ describe('Remove location and camera details in a family folder', () => {
         expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'copy' });
     });
 
+    test('what an earlier opening was told never offers Replace in this one', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const sheet = () =>
+            render(
+                <QueryClientProvider client={client}>
+                    <ShareDialog node={familyPhoto} open onOpenChange={vi.fn()} />
+                </QueryClientProvider>,
+            );
+        const first = sheet();
+        fireEvent.click(await checkbox());
+        await screen.findByRole('radio', { name: 'Replace and delete the original' });
+        first.unmount();
+
+        // Asked again, with no answer: not known, so not offered.
+        versionsNow.mockClear().mockRejectedValueOnce(new Error('No network.'));
+        sheet();
+        fireEvent.click(await checkbox());
+        expect(screen.queryByRole('radio')).toBeNull();
+        await vi.waitFor(() => expect(versionsNow).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(screen.queryByRole('radio')).toBeNull();
+        expect(await screen.findByText(/^You share a copy/)).toBeVisible();
+    });
+
     test('replacing names the family first, then who another member shared it or a folder above it with', async () => {
         // Shared by someone else in the family, on the folder the photo is in; a link at the top.
         nodeShares.mockImplementation(async (at) => (at.id === 'holiday' ? [priya] : []));
