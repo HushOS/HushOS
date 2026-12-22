@@ -812,8 +812,15 @@ export const FEED_WINDOW_BYTES = 4 * CHUNK_SIZE;
 /* What a fed file says when it would have to be read again from its start. */
 export const FEED_RESTART = 'This couldn’t be restarted. Start it again.';
 
-/* The server's refusals that may be of the record sent with a completion rather than of the upload. */
-const REFUSED_RECORD: ReadonlySet<DriveApiError['code']> = new Set(['bad-signature', 'invalid']);
+/*
+ * Whether the server refused the record sent with a completion, and not the upload, which it has ended
+ * by then: `invalid` with 409 is a file that didn't arrive whole, and asking again would only hear
+ * that the upload was cancelled.
+ */
+const refusedRecord = (error: unknown) =>
+    error instanceof DriveApiError &&
+    error.status !== 409 &&
+    (error.code === 'bad-signature' || error.code === 'invalid');
 
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
@@ -2400,7 +2407,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 } catch (error) {
                     sent = !isUnsent(error);
                     // Its record is never why a file doesn't land: refused, it goes without one.
-                    if (name && error instanceof DriveApiError && REFUSED_RECORD.has(error.code)) {
+                    if (name && refusedRecord(error)) {
                         name = undefined;
                         continue;
                     }

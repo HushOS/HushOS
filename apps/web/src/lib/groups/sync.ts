@@ -60,6 +60,8 @@ export type AreaState = {
     };
     /* What this device may do in it, as the worker will allow it (areaWrite). */
     write: AreaWrite;
+    /* Whether this account manages the family, by the member list the sync accepted. */
+    manager: boolean;
 };
 type AreaRoot = NonNullable<
     Extract<SpaceList[number]['areas'][number], { idSeed: string }>['root']
@@ -403,6 +405,8 @@ export async function openAreas(
     );
     if (!space) return [];
     const identities = await members;
+    const me = view.members.find((member) => member.userId === ctx.userId.toLowerCase());
+    const manager = me?.status === 'active' && me.roles.includes('members');
     const out: AreaState[] = [];
     for (const area of space.areas) {
         if (!('idSeed' in area)) continue;
@@ -419,6 +423,7 @@ export async function openAreas(
                 rotation: area.rotation,
             },
             write: 'read-only',
+            manager,
         };
         out.push(state);
         try {

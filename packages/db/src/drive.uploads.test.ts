@@ -8,6 +8,7 @@ import {
     deleteTestAccount,
     lockObserver,
     resetDatabase,
+    signerFor,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { db } from './client';
@@ -22,6 +23,7 @@ import {
     workspaceKeys,
     workspaceStorage,
 } from './schema';
+import { metadataStatement } from './signatures';
 
 /*
  * The upload protocol's accounting and state machine against a real database:
@@ -679,28 +681,137 @@ describe('a name record sent with the completion', () => {
         expect((await finish(upload)).metadataVersion).toBe(1);
     });
 
-    test('an editor’s over the owner’s name keeps the owner’s for them', async () => {
+    /* Someone else who may change `nodeId` and what is in it, and doesn't own the drive. */
+    async function editorOf(nodeId: string, keyEpoch: number) {
         const guest = await createTestAccount();
         await createTestIdentity(guest.userId);
-        const file = await landed();
         const shared = await drive.createShare({
             workspaceId: account.workspaceId,
-            nodeId: file.id,
+            nodeId,
             granterUserId: account.userId,
             granteeUserId: guest.userId,
             role: 'editor',
-            keyEpoch: file.keyEpoch,
+            keyEpoch,
             shareEnvelope: randomBytes(4565),
         });
         expect(shared.status).toBe('ok');
+        return guest;
+    }
+
+    test('two who don’t manage take turns at a file: only whoever sealed its name gives it another', async () => {
+        const [author, other] = [
+            await editorOf(rootId, rootEpoch),
+            await editorOf(rootId, rootEpoch),
+        ];
+        const first = await under(undefined, author.userId);
+        expect((await start(first, undefined, author.userId)).status).toBe('ok');
+        let node = await finish(first);
+        for (let turn = 0; turn < 5; turn += 1)
+            for (const { userId } of [author, other]) {
+                const upload = await under(node, userId);
+                // Sent whoever saves, as a changed app would.
+                const name = await nameFor(upload, {}, userId);
+                expect((await start(upload, name, userId)).status).toBe('ok');
+                const before = node.metadataEnvelope;
+                node = await finish(upload);
+                expect(node.currentVersionId).toBe(upload.row.versionId);
+                expect(node.metadataEnvelope).toEqual(
+                    userId === author.userId ? name.metadataEnvelope : before,
+                );
+            }
+        // The author's own first name: the oldest under a key is kept once, since it can tell
+        // the owner's device which key is the right one (keepName).
+        expect(await keptNames(node.id)).toMatchObject([{ metadataVersion: 1 }]);
+        // The owner's save names it again, whoever sealed the name, and they can still rename it.
+        const owners = await under(node);
+        const name = await nameFor(owners, { changeSeq: Number(node.changeSeq) });
+        expect((await start(owners, name)).status).toBe('ok');
+        node = await finish(owners);
+        expect(node.metadataEnvelope).toEqual(name.metadataEnvelope);
+        expect(await keptNames(node.id)).toHaveLength(1);
+        const renamed = await signed.renameNode({
+            workspaceId: account.workspaceId,
+            userId: account.userId,
+            nodeId: node.id,
+            metadataVersion: node.metadataVersion,
+            keyEpoch: node.keyEpoch,
+            metadataEnvelope: metadataEnvelope(),
+        });
+        expect(renamed.status).toBe('ok');
+    });
+
+    test('signed as saved from a link, or as sealed again, it is taken like an ordinary one', async () => {
+        for (const form of ['saved', 'resealed'] as const) {
+            const upload = await under();
+            const name = await nameFor(upload);
+            const statement = {
+                workspaceId: account.workspaceId,
+                nodeId: upload.row.nodeId,
+                kind: 'file' as const,
+                metadataVersion: 2,
+                metadataEnvelope: name.metadataEnvelope,
+            };
+            const metadataSignature = signerFor(account.userId).sign(
+                metadataStatement(statement, form),
+            );
+            expect((await start(upload, { ...name, metadataSignature })).status).toBe('ok');
+            expect((await finish(upload)).metadataEnvelope).toEqual(name.metadataEnvelope);
+        }
+    });
+
+    test('a new file’s second name keeps nothing, whoever uploads it, also when its keys change on the way', async () => {
+        const guest = await editorOf(rootId, rootEpoch);
+        const upload = await under(undefined, guest.userId);
+        const name = await nameFor(upload, {}, guest.userId);
+        expect((await start(upload, name, guest.userId)).status).toBe('ok');
+        const node = await finish(upload);
+        expect(node.metadataVersion).toBe(2);
+        expect(await keptNames(node.id)).toEqual([]);
+
+        const rekeyed = await under(undefined, guest.userId);
+        const before = await nameFor(rekeyed, {}, guest.userId);
+        expect((await start(rekeyed, before, guest.userId)).status).toBe('ok');
+        await db
+            .update(driveNodes)
+            .set({ keyEpoch: rekeyed.row.keyEpoch + 1 })
+            .where(eq(driveNodes.id, rekeyed.row.nodeId));
+        // Not published under the old keys: the uploader's device attaches it under a name of its own.
+        const late = await drive.finishCompleting(
+            account.workspaceId,
+            rekeyed.uploadId,
+            rekeyed.size,
+        );
+        expect(late.status).toBe('conflicted');
+        expect((await rowOf(rekeyed.row.nodeId)).metadataVersion).toBe(1);
+        const id = randomUUID();
+        const attached = await signed.attachUpload(account.workspaceId, rekeyed.uploadId, {
+            mode: 'sibling',
+            userId: guest.userId,
+            node: {
+                id,
+                parentId: rootId,
+                keyEpoch: await epoch(),
+                parentKeyEpoch: rootEpoch,
+                keyEnvelope: keyEnvelope(),
+                metadataEnvelope: metadataEnvelope(),
+            },
+            contentKeyEnvelope: keyEnvelope(),
+        });
+        expect(attached.status).toBe('published');
+        expect([...(await keptNames(rekeyed.row.nodeId)), ...(await keptNames(id))]).toEqual([]);
+    });
+
+    test('an editor’s over the owner’s name is left out, and nothing is kept', async () => {
+        const file = await landed();
+        const guest = await editorOf(file.id, file.keyEpoch);
         const upload = await under(file, guest.userId);
         const name = await nameFor(upload, {}, guest.userId);
         expect((await start(upload, name, guest.userId)).status).toBe('ok');
         const node = await finish(upload);
-        expect(node.metadataSigner).toMatchObject({ id: guest.userId });
-        expect(await keptNames(file.id)).toMatchObject([
-            { metadataVersion: 1, metadataEnvelope: file.metadataEnvelope, byOther: true },
-        ]);
+        expect(node.currentVersionId).toBe(upload.row.versionId);
+        expect(node.metadataSigner).toMatchObject({ id: account.userId });
+        expect(node.metadataEnvelope).toEqual(file.metadataEnvelope);
+        expect(await keptNames(file.id)).toEqual([]);
     });
 
     test('one that isn’t signed as it stands by whoever began the upload is refused, and nothing starts', async () => {

@@ -394,6 +394,11 @@ export type DriveClientOptions = {
      */
     lowEpochs?: boolean;
     /*
+     * For a family folder's client (`view`): whether this account manages the family, by its member
+     * list as last accepted here. Unsaid, it doesn't.
+     */
+    manages?: () => boolean;
+    /*
      * Where this device keeps the workspace's tree as the server serves it, so
      * the catalogue (names, tags, search) rebuilds without the network and an
      * interrupted build resumes. Without it there is no catalogue.
@@ -3506,9 +3511,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * A replaced file's record with the `photo` value of the version that replaces it, everything else as
      * it is: goes in with that version (CompletedNameInput). None for a record that did not open, whose
      * name would be lost.
+     *
+     * None either unless this account owns the drive, manages the family, or sealed the name there
+     * now: the server ignores anyone else's (nameToPublish in packages/db/src/drive.ts). It keeps
+     * each name they would replace, for the owner's device to look into, and a hundred at most: two
+     * people taking turns at one file would use them up, and then neither could rename it. Decided
+     * by who saves and who sealed the name, so that it says nothing of what the file is.
      */
     async function sealPhotoRecord(node: DriveNode, photo: string) {
-        if (!node.metadata) return undefined;
+        const holder = options.view
+            ? options.manages?.() === true
+            : node.workspaceId === ownWorkspaceId();
+        const theirs = currentUserId !== undefined && node.metadataSigner?.id === currentUserId;
+        if (!(holder || theirs) || !node.metadata) return undefined;
         const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
         return sealRecord(node, { ...node.metadata, attributes });
     }

@@ -456,6 +456,18 @@ describe('the record sent with a completion', () => {
         expect(h.calls).not.toContain('driveUploadPhoto');
     });
 
+    test('an upload that ended for its own reasons is not asked for again without it', async () => {
+        const h = harness({ readPhoto });
+        const asked = vi
+            .spyOn(h.api, 'completeUpload')
+            .mockRejectedValue(new DriveApiError('This didn’t upload whole.', 'invalid', 409));
+        h.manager.enqueue([{ file: large(), parent: node('root', null) }]);
+        await settle(5_000);
+        expect(h.manager.getState().uploads[0]!.error).toBe('This didn’t upload whole.');
+        expect(asked).toHaveBeenCalledTimes(1);
+        expect(asked.mock.calls[0]![3]).toBeDefined();
+    });
+
     test('is never why a file doesn’t land: refused, or not to be sealed, it goes without', async () => {
         const refused = harness({ readPhoto, refuseRecord: 'bad-signature' });
         refused.manager.enqueue([{ file: large(), parent: node('root', null) }]);

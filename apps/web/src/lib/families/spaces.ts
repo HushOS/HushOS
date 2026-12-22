@@ -193,6 +193,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         // Shares and links here carry records, and the folder keeps a list of them (design 2, 3).
         familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),
         openIdentity: (id) => openIdentity(id),
+        manages: () => areas.get(workspaceId)?.state.manager === true,
     });
     const area = { userId, groupId, state, client, gone };
     areas.set(workspaceId, area);

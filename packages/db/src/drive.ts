@@ -3042,6 +3042,7 @@ async function settleCompletion(
             parentId: driveNodes.parentId,
             parentKeyEpoch: driveNodes.parentKeyEpoch,
             metadataVersion: driveNodes.metadataVersion,
+            metadataSignerId: driveNodes.metadataSignerId,
         })
         .from(driveNodes)
         .where(eq(driveNodes.id, row.nodeId));
@@ -3075,7 +3076,7 @@ async function settleCompletion(
         };
     }
 
-    const name = await nameToPublish(tx, row, chain, node.metadataVersion);
+    const name = await nameToPublish(tx, row, chain, node);
     const published = await publishUpload(tx, row, chain.ancestors, node.currentVersionId, name);
     if (move) await settleMove(tx, row, move);
     return published;
@@ -3087,8 +3088,20 @@ async function settleCompletion(
  * the transaction that publishes, under the workspace's lock, which every rename and key change
  * takes; asked only when completing started, one that came while the store worked would be written
  * over, or left with a name no key opens. The uploader, who signed it, may still write here (standing).
+ *
+ * Over an existing file, only from the owner, someone who manages the family, or whoever sealed the
+ * name there now. A name anyone else replaces is kept (keepName), and a new version is saved far more
+ * often than a file is renamed: theirs would use up the hundred there is room for.
  */
-async function nameToPublish(tx: Tx, row: UploadRow, chain: Walk, metadataVersion: number) {
+async function nameToPublish(
+    tx: Tx,
+    row: UploadRow,
+    chain: Walk,
+    {
+        metadataVersion,
+        metadataSignerId,
+    }: { metadataVersion: number; metadataSignerId: string | null },
+) {
     if (row.nameEnvelope === null || row.nameVersion !== metadataVersion) return null;
     if (row.nameKeyEpoch !== chain.node.key_epoch || chain.trashed) return null;
     const writer = await uploaderOf(tx, row.versionId);
@@ -3099,6 +3112,7 @@ async function nameToPublish(tx: Tx, row: UploadRow, chain: Walk, metadataVersio
         const seen = row.nameChangeSeq;
         if (!asSeen(chain, seen ?? undefined)) return null;
         const { workspaceId, nodeId } = row;
+        if (metadataSignerId !== writer && !(await isHolder(tx, workspaceId, writer))) return null;
         if (!(await keepName(tx, { workspaceId, nodeId, writer, seen: seen !== null })))
             return null;
     }
