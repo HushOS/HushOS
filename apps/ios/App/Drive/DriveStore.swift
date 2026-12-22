@@ -2967,7 +2967,8 @@ final class DriveStore {
                 // Where Save to HushOS and the quick actions add next.
                 Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
                 // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
-                let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id)
+                let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
+                                                           replacingVersionId: item.replacing?.node.currentVersion?.id)
                 pendingUpload(id, item, in: folder)
                 continue
             }

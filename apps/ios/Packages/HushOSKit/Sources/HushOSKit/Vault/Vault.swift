@@ -119,6 +119,11 @@ public actor Vault {
     var unknownGrants: [String: Date] = [:]
     var grantClock: @Sendable () -> Date = { Date() }
     /*
+     * Key changes this device started with none of their item's running, as "<workspace>/<item>/<target>", with the stops owed
+     * as each started: the ones it answers for, whoever ends it (Vault+Rotation).
+     */
+    var startedAfresh: [String: Set<UUID>] = [:]
+    /*
      * Rows the server confirmed gone (trashed from here, a feed tombstone, a purge), by workspace and
      * node: `remove`, never `forget`, which only drops a row to be read again. Info beside the list
      * closes on these (RowStanding); a row opened again (a restore, a sync) is no longer gone.

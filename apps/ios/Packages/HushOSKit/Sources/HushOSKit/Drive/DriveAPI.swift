@@ -304,6 +304,17 @@ public final class DriveAPI: Sendable {
         try await perform(try request("/workspace"), as: WorkspaceView.self)
     }
 
+    /*
+     * The key change running in this account's own drive `workspaceId`, whichever device began it. An answer about another
+     * drive, or one that doesn't say (`RunningRotation`), is no answer and is thrown: taken for none, it would cross off a key
+     * change that still runs.
+     */
+    func runningRotation(in workspaceId: String) async throws -> RunningRotation {
+        let running = try await perform(try request("/workspace"), as: RunningRotation.self)
+        guard running.workspaceId.lowercased() == workspaceId.lowercased() else { throw DriveAPIError.server(502, "HushOS didn’t say whether a key change is running.") }
+        return running
+    }
+
     public func children(of nodeId: String, workspaceId: String, after: String?) async throws -> Listing {
         var query = query(workspaceId)
         if let after { query.append(URLQueryItem(name: "after", value: after)) }
