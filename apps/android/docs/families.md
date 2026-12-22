@@ -193,7 +193,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - A list whose envelope doesn't open goes to it as "". The report then says `LIST_UNREADABLE_WORDS`, and `replaceUnreadableList` writes the empty list (`familySharesReplace`).
     - `CarryTally` is the report the family page shows managers. It counts only nodes the server applied (`unsealedFromRemoved`).
 - Received: `ShareView.family`, `receivedFrom`, `familyRecordHolds`.
-- Shared outside the family (managers): `GET /api/groups/:id/shares` (`outsideShares`, rows outside the family's proven folders dropped), names through the ledger (`familyItemNamed`), End by `endOutside`.
+- Shared outside the family (managers): `GET /api/groups/:id/shares` (`outsideShares`, rows outside the family's proven folders dropped), names through the ledger (`familyItemNamed`), End by `endOutside`. Read again when `FamilyView.sharesAsOf` moves: the member list, or a folder's `changeSeq` from route 25, which every item given new keys moves, however short the key change.
 - Who can open: `familyWhoCanOpen` over `DriveViewModel.familyGrants`, `familyPath`, `familyWho`; incomplete is `WHO_INCOMPLETE`. Rows are `familyRowWho` over `DriveState.familyGrants`, read by `FamiliesModel.refreshGrants` (`GET /drive/workspaces/:id/grants`), and go with the family, as `familyTags` does.
 - Without location and camera details (`ImageClean` over the save path): offered by `cleanIn` (`ui/drive/FolderCapabilities.kt`), refused early by `Vault.shareableAsFamily`. A question that couldn't read everything says `COULDNT_CHECK_WHO`.
 - In My files, ending is `endMine`; a share made again since is `SharedAgain`.

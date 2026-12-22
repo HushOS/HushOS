@@ -24,7 +24,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.families.FamilyView
-import com.hushos.app.data.families.keyChanges
 import com.hushos.app.data.families.label
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.Subheader
@@ -85,8 +84,7 @@ internal fun SharingSetting(model: DriveViewModel, groupId: String, view: Family
 internal fun SharedOutside(model: DriveViewModel, groupId: String, view: FamilyView) {
     val alpine = Alpine.colors
     val families = model.families
-    // Read again when a folder's key change ends as well, whichever device finished it: it ends shares and links, and moves no member list.
-    LaunchedEffect(groupId, view.rosterDigest, view.keyChanges) {
+    LaunchedEffect(view.sharesAsOf) {
         val session = families.begin() ?: return@LaunchedEffect
         families.loadOutside(groupId, session)
     }

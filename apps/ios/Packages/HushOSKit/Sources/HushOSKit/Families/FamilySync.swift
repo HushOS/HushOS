@@ -38,6 +38,8 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
     public var write: AreaWrite = .readOnly
     /* The key change route 25 names running here; one that doesn't read is `rotating` and never walked. */
     public var rotation: SpaceList.Rotation? = nil
+    /* The folder's place in its change feed at this check: the server moves it for every item given new keys. */
+    public var changeSeq = 0
     public var id: String { workspaceId }
 
     /*
@@ -64,12 +66,6 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
     public var walkTarget: WalkTarget? {
         guard ownReasonToWalk, let rotation else { return nil }
         return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
-    }
-
-    /* The key change running here by its own id: one ending as another starts in the folder reads differently. Nil when none runs. */
-    public var keyChange: String? {
-        guard let rotation else { return rotating ? workspaceId : nil }
-        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch).key
     }
 
     /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine): only something out of the ordinary. */
@@ -141,6 +137,13 @@ public struct FamilyView: Sendable, Equatable {
     public var unknownPolicies = false
     /* Whether the setting lets this account share from the family's folders (`AcceptedRosters.mayShare`). */
     public var mayShare = false
+
+    /*
+     * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
+     * as its item gets new keys, which moves the folder's `changeSeq`, or with the member list. The end of a key change takes
+     * none away and moves nothing.
+     */
+    public var sharesAsOf: [String] { [groupId, rosterDigest] + areas.map { "\($0.workspaceId):\($0.changeSeq)" }.sorted() }
 }
 
 /* The hard warning's technical details: what was shown differently, at which version, and where each side came from. */
@@ -1161,7 +1164,8 @@ public actor FamilySync: FamilyJudge {
         var out: [OpenedFolder] = []
         for area in family {
             // The top folder is set only once it proved to be this area's own (below): a refused one is never handed out.
-            var folder = OpenedFolder(area: FamilyArea(workspaceId: area.workspaceId, root: nil, rotating: area.rotation != nil, rotation: area.rotation))
+            var folder = OpenedFolder(area: FamilyArea(workspaceId: area.workspaceId, root: nil, rotating: area.rotation != nil, rotation: area.rotation,
+                                                       changeSeq: area.changeSeq ?? 0))
             do {
                 guard let seed = area.idSeed else {
                     out.append(folder)

@@ -111,6 +111,8 @@ data class FamilyArea(
     val rootListed: Boolean = false,
     /* The key change route 25 says is running in it (a removal's, a departure's), if any. */
     val rotation: SpaceRotation? = null, val write: AreaWrite = AreaWrite.READ_ONLY,
+    /* The folder's place in its change feed at this check: the server moves it for every item given new keys. */
+    val changeSeq: Long = 0,
 ) {
     val openable: Boolean get() = opened && root != null && name != null
     val rotating: Boolean get() = rotation != null
@@ -162,7 +164,14 @@ data class FamilyView(
     val sharing: com.hushos.core.SharingPolicy = com.hushos.core.SharingPolicy.OFF,
     val unknownPolicies: Boolean = false,
     val mayShare: Boolean = false,
-)
+) {
+    /*
+     * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
+     * as its item gets new keys, which moves the folder's `changeSeq`, or with the member list. The end of a key change takes
+     * none away and moves nothing.
+     */
+    val sharesAsOf: Set<String> get() = areas.mapTo(hashSetOf(groupId, rosterDigest)) { "${it.workspaceId}:${it.changeSeq}" }
+}
 
 /* The hard warning's technical details: what was shown differently, at which version, and where each side came from. */
 data class FamilyFork(val memberList: Boolean, val version: ULong, val sides: List<Side>) {
@@ -783,7 +792,7 @@ class FamilySync(
         val keyVersion = vault.accountKeyVersion()
         return family.map { area ->
             // The top folder is set only once it proved to be this area's own (below): a refused one is never handed out.
-            var folder = FamilyArea(area.workspaceId, rotation = area.rotation)
+            var folder = FamilyArea(area.workspaceId, rotation = area.rotation, changeSeq = area.changeSeq)
             var pinArea: OpenedArea? = null
             try {
                 val row = area.grant

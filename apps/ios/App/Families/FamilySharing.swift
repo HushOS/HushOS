@@ -124,8 +124,7 @@ struct FamilySharingSections: View {
             } header: {
                 SectionTitle("Shared outside the family")
             }
-            // Read again when a folder's key change ends as well, whichever device finished it: it ends shares and links, and moves no member list.
-            .task(id: [summary.id, view.rosterDigest] + view.areas.compactMap(\.keyChange).sorted()) { await load() }
+            .task(id: view.sharesAsOf) { await load() }
         }
     }
 
