@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect } from 'react';
 
+import { useFamilyArea } from '@/components/drive/family-area';
 import { markOpen } from '@/lib/drive/open-marks';
 
 /*
@@ -21,14 +22,18 @@ export function useHoldFirstPaint() {
 /*
  * Called by a list as it draws: its first rows on a page that is shown, once per page load, are the drive's first rows
  * (open-marks.ts). Rows drawn under "Opening your files" wait for the page to show; a page shown by the line's
- * "Still opening" with placeholders waits for its rows.
+ * "Still opening" with placeholders waits for its rows. In a family's folder they are that folder's first rows too.
  */
 export function useMarkFirstRows(count: number) {
     const shown = useContext(FirstPaintContext) === null;
+    const family = useFamilyArea() !== null;
     useEffect(() => {
         if (!shown || count === 0) return;
         // At the frame that draws them, not the commit before it.
-        const frame = requestAnimationFrame(() => markOpen('open:first-rows'));
+        const frame = requestAnimationFrame(() => {
+            markOpen('open:first-rows');
+            if (family) markOpen('open:family-rows');
+        });
         return () => cancelAnimationFrame(frame);
-    }, [shown, count]);
+    }, [shown, count, family]);
 }
