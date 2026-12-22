@@ -329,7 +329,7 @@ async function acceptOnce(
     const accept = async (after: number, withoutCache: boolean, retried: boolean) => {
         const { served } = await fetchServed(ctx, groupId, after);
         // Writes into the family wait from here until its guard is stored, or was not.
-        kept ??= guardTurn();
+        kept ??= guardTurn(groupId);
         const result = await ctx.rpc('groupAccept', {
             userId: ctx.userId,
             groupId,

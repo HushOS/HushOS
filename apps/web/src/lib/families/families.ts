@@ -5,8 +5,8 @@ import { useAuthView } from '@/lib/auth/auth-view';
 import {
     checkingFamily,
     familiesSyncAllKey,
+    checksAnnounced,
     familySynced,
-    onFamilySynced,
 } from '@/lib/families/families-keys';
 import { canManage, familyKeys } from '@/lib/families/families-shell';
 import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api';
@@ -81,6 +81,8 @@ export function useUnlocked(userId: string) {
 export type FamiliesSync = {
     results: Map<string, SyncResult | { status: 'failed'; error: string }>;
     notices: GroupNotice[];
+    /* The checks of each family announced before this pass asked anything (`checksAnnounced`). */
+    checksBefore: ReadonlyMap<string, number>;
 };
 
 /*
@@ -117,6 +119,7 @@ export async function syncFamilies(
     } = {},
 ): Promise<FamiliesSync> {
     const ctx = familyContext(userId);
+    const checksBefore = checksAnnounced();
     const { resumed, groups, results } = await checkingFamily(null, async () => {
         const resumed = await resumeOutbox(ctx);
         const { groups } = await ctx.api.listGroups();
@@ -150,7 +153,7 @@ export async function syncFamilies(
         )
     )
         options.onGone?.();
-    return { results, notices };
+    return { results, notices, checksBefore };
 }
 /*
  * Folders this family's member list names that aren't its own (the worker's area ledger,
@@ -197,8 +200,8 @@ export const familiesSyncQueryOptions = (userId: string) =>
  * go of the family's lock, so a folder waited for two whole checks. Only the page's first answer:
  * what is asked again later is asked because something changed, and a pass under way may have
  * looked before it did. And only a pass that accepted the family, at the member list the page
- * knows of or a later one, with no other check of it here meanwhile (an upload's, a walk's: it may
- * have found this person removed after the pass had asked); anything else, and the page checks for
+ * knows of or a later one, with no other check of it announced here since the pass began (an
+ * upload's, a walk's: it may have found this person removed after the pass had asked); anything else, and the page checks for
  * itself. The pass has told the folders' clients, started what is due and holds its own notices,
  * so none of it is done twice.
  */
@@ -211,16 +214,12 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         queryKey: familiesSyncKey(userId),
     });
     if (pass?.state.fetchStatus !== 'fetching') return null;
-    const heard = new Set<unknown>();
-    const stop = onFamilySynced((groupId, checked) => {
-        if (groupId === summary.id) heard.add(checked);
-    });
-    const { results } = (await pass.promise?.catch(() => null)) ?? {};
-    stop();
-    const result = results?.get(summary.id);
-    heard.delete(result);
+    const answer = await pass.promise?.catch(() => null);
+    const result = answer?.results.get(summary.id);
+    const since =
+        (checksAnnounced().get(summary.id) ?? 0) - (answer?.checksBefore.get(summary.id) ?? 0);
     return result?.status === 'accepted' &&
-        heard.size === 0 &&
+        since === 1 &&
         summary.state === 'active' &&
         result.view.rosterVersion >= summary.rosterVersion
         ? result

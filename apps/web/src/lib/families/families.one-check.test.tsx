@@ -105,17 +105,26 @@ test.each([
     await vi.waitFor(() => expect(world.started).toContain(world.own));
 });
 
-test('a check that found this person removed is never undone by a pass that asked before it', async () => {
-    const page = opened();
-    await waitFor(() => expect(page.result.current.fetchStatus).toBe('fetching'));
-    // An upload's own check of the family, after the pass had its answer and before it is given.
-    familySynced('g1', { status: 'wiped' });
-    world.own = { status: 'wiped' };
-    world.pass.resolve(accepted(3, 'the pass'));
-    await waitFor(() => expect(page.result.current.data).toBeDefined());
-    expect(page.result.current.data!.result).toEqual({ status: 'wiped' });
-    expect(world.asked).toBe(1);
-});
+test.each([
+    ['before the page opened', true],
+    ['while the page waited', false],
+])(
+    'a check that found this person removed %s is never undone by a pass that asked before it',
+    async (_when, early) => {
+        void client.prefetchQuery(familiesSyncQueryOptions('u1'));
+        // An upload's own check of the family, after the pass had its answer and before it is given.
+        const removed = () => familySynced('g1', { status: 'wiped' });
+        if (early) removed();
+        const page = opened();
+        await waitFor(() => expect(page.result.current.fetchStatus).toBe('fetching'));
+        if (!early) removed();
+        world.own = { status: 'wiped' };
+        world.pass.resolve(accepted(3, 'the pass'));
+        await waitFor(() => expect(page.result.current.data).toBeDefined());
+        expect(page.result.current.data!.result).toEqual({ status: 'wiped' });
+        expect(world.asked).toBe(1);
+    },
+);
 
 test('a check asked for after a change never takes the answer of a pass already running', async () => {
     world.pass.resolve(accepted(3, 'the pass'));

@@ -19,6 +19,7 @@ import {
     clientFor,
     driveClient,
     driveKeys,
+    groupOfSpace,
     inShare,
     invalidateFolders,
     nextName,
@@ -259,7 +260,7 @@ export const transfers = createTransferManager({
         await client.ready(workspaceId);
         await client.admitWrite(workspaceId);
         // Waited for here rather than on being refused: an upload cancelled meanwhile seals nothing.
-        await guardsKept();
+        await guardsKept(groupOfSpace(workspaceId));
     },
     keysSettled: async (workspaceId) => clientFor(workspaceId).keysSettled(workspaceId),
     api: driveApi,
