@@ -76,7 +76,7 @@ The library can't see these to it by itself.
 
 - **Adding a folder others can open is a question of its own.** The app names everyone who can open it and saves the folder and a yes for each of them in one write, also where another device backs up there already. `agreed` is said once for a record, so without this the device would go by that folder's older yeses unasked. The folder counts as chosen once the server took the write.
 - **A write's `mark` is kept only once the server took the write,** never after `stale`. A write with nothing to send gives its mark at once.
-- **A device that said it would share and didn't** drops its own `sharing` when its dialog closes: `seen` with no shares. Shares named before stay.
+- **A device that said it would share and didn't** drops its own `sharing` when its dialog closes: `seen` with no shares. Shares named before stay. A browser backs nothing up, so it says no such thing: it writes the yes with the share's id once the share is there (`packages/drive/src/backup.ts`).
 
 ## The file
 

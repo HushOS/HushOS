@@ -1,0 +1,239 @@
+import {
+    changeBackupRecord,
+    checkBackupFolder,
+    readBackupRecord,
+    type BackupChange,
+    type BackupMark,
+} from '@hushos/crypto/backup-record';
+import { describe, expect, test } from 'vitest';
+import { DriveApiError, type DocumentView } from './api';
+import { createBackupRecord, type FolderPath } from './backup';
+import type { DriveNode, Rpc } from './client';
+
+/*
+ * What a browser says and writes about the folders phones back photos up to. The record itself is held to
+ * its rules in packages/crypto; here a phone reads what the browser left, from a server that answers late,
+ * not at all, or with an older record.
+ */
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const [DRIVE, FAMILY, PHONE, TABLET, BROWSER] = [id(1), id(2), id(3), id(4), id(5)];
+const [TRIPS, SUMMER, YEAR, SCANS, WINTER] = [id(11), id(12), id(13), id(14), id(15)];
+const [SAM, SHARE, ERIKS, LINK] = [id(21), id(22), id(23), id(24)];
+
+const paths: Record<string, FolderPath> = {
+    [SUMMER]: { name: 'Summer', above: [id(10), TRIPS] },
+    [WINTER]: { name: 'Winter', above: [id(20)] },
+};
+const node = (at: string, name: string, parentId: string, more = {}) =>
+    ({ id: at, name, parentId, kind: 'folder', workspaceId: DRIVE, ...more }) as DriveNode;
+const summer = node(SUMMER, 'Summer', TRIPS);
+const place = { space: DRIVE, folder: SUMMER };
+
+type Row = { version: number; document: unknown };
+function setup() {
+    let row: Row | null = null;
+    let mark: BackupMark | null = null;
+    let puts = 0;
+    const server = {
+        /* What the next writes meet instead of being taken. */
+        onPut: [] as (() => void)[],
+        onRead: null as (() => Row | null) | null,
+        get row() {
+            return row;
+        },
+        get puts() {
+            return puts;
+        },
+    };
+    /* A phone's own write. */
+    function phone(changes: BackupChange[], me = PHONE) {
+        const read = readBackupRecord(row && { ...row, age: null }, null, me);
+        const write = changeBackupRecord(read, changes);
+        expect(write.applied).not.toContain(false);
+        row = { version: write.over + 1, document: write.document };
+    }
+    const api = {
+        document: async () => {
+            const served = server.onRead ? server.onRead() : row;
+            return {
+                document: served && {
+                    version: served.version,
+                    envelope: JSON.stringify(served),
+                    envelopeSuite: 1,
+                },
+            } as { document: DocumentView | null };
+        },
+        putDocument: async (
+            _ws: string,
+            _kind: string,
+            input: { version: number; envelope: string },
+        ) => {
+            puts++;
+            server.onPut.shift()?.();
+            if ((row?.version ?? 0) !== input.version)
+                throw new DriveApiError('Changed since.', 'stale', 409);
+            row = JSON.parse(input.envelope) as Row;
+            return { document: {} as DocumentView };
+        },
+    };
+    const rpc = (async (
+        operation: string,
+        input: { version: number; envelope: string; document: unknown },
+    ) => {
+        if (operation === 'driveSealDocument')
+            return {
+                envelope: JSON.stringify({ version: input.version, document: input.document }),
+                workspaceKeyVersion: 1,
+            };
+        const { version, document } = JSON.parse(input.envelope) as Row;
+        // As the seal does: another version's bytes don't open.
+        if (version !== input.version) throw new Error('This document could not be opened.');
+        return { document };
+    }) as unknown as Rpc;
+    const browser = createBackupRecord({
+        api: api as never,
+        rpc,
+        drive: () => DRIVE,
+        device: async () => BROWSER,
+        marks: {
+            read: () => mark,
+            write: (next) => void (mark = next),
+            alone: (work) => work(),
+        },
+        pathOf: async ({ folder }) => paths[folder] ?? null,
+    });
+    /* Whether Maya's phone, which knows the record, asks before it sends to where these can see it. */
+    function asks(who: string, shares: string[]) {
+        const known = { version: 1, id: id(9), agreed: true, past: [], unread: null };
+        const read = readBackupRecord(row && { ...row, age: null }, known, PHONE);
+        return checkBackupFolder(read, place, [{ who, shares }]).do;
+    }
+    return { server, phone, browser, asks };
+}
+function backingUp(to = [place]) {
+    const all = setup();
+    all.phone([
+        { do: 'start', id: id(9) },
+        { do: 'device', name: 'Maya’s iPhone', to },
+    ]);
+    return all;
+}
+
+describe('what is said before somebody is let in', () => {
+    test('for the folder, one above it and the year in it, and for nothing else', async () => {
+        const { browser } = backingUp();
+        const said = async (item: DriveNode) =>
+            (await browser.said(item))?.folders.map(({ name, here }) => [name, here]);
+        expect(await said(summer)).toEqual([['Summer', true]]);
+        expect(await said(node(TRIPS, 'Trips', id(10)))).toEqual([['Summer', false]]);
+        expect(await said(node(YEAR, '2026', SUMMER))).toEqual([['2026', true]]);
+        // No photo lands in these.
+        expect(await said(node(SCANS, 'Scans', SUMMER))).toBeUndefined();
+        expect(await said(node(YEAR, '2026', TRIPS))).toBeUndefined();
+        expect(await said(node(SUMMER, 'Summer', TRIPS, { workspaceId: FAMILY }))).toBeUndefined();
+        expect(await said(node(id(30), '2026', SUMMER, { kind: 'file' }))).toBeUndefined();
+    });
+
+    test('each device is named, two of one name once', async () => {
+        const { browser, phone } = backingUp();
+        phone([{ do: 'device', name: 'Maya’s iPad', to: [place] }], TABLET);
+        phone([{ do: 'device', name: 'Maya’s iPhone', to: [place] }], id(6));
+        expect((await browser.said(summer))!.folders).toEqual([
+            { place, name: 'Summer', here: true, devices: ['Maya’s iPhone', 'Maya’s iPad'] },
+        ]);
+    });
+
+    test('nothing without a record, or by one older than was seen', async () => {
+        const none = setup();
+        expect(await none.browser.said(summer)).toBeNull();
+
+        const { browser, server, phone } = backingUp();
+        const old = server.row!;
+        phone([{ do: 'device', name: 'New name', to: [place] }]);
+        expect(await browser.said(summer)).not.toBeNull();
+        server.onRead = () => old;
+        expect(await browser.said(summer)).toBeNull();
+        server.onRead = null;
+        expect(await browser.said(summer)).not.toBeNull();
+    });
+
+    test('leaving a family names the folders in it that are still there', async () => {
+        const { browser } = backingUp([
+            place,
+            { space: FAMILY, folder: WINTER },
+            { space: FAMILY, folder: id(40) },
+        ]);
+        const inside = await browser.inside((space) => space === FAMILY);
+        expect(inside.map(({ name }) => name)).toEqual(['Winter']);
+    });
+});
+
+describe('the yes', () => {
+    test('covers the share that was made, and no other of the same person', async () => {
+        const { browser, asks } = backingUp();
+        const said = (await browser.said(summer))!;
+        expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
+        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(true);
+        expect(asks(`person:${SAM}`, [SHARE])).toBe('go');
+        expect(asks(`person:${SAM}`, [ERIKS])).toBe('ask');
+    });
+
+    test('covers a link by its id', async () => {
+        const { browser, asks } = backingUp();
+        await browser.agreed((await browser.said(summer))!, `link:${LINK}`, []);
+        expect(asks(`link:${LINK}`, [])).toBe('go');
+        expect(asks(`link:${id(25)}`, [])).toBe('ask');
+    });
+
+    test('is made on the record another device wrote meanwhile, which keeps what that one wrote', async () => {
+        const { browser, server, phone, asks } = backingUp();
+        const said = (await browser.said(summer))!;
+        server.onPut.push(() =>
+            phone([{ do: 'device', name: 'Maya’s iPad', to: [place] }], TABLET),
+        );
+        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(true);
+        expect(asks(`person:${SAM}`, [SHARE])).toBe('go');
+        expect((await browser.said(summer))!.folders[0]!.devices).toContain('Maya’s iPad');
+    });
+
+    test('falls away when a phone took one back after the dialog was opened', async () => {
+        const { browser, phone, asks } = backingUp();
+        const said = (await browser.said(summer))!;
+        phone([{ do: 'take-back', ...place, who: `person:${SAM}` }]);
+        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
+    });
+
+    test('that the server never took leaves the record as readable as before', async () => {
+        const { browser, server, asks } = backingUp();
+        const said = (await browser.said(summer))!;
+        server.onPut.push(() => {
+            throw new Error('Offline.');
+        });
+        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(asks(`person:${SAM}`, [SHARE])).toBe('ask');
+        // A mark kept for the write that failed would make the server's record look like an old one.
+        expect(await browser.said(summer)).not.toBeNull();
+    });
+
+    test('never starts a record: with none left, nothing is written', async () => {
+        const { browser, server } = backingUp();
+        const said = (await browser.said(summer))!;
+        server.onRead = () => null;
+        // The second look at it is the one a phone may start a record after.
+        for (let look = 0; look < 2; look++)
+            expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(server.puts).toBe(0);
+    });
+
+    test('isn’t written onto an older record served in the newest one’s place', async () => {
+        const { browser, server, phone } = backingUp();
+        const old = server.row!;
+        phone([{ do: 'device', name: 'New name', to: [place] }]);
+        const said = (await browser.said(summer))!;
+        server.onRead = () => old;
+        expect(await browser.agreed(said, `person:${SAM}`, [SHARE])).toBe(false);
+        expect(server.puts).toBe(0);
+    });
+});

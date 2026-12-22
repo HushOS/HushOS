@@ -30,6 +30,7 @@ import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
 import { safeFileName, saveBlob } from '@/lib/platform/save-file';
 import { Button } from '@/components/ui/button';
+import { backsUp, backupRecord } from '@/lib/drive/backup-here';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioItem } from '@/components/ui/radio-group';
 import { CommandGroup, CommandItem, CommandList } from '@/components/ui/command';
@@ -202,7 +203,9 @@ type Over =
     | { kind: 'stop'; share: ShareView }
     | { kind: 'link-options'; link: LinkView }
     | { kind: 'link-off'; link: LinkView; from: 'sheet' | 'options' }
-    | { kind: 'replace'; act: ReplaceAct };
+    | { kind: 'replace'; act: ReplaceAct }
+    /* A phone backs up here, and this lets somebody see what arrives: asked where no name was picked. */
+    | { kind: 'backup'; act: Extract<ReplaceAct, { kind: 'new' | 'link' }> };
 
 /* Counts the sheet's openings, each with its own answer on what may be replaced (ShareForm). */
 let openings = 0;
@@ -329,6 +332,23 @@ function ShareForm({
     const choiceNow = (): CleanChoice =>
         !clean ? 'off' : plan?.replaceable && cleanMode === 'replace' ? 'replace' : 'copy';
     const busy = pending !== null || creating || cleaning;
+    /*
+     * The folders a phone backs photos up to that this opens to somebody: said before anybody is let in,
+     * and the yes noted for the phone after. Not known yet, or not readable: nothing is said or noted, and
+     * the phone asks.
+     */
+    const backup = useQuery({
+        queryKey: [...driveKeys.all, 'backup', node.id, opening],
+        queryFn: () => backupRecord(userId).said(node),
+        enabled: node.kind === 'folder',
+        staleTime: 0,
+        gcTime: 0,
+        retry: false,
+    }).data;
+    /* In the background: the share stands without it, and the phone asks about whom it doesn't find. */
+    const agreed = (who: `person:${string}` | `link:${string}`, shares: string[] = []) => {
+        if (backup) void backupRecord(userId).agreed(backup, who, shares);
+    };
     /* Something in this sheet's place; only a Review started by an act carries that act. */
     function setOver(next: Over | null, act: Interrupted | null = null) {
         interrupted.current = act;
@@ -397,6 +417,10 @@ function ShareForm({
      */
     function submit(act: ReplaceAct, confirmed = false) {
         if (busy && !confirmed) return;
+        if (backup && act.kind !== 'share' && !confirmed) {
+            setOver({ kind: 'backup', act });
+            return;
+        }
         if (act.choice !== 'off' && offered === null) {
             cue('error');
             setError(CLEAN_GONE(node.name));
@@ -513,12 +537,14 @@ function ShareForm({
      * A grant the server made counts as made, also when noting it in the settings failed after: what
      * it went to (a cleaned copy) is kept, and the failure is said once the share is.
      */
-    async function granted(grant: Promise<{ listed: boolean }>): Promise<Granted> {
+    async function granted(grant: ReturnType<DriveClient['share']>) {
         try {
-            return { note: null, listed: (await grant).listed };
+            const { share, listed } = await grant;
+            return { note: null, listed, share };
         } catch (cause) {
-            if (cause instanceof GrantUnrecordedError) return { note: cause, listed: true };
-            throw cause;
+            if (!(cause instanceof GrantUnrecordedError)) throw cause;
+            const { share } = cause.granted as Awaited<typeof grant>;
+            return { note: cause, listed: true, share };
         }
     }
     function unrecordedSaid(note: GrantUnrecordedError | null) {
@@ -543,12 +569,14 @@ function ShareForm({
             const target = await onTarget(choice, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                result = await granted(
+                const done = await granted(
                     clientFor(current.workspaceId).share(current, keys, as, {
                         ...bound,
                         signal: operation.signal,
                     }),
                 );
+                agreed(`person:${pin.userId}`, [done.share.id]);
+                result = done;
             });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
@@ -599,12 +627,14 @@ function ShareForm({
             const target = await onTarget(choice, operation, async (item, bound) => {
                 const current = await currentNode(queryClient, item);
                 operation.check();
-                result = await granted(
+                const done = await granted(
                     clientFor(current.workspaceId).share(current, keys, as, {
                         ...bound,
                         signal: operation.signal,
                     }),
                 );
+                agreed(`person:${pin.userId}`, [done.share.id]);
+                result = done;
             });
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
@@ -727,6 +757,7 @@ function ShareForm({
                     note = cause;
                     made = cause.granted as typeof made;
                 }
+                agreed(`link:${made.link.id}`);
                 listed = made.listed;
                 address = {
                     [made.link.id]: `${window.location.origin}/s/${made.token}#${made.secret}`,
@@ -848,6 +879,38 @@ function ShareForm({
             />
         );
     }
+    if (over?.kind === 'backup' && backup) {
+        const { act } = over;
+        const link = act.kind === 'link';
+        return (
+            <>
+                <DialogHeader>
+                    <DialogTitle className="wrap-anywhere">
+                        {link ? `Make a link to “${node.name}”?` : `Share “${node.name}”?`}
+                    </DialogTitle>
+                    <DialogDescription className="wrap-anywhere">
+                        {backsUp(backup.folders)}{' '}
+                        {link
+                            ? 'Anyone with the link will see new photos.'
+                            : `${act.email} will see new photos too.`}
+                    </DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                    <Button variant="outline" onClick={() => setOver(null)}>
+                        Cancel
+                    </Button>
+                    <Button
+                        onClick={() => {
+                            setOver(null);
+                            submit(act, true);
+                        }}
+                    >
+                        {link ? 'Make link' : 'Share'}
+                    </Button>
+                </DialogFooter>
+            </>
+        );
+    }
     if (over?.kind === 'flow')
         return (
             <ContactFlow
@@ -941,7 +1004,7 @@ function ShareForm({
                 </div>
             )}
             {chosen ? (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-5">
                     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rule p-3">
                         <PersonAvatar name={chosen.name} seed={chosen.userId} />
                         <span className="flex min-w-0 flex-1 flex-col">
@@ -962,6 +1025,7 @@ function ShareForm({
                             value={role}
                             onChange={setRole}
                             label={`What ${chosen.name} can do`}
+                            className="max-sm:order-last max-sm:w-full"
                         />
                         <Button
                             variant="ghost"
@@ -973,6 +1037,12 @@ function ShareForm({
                             <XIcon />
                         </Button>
                     </div>
+                    {backup && (
+                        <p className="text-sm">
+                            {backsUp(backup.folders)} {firstName(chosen.name)} will see new photos
+                            too.
+                        </p>
+                    )}
                     {error && (
                         <p role="alert" className="text-[13px] text-destructive">
                             {error}
