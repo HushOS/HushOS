@@ -1,0 +1,27 @@
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_cf7a9f6b0f0630 2061
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_4c8f97a75ad4e4 196,272
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_2274dbe9e3132c 958
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_e123f4315ab38a 1488
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_cd2fdd0cc22d21 215
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "410508770c5004279a1abfe5138ea2104a9044a0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
