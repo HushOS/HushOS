@@ -156,11 +156,14 @@ export async function getAffiliateOffer(
     return { name: affiliate.name, code: affiliate.code, terms: affiliateTerms(affiliate) };
 }
 
+/* None for a creator enrolled without billing: with no discount at Polar, checkout has nothing to apply. */
 function affiliateTerms(affiliate: {
+    providerDiscountId: string | null;
     percentOff: number;
     duration: 'once' | 'forever' | 'repeating';
     durationMonths: number | null;
 }): OfferLanding['terms'] {
+    if (!affiliate.providerDiscountId) return null;
     return {
         type: 'percentage',
         percentOff: affiliate.percentOff,
@@ -169,29 +172,26 @@ function affiliateTerms(affiliate: {
     };
 }
 
-/* `registered`: checkout has a discount to apply. A creator enrolled without billing has none. */
-type Offer = { landing: Omit<OfferLanding, 'catalogue'>; registered: boolean };
-
 /*
  * What stands behind /go/<slug>, or that Polar didn't answer. `caller` names who is asking (their
  * address) for the limit on looking up unknown codes at Polar; past it this throws the 429.
  */
-async function findOffer(slug: string, caller: string): Promise<Offer | null | 'unreachable'> {
+async function findOffer(
+    slug: string,
+    caller: string,
+): Promise<Omit<OfferLanding, 'catalogue'> | null | 'unreachable'> {
     if (!OFFER.test(slug)) return null;
     const bySlug = await growthRepository.getAffiliateBySlug(slug);
     const resolved = bySlug ? null : await growthRepository.resolveCode(slug);
     const affiliate = bySlug ?? (resolved?.kind === 'affiliate' ? resolved.affiliate : null);
     if (affiliate && affiliate.active)
         return {
-            landing: {
-                kind: 'affiliate',
-                name: affiliate.name,
-                code: affiliate.code,
-                terms: affiliateTerms(affiliate),
-                endsAt: null,
-                productIds: [],
-            },
-            registered: affiliate.providerDiscountId !== null,
+            kind: 'affiliate',
+            name: affiliate.name,
+            code: affiliate.code,
+            terms: affiliateTerms(affiliate),
+            endsAt: null,
+            productIds: [],
         };
     if (affiliate || resolved) return null;
     // A paused creator's slug and code are theirs still: no page, not the provider's code either.
@@ -199,7 +199,7 @@ async function findOffer(slug: string, caller: string): Promise<Offer | null | '
     const discount = await askProviderDiscount(slug, `address:${caller}`);
     if (!discount || discount === 'unreachable') return discount;
     const { name, code, terms, endsAt, productIds } = discount;
-    return { landing: { kind: 'code', name, code, terms, endsAt, productIds }, registered: true };
+    return { kind: 'code', name, code, terms, endsAt, productIds };
 }
 
 const askedTooOften = (error: unknown) => error instanceof BillingError && error.status === 429;
@@ -211,7 +211,7 @@ export async function getOfferLanding(slug: string, caller: string): Promise<Off
         throw error;
     });
     if (!offer || offer === 'unreachable') return null;
-    return { ...offer.landing, catalogue: await listCatalogue() };
+    return { ...offer, catalogue: await listCatalogue() };
 }
 
 /*
@@ -240,13 +240,12 @@ export async function getSignupInvite(
         const offer = await findOffer(code, caller);
         if (!offer) return 'unknown';
         if (offer === 'unreachable') return 'busy';
-        const { landing, registered } = offer;
-        const coversPlan = coversProduct(landing.productIds, plan);
+        const coversPlan = coversProduct(offer.productIds, plan);
         return {
             kind: 'offer',
-            code: landing.code,
-            name: landing.name,
-            terms: registered && coversPlan ? landing.terms : null,
+            code: offer.code,
+            name: offer.name,
+            terms: coversPlan ? offer.terms : null,
             coversPlan,
         };
     } catch (error) {
