@@ -29,6 +29,14 @@ import {
 } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
 import { SavedFromLinkLine, UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
+import {
+    archiveView,
+    jsonView,
+    Late,
+    officeViewer,
+    pdfViewer,
+    richText,
+} from '@/components/drive/viewers/late';
 import { headerRow, nextRead, type EditorRead } from '@/lib/editor/editor-marks';
 import {
     LargeFile,
@@ -92,26 +100,6 @@ import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
  * everything decrypts on this device and nothing is written anywhere.
  */
 
-const PdfViewer = lazy(() =>
-    import('@/components/drive/viewers/pdf-viewer').then((m) => ({ default: m.PdfViewer })),
-);
-const OfficeViewer = lazy(() =>
-    import('@/components/drive/viewers/office-viewer').then((m) => ({ default: m.OfficeViewer })),
-);
-// The Markdown pipeline and the highlighter's core arrive with the first text
-// preview, not with the folder view.
-const CodeView = lazy(() =>
-    import('@/components/drive/viewers/rich-text').then((m) => ({ default: m.CodeView })),
-);
-const MarkdownView = lazy(() =>
-    import('@/components/drive/viewers/rich-text').then((m) => ({ default: m.MarkdownView })),
-);
-const JsonView = lazy(() =>
-    import('@/components/drive/viewers/json-view').then((m) => ({ default: m.JsonView })),
-);
-const ArchiveView = lazy(() =>
-    import('@/components/drive/viewers/archive-view').then((m) => ({ default: m.ArchiveView })),
-);
 // The text editor and CodeMirror come in with the first Edit, never with the drive.
 const loadEditor = () => import('@/components/drive/viewers/text-editor');
 const TextEditor = lazy(() => loadEditor().then((m) => ({ default: m.TextEditor })));
@@ -881,9 +869,9 @@ export function PreviewBody({
     if (kind === 'none' && !sniff) return <NoPreview node={node} onDownload={download} />;
     if (kind === 'archive' && !held)
         return (
-            <Suspense fallback={<Opening />}>
-                <ArchiveView node={node} onDownload={download} />
-            </Suspense>
+            <Late from={archiveView}>
+                {({ ArchiveView }) => <ArchiveView node={node} onDownload={download} />}
+            </Late>
         );
     if (held && cardKind)
         return (
@@ -911,24 +899,28 @@ export function PreviewBody({
         );
     if (remembered?.kind === 'document' && (kind === 'pdf' || kind === 'office'))
         return kind === 'pdf' ? (
-            <Suspense fallback={<Opening />}>
-                <PdfViewer
-                    source={remembered.data}
-                    versionId={null}
-                    name={node.name}
-                    onDownload={download}
-                />
-            </Suspense>
+            <Late from={pdfViewer}>
+                {({ PdfViewer }) => (
+                    <PdfViewer
+                        source={remembered.data}
+                        versionId={null}
+                        name={node.name}
+                        onDownload={download}
+                    />
+                )}
+            </Late>
         ) : (
-            <Suspense fallback={<Opening />}>
-                <OfficeViewer
-                    source={remembered.data}
-                    versionId={null}
-                    kind={officeKind(node.name, node.metadata?.mime ?? null)!}
-                    name={node.name}
-                    onDownload={download}
-                />
-            </Suspense>
+            <Late from={officeViewer}>
+                {({ OfficeViewer }) => (
+                    <OfficeViewer
+                        source={remembered.data}
+                        versionId={null}
+                        kind={officeKind(node.name, node.metadata?.mime ?? null)!}
+                        name={node.name}
+                        onDownload={download}
+                    />
+                )}
+            </Late>
         );
     if (remembered?.kind === 'media' && (kind === 'video' || kind === 'audio'))
         return <MediaFrame url={remembered.url} kind={kind} />;
@@ -971,27 +963,31 @@ export function PreviewBody({
             );
         case 'pdf':
             return (
-                <Suspense fallback={<Opening />}>
-                    <PdfViewer
-                        source={reader}
-                        versionId={node.currentVersion?.id ?? null}
-                        name={node.name}
-                        onDownload={download}
-                    />
-                </Suspense>
+                <Late from={pdfViewer}>
+                    {({ PdfViewer }) => (
+                        <PdfViewer
+                            source={reader}
+                            versionId={node.currentVersion?.id ?? null}
+                            name={node.name}
+                            onDownload={download}
+                        />
+                    )}
+                </Late>
             );
         case 'office':
             return (
-                <Suspense fallback={<Opening />}>
-                    <OfficeViewer
-                        source={reader}
-                        versionId={node.currentVersion?.id ?? null}
-                        kind={officeKind(node.name, node.metadata?.mime ?? null)!}
-                        name={node.name}
-                        limit={opened ? OFFICE_CEILING : OFFICE_LIMIT}
-                        onDownload={download}
-                    />
-                </Suspense>
+                <Late from={officeViewer}>
+                    {({ OfficeViewer }) => (
+                        <OfficeViewer
+                            source={reader}
+                            versionId={node.currentVersion?.id ?? null}
+                            kind={officeKind(node.name, node.metadata?.mime ?? null)!}
+                            name={node.name}
+                            limit={opened ? OFFICE_CEILING : OFFICE_LIMIT}
+                            onDownload={download}
+                        />
+                    )}
+                </Late>
             );
         case 'video':
         case 'audio':
@@ -1251,38 +1247,46 @@ function TextFrame({
         isJsonFile(node.name, node.metadata?.mime)
     )
         return (
-            <Suspense fallback={<Opening />}>
-                <JsonView text={text} name={node.name} />
-            </Suspense>
+            <Late from={jsonView}>
+                {({ JsonView }) => <JsonView text={text} name={node.name} />}
+            </Late>
         );
     return (
-        // A document is a sheet lying on the desk, at reading width; long lines scroll inside it.
-        <div
-            data-viewer-body
-            tabIndex={-1}
-            className="min-h-0 flex-1 overflow-auto px-3 py-4 outline-none sm:px-6 sm:py-8"
-        >
-            <div className="sheet mx-auto flex w-full max-w-4xl min-w-0 flex-col">
-                {stage !== 'fine' && (
-                    <LargeFileBar kind="text" size={size} stage={stage} onContinue={onWhole} />
-                )}
-                <Suspense fallback={<Opening />}>
-                    {rendered ? (
-                        <MarkdownView text={text} />
-                    ) : (
-                        // One bar at a time: shown in part, the text says so, not its colouring.
-                        <CodeView text={text} language={language} quiet={stage !== 'fine'} />
-                    )}
-                </Suspense>
-                {/* A file of unknown size can still stop at the limit; there is no card to offer then. */}
-                {truncated && stage === 'fine' && (
-                    <p className="border-t border-rule px-6 py-3 text-[13px] text-muted-foreground">
-                        Showing the first {formatBytes(PREVIEW_LIMITS.text)}. Download it for the
-                        rest.
-                    </p>
-                )}
-            </div>
-        </div>
+        // No empty sheet while the code is fetched: the spinner stays in the middle until there is text.
+        <Late from={richText}>
+            {({ CodeView, MarkdownView }) => (
+                // A document is a sheet lying on the desk, at reading width; long lines scroll inside it.
+                <div
+                    data-viewer-body
+                    tabIndex={-1}
+                    className="min-h-0 flex-1 overflow-auto px-3 py-4 outline-none sm:px-6 sm:py-8"
+                >
+                    <div className="sheet mx-auto flex w-full max-w-4xl min-w-0 flex-col">
+                        {stage !== 'fine' && (
+                            <LargeFileBar
+                                kind="text"
+                                size={size}
+                                stage={stage}
+                                onContinue={onWhole}
+                            />
+                        )}
+                        {rendered ? (
+                            <MarkdownView text={text} />
+                        ) : (
+                            // One bar at a time: shown in part, the text says so, not its colouring.
+                            <CodeView text={text} language={language} quiet={stage !== 'fine'} />
+                        )}
+                        {/* A file of unknown size can still stop at the limit; there is no card to offer then. */}
+                        {truncated && stage === 'fine' && (
+                            <p className="border-t border-rule px-6 py-3 text-[13px] text-muted-foreground">
+                                Showing the first {formatBytes(PREVIEW_LIMITS.text)}. Download it
+                                for the rest.
+                            </p>
+                        )}
+                    </div>
+                </div>
+            )}
+        </Late>
     );
 }
 
