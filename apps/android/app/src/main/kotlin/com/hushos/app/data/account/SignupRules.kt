@@ -50,9 +50,9 @@ data class PasswordStrength(val score: Int, val label: String, val hint: String)
                 Char::isLowerCase, Char::isUpperCase, Char::isDigit, Char::isWhitespace, { c: Char -> !c.isLetterOrDigit() && !c.isWhitespace() },
             ).count(password::any)
             return when {
-                password.length >= 20 || (password.length >= 14 && kinds >= 3) -> PasswordStrength(3, "Strong", "Hard to guess. Make sure you can remember it.")
-                kinds >= 2 -> PasswordStrength(2, "Good", "Longer is stronger. Another word would help.")
-                else -> PasswordStrength(1, "Weak", "Easy to guess. Add another word or two.")
+                password.length >= 20 || (password.length >= 14 && kinds >= 3) -> PasswordStrength(3, "Strong", "Hard to guess")
+                kinds >= 2 -> PasswordStrength(2, "Good", "Add another word")
+                else -> PasswordStrength(1, "Weak", "Easy to guess. Add a word.")
             }
         }
     }

@@ -169,7 +169,7 @@ struct SignupView: View {
     private func inbox(_ address: String) -> some View {
         Form {
             Section {} header: {
-                Text("We sent a link to \(Text(address).fontWeight(.semibold)). Open it to carry on.")
+                Text("We sent a link to \(Text(address).fontWeight(.semibold)). Open it to carry on. It works once, for 30 minutes.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             if resent { Section { Text("New link sent to \(address).").foregroundStyle(Alpine.success).alpineRow() } }
@@ -184,7 +184,7 @@ struct SignupView: View {
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(pending ? Alpine.inkMuted : Alpine.primary)
                     .frame(maxWidth: .infinity, minHeight: Theme.control).listRowBackground(Color.clear).listRowSeparator(.hidden)
             } footer: {
-                Text("Not there? Check your spam folder.")
+                Text("Not there? Check your spam folder. The link opens HushOS on this phone, or the web anywhere else.")
             }
         }
         .alpineGrouped()
@@ -192,10 +192,13 @@ struct SignupView: View {
     }
 
     private var checking: some View {
-        ProgressView()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Alpine.ground)
-            .navigationTitle("Checking your link…")
+        VStack(spacing: Alpine.Space.s3) {
+            ProgressView()
+            Text("This only takes a moment.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Alpine.ground)
+        .navigationTitle("Checking your link…")
     }
 
     private func linkFailed(_ why: String) -> some View {
@@ -203,8 +206,8 @@ struct SignupView: View {
         let expired = why.range(of: "expired|invalid|used|not valid|no longer", options: [.regularExpression, .caseInsensitive]) != nil
         return Form {
             Section {} header: {
-                Text(otherFlow ? "It resets a password. Open the newest email, or send a new one."
-                     : expired ? "Links work once, for 30 minutes." : why)
+                Text(otherFlow ? "It resets a password rather than creating an account. Open the newest email, or ask for a new link here."
+                     : expired ? "Links work once, for 30 minutes. Send yourself a new one and open the newest email." : why)
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             Section {
@@ -221,7 +224,7 @@ struct SignupView: View {
     private var created: some View {
         Form {
             Section {} header: {
-                Text("Sign in with your new password. You’ll save your recovery kit next.")
+                Text("Sign in with your new password to carry on. You’ll save your recovery kit next.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             Section {
@@ -340,7 +343,7 @@ struct FirstKitView: View {
                             .buttonStyle(SecondaryCapsuleStyle())
                             .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                     } footer: {
-                        Text("Print it, save it or write it down, and keep it somewhere safe.")
+                        Text("Print it, save it to Files, or write the words down, and keep it somewhere safe.")
                     }
                     SavedCheck(saved: $saved, title: "Continue") { checking = true }
                 } else if !error.isEmpty {

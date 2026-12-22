@@ -63,7 +63,7 @@ struct SignInView: View {
 
                     // Opened from a family invitation while signed out: it opens once signed in (the web's join page says the same).
                     if model.invitationWaiting {
-                        Text("You’re invited to a family. Sign in with the email address the invitation was sent to.")
+                        Text("Use the email address the invitation was sent to.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
@@ -75,8 +75,8 @@ struct SignInView: View {
                     // Removed from the account on another device: say that, not "signed out".
                     if model.removedNotice {
                         Text(UIDevice.current.userInterfaceIdiom == .pad
-                             ? "This iPad was removed from your account. Sign in again to use it."
-                             : "This iPhone was removed from your account. Sign in again to use it.")
+                             ? "This iPad was removed from your account. Sign in again."
+                             : "This iPhone was removed from your account. Sign in again.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
@@ -230,8 +230,7 @@ struct SelfHostingView: View {
             } header: {
                 FieldLabel("Server address")
             } footer: {
-                Text(readOnly ? "Use this only if you or your organisation runs your own HushOS server. Sign out to change it."
-                              : "Use this only if you or your organisation runs your own HushOS server.")
+                Text("Only if you run your own HushOS server.")
             }
             if !readOnly {
                 Section {

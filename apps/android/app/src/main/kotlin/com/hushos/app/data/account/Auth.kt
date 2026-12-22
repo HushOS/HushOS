@@ -229,9 +229,8 @@ data class LapsedPlan(
 ) {
     /* The card's line: "Pro’s payment didn’t go through", "Pro is paused". */
     val line: String get() = if (paused) "$name is paused" else "$name’s payment didn’t go through"
-    /* Why the room is Free's, for Plan and storage and Not enough room. */
-    val room: String get() = if (paused) "$name is paused, so you have Free’s storage until it resumes."
-        else "$name’s payment didn’t go through, so you have Free’s storage for now."
+    /* Whose room it is, for Plan and storage and Not enough room. */
+    val room: String get() = "You have Free’s storage for now."
 
     companion object {
         private val interval = Regex("""\s*\((monthly|yearly|annual)\)\s*$""", RegexOption.IGNORE_CASE)
@@ -305,14 +304,14 @@ data class PlanDisplay(
 object Auth {
     /* The two sign-in failures a person can act on, in the words the board settles on. */
     const val MISMATCH = "That email and password don’t match. Check them and try again."
-    const val UNREACHABLE = "We couldn’t reach HushOS. Check your connection, then try again."
+    const val UNREACHABLE = "Couldn’t reach HushOS. Check your connection and try again."
     /* Fixed words for a phrase the core refused: its own text (a type name, a detail) never reaches the screen. */
     fun phraseRefused(coreMessage: String?): String {
         val said = coreMessage?.substringAfter(": ").orEmpty()
         return if (said.isBlank() || said.startsWith("The recovery phrase does not match")) PHRASE_REFUSED else PHRASE_UNCHECKED
     }
 
-    const val PHRASE_REFUSED = "These words didn’t open your account. Check you used your newest kit."
+    const val PHRASE_REFUSED = "These words didn’t work. Check they’re from your newest kit."
     const val PHRASE_UNCHECKED = "These words couldn’t be checked. Try again."
 
     private class Reply(val body: JSONObject, val cookie: String?, val enrollment: String? = null, val text: String = "")
@@ -569,7 +568,7 @@ object Auth {
         val cookie = (if (origin.startsWith("https:")) "__Host-hushos-enrollment" else "hushos-enrollment") + "=" + enrollment.token
         val registration = opaqueStartRegistration(password)
         val challenge = post(origin, "/api/auth/register/start", JSONObject().put("registrationRequest", registration.request), cookie).body
-        val userId = challenge.optString("userId").ifEmpty { throw AuthFailure("HushOS didn’t answer as expected. Try again in a moment.") }
+        val userId = challenge.optString("userId").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
         val registered = opaqueFinishRegistration(password, registration.state, challenge.getString("registrationResponse"))
         val made = com.hushos.core.accountCreate(userId, registered.exportKey)
         val sealed = made.envelope
@@ -625,8 +624,8 @@ object Auth {
         val start = opaqueStartLogin(password)
         val heard = post(origin, "/api/auth/login/start", JSONObject().put("email", email).put("startLoginRequest", start.request))
         val started = heard.body
-        val attemptToken = started.optString("attemptToken").ifEmpty { throw AuthFailure("HushOS didn’t answer as expected. Try again in a moment.") }
-        val loginResponse = started.optString("loginResponse").ifEmpty { throw AuthFailure("HushOS didn’t answer as expected. Try again in a moment.") }
+        val attemptToken = started.optString("attemptToken").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
+        val loginResponse = started.optString("loginResponse").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
         val finish = opaqueFinishLogin(password, start.state, loginResponse) ?: throw WrongPassword()
         // The device key's proof, only for the account it was made for: the same device comes back.
         val identity = Shared.deviceIdentity(context)

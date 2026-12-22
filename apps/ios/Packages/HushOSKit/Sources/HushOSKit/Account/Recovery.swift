@@ -175,7 +175,7 @@ public enum Recovery {
     static func message(_ error: Error) -> String {
         // The core's sentence or HushOS's own words, never a type's description.
         let text = (error as? CoreError).map(FamilyWords.message(of:)) ?? ErrorWords.say(error, otherwise: "Please try again.") ?? "Please try again."
-        if text == "The recovery phrase does not match this account." { return "These words didn’t open your account. Check you used your newest kit." }
+        if text == "The recovery phrase does not match this account." { return "These words didn’t work. Check they’re from your newest kit." }
         return text
     }
 }
@@ -452,11 +452,11 @@ extension Auth {
             (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
         } catch {
             if ErrorWords.isCancellation(error) { throw CancellationError() }
-            throw AuthError.message("We couldn’t reach HushOS. Check your connection, then try again.")
+            throw AuthError.message("Couldn’t reach HushOS. Check your connection and try again.")
         }
         let parsed = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
-            throw AuthError.message(parsed["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
+            throw AuthError.message(parsed["message"] as? String ?? "Something went wrong. Try again in a moment.")
         }
         return (parsed, http.value(forHTTPHeaderField: "Set-Cookie"))
     }
