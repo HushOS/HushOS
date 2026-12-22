@@ -1,3 +1,4 @@
+import { cn } from 'cn';
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { dropNameLock, guessKeys, lockName, readyNameLock } from '@/components/site/name-lock';
 import { Button } from '@/components/ui/button';
@@ -20,12 +21,23 @@ const STRIP = 4;
 const bitAt = (bytes: Uint8Array, index: number) =>
     ((bytes[index >> 3] ?? 0) >> (7 - (index % 8))) & 1;
 
-/* The envelope as a field of dots, in strips so a new one can be dealt from the top. */
-function LockedBits({ envelope, dealt }: { envelope: Uint8Array; dealt: boolean }) {
+/*
+ * The envelope as a field of dots, in strips so a new one can be dealt from the top. `blank` keeps
+ * the field's room and shows nothing in it.
+ */
+function LockedBits({
+    envelope,
+    dealt,
+    blank,
+}: {
+    envelope: Uint8Array;
+    dealt: boolean;
+    blank: boolean;
+}) {
     const grid = useId();
     const rows = Math.ceil((envelope.length * 8) / COLS);
     return (
-        <div aria-hidden="true" className="overflow-hidden text-[#dfe5fa] in-[.hc]:text-foreground">
+        <div aria-hidden="true" className="overflow-hidden text-[#dfe5fa] hc:text-foreground">
             {Array.from({ length: Math.ceil(rows / STRIP) }, (_, strip) => {
                 const first = strip * STRIP;
                 const height = Math.min(STRIP, rows - first);
@@ -60,12 +72,14 @@ function LockedBits({ envelope, dealt }: { envelope: Uint8Array; dealt: boolean 
                             </defs>
                         )}
                         <rect width="100%" height="100%" fill={`url(#${grid})`} />
-                        <path
-                            d={lit}
-                            stroke="currentColor"
-                            strokeWidth={6.2}
-                            strokeLinecap="round"
-                        />
+                        {!blank && (
+                            <path
+                                d={lit}
+                                stroke="currentColor"
+                                strokeWidth={6.2}
+                                strokeLinecap="round"
+                            />
+                        )}
                     </svg>
                 );
             })}
@@ -82,6 +96,9 @@ type Attempt =
     | { state: 'guessing'; tried: number }
     | { state: 'done'; tried: number; seconds: number };
 
+/* Where the name in the field stands. Only a locked one has a result to show, or to guess at. */
+type Name = { state: 'locked' | 'locking' | 'failed' } | { state: 'refused'; why: string };
+
 export function LockedName() {
     const input = useRef<HTMLInputElement>(null);
     const [locked, setLocked] = useState<{ envelope: Uint8Array; bytes: number; deal: number }>({
@@ -89,7 +106,7 @@ export function LockedName() {
         bytes: NAME.length,
         deal: 0,
     });
-    const [refused, setRefused] = useState(false);
+    const [name, setName] = useState<Name>({ state: 'locked' });
     const [attempt, setAttempt] = useState<Attempt>({ state: 'idle' });
     /* The newest letter typed wins, whatever order the locks finish in. */
     const typed = useRef(0);
@@ -98,23 +115,23 @@ export function LockedName() {
     const helpId = useId();
 
     async function lock() {
-        const name = input.current?.value ?? '';
+        const text = input.current?.value ?? '';
         const mine = ++typed.current;
         guessing.current?.abort();
         setAttempt({ state: 'idle' });
+        setName({ state: 'locking' });
         try {
-            const envelope = await lockName(name);
+            const answer = await lockName(text);
             if (mine !== typed.current) return;
-            // A name the app refuses too: empty, or with a slash in it.
-            setRefused(!envelope);
-            if (envelope)
-                setLocked((before) => ({
-                    envelope,
-                    bytes: new TextEncoder().encode(name).length,
-                    deal: before.deal + 1,
-                }));
+            if ('refused' in answer) return setName({ state: 'refused', why: answer.refused });
+            setLocked((before) => ({
+                envelope: answer.envelope,
+                bytes: new TextEncoder().encode(text).length,
+                deal: before.deal + 1,
+            }));
+            setName({ state: 'locked' });
         } catch {
-            if (mine === typed.current) setAttempt({ state: 'failed' });
+            if (mine === typed.current) setName({ state: 'failed' });
         }
     }
 
@@ -160,15 +177,15 @@ export function LockedName() {
                         autoComplete="off"
                         spellCheck={false}
                         aria-describedby={helpId}
-                        aria-invalid={refused || undefined}
+                        aria-invalid={name.state === 'refused' || undefined}
                         onFocus={() => readyNameLock()}
                         onChange={() => void lock()}
                         className="h-[58px] bg-background px-4 text-xl font-semibold md:text-xl"
                     />
                     <p id={helpId} className="mt-4 text-base text-pretty text-muted-foreground">
-                        {refused
-                            ? 'A file’s name can’t be empty or have a slash in it.'
-                            : 'Change a letter and every dot is dealt again. Make it longer and the block stays the same size, so we can’t even tell a short name from a long one.'}
+                        {name.state === 'refused'
+                            ? name.why
+                            : 'Change a letter and every dot is dealt again. Make it longer and the block stays the same size: names are padded in steps, and only one that crosses a step takes a bigger block.'}
                     </p>
                 </div>
                 <div className="id-navy px-4.5 py-5 sm:px-7.5 sm:pt-7 sm:pb-7.5">
@@ -177,8 +194,15 @@ export function LockedName() {
                         key={locked.deal}
                         envelope={locked.envelope}
                         dealt={locked.deal > 0}
+                        blank={name.state !== 'locked'}
                     />
-                    <p className="mt-3.5 text-[15px] text-muted-foreground tabular-nums">
+                    {/* Hidden, not gone, while there is no result, so nothing below moves. */}
+                    <p
+                        className={cn(
+                            'mt-3.5 text-[15px] text-muted-foreground tabular-nums',
+                            name.state !== 'locked' && 'invisible',
+                        )}
+                    >
                         {locked.envelope.length} locked bytes, one dot a bit. {locked.bytes} went
                         in.
                     </p>
@@ -187,21 +211,33 @@ export function LockedName() {
             <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3 text-lg leading-normal sm:flex-nowrap sm:items-start">
                 <Button
                     size="lg"
-                    onClick={() => void guess()}
-                    disabled={attempt.state === 'guessing'}
-                    className="min-w-48 shrink-0"
+                    onClick={() => void (name.state === 'failed' ? lock() : guess())}
+                    disabled={
+                        attempt.state === 'guessing' ||
+                        name.state === 'locking' ||
+                        name.state === 'refused'
+                    }
+                    // A lock takes a few milliseconds: dimmed for each letter typed, the button would flicker.
+                    className={cn(
+                        'min-w-48 shrink-0',
+                        name.state === 'locking' && 'disabled:opacity-100',
+                    )}
                 >
-                    {attempt.state === 'guessing'
-                        ? 'Guessing'
-                        : attempt.state === 'done'
-                          ? 'Let us try again'
-                          : 'Let us try to open it'}
+                    {name.state === 'failed'
+                        ? 'Try again'
+                        : attempt.state === 'guessing'
+                          ? 'Guessing'
+                          : attempt.state === 'done'
+                            ? 'Let us try again'
+                            : 'Let us try to open it'}
                 </Button>
                 {/* Room for the longest answer, so nothing below moves when it comes. */}
                 <div className="min-h-[10.5em] text-pretty tabular-nums sm:min-h-[3.4em] sm:pt-2 lg:min-h-[3em]">
                     <p aria-hidden={attempt.state === 'guessing' || undefined}>
                         {attempt.state === 'idle' &&
+                            (name.state === 'locked' || name.state === 'locking') &&
                             'We don’t have the key. We can guess, though. Press and watch.'}
+                        {name.state === 'failed' && 'That didn’t load.'}
                         {attempt.state === 'failed' && 'That didn’t load. Try again.'}
                         {attempt.state === 'guessing' &&
                             `Tried ${count(attempt.tried)} keys. None of them fit.`}

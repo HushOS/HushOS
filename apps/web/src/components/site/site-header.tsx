@@ -1,7 +1,7 @@
 import { Link, useLocation, useRouteContext, type LinkProps } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CheckIcon, MenuIcon, XIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Brand, Wordmark } from '@/components/marks/brand';
 import { container, StartFree } from '@/components/site/site';
 import { StoreLinks } from '@/components/site/store-links';
@@ -153,6 +153,14 @@ function PhoneMenu({ shown, pathname }: { shown: Page[]; pathname: string }) {
     const signIn = useSignIn();
     const more = useShown()([teams, about]);
     const close = () => setOpen(false);
+    /* Widened past a phone (or turned on its side), the menu is hidden, but its backdrop would still cover the page. */
+    useEffect(() => {
+        if (!open) return;
+        const wide = window.matchMedia('(min-width: 48rem)');
+        const leave = () => wide.matches && setOpen(false);
+        wide.addEventListener('change', leave);
+        return () => wide.removeEventListener('change', leave);
+    }, [open]);
     return (
         <>
             <button

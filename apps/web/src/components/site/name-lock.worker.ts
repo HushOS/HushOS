@@ -1,4 +1,4 @@
-import { openMetadata, sealMetadata } from '@hushos/crypto/drive';
+import { checkName, openMetadata, sealMetadata } from '@hushos/crypto/drive';
 import type { NameLockAnswer, NameLockRequest } from '@/components/site/name-lock';
 
 /*
@@ -23,6 +23,12 @@ let newest = 0;
 /* Locks the name under a key made for it and thrown away: this page keeps none either. */
 async function lock(id: number, name: string) {
     try {
+        checkName(name);
+    } catch (error) {
+        // The app's own reason, as it would say it.
+        return answer({ id, refused: (error as Error).message });
+    }
+    try {
         answer({
             id,
             envelope: await sealMetadata(
@@ -32,8 +38,8 @@ async function lock(id: number, name: string) {
             ),
         });
     } catch {
-        // A name the app refuses too: empty, or with a slash in it.
-        answer({ id, refused: true });
+        // Nothing wrong with the name: the lock itself didn't start.
+        answer({ id, failed: true });
     }
 }
 

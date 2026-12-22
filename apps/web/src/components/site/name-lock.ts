@@ -6,7 +6,7 @@
 export type NameLockRequest = { id: number } & ({ name: string } | { envelope: Uint8Array } | {});
 export type NameLockAnswer = { id: number } & (
     | { envelope: Uint8Array }
-    | { refused: true }
+    | { refused: string }
     | { failed: true }
     | { tried: number; seconds?: number }
 );
@@ -19,14 +19,15 @@ const waiting = new Map<number, (answer: NameLockAnswer) => void>();
 export function readyNameLock() {
     if (worker) return worker;
     const made = new Worker(new URL('./name-lock.worker.ts', import.meta.url), { type: 'module' });
-    made.addEventListener('message', ({ data }: MessageEvent<NameLockAnswer>) =>
-        waiting.get(data.id)?.(data),
-    );
-    made.addEventListener('error', () => {
+    const fail = () => {
         made.terminate();
         if (worker === made) worker = undefined;
         for (const [id, tell] of waiting) tell({ id, failed: true });
-    });
+    };
+    made.addEventListener('message', ({ data }: MessageEvent<NameLockAnswer>) =>
+        'failed' in data ? fail() : waiting.get(data.id)?.(data),
+    );
+    made.addEventListener('error', fail);
     return (worker = made);
 }
 
@@ -55,9 +56,9 @@ function ask<T>(
     });
 }
 
-/* What our server would hold of the name, or null for a name the app refuses. */
+/* What our server would hold of the name, or why the app refuses it. Anything else that goes wrong rejects. */
 export const lockName = (name: string) =>
-    ask({ name }, (answer) => ('envelope' in answer ? answer.envelope : null));
+    ask({ name }, (answer) => ('envelope' in answer || 'refused' in answer ? answer : undefined));
 
 /* Tries random keys on the envelope for five seconds, telling `onCount` how many as it goes. */
 export function guessKeys(
