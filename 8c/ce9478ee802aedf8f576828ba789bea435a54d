@@ -1,0 +1,29 @@
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_05ea7cf004dc74 775,780,799,807
+apps/ios/App/Account/FirstKit.swift
+  s_4677cab5ae2f49::t_47e2f153eda3b9 52-53
+apps/ios/App/Account/RecoveryView.swift
+  s_4677cab5ae2f49::t_d26c0f2004440f 129,132
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_0626ce8a638cfc 23,128,157-158,164,176-180,183
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_86605b34068ee4 111-112,119-128,221,223,226-228,267,355,358,420,428-431,434,440-442,447-448
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_409b9b6be231bf 286,300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8cce9478ee802aedf8f576828ba789bea435a54d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
