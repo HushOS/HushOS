@@ -179,7 +179,7 @@ export async function loadEdge(
      * sends it. `session` is the cookie it set: a token, null when cleared.
      */
     async function call(
-        method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+        method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
         path: string,
         body?: unknown,
         options: {
