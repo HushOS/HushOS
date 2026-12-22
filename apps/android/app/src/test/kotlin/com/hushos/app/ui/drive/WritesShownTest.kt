@@ -11,6 +11,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.signOutEnded
 import com.hushos.app.ui.freshCompose
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
@@ -773,7 +774,7 @@ class WritesShownTest {
         val before = watchers.value
         val session = com.hushos.app.data.drive.Shared.session(app)!!
         model.signOut()
-        eventually("signed out") { com.hushos.app.data.drive.Shared.session(app) == null }
+        eventually("signed out") { signOutEnded() }
         eventually("its watchers ended") { watchers.value < before }
         assertEquals(before - 1, watchers.value)
         com.hushos.app.data.drive.Shared.writeSession(app, session)

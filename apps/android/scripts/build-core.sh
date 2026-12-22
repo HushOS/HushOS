@@ -2,6 +2,9 @@
 # The Rust crates for Android: one shared library per ABI holding the core and the
 # client (crates/hushos-native), and the UniFFI Kotlin bindings of each, placed in
 # the :core Gradle module.
+#
+#   build-core.sh                  both ABIs the app ships: arm64-v8a and x86_64
+#   build-core.sh arm64-v8a        only the ABIs named (CI's debug build, with -PcoreAbis=arm64-v8a)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT="$ROOT/apps/android/core"
@@ -22,7 +25,17 @@ if [[ -z "${ANDROID_NDK_HOME:-}" || "$(revision "$ANDROID_NDK_HOME")" != "$NDK" 
 fi
 export ANDROID_NDK_HOME ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 cd "$ROOT"
-for target in aarch64-linux-android x86_64-linux-android; do
+(( $# )) || set -- arm64-v8a x86_64
+TARGETS=()
+ABIS=()
+for abi in "$@"; do
+    case "$abi" in
+        arm64-v8a) target=aarch64-linux-android ;;
+        x86_64) target=x86_64-linux-android ;;
+        *) echo "build-core: no ABI named $abi (arm64-v8a, x86_64)" >&2; exit 1 ;;
+    esac
+    TARGETS+=("$target")
+    ABIS+=(-t "$abi")
     rustup target list --installed | grep -q "^$target$" || rustup target add "$target"
 done
 # The NDK the libraries were built with, written beside them once they are: the app refuses to package libraries
@@ -43,9 +56,9 @@ elif [[ -n "${RUSTFLAGS+set}" ]]; then
 else
     TARGET_FLAGS=("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=${FLAGS[*]}" "CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS=${FLAGS[*]}")
 fi
-env "${TARGET_FLAGS[@]}" cargo ndk -t arm64-v8a -t x86_64 -o "$OUT/src/main/jniLibs" build -p hushos-native --release
+env "${TARGET_FLAGS[@]}" cargo ndk "${ABIS[@]}" -o "$OUT/src/main/jniLibs" build -p hushos-native --release
 cargo run -q -p hushos-bindgen -- generate \
-    --library target/aarch64-linux-android/release/libhushos_native.so \
+    --library "target/${TARGETS[0]}/release/libhushos_native.so" \
     --language kotlin --out-dir "$OUT/src/main/kotlin"
 printf '%s\n' "$NDK" > "$STAMP"
 echo "core: $(find "$OUT/src/main/jniLibs" -name '*.so' | wc -l | tr -d ' ') libraries, $(find "$OUT/src/main/kotlin" -name '*.kt' | wc -l | tr -d ' ') Kotlin files"

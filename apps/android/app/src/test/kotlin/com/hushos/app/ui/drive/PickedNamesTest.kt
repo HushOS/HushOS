@@ -28,6 +28,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.transfers.JobNames
 import com.hushos.app.ui.freshCompose
 import com.hushos.app.ui.HushOSTheme
@@ -77,7 +78,12 @@ class PickedNamesTest {
         eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
         model.loadRoot()
         listOf(trips, elsewhere).forEach { model.refresh(it) }
-        eventually("both listed") { model.searchesEverything() && listOf(trips, elsewhere).all { model.state.value.folders[it]?.size == 1 } && model.state.value.loading.isEmpty() }
+        // The top folder too: a listing builds the catalogue without it, and until it is known no folder counts as this
+        // drive's own, so a file picked for one is sent at once instead of queued.
+        eventually("open, both listed") {
+            model.state.value.rootId != null && model.searchesEverything() &&
+                listOf(trips, elsewhere).all { model.state.value.folders[it]?.size == 1 } && model.state.value.loading.isEmpty()
+        }
     }
 
     @After
@@ -297,7 +303,7 @@ class PickedNamesTest {
         }
         restart()
         model.signOut()
-        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && signOutEnded() }
         val again = session.copy(token = "again-" + java.util.UUID.randomUUID())
         server.renewed.add(again.token)
         FamilyFixture.signIn(server, "picked-names-again")

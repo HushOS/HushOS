@@ -11,6 +11,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
@@ -100,6 +101,7 @@ class DriveViewModelTest {
         begin("loadRecents")
         begin("redraw", listOf(server.root, trips))
         model.signOut()
+        eventually("signed out") { signOutEnded() }
         repeat(20) { main(); Thread.sleep(20) }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
@@ -227,7 +229,7 @@ class DriveViewModelTest {
     fun aSignedOutModelHoldsNoVault() {
         val ended = java.lang.ref.WeakReference(model.currentVault!!)
         model.signOut()
-        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT }
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && signOutEnded() }
         val until = System.currentTimeMillis() + 10_000
         while (ended.get() != null && System.currentTimeMillis() < until) {
             System.gc()
@@ -648,7 +650,7 @@ class DriveViewModelTest {
             next.openLink("hushos://app/trash")
             until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
             next.signOut()
-            until(next, "signed out") { next.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+            until(next, "signed out") { next.state.value.gate == Gate.SIGNED_OUT && signOutEnded() }
             repeat(50) { main(); Thread.sleep(20) }
             release.countDown()
             assertTrue("no link said to wait", !next.state.value.linkWaiting)
