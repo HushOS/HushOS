@@ -1,0 +1,34 @@
+apps/web/src/lib/groups/copy.ts
+  s_650467e72cddca::t_cd454deed9da5e 172-174
+  s_650467e72cddca::t_f3016897c11b20 131,178
+DESIGN.md
+  s_4677cab5ae2f49::t_5347080ca2053d 794
+apps/web/src/components/families/family-billing.tsx
+  s_4677cab5ae2f49::t_aba8ef30695d21 946
+apps/web/src/lib/billing/pricing-faq.ts
+  s_4677cab5ae2f49::t_b009498595f5ce 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f4859f04aa29e4f7832bfa4cacfe6cf16d103f6e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_650467e72cddca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b0b-9544-7201-9758-3e9e10c40fd2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
