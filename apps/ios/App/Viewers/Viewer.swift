@@ -6,7 +6,7 @@ import SwiftUI
  * Opening a file (DESIGN.md): images, PDFs, Markdown, text and tables are drawn by the app, and
  * Apple's QuickLook, which previews more kinds than we could, shows the rest, with HushOS around
  * it. The header has Done, the name, Edit where it applies, Share and More (the same item menu as a
- * long-press); the foot says who can open it, with Send a copy. Swipe across, or tap the left or right edge, for the previous or next file. An earlier version
+ * long-press); the foot says who can open it, with Send a copy. Swipe across, or tap the left or right edge (not over a zip or a table), for the previous or next file. An earlier version
  * opens in the same viewer with a banner saying which it is, and Restore.
  */
 struct FileViewer: View {
@@ -21,6 +21,8 @@ struct FileViewer: View {
     @State private var familyWho: FamilyWhoCanOpen.Answer?
     @State private var familyTries = 0
     @State private var url: URL?
+    /* The copy drawn as a table (drawnHere's key). */
+    @State private var gridOf: String?
     @State private var failed = false
     /* Why, in words: the server's own reason when it answered. */
     @State private var failure = ""
@@ -61,6 +63,8 @@ struct FileViewer: View {
 
     /* A zip's current version opens as its list (ArchiveScreen); an earlier version still comes down to QuickLook. */
     private var isArchive: Bool { version == nil && ArchiveEntries.handles(name: current.name, mime: current.metadata.mime) }
+    /* What is on screen takes taps up to the page's sides. */
+    private var toEdges: Bool { isArchive || (gridOf != nil && gridOf == drawnHere?.key) }
 
     var body: some View {
         NavigationStack {
@@ -113,9 +117,9 @@ struct FileViewer: View {
                 }
                 .padding(.horizontal, Alpine.Space.s2)
             }
-            // A zip's list runs to the edges, so the side strips are off over it: the previous and next file are here
-            // instead, or paging onto a zip would leave no way on but Done.
-            if isArchive, items.count > 1 {
+            // A zip's list and a table run to the edges, so the side strips are off over them: the previous and next file are
+            // here instead, or paging onto a zip would leave no way on but Done.
+            if toEdges, items.count > 1 {
                 ToolbarItem(placement: .bottomBar) {
                     Button { step(-1) } label: { HeaderIcon(symbol: "chevron.left") }
                         .accessibilityLabel("Previous file")
@@ -137,8 +141,8 @@ struct FileViewer: View {
             FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
             ZStack {
                 content.offset(x: dragX)
-                // Not over an archive's list: its rows and crumbs run to the edges, and a tap there must open them.
-                if version == nil, items.count > 1, !isArchive { edges }
+                // Not over an archive's list or a table: rows and cells run to the edges, and a tap there must open them.
+                if version == nil, items.count > 1, !toEdges { edges }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // A swipe across goes to the previous or next file, as the strips do (ViewerSwipe: a quarter of the width or a flick).
@@ -281,7 +285,7 @@ struct FileViewer: View {
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .text {
-                TextReader(url: url, name: current.name, mime: current.metadata.mime, failed: { unreadable = key })
+                TextReader(url: url, name: current.name, mime: current.metadata.mime, table: { gridOf = key }, failed: { unreadable = key })
             } else {
                 QuickLookView(url: url).ignoresSafeArea(edges: .horizontal)
             }

@@ -10,6 +10,8 @@ struct TextReader: View {
     let url: URL
     let name: String
     let mime: String?
+    /* It is drawn as a table. */
+    let table: () -> Void
     let failed: () -> Void
     @State private var shown: TextReading.Shown?
 
@@ -25,7 +27,9 @@ struct TextReader: View {
             shown = nil
             let read = await TextReading.read(fileAt: url, name: name, mime: mime)
             guard !Task.isCancelled else { return }
-            if let read { shown = read } else { failed() }
+            guard let read else { return failed() }
+            shown = read
+            if case .table = read { table() }
         }
     }
 }
