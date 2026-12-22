@@ -312,7 +312,7 @@ export interface AuthApi {
         purpose: 'register' | 'recover',
         email: string,
         intent?: SignupIntent,
-        /* `handle`: this tab's half of the code in a sign-up's email; none, and the link is the way. */
+        /* `handle`: the asker's half of the code in a sign-up's email; none, and the link is the way. */
     ): Promise<{ message: string; handle?: string }>;
     /* The code from a sign-up's email, with the handle this tab was given for it. */
     verifySignupCode(input: {

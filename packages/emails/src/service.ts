@@ -157,7 +157,7 @@ export function composeVerificationEmail(
     to: string,
     verificationUrl: string,
     purpose: 'register' | 'recover' = 'register',
-    /* The code to type where the web's sign-up asked. Never in the subject: a locked screen shows it. */
+    /* The code to type where the sign-up asked. Never in the subject: a locked screen shows it. */
     code?: string,
 ) {
     const values = { verificationUrl, logoUrl: logoUrl(verificationUrl) };

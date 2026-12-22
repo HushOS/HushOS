@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
- * The code a web sign-up's email carries (docs/opaque-auth-design.md, "The sign-up code"),
+ * The code a sign-up's email carries (docs/opaque-auth-design.md, "The sign-up code"),
  * with the real functions against the test database. A "server" here is the auth modules
  * loaded afresh with an environment of their own, as another process would load them, on the
  * same database. Emails are composed from the real templates and kept instead of sent.
@@ -71,9 +71,10 @@ async function startServer(setup: string | undefined) {
 
 type Server = Pick<typeof auth, 'requestRegistrationEmail' | 'verifySignupCode'>;
 
-/* Asks for a code as the web's sign-up page does, and reads the email. */
-async function ask(email = NEW, { client = CLIENT, server = auth as Server } = {}) {
+/* Asks for a code as the web's sign-up page does, or the phone apps' (`app`), and reads the email. */
+async function ask(email = NEW, { client = CLIENT, server = auth as Server, app = false } = {}) {
     const { handle } = await server.requestRegistrationEmail(email, 'register', client, undefined, {
+        ...(app ? { app } : {}),
         code: true,
     });
     const mail = outbox.at(-1)!;
@@ -212,10 +213,9 @@ describe('the code', () => {
     });
 });
 
-describe('only a page that can take a code gets one', () => {
+describe('only who can take a code gets one', () => {
     test.each([
-        ['the phone apps, as they ask today', { app: true }, '?app=1'],
-        ['the phone apps, whatever else they send', { app: true, code: true }, '?app=1'],
+        ['the phone apps up to 1.15.1', { app: true }, '?app=1'],
         ['a page from before codes', {}, ''],
     ])('%s: the link alone, and it works', async (_who, options, query) => {
         const reply = await auth.requestRegistrationEmail(
@@ -250,6 +250,62 @@ describe('only a page that can take a code gets one', () => {
                 codeHash: randomBytes(32),
             }),
         ).rejects.toThrow();
+    });
+});
+
+/* An app that sends `code` beside `app` is given what a page is, and nothing beyond it. */
+describe('a phone app that can take a code', () => {
+    test('gets one with its handle, beside a link the app opens; using the code spends the link', async () => {
+        const asked = await ask(NEW, { app: true });
+        expect(asked.handle).toMatch(codes.SIGNUP_HANDLE_PATTERN);
+        expect(asked.mail.text).toContain('https://hush.example/register/complete?app=1#verify=');
+        expect(await type(asked, wrong(asked))).toBe('code-wrong');
+        expect(await type(asked, asked.code!)).toBe('ok');
+        await expect(auth.verifyEmail(asked.link!)).rejects.toThrow(/expired/i);
+        expect(await type(asked, asked.code!)).toBe('code-over');
+    });
+
+    test('its link, opened first, verifies the phone and leaves the code to work, as on the web', async () => {
+        const asked = await ask(NEW, { app: true });
+        const { enrollment, enrollmentToken } = await auth.verifyEmail(asked.link!);
+        expect(enrollment).toMatchObject({ email: NEW, purpose: 'register' });
+        expect(await type(asked, asked.code!)).toBe('ok');
+        // One of them holds the enrollment, not both.
+        expect(await auth.getEnrollment(enrollmentToken)).toBeNull();
+    });
+
+    test('shares the ten wrong codes of a day with the web: asking as the other gives no more', async () => {
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        const web = await ask();
+        const phone = await ask(NEW, { app: true });
+        const third = await ask(NEW, { app: true });
+        for (let n = 1; n <= 5; n++) {
+            await type(web, wrong(web, n));
+            await type(phone, wrong(phone, n));
+        }
+        for (const bucket of [`email:${NEW}`, `client:${CLIENT}`, 'server'])
+            expect(await spent(bucket), bucket).toBe(10);
+        expect(await type(third, third.code!)).toBe('code-limited');
+        // From here both are sent the link alone, and the app's still opens the app.
+        vi.setSystemTime(Date.now() + 16 * MINUTE);
+        for (const app of [false, true]) {
+            const next = await ask(NEW, { client: '192.0.2.1', app });
+            expect(next).toMatchObject({ handle: undefined, code: null });
+            expect(next.mail.text).toContain(`/register/complete${app ? '?app=1' : ''}#verify=`);
+            expect((await auth.verifyEmail(next.link!)).enrollment).toMatchObject({ email: NEW });
+        }
+    });
+
+    test('its handle opens no other address’s code, nor another email’s for this one', async () => {
+        const phone = await ask(NEW, { app: true });
+        const web = await ask();
+        const maya = await ask(MAYA, { app: true });
+        expect(await type({ email: MAYA, handle: phone.handle }, maya.code!)).toBe(
+            'code-unavailable',
+        );
+        expect(await type(phone, maya.code!)).toBe('code-wrong');
+        expect(await type(phone, web.code!)).toBe('code-wrong');
+        expect(await type(maya, maya.code!)).toBe('ok');
     });
 });
 
@@ -590,45 +646,53 @@ describe('the link opened somewhere else', () => {
 });
 
 describe('an address that has an account', () => {
-    test('gets the same answers as one that has none, to the last try and past the last minute', async () => {
-        await createTestAccount({ email: MAYA });
-        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
-        const seen: unknown[][] = [];
-        for (const email of [MAYA, NEW]) {
-            const reply = await auth.requestRegistrationEmail(
-                email,
-                'register',
-                CLIENT,
-                undefined,
-                {
-                    code: true,
-                },
-            );
-            const untouched = await auth.requestRegistrationEmail(
-                email,
-                'register',
-                CLIENT,
-                undefined,
-                { code: true },
-            );
-            const answers: unknown[] = [Object.keys(reply), reply.message, reply.handle!.length];
-            const code = /^(\d{6})$/m.exec(outbox.at(-2)!.text)?.[1];
-            const typed = { email, handle: reply.handle! };
-            for (let n = 1; n <= 6; n++)
-                answers.push(await type(typed, wrong({ code: code ?? null } as Asked, n)));
-            answers.push(await spent(`email:${email}`));
-            vi.setSystemTime(Date.now() + 30 * MINUTE);
-            answers.push(await type({ email, handle: untouched.handle! }, '000000'));
-            seen.push(answers);
-        }
-        expect(seen[0]).toEqual(seen[1]);
-        expect(seen[0]).toContain('code-wrong');
-        // And nothing was made for it: no row, and no code in what it was sent.
-        expect((await rows()).filter((row) => row.normalizedEmail === MAYA)).toEqual([]);
-        const notice = outbox.find((mail) => mail.to === MAYA)!;
-        expect(notice.subject).toBe('You already have an account · HushOS');
-        expect(notice.text).not.toMatch(/\b\d{6}\b/);
-    });
+    test.each([
+        ['a page', { code: true }],
+        ['a phone app', { app: true, code: true }],
+    ])(
+        'gives %s the same answers as one that has none, to the last try and past the last minute',
+        async (_who, options) => {
+            await createTestAccount({ email: MAYA });
+            vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+            const seen: unknown[][] = [];
+            for (const email of [MAYA, NEW]) {
+                const reply = await auth.requestRegistrationEmail(
+                    email,
+                    'register',
+                    CLIENT,
+                    undefined,
+                    options,
+                );
+                const untouched = await auth.requestRegistrationEmail(
+                    email,
+                    'register',
+                    CLIENT,
+                    undefined,
+                    options,
+                );
+                const answers: unknown[] = [
+                    Object.keys(reply),
+                    reply.message,
+                    reply.handle!.length,
+                ];
+                const code = /^(\d{6})$/m.exec(outbox.at(-2)!.text)?.[1];
+                const typed = { email, handle: reply.handle! };
+                for (let n = 1; n <= 6; n++)
+                    answers.push(await type(typed, wrong({ code: code ?? null } as Asked, n)));
+                answers.push(await spent(`email:${email}`));
+                vi.setSystemTime(Date.now() + 30 * MINUTE);
+                answers.push(await type({ email, handle: untouched.handle! }, '000000'));
+                seen.push(answers);
+            }
+            expect(seen[0]).toEqual(seen[1]);
+            expect(seen[0]).toContain('code-wrong');
+            // And nothing was made for it: no row, and no code in what it was sent.
+            expect((await rows()).filter((row) => row.normalizedEmail === MAYA)).toEqual([]);
+            const notice = outbox.find((mail) => mail.to === MAYA)!;
+            expect(notice.subject).toBe('You already have an account · HushOS');
+            expect(notice.text).not.toMatch(/\b\d{6}\b/);
+        },
+    );
 });
 
 describe('two servers', () => {

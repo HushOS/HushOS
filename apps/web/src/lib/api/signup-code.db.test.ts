@@ -24,36 +24,42 @@ afterAll(() => edge.closeDatabase());
 const codeIn = (text: string) => /^(\d{6})$/m.exec(text)?.[1];
 const linkIn = (text: string) => /#verify=([A-Za-z0-9_-]{43})/.exec(text)![1]!;
 
-test('a code typed in the tab that asked sets the cookie the next step is asked under', async () => {
-    const asked = await edge.call('POST', '/register/email', { email, code: true });
-    expect(asked).toMatchObject({ status: 200, enrollment: undefined });
-    const code = codeIn(edge.verifications[0]!.text)!;
-    const typed = { email, handle: asked.body.handle, code };
+test.each([
+    ['tab', { code: true }],
+    ['app', { app: true, code: true }],
+])(
+    'a code typed in the %s that asked sets the cookie the next step is asked under',
+    async (_who, asks) => {
+        const asked = await edge.call('POST', '/register/email', { email, ...asks });
+        expect(asked).toMatchObject({ status: 200, enrollment: undefined });
+        const code = codeIn(edge.verifications[0]!.text)!;
+        const typed = { email, handle: asked.body.handle, code };
 
-    // The right code without the right handle, as someone it was read out to would send it.
-    const stranger = await edge.call('POST', '/register/email', { email, code: true });
-    expect(
-        await edge.call('POST', '/register/code', { ...typed, handle: stranger.body.handle }),
-    ).toMatchObject({ status: 400, body: { code: 'code-wrong' }, enrollment: undefined });
+        // The right code without the right handle, as someone it was read out to would send it.
+        const stranger = await edge.call('POST', '/register/email', { email, code: true });
+        expect(
+            await edge.call('POST', '/register/code', { ...typed, handle: stranger.body.handle }),
+        ).toMatchObject({ status: 400, body: { code: 'code-wrong' }, enrollment: undefined });
 
-    const verified = await edge.call('POST', '/register/code', typed);
-    expect(verified).toMatchObject({ status: 200, body: { enrollment: { email } } });
-    const cookie = { enrollment: verified.enrollment! };
-    expect((await edge.call('GET', '/register', undefined, cookie)).body).toMatchObject({
-        enrollment: { email },
-    });
-    const { registrationRequest } = client.startRegistration({ password: 'long enough words' });
-    expect(
-        await edge.call('POST', '/register/start', { registrationRequest }, cookie),
-    ).toMatchObject({ status: 200, body: { userId: verified.body.enrollment.id } });
-    expect(await edge.call('POST', '/register/code', typed)).toMatchObject({
-        status: 409,
-        body: { code: 'code-over' },
-    });
-});
+        const verified = await edge.call('POST', '/register/code', typed);
+        expect(verified).toMatchObject({ status: 200, body: { enrollment: { email } } });
+        const cookie = { enrollment: verified.enrollment! };
+        expect((await edge.call('GET', '/register', undefined, cookie)).body).toMatchObject({
+            enrollment: { email },
+        });
+        const { registrationRequest } = client.startRegistration({ password: 'long enough words' });
+        expect(
+            await edge.call('POST', '/register/start', { registrationRequest }, cookie),
+        ).toMatchObject({ status: 200, body: { userId: verified.body.enrollment.id } });
+        expect(await edge.call('POST', '/register/code', typed)).toMatchObject({
+            status: 409,
+            body: { code: 'code-over' },
+        });
+    },
+);
 
 test.each([
-    ['the phone apps', { app: true }],
+    ['the phone apps up to 1.15.1', { app: true }],
     ['an older page', {}],
 ])('%s, asking as they do today, get a link that works and no code', async (_who, body) => {
     const asked = await edge.call('POST', '/register/email', { email, ...body });
