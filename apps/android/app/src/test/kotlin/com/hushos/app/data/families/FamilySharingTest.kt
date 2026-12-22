@@ -456,6 +456,26 @@ class FamilySharingTest {
     }
 
     /*
+     * An end whose list write didn't land, on a phone that can't keep what it owes: ended all the same, said as not off the
+     * list yet, and the item gets its new keys. Fails if it is thrown: the screen would say the end failed, as offline.
+     */
+    @Test
+    fun anEndThatCantBeOwedIsStillAnEnd() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        val kept = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).listFiles().orEmpty().single { it.name.endsWith(".shares") }
+        kept.writeText("{")
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "PUT" && FAMILY_SHARES_KIND in segments) 503 to JSONObject().put("code", "unavailable") else served?.invoke(method, segments, query, body)
+        }
+        val ended = phone.vault.endOutside(OutsideShare(shared.share.id, family.workspaceId, family.fileId, "", "Maya", "Grace", link = false, granteeId = server.grace.id))
+        assertFalse(ended.listed)
+        assertEquals(Rekey.REKEYED, ended.rekey)
+        assertEquals("{", kept.readText())
+    }
+
+    /*
      * An end whose entry another device took off already: done at once, with no list write and nothing owed. Fails if
      * an end the list already reflects is said as not done, owed, or written again.
      */

@@ -760,7 +760,8 @@ internal fun Vault.unlistFamilyShare(workspaceId: String, nodeId: String, grante
         true
     } catch (error: Exception) {
         if (error is NotAuthenticated) throw error
-        familyShares.owe(user, ws, grant.key)
+        // It ended all the same: what can't be kept is never the end failing (the iPhone's unlistFamilyShare).
+        runCatching { familyShares.owe(user, ws, grant.key) }
         false
     }
 }
