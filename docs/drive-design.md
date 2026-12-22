@@ -309,6 +309,7 @@ One attribute is sealed itself and belongs to the bytes, not to the node: `photo
 - It is under a key made from the version's content key, and bound to the workspace and the stored file. So it opens for whoever can open the file, a copy inside the space keeps a value that opens, and one left on a later version or another file doesn't open and counts as none.
 - The web seals one for every new file, a photo or not, always 230 characters long. A new version keeps the old value, which doesn't open, until the server can take new details together with a version. The phones don't write it yet; they carry it as any attribute.
 - Where the web saves or moves a file to another space it is encrypted again, so the old value isn't carried: a new one is sealed. From the old one come only the kind, the time, a video's length and the pair, where the new bytes were not read; never the place, and never a fingerprint.
+- A file over 64 MiB is sent without being read first, so its value says only what kind of file it is.
 - When a record would be over its limit with the value, it is saved without it.
 
 An attribute named like a field (`name`, `size`) is only an attribute: the record's own fields and their rules are the top-level ones.

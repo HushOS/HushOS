@@ -289,7 +289,11 @@ export class SignedOutError extends Error {
     }
 }
 
-/* A picture up to this is read whole into memory, once, for its details and its hash to be of the same bytes. */
+/*
+ * A file up to this is read once before it is sent, for its hash; a picture whole into memory, so that its
+ * details are of the same bytes. A larger one starts at once and has neither: its hash comes with the seal
+ * at completion (docs/photos-design.md, "The fingerprint of large files").
+ */
 export const PHOTO_READ_MAX = 64 * 1024 * 1024;
 
 /* What a file's own bytes say of it, without the hash; with no `bytes`, only what kind of file it is. */
@@ -1719,15 +1723,17 @@ export function createTransferManager(options: TransferManagerOptions) {
         // A picture that can't be read is still hashed.
         const about = async (bytes: Uint8Array[]) =>
             (await readPhoto?.(named, bytes).catch(() => null)) ?? kindOnly;
-        // A fed file's bytes come once, as it is sent, and one that changed as it was sent may again.
-        if (u.changing || (inMemory(file) && file.feed)) return photoOf(kindOnly, u.source);
+        // A fed file's bytes come once, as it is sent, one that changed as it was sent may again, and a
+        // large one would keep the person waiting for its first byte.
+        if (u.changing || file.size > PHOTO_READ_MAX || (inMemory(file) && file.feed))
+            return photoOf(kindOnly, u.source);
         let details = u.details ?? kindOnly;
         try {
             let whole: Uint8Array | null = null;
             if (inMemory(file)) {
                 if (!u.details && !detached(file)) details = await about(file.parts);
                 u.details = details;
-            } else if (kindOnly.kind === 'picture' && file.size <= PHOTO_READ_MAX) {
+            } else if (kindOnly.kind === 'picture') {
                 whole = new Uint8Array(await file.arrayBuffer());
                 details = await about([whole]);
             }

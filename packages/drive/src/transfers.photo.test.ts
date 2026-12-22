@@ -108,9 +108,9 @@ describe('the photo value of a new file', () => {
 
     test('is checked against what was hashed after a reload too, chunk by chunk', async () => {
         const stash = fakeStash();
-        stash.files.set('s', fakeFile(12 * CHUNK, 'movie.mp4'));
+        stash.files.set('s', fakeFile(8 * CHUNK, 'movie.mp4'));
         const input = {
-            file: fakeFile(12 * CHUNK, 'movie.mp4'),
+            file: fakeFile(8 * CHUNK, 'movie.mp4'),
             parent: node('root', null),
             origin: 'copy' as const,
             stash: 's',
@@ -121,8 +121,8 @@ describe('the photo value of a new file', () => {
         await first.manager.pause(id!);
         await settle(100);
         const entry = first.journal.entries.get(id!)!;
-        expect(entry.checks).toHaveLength(12);
-        expect(entry.parts[12]).toBeUndefined();
+        expect(entry.checks).toHaveLength(8);
+        expect(entry.parts[8]).toBeUndefined();
         expect(entry.photo).toBe(first.createdMetadata[0]!.attributes!.photo);
         // Nothing of the details is on the device in the clear: only what the worker sealed.
         expect(JSON.stringify({ ...entry, photo: undefined })).not.toMatch(/taken|place/);
@@ -130,13 +130,27 @@ describe('the photo value of a new file', () => {
         const second = harness({
             stash,
             journal: first.journal,
-            digest: (_file, index) => (index === 11 ? 'new bytes' : `old-${index}`),
+            digest: (_file, index) => (index === 7 ? 'new bytes' : `old-${index}`),
         });
         second.server.uploads = first.server.uploads;
         await second.manager.restore('ws');
         await settle(8_000);
         expect(second.item(id!).status).toBe('done');
         expect(said(second).at(-1)!.hash).toBeNull();
+    });
+
+    test('of a file over 64 MiB is made without reading it: its first byte goes out at once', async () => {
+        const h = harness({ readPhoto });
+        // One byte over, and a picture, which would be read whole.
+        const { file, read } = picture(1);
+        const large = Object.assign(file, { size: 8 * CHUNK + 1 });
+        const [id] = h.manager.enqueue([{ file: large, parent: node('root', null) }]);
+        await settle(5_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(h.calls).not.toContain('driveUploadHash');
+        expect(read).not.toHaveBeenCalled();
+        expect(said(h)).toHaveLength(1);
+        expect(said(h)[0]).toMatchObject({ hash: null, details: { ...unknown, kind: 'picture' } });
     });
 
     test('says only what kind of file it is where its bytes can’t be read ahead', async () => {
