@@ -1,0 +1,193 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_c4d1ad1f7ca9d0 346,408,665-666,806-810,822,837
+apps/web/scripts/check-worker-code.ts
+  s_4677cab5ae2f49::t_2c888ea1576a7d 26
+apps/web/src/components/account/account-devices.tsx
+  s_4677cab5ae2f49::t_73ae63cc41ea5c 35,83
+apps/web/src/components/account/account-two-step.test.tsx
+  s_4677cab5ae2f49::t_33a4a7215c97c3 9-10,42-50,55-57,82-97,107-111,113,129,131-134,138,141,144-148,150-151,154,162-166,169,172-209,213-214,223-224,270-273,276,281,331,333,355-356,387,426,428,438-440,458,461,471-477,480-482,484-486,498,500-501,508,529-531,534,538-548,550,553-555,557,571-572,589,591,596-597,601,608-615,618,628,631-633,641-642,649,657-659,661,667-792,800,802,807,829-833,836,838,840-841,844-845,861,866
+apps/web/src/components/account/account-two-step.tsx
+  s_4677cab5ae2f49::t_5c6c0c8d778255 1,6-16,18-19,21-23,25-27,39-47,50,52,54-58,66-68,71-74,79-83,87-89,95,107-112,126-138,140-141,143-148,154-162,171,181-184,188-194,199-218,220,238,259-331,337-351,355-378,381-382,384,386-398,402-403,405,412-416,431-436,444-448,466-468,470-483,486-523,526-527,529-566,569-570,573-574,576-580,582-589,591-600,606,610,613-622,624-640,642-649,651-657,659-661,666-667,676-678,684-685,688-690,692-811,873-900,908-910,926,929,932,935-940,944-947,949,953,957-1008,1045,1062,1069,1071,1073,1086-1095,1099,1102,1104-1113,1121-1122,1132-1136,1138,1146-1149,1154-1161,1164,1176,1180-1184,1187,1198,1200,1203-1204,1207,1211-1224,1253,1261-1274,1280-1281,1283,1287-1291,1305-1311,1317-1323,1327,1332-1333,1336-1342,1350,1353-1360,1362,1372,1384-1388,1396,1428-1429,1432-1436,1444,1460,1464-1465,1467-1468,1472-1484,1486-1490,1513-1514,1516,1520-1524,1538-1544,1575,1577,1579,1598-1602,1605,1608,1639-1646,1650,1655,1677,1681-1682,1688-1702,1708,1730,1746-1747,1749,1753-1757,1764-1765,1767-1784,1786-1787,1789-1801,1803-1805,1807-1811,1815,1823-1824,1828,1842,1846,1859,1869-1870,1876,1902,1906-1907,1913-1921,1928,1931-1933,1936,1943-1948,1965-1967,1975-1976,1992-1994,1999,2001,2028,2030,2037-2038,2041,2044,2073,2075,2081-2086,2091-2092,2099
+apps/web/src/components/account/security-activity.tsx
+  s_4677cab5ae2f49::t_c1af2b0e0cae4a 1-154
+apps/web/src/components/auth/auth-layout.tsx
+  s_4677cab5ae2f49::t_b6f9e13b3b7ae2 11,30-31,42-43,55-57,62-64,90-111
+apps/web/src/components/auth/code-field.tsx
+  s_4677cab5ae2f49::t_13eb365624955a 2,9,21,25,27,33-34,37-39,42-43,46-49,57,65,85,90,97-103,108,112,118
+apps/web/src/components/auth/code-step.tsx
+  s_4677cab5ae2f49::t_23b82f8e9f1de0 43-44,54-64,120
+apps/web/src/components/auth/device-ask.tsx
+  s_4677cab5ae2f49::t_79caffefff2b41 4,67-68,71,122-123,149
+apps/web/src/components/auth/sign-in-step.tsx
+  s_4677cab5ae2f49::t_5a68c728ed39aa 3,22,42,52-53,61-63,98,138-140,147,162,170,184,207-208,213-216,218-238,249-274
+apps/web/src/components/auth/steps.tsx
+  s_4677cab5ae2f49::t_4522c2158287c9 1-136
+apps/web/src/components/auth/two-step-answer.tsx
+  s_4677cab5ae2f49::t_bce04e217bbc4d 4-5,8-9,21-23,33-39,41-50,55-80,92,113-114,116-129,134-135,137,140,144,158,172-183,185-191,193-194,196,198-253,255-256,260-387
+apps/web/src/components/auth/unlock-device.test.tsx
+  s_4677cab5ae2f49::t_70e8a785ab48ee 2,149,154-155,159-160,162,172,175,187-188,191,193-212,214,230-231,263-265,273,277,279-280,286,307,374-375,388,408-410,439-441,446-448,458-459,469,483,494-504,508-509,511,523-525
+apps/web/src/components/auth/unlock-device.tsx
+  s_4677cab5ae2f49::t_b93f646ccfceeb 9,80-90,92-175
+apps/web/src/components/auth/way-list.tsx
+  s_4677cab5ae2f49::t_9e4052fb9a5bf6 1-111
+apps/web/src/components/marks/brand.tsx
+  s_4677cab5ae2f49::t_7d851a828b6c20 146,151,202
+apps/web/src/components/site/contents.tsx
+  s_4677cab5ae2f49::t_4ef43c97474967 1-86
+apps/web/src/components/site/faq.tsx
+  s_4677cab5ae2f49::t_d5b552e9553089 34
+apps/web/src/components/site/legal-layout.tsx
+  s_4677cab5ae2f49::t_63ce010854c5f4 5
+apps/web/src/components/site/locked-name.tsx
+  s_4677cab5ae2f49::t_36fb4b9193cab2 1-262
+apps/web/src/components/site/name-lock.ts
+  s_4677cab5ae2f49::t_3712b67dd62865 1-81
+apps/web/src/components/site/name-lock.worker.ts
+  s_4677cab5ae2f49::t_8d5770853d39a8 1-79
+apps/web/src/components/site/security-demos.tsx
+  s_4677cab5ae2f49::t_3a674b03c6818e 7-10,22-23,27-29,36,39-40,43-44,46,49,51-63,65-67,69,99-100,111,117,119-121,123-126,130-133
+apps/web/src/components/site/security-exact-page.tsx
+  s_4677cab5ae2f49::t_57bb347ec6c7a6 1-117
+apps/web/src/components/site/security-page.tsx
+  s_4677cab5ae2f49::t_b558889c690c53 1,3-18,20-21,24-27,30-78,81-82,84-91,93-95,97-99,101-103,105-107,109-111,113-116,118-122,124-128,130-138,140-157,159-160,162-168,172-174,176-188,190-311,313-325
+apps/web/src/components/site/site-header.tsx
+  s_4677cab5ae2f49::t_7c50af199a5740 3-4,6,8,10,16-20,23-24,27-28,30,34-48,94,100-101,110,120,123,143-149,152,154-163,169,172,179,181-182,184-240,242-245,247,249-250,264,287-289,299-300,306-309,313,315-316,329-338,348-349,359-367,371-392,397
+apps/web/src/components/site/site.tsx
+  s_4677cab5ae2f49::t_79da8592b60735 90-122
+apps/web/src/components/theme/theme-toggle.tsx
+  s_4677cab5ae2f49::t_1cb32923de68fd 1,42-44,49-52,56,58,65
+apps/web/src/content/blog/family-plans.mdx
+  s_4677cab5ae2f49::t_3ec191b630075a 136
+apps/web/src/content/blog/fast-open.mdx
+  s_4677cab5ae2f49::t_fce2bf67d5599f 54,60
+apps/web/src/content/blog/how-hushos-1-0-was-built.mdx
+  s_4677cab5ae2f49::t_e5988750b59488 55-56
+apps/web/src/content/blog/how-to-send-tax-papers-to-your-accountant.mdx
+  s_4677cab5ae2f49::t_df7d99952a55b6 83
+apps/web/src/content/blog/hushos-1-0.mdx
+  s_4677cab5ae2f49::t_3964e59de37320 100
+apps/web/src/content/blog/is-it-safe-to-email-your-passport.mdx
+  s_4677cab5ae2f49::t_217bb5ecf0fe17 73
+apps/web/src/content/blog/is-it-safe-to-keep-tax-returns-in-google-drive.mdx
+  s_4677cab5ae2f49::t_18628e8f2e7bbd 56
+apps/web/src/content/blog/lean-at-hushos.mdx
+  s_4677cab5ae2f49::t_f3c58006fca137 87
+apps/web/src/content/blog/one-core.mdx
+  s_4677cab5ae2f49::t_2c6e76c7cde75f 53
+apps/web/src/content/blog/post-quantum-sharing.mdx
+  s_4677cab5ae2f49::t_47cbe5fdd05cfd 27,76
+apps/web/src/content/blog/speed-without-cutting-corners.mdx
+  s_4677cab5ae2f49::t_0ba2cb69942073 57-58
+apps/web/src/content/blog/two-step-sign-in.mdx
+  s_4677cab5ae2f49::t_7064a1db024cdc 36,134
+apps/web/src/content/blog/why-your-password-never-leaves-your-device.mdx
+  s_4677cab5ae2f49::t_1cf2a0d5b550da 45,51
+apps/web/src/content/security.mdx
+  s_4677cab5ae2f49::t_ba23f7697e4619 3,6,9-11,26,33,43,136,138,290,292,318,343,345,359,443,445,489,491,518,520,546,548,550,577,585-588,617-624,631,722
+apps/web/src/identities.css
+  s_4677cab5ae2f49::t_05619dba76554f 185-217
+apps/web/src/lib/account/day-words.ts
+  s_4677cab5ae2f49::t_61fbae0631e8ff 1-11
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_1dbc53dcc36541 452-459,462,493-494,517
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_dffa126888c6eb 731,792-795
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_e56cbe67b614d4 33,490-495,500,520,560,595
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_5af81ab52a26cf 958-962
+apps/web/src/lib/api/two-step-device.db.test.ts
+  s_4677cab5ae2f49::t_5ea6415d289a42 232,236,252-257,261-268,271-280
+apps/web/src/lib/api/two-step-passkeys.db.test.ts
+  s_4677cab5ae2f49::t_844d65b8237494 771-852,935-1019
+apps/web/src/lib/auth/auth-api.ts
+  s_4677cab5ae2f49::t_1440ba87d55280 62-67
+apps/web/src/lib/auth/two-step.ts
+  s_4677cab5ae2f49::t_e78d1ec4ccb6ec 120-121,228-229
+apps/web/src/lib/site/in-app.ts
+  s_4677cab5ae2f49::t_8b681dcb3d8f27 9-15
+apps/web/src/lib/site/security.ts
+  s_4677cab5ae2f49::t_350793c8027b4e 1-2
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_5dcfc20587f838 53-54,90,309-318,523-528,628,633,660,714,719,743,800,805,834,892,897,924,978,983,1007,1063,1068,1097,1150,1153,1445-1458,1704-1710,1824,1840-1841,2046,2049
+apps/web/src/routes/_authenticated/app/settings/route.tsx
+  s_4677cab5ae2f49::t_75b55bf93b5159 22-26,37-38,51
+apps/web/src/routes/_authenticated/app/settings/security/activity.tsx
+  s_4677cab5ae2f49::t_345dfab52aa29b 1-22
+apps/web/src/routes/family-cloud-storage/route.tsx
+  s_4677cab5ae2f49::t_4ff3bd56673eac 271
+apps/web/src/routes/llms[.]txt.ts
+  s_4677cab5ae2f49::t_2c1c8b07104de2 93-94
+apps/web/src/routes/login/route.tsx
+  s_4677cab5ae2f49::t_9fceffffc179f0 17,23,193,195-207,210-324
+apps/web/src/routes/security/exact.tsx
+  s_4677cab5ae2f49::t_247d778cbdc178 1-47
+apps/web/src/routes/security/index.tsx
+  s_4677cab5ae2f49::t_0e69cfaaad6a9b 3-4,8-12,21,23,29-31,33,41,43-46
+apps/web/src/routes/sitemap[.]xml.ts
+  s_4677cab5ae2f49::t_b2f72076bca726 3,16,28-29
+apps/web/src/routes/support/route.tsx
+  s_4677cab5ae2f49::t_9fa0e3c10be8bd 131-133
+apps/web/src/styles.css
+  s_4677cab5ae2f49::t_eb5bbe6970f9d3 606-641
+docs/devices-design.md
+  s_4677cab5ae2f49::t_876d5de41a327a 440
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_f6e76f2e1da6db 930
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_589df46744f252 193,324,439-449,471,652,865-866,868
+e2e/screenshots-two-step.spec.ts
+  s_4677cab5ae2f49::t_26dea1f2ebfde3 39-42,167-168,171-173,198,204,216,218-223,246,249,263,267-269,272-274,277
+e2e/two-step-device.spec.ts
+  s_4677cab5ae2f49::t_e6e99473145da8 21-22,31-32,34-39,133,135-137,140,143-147,149-152,156,189,197,225,248-253,255,300,309-310,322-324,327
+e2e/two-step-passkeys.spec.ts
+  s_4677cab5ae2f49::t_e4bdd5f9da512a 40,94-108,111,153-157,160-162,177,192,199-200,205-206,222,230-231,250-251,253-255,257,265,268-270,272-280,287-288,290-298,301,303-304,308,310-314,325,341
+e2e/two-step.spec.ts
+  s_4677cab5ae2f49::t_fa4d0d43a6af1c 79-93,97,106,109-110,112-118,157,164,206-210,215-216,225,231,233,241,243-245,248,257-259,263-264,347-349,363,400,403-404,413,475,499-519,531,574-575,580,620-621,626,648-649,687-688,693
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_c87124c21a55b1 380-389,398,411
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_792e191d1c7b82 1652-1657,1661-1670,1678,1711,1728,1842,1849
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_b2e5debb2b8113 678-679
+packages/auth/src/device-step.test.ts
+  s_4677cab5ae2f49::t_66e318a7ee1a96 169-199
+packages/auth/src/device-step.ts
+  s_4677cab5ae2f49::t_989ed84a6f4524 3,142-144,149-153,156-193,470,472-475
+packages/auth/src/login-reply.ts
+  s_4677cab5ae2f49::t_140f09f91659c6 180-194,197,201,203-206,300,305-306
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_8524c850084710 66
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_fea14171daaffd 33-39,251-270,1215-1216,1222,1257,1288-1293,1298-1299,1304,1322,1328-1338,1431-1436,1483,1518-1523,2083,2104,2135-2140
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_22bdaf505b8e1d 798-840
+packages/db/src/two-step.approvals.test.ts
+  s_4677cab5ae2f49::t_35856837fae560 482
+packages/db/src/two-step.approvals.ts
+  s_4677cab5ae2f49::t_a84203c4323343 3,1110,1130-1131,1144,1209-1214,1289
+packages/db/src/two-step.core.ts
+  s_4677cab5ae2f49::t_b3b5fb04b27161 439-440
+packages/db/src/two-step.keys.test.ts
+  s_4677cab5ae2f49::t_410fbe7ba43001 269-290
+packages/db/src/two-step.test.ts
+  s_4677cab5ae2f49::t_b52be10a2fe19e 321,408-413,562,2218
+packages/db/src/two-step.ts
+  s_4677cab5ae2f49::t_d845455eadc615 15,370,389-391,401,429-434,493,509-510,523-525,531,543-548,759,773,784,801-807,873-878
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cdbc688b69466f03135877d184ea44c633119abd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
