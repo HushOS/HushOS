@@ -75,7 +75,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - Report, `rotate` and this account's own keep path (`keepDownloaded`, `planKeep`) still call `refuseFamilyWrite` (`FamilyWriteError.unavailable`, "This isn’t available in family folders."); a family's file is kept through `FamilyKeeps`. Share and links go through the family's Sharing setting (below).
 - Versions: listed, previewed and sent as anywhere; restoring and deleting an earlier one go through `familyTarget` (`Vault.restoreVersion`, `Vault.discardVersion`). Earlier versions are judged by the family (`FamilySync.verdicts(of:in:groupId:)`, `DriveStore.judgeFamilyVersions`), never by this person's own contacts; `FamilyVersionBook` keeps each verdict for the exact records judged, drops only the moved family's on a sync and judges its open lists again. Tests: `FamilyVersionBookTests`.
 - Copy stays within its place: never between one's own files and a family folder, or two families (`FolderCapabilities.copyCrosses`, checked by paste and by `Vault.copyAcross`); Move crosses.
-- Any other write that meets a key change says "This folder is being updated. Try again in a moment." (`FamilyWords.core`).
+- Any other write that meets a key change says "HushOS is finishing a key change for this folder. Try again in a moment." (`FamilyWords.core`).
 - [A move across](../../../docs/families-clients.md#writes-and-moves), either way, is `Vault.relocate` (`movesAcross`); a source that changed is `Vault.movedMeanwhile`.
 - Into or out of someone's share nothing moves across drives (`Vault.mayMove`, `shareMoveRefused`): the server refuses `moveOf` there, so Copy is the route. Within one share a move is a plain move.
 - The server's in-workspace move and copy are used only within one workspace.
@@ -97,7 +97,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
     - a 409 `stale` after a wait (`DriveAPIError.stale`).
 - After each pause (5 s doubling to a minute) the folder is listed again and the upload sealed afresh.
 - The family is checked again between pauses (`familyJudge.recheck`, sharing a check already running).
-- The row says "Updating this folder…" (`Record.keyChangeSince`, kept across launches).
+- The row says "Finishing a key change…" (`Record.keyChangeSince`, kept across launches).
 - It gives up after 30 minutes with the web's words.
 
 ### Completion

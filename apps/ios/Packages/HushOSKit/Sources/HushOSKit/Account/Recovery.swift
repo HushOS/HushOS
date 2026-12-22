@@ -328,7 +328,7 @@ extension Auth {
         }
         let parsed = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
-            throw AuthError.message(parsed["message"] as? String ?? "Something went wrong. Try again in a moment.")
+            throw AuthError.message(parsed["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
         }
         return (parsed, http.value(forHTTPHeaderField: "Set-Cookie"))
     }

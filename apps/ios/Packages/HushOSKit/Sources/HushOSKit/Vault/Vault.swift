@@ -1267,7 +1267,7 @@ public actor Vault {
         } else if let parent = lastSeen(nodeId) {
             listing = try await listChildren(of: parent)
         } else {
-            throw DriveAPIError.server(500, "Open this item again, then try again.")
+            throw DriveAPIError.server(500, "This item has not been seen yet; open its folder first.")
         }
         let listed = ([listing.folder] + listing.ancestors + listing.children).contains { $0.id == nodeId }
         return (opened[nodeId], listed)
@@ -1282,7 +1282,7 @@ public actor Vault {
         } else if let parent = lastSeen(nodeId) {
             found = try await openListing(of: parent)
         } else {
-            throw DriveAPIError.server(500, "Open this item again, then try again.")
+            throw DriveAPIError.server(500, "This item has not been seen yet; open its folder first.")
         }
         // There, and its own row doesn't open: said as that, never as gone (a keep or the Files app would let go of it).
         if opened[nodeId] == nil, let closed = found.closed.first(where: { $0.key.nodeId == nodeId.lowercased() }) { throw closed.value.error }
@@ -1387,7 +1387,7 @@ public actor Vault {
         } else {
             item = try await resolve(nodeId)
         }
-        if let ref, item.ref != ref { throw DriveAPIError.server(500, "Open this item again, then try again.") }
+        if let ref, item.ref != ref { throw DriveAPIError.server(500, "This item has not been seen yet; open its folder first.") }
         let opened = try openVersion(item, version: version)
         if let expectedVersionId, opened.versionId != expectedVersionId { throw VersionChanged() }
         // Begun as no family's (a share's, maybe): once its folder is proven a family's, nothing more comes down under that key.
@@ -1657,5 +1657,5 @@ extension Opened {
  * from the copy kept here, and the server couldn't be reached to bring them up to date. Never a write that may have landed.
  */
 public struct CatchingUp: WordedError {
-    public var errorDescription: String? { "HushOS is catching up with your files. Try again in a moment." }
+    public var errorDescription: String? { "HushOS is catching up with your drive. Try again in a moment." }
 }

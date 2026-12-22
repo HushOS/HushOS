@@ -246,7 +246,7 @@ import Testing
         #expect(TrashBatch.undoProblem(back: 0, tried: 13) == "Couldn’t bring them back. They’re still in Trash.")
         // A whole Undo request turned away says why, as the web does.
         #expect(TrashBatch.undoProblem(back: 0, tried: 13, errors: [TrashBatch.RequestRefusal.busy])
-            == "Couldn’t bring them back. Too much is changing here at once. Try again in a moment. The rest are still in Trash.")
+            == "Couldn’t bring them back. Too many changes are being made here at once. Please try again. The rest are still in Trash.")
         #expect(TrashBatch.undoProblem(back: 200, tried: 251, errors: [TrashBatch.RequestRefusal.tooMany])
             == "200 of 251 are back. Too many requests. Please try again shortly. The rest are still in Trash.")
     }
@@ -294,7 +294,7 @@ import Testing
         let busy = await TrashBatch.trash(thirteen, Recorder().steps { item in
             if item.id == "f13" { throw TrashBatch.RequestRefusal.busy }
         })
-        #expect(busy.notice == "12 of 13 moved to Trash. Too much is changing here at once. Try again in a moment.")
+        #expect(busy.notice == "12 of 13 moved to Trash. Too many changes are being made here at once. Please try again.")
         let none = await TrashBatch.trash(Array(thirteen.prefix(3)), Recorder().steps { _ in throw TrashBatch.RequestRefusal.tooMany })
         #expect(none.notice == "Couldn’t move to Trash. Too many requests. Please try again shortly.")
         let large = await TrashBatch.trash(Array(thirteen.prefix(3)), Recorder().steps { _ in throw TrashBatch.RequestRefusal.tooLarge })

@@ -167,7 +167,7 @@ class KeyChangeElsewhereTest {
     fun aFileThatDoesNotOpenAsServedIsWaitedForNeverReplacedFromAnOlderRow() {
         val begun = keyChangeAtTheFirstBegin { server.damage(planId) }
         val error = assertThrows(Exception::class.java) { replacePlan(current(planId)) }
-        assertEquals(FamilyUploads.GAVE_UP, Problems.of(error).body)
+        assertEquals(FamilyUploads.GAVE_UP_OWN, Problems.of(error).body)
         assertEquals(1, begun())
     }
 
@@ -316,7 +316,7 @@ class KeyChangeElsewhereTest {
             TransferQueue.runUpload(context, vault, "job", file, "late.txt", "text/plain", plansId, null, null, record("job"),
                 pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock })
         }
-        assertEquals(FamilyUploads.GAVE_UP, Problems.of(error).body)
+        assertEquals(FamilyUploads.GAVE_UP_OWN, Problems.of(error).body)
     }
 
     /* A move or a new folder the server refuses for a key change says so. Fails if it says it was changed somewhere else. */
@@ -324,7 +324,7 @@ class KeyChangeElsewhereTest {
     fun aWriteRefusedForAKeyChangeSaysSo() {
         server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments.firstOrNull() == "drive" && segments.lastOrNull() == "folders") rotating else null }
         val error = assertThrows(ApiError::class.java) { vault.createFolder(plansId, "Inside") }
-        assertEquals("Updating this folder", Problems.of(error).title)
+        assertEquals("Keys are being changed", Problems.of(error).title)
         assertEquals(Problems.KEY_CHANGE, Problems.of(error).body)
     }
 

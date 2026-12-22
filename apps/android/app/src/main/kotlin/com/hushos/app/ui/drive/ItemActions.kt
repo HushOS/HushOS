@@ -275,7 +275,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith); model.notify("Off this phone, still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); model.notify("Removed “${keptWith.name}” from this phone. It’s still in HushOS."); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -284,11 +284,11 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
                     item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); model.notify("Removed “${item.name}” from this phone. It’s still in HushOS."); dismiss()
                     }
                     mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                         // The file stays in HushOS, so this acts at once and says so.
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); model.notify("Removed from this phone. It’s still in HushOS."); dismiss()
                     }
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }
@@ -698,7 +698,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
             list.filter { it.current }.forEach { v -> VersionRow(item, when_(v), listOfNotNull(sizes[v.id]?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }) }
             val earlier = list.filter { !it.current }
             Subheader(if (earlier.size > 1) "Earlier versions" else "Earlier version")
-            if (earlier.isEmpty()) Text("Older versions stay here for 30 days.",
+            if (earlier.isEmpty()) Text("No earlier version. When you replace this file, the old one waits here for 30 days.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3))
             for (v in earlier) {
                 val left = v.supersededAt?.let { runCatching { 30 - ChronoUnit.DAYS.between(Instant.parse(it), Instant.now()) }.getOrNull() }?.coerceAtLeast(0)

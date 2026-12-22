@@ -88,9 +88,9 @@ object TransferQueue {
             said.contains("reach", ignoreCase = true) || said.contains("network", ignoreCase = true) -> "Couldn’t reach HushOS. Check your connection and try again."
             said.contains("gone", ignoreCase = true) || said.contains("Pick it again") -> "The file isn’t there any more. Pick it again."
             said.contains("Sign in", ignoreCase = true) -> "Sign in again to finish this."
-            said.contains("downloaded copy") -> "This phone’s copy didn’t update. Retry, or keep it again later."
+            said.contains("downloaded copy") -> "Couldn’t update the copy on this phone. Retry, or keep it again later."
             isNoRoom(said) -> NO_ROOM
-            said.isEmpty() || said == "The transfer failed." -> "This didn’t finish. Retry, or remove it."
+            said.isEmpty() || said == "The transfer failed." -> "This kept failing. Retry, or remove it from the list."
             else -> said
         }
     }
@@ -562,7 +562,8 @@ object TransferQueue {
         // The account's own: a key change that hasn't reached the folder or the file yet (409 `rotating`, while another device or
         // this one walks it) is waited out the same way, the row saying so, and each try after a pause looks the folder, or the
         // file replaced, up afresh, so it is sealed under the key the change gave it. Nothing refused is sent again.
-        return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting) {
+        return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting,
+            gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
             val waited = record.keyChangeSince != null
             if (replacingId == null && (waited || vault.item(folder) == null)) {
                 if (waited) vault.list(folder, fresh = true) else vault.resolve(folder)
@@ -584,7 +585,7 @@ object TransferQueue {
     }
 
     /* The title an upload that waited out a key change for too long fails under. */
-    const val KEY_CHANGE_TITLE = "Updating this folder"
+    const val KEY_CHANGE_TITLE = "Keys are being changed"
 
     /*
      * A job's end for good (a family's removal, the worker's own included): what it reserved is settled now where the

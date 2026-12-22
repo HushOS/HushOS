@@ -217,9 +217,9 @@ public struct StopUnanswered: WholeSentence {
     public var errorDescription: String? {
         let may = switch stopped {
         case .person(let who): "\(who) may still be able to open “\(name)”"
-        case .link, .earlier: "the link to “\(name)” may still open it"
+        case .link, .earlier: "The link to “\(name)” may still open it"
         }
-        return "No answer came back, so \(may). Check who can open it." + (kept ? "" : " " + notSaved)
+        return "No answer came back. \(may) until HushOS reconnects." + (kept ? "" : " " + notSaved)
     }
 }
 

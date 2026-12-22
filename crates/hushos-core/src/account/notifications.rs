@@ -422,11 +422,11 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
         PushEventKind::AccountKeyRotated => two_step("Account key", "Your account key was rotated."),
         PushEventKind::StepFailed => two_step(
             "Sign-in attempt",
-            "Someone used your password but didn’t pass the second step.",
+            "Someone signed in with your password but did not pass the second step.",
         ),
         PushEventKind::ChangeStepFailed => two_step(
             "Change attempt",
-            "Someone tried to change your account but didn’t pass the second step.",
+            "Someone tried to change your account and did not pass the second step.",
         ),
         PushEventKind::TotpFrozen => two_step(
             "Authenticator app paused",
@@ -744,13 +744,13 @@ mod tests {
                 "step-failed",
                 "{}",
                 "Sign-in attempt",
-                "Someone used your password but didn’t pass the second step.",
+                "Someone signed in with your password but did not pass the second step.",
             ),
             (
                 "change-step-failed",
                 "{}",
                 "Change attempt",
-                "Someone tried to change your account but didn’t pass the second step.",
+                "Someone tried to change your account and did not pass the second step.",
             ),
             (
                 "totp-frozen",

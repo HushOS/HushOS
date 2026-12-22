@@ -217,9 +217,7 @@ export function RecoveryPhrase({
                 <div className="flex flex-col gap-5">
                     {fresh && (
                         <AuthNote tone="info">
-                            {reason === 'master-key'
-                                ? 'Your old phrase and kit no longer work. Save these 24 words now.'
-                                : 'Your old phrase and kit no longer work. Save these 24 words now.'}
+                            Your old phrase and kit no longer work. Save these 24 words now.
                         </AuthNote>
                     )}
                     {error && <AuthNote tone="danger">{error}</AuthNote>}

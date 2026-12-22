@@ -159,7 +159,7 @@ struct AccountView: View {
                 Button("Sign out", role: .destructive) { Task { await model.signOut() } }
             } message: {
                 // Signing out removes the kept copies; say so only when there are some.
-                Text("You’ll need your email and password to get back in." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed."))
+                Text("This iPhone leaves your list of devices, and you’ll need your email and password to sign back in on it." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed."))
             }
             // A link to the Trash pushes it once Account has finished appearing, as a tap would (Appeared.swift).
             .onFinishedAppearing { onScreen = true }
@@ -407,9 +407,9 @@ struct PlansView: View {
                 .alpineRow()
             } footer: {
                 if let family = plan.family {
-                    Text("Shared with \(family), in whole GB. Trash and earlier versions count too. Trash empties itself after 30 days.")
+                    Text("Shared with \(family), counted in whole GB. Your trash and earlier versions count until they’re removed. Trash empties itself after 30 days.")
                 } else {
-                    Text("Trash and earlier versions count too. Trash empties itself after 30 days.")
+                    Text("Trash and earlier versions count until they’re removed. Trash empties itself after 30 days.")
                 }
             }
             Section {
@@ -436,7 +436,7 @@ struct PlansView: View {
                 SectionTitle("Your plan")
             } footer: {
                 // Said, never linked: the app holds no way to where plans are paid for (App Review 3.1.3(f)).
-                if plan.lapsed != nil { Text("You have Free’s storage for now. Nothing is deleted, but uploads pause while you’re over it.") }
+                if let lapsed = plan.lapsed { Text("\(lapsed.room) Nothing is deleted, and uploads pause while you’re over it.") }
             }
         }
         .listStyle(.insetGrouped)
@@ -514,7 +514,7 @@ struct StorageFullSheet: View {
                     }
                 } footer: {
                     if trash == 0 && versions == 0 && breakdown != nil {
-                        Text("Move files you don’t need to the Trash, empty it, then try again.")
+                        Text("Nothing in your trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.")
                     }
                 }
             }
@@ -537,7 +537,9 @@ struct StorageFullSheet: View {
         let needed = waiting.compactMap(\.size).reduce(0, +)
         let what = waiting.count == 1 ? "“\(waiting[0].name)”" : waiting.isEmpty ? "This upload" : "These \(waiting.count) files"
         let needs = needed > 0 ? " need\(waiting.count == 1 ? "s" : "") \(formatSpace(needed))," : " doesn’t fit, "
-        return "\(what)\(needs) and \(free) is free. Trash and earlier versions count too."
+        // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
+        let lapsed = allowance.flatMap { PlanDisplay(allowance: $0, billing: billing).lapsed }.map { $0.room + " " } ?? ""
+        return "\(lapsed)\(what)\(needs) and \(free) is free. Trash and earlier versions count until they’re removed."
     }
 
     private func option(_ symbol: String, _ title: String, _ detail: String) -> some View {
@@ -800,7 +802,7 @@ struct PhraseGrid: View {
 
     var body: some View {
         if capture.active {
-            Label("Hidden while your screen is recorded or shared.", systemImage: "eye.slash")
+            Label("Hidden while your screen is recorded or shared. Stop that to see the words.", systemImage: "eye.slash")
                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
         } else {
             grid
@@ -863,7 +865,7 @@ struct RecoveryPhraseSheet: View {
         NavigationStack {
             List {
                 Section {} header: {
-                    Text("These 24 words get you back in if you forget your password. Keep them private and offline: HushOS can’t recover them.")
+                    Text("These 24 words get you back in if you forget your password. Keep them somewhere private and offline.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
                 if let phrase {
@@ -944,7 +946,7 @@ struct ResetKeysSheet: View {
                         // say whether the rotation was made (its reply was lost): the words are shown, and the old ones kept.
                         Text(uncertain ? StepWords.rotationUncertain
                             : signInAfter ? StepWords.newPhraseAfterRotation
-                            : "Your old phrase and kit no longer work. Save these 24 words now.")
+                            : "Your old phrase and any printed kit no longer work. Save these 24 words instead.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                     }
                     Section {
@@ -1140,7 +1142,7 @@ struct DeleteAccountSheet: View {
         NavigationStack {
             Form {
                 Section {} header: {
-                    Text("Every file, earlier version, share and link is deleted. This can’t be undone.")
+                    Text("Every file, earlier version, share and link is deleted with the account, and can’t be recovered.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink).textCase(nil)
                 }
                 if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
@@ -1202,7 +1204,7 @@ struct SavedCheck: View {
                 HStack(alignment: .top, spacing: Alpine.Space.s3) {
                     // Round, as on the sign-up's agree row and iOS's own.
                     Image(systemName: saved ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(saved ? Alpine.primary : Alpine.field)
-                    Text("I’ve saved my recovery phrase somewhere private. HushOS can’t recover it for me.").foregroundStyle(Alpine.ink).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("I’ve saved my kit or written the words down, somewhere private.").foregroundStyle(Alpine.ink).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }
@@ -1245,6 +1247,9 @@ struct CheckWordsView: View {
 
     var body: some View {
         List {
+            Section {} header: {
+                Text("Pick the missing words from your kit.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
+            }
             if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
             ForEach(questions, id: \.position) { question in
                 let pick = picks[question.position]

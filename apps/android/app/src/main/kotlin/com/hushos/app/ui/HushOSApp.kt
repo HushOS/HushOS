@@ -838,7 +838,9 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S4)) {
             Text("Not enough room", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-            Text("$what, and $free is free. Trash and earlier versions count too.", style = MaterialTheme.typography.bodyMedium,
+            // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
+            val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
+            Text("$lapsed$what, and $free is free. Trash and earlier versions count until they’re removed.", style = MaterialTheme.typography.bodyMedium,
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
             if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) {
                 busy = "trash"
@@ -848,7 +850,7 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
                 busy = "versions"
                 scope.launch { model.discardEarlierVersions(); model.refreshAccount().join(); busy = null; retry() }
             }
-            if (trash == 0L && versions == 0L && state.storage != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
+            if (trash == 0L && versions == 0L && state.storage != null) Text("Nothing in your trash or earlier versions to remove. Move files you don’t need to the Trash first, then empty it.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
             TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Not now") }
         }

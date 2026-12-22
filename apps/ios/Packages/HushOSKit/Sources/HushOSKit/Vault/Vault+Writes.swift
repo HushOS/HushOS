@@ -65,7 +65,7 @@ extension Vault {
                 guard let node = nodes.first else { throw DriveAPIError.server(500, "No folder returned") }
                 // The reply must name the folder minted here (Android's checkWritten): another is never adopted under its key.
                 guard node.id.lowercased() == id.lowercased(), node.workspaceId.lowercased() == workspace.workspaceId.lowercased() else {
-                    throw DriveAPIError.server(502, "HushOS answered with a different item, so nothing was saved.")
+                    throw DriveAPIError.server(502, "HushOS answered with a different item than the one written. Nothing was kept.")
                 }
                 // Filed as it was sent (its place, key epochs, envelopes and signature), as the web and Android do: the reply
                 // gives only what the server assigns (its change number, times, the signer it recorded).
@@ -130,7 +130,7 @@ extension Vault {
     func exactRow(_ ref: NodeRef) async throws -> Opened {
         if let item = trustedRow(ref) { return item }
         let found = try await resolve(ref.nodeId)
-        guard found.ref == ref else { throw DriveAPIError.notFound("Open this item again, then try again.") }
+        guard found.ref == ref else { throw DriveAPIError.notFound("This item isn’t open here any more. Open it again, then try again.") }
         return found
     }
 
@@ -221,7 +221,7 @@ extension Vault {
     }
 
     /* Said when what is held of an item isn't what the server has now; nothing was sent, or the server refused it. */
-    static let changedSinceOpened = "This item changed. Refresh and try again."
+    static let changedSinceOpened = "This item changed since it was opened. Refresh and retry."
 
     /* Whether moving `nodeId` under `parentId` crosses spaces (another workspace: a family folder, someone's share, one's own files). */
     public func movesAcross(_ nodeId: String, to parentId: String) async throws -> Bool {
@@ -250,7 +250,7 @@ extension Vault {
     }
 
     /* Said when a move would cross into or out of a folder someone shared: the server takes `moveOf` only between one's own places. */
-    public static let shareMoveRefused = "Items can’t move into or out of a shared folder. Copy them instead."
+    public static let shareMoveRefused = "Items can’t move into or out of a folder shared with you. Copy them instead."
 
     /* Said when the server failed a move `stale`: the file changed after it was read, and stayed where it was. */
     public static func movedMeanwhile(_ name: String) -> String {
@@ -314,8 +314,8 @@ extension Vault {
 
     /* Said when a moved folder stayed because something in it didn't move (a file that failed, or one added meanwhile). */
     public static func folderStayed(_ name: String, count: Int) -> String {
-        count == 1 ? "One item couldn’t move, so “\(name)” stayed where it was."
-            : "\(count) items couldn’t move, so “\(name)” stayed where it was."
+        count == 1 ? "One item in “\(name)” didn’t move, so the folder stayed where it was with it."
+            : "\(count) items in “\(name)” didn’t move, so the folder stayed where it was with them."
     }
 
     /* The folders a move across drives made at its destination: the only ones that may be left in a source folder that goes to the Trash. */
@@ -1116,7 +1116,7 @@ extension Vault {
         // The reply must name the item written, in its workspace (Android's checkWritten): another is never adopted under
         // this upload's key and name.
         guard node.id == nodeId, node.workspaceId == workspaceId else {
-            throw DriveAPIError.server(502, "HushOS answered with a different item, so nothing was saved.")
+            throw DriveAPIError.server(502, "HushOS answered with a different item than the one written. Nothing was kept.")
         }
         if replacing {
             // Another member renamed the file or put a newer version on it before this answer (a repeated completion): this
@@ -1443,16 +1443,17 @@ extension Vault {
                     // hasn't reached the folder or the file yet: the server's 409 `rotating`.
                     let family = isFamilyWorkspace(target)
                     guard let waiting, KeyChangeWait.meets(error, waited: since != nil) else { throw error }
+                    let gaveUp = family ? KeyChangeWait.gaveUp : KeyChangeWait.gaveUpOwn
                     let start = since ?? waiting.now()
                     since = start
                     waiting.waiting(start)
-                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, gaveUp) }
                     attempt += 1
                     // The wait and the family's check without the write's turn: syncs, other writes and the walk that finishes
                     // the key change go on meanwhile. The next attempt takes it again, and looks the folder up afresh.
                     try await outsideWriteTurn {
                         try await waiting.pause(attempt)
-                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, gaveUp) }
                         // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
                         if family { await familyJudge?.recheck(target) }
                     }
@@ -1500,7 +1501,7 @@ extension Vault {
                 do { found = try await servedNow(ref, in: folder) } catch let shut as RowShut {
                     // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
                     guard let since else { throw shut.reason }
-                    guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                    guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
                     return .waits(since: since)
                 }
             }
@@ -1858,14 +1859,14 @@ extension Vault {
     /* Whom to trust for a copy's verdicts; a copy stops rather than sign records it couldn't check. */
     func copySigners() async throws -> TrustedSigners {
         do { return try await signers() } catch {
-            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so it wasn’t copied. Try again.")
         }
     }
 
     /* The same for a write that signs an existing record again (a rename, a replacement's name): it stops rather than vouch blind. */
     func changeSigners() async throws -> TrustedSigners {
         do { return try await signers() } catch {
-            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so it wasn’t changed. Try again.")
         }
     }
 
