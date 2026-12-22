@@ -1,0 +1,73 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_f8de2c2f75f2aa 773-774,803
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_2aae6b5bac5215 1121,1124,1126
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactTrust.kt
+  s_4677cab5ae2f49::t_76bd09accb2e76 10,12,20-21,84-88,145-148,261-265,296-297,309-324,326-331,337-350,416-418,427-428,430-431,472
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Contacts.kt
+  s_4677cab5ae2f49::t_22520f0aaa5652 12,17,23,25,27,32,41,54-55,58,63,68,86,96-98,100-105,116,138-139,182-185,187-189,226-229,251-252,255-259,341-342,345-352,354-358
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ContactsUi.kt
+  s_4677cab5ae2f49::t_b33eb05d3fe6c0 231
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_efc7500238a9bf 606-608,957
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/SuccessionPinTest.kt
+  s_4677cab5ae2f49::t_491303da7e475f 6,8,41-43,47,72,77,83,91,100,103-104,106-108,115,131,134,142,146,150,159,184,190
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/UpgradedContactTest.kt
+  s_4677cab5ae2f49::t_59bf7ad5c4a224 1-201
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_dd7d7339384f4e 738-741,1159
+apps/ios/App/Sharing/Contacts.swift
+  s_4677cab5ae2f49::t_48922c01daa9a9 172-173
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Settings.swift
+  s_4677cab5ae2f49::t_4078e766cb2ada 130-133
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_1294b0d4d78671 11,18-19,21,30-43,63-66,230,234,236,267-268
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Succession.swift
+  s_4677cab5ae2f49::t_95e66fc7076c5b 5-10,35-36,97-100,102-106,108-112,115,118-143,146-157
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_0dc906988b12f6 30,34,36
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_c312cb0db6d040 111,124-125
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Trust.swift
+  s_4677cab5ae2f49::t_dd85e8e817ef41 82,97,130-131,306-311,338-340,353-369,371-375,381-395,402-410,500,504,508-510,516-518,561
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_05075ae0a191aa 196-200
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ContactGuardTests.swift
+  s_4677cab5ae2f49::t_108951eb1ce4f1 1628-1629,1724
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/IntegrityTests.swift
+  s_4677cab5ae2f49::t_ed5e468245ac15 274-275,281-288,299,326,329,349-351,354
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/UpgradedContactTests.swift
+  s_4677cab5ae2f49::t_cb6d7362ff740d 1-213
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_bd4caad2e64449 124,299,509-515,518
+crates/hushos-core/src/account/identity_v3.rs
+  s_4677cab5ae2f49::t_16e4543314a7ed 3-5,50,67,85,699-711,725,732
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_f30045a14ab0d0 137
+crates/hushos-core/src/trust.rs
+  s_4677cab5ae2f49::t_e88f831926384c 3
+crates/hushos-core/src/trust/contact_follow.rs
+  s_4677cab5ae2f49::t_4481288bd8aa5f 1-235
+crates/hushos-core/src/trust/first_seen.rs
+  s_4677cab5ae2f49::t_6aca96e977e41a 9-10,13,144-149,151-156,160-166,170-177,179,182,239,252,261,293
+crates/hushos-core/src/trust/first_seen/tests.rs
+  s_4677cab5ae2f49::t_98855800608056 13,249,265,271,292,294,296-297,299,301-302
+crates/hushos-core/tests/contact_follow.rs
+  s_4677cab5ae2f49::t_b578c6ddbca49d 1-228
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b22ed6a15e4cbd90a24ab74964ca49efab20bc1a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
