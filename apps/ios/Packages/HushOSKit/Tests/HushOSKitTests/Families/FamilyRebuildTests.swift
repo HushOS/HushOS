@@ -12,8 +12,8 @@ extension OnFakeDrive {
     @Suite struct FamilyRebuildTests {
         typealias Managed = FamilyManageTests.Managed
         private static let tagsCleared = "A family folder’s tags couldn’t be opened during a key change, and are now empty."
-        /* Longer than any empty list's envelope, so a call that carries it can be told from one that carries none. */
-        private static let list = #"{"version":2,"tags":[{"id":"t1","name":"\#(String(repeating: "Recipes ", count: 60))"}],"items":{}}"#
+        /* Longer than the 1 KiB an empty list is padded to, so a call that carries it can be told from one that carries none. */
+        private static let list = #"{"version":2,"tags":[{"id":"t1","name":"\#(String(repeating: "Recipes ", count: 200))"}],"items":{}}"#
 
         private static func replace(_ m: Managed) async throws -> RoleEnd {
             try await FamilyManageTests.quickly { try await m.phone.sync.replaceKeys(m.summary, workspaceId: m.family.workspaceId) }
@@ -36,6 +36,18 @@ extension OnFakeDrive {
 
         private static func script(_ m: Managed, _ answers: [@Sendable () -> (Int, Any)?]) {
             m.server.lock.withLock { m.server.manage.areaRotationAnswers = answers }
+        }
+
+        /* `body` once, at the first read of the tags after the call was kept: staging reads them before, more than once. */
+        private static func atTheSecondLook(_ m: Managed, _ body: @escaping @Sendable () -> Void) {
+            let (server, records, me, groupId) = (m.server, m.phone.records, m.me, m.family.groupId)
+            server.lock.withLock {
+                server.manage.beforeDocumentGet = { kind, _ in
+                    guard kind == "tags", (try? records.outboxList(userId: me, groupId: groupId))?.isEmpty == false else { return }
+                    server.lock.withLock { server.manage.beforeDocumentGet = nil }
+                    body()
+                }
+            }
         }
 
         private static func calls(_ m: Managed) throws -> [NSDictionary] {
@@ -182,7 +194,7 @@ extension OnFakeDrive {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
             try Self.store(m, version: 1, junk: true)
-            m.server.lock.withLock { m.server.manage.beforeDocumentGet = { kind, reads in if kind == "tags", reads == 2 { try? Self.store(m, version: 1) } } }
+            Self.atTheSecondLook(m) { try? Self.store(m, version: 1) }
             #expect(try await Self.replace(m) == .landed)
             #expect(try Self.calls(m).map(Self.tags).map(\.whole) == [true], "the tags went on empty")
             #expect(try await m.phone.sync.keptEnds().isEmpty)
@@ -216,9 +228,7 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             try Self.store(m, version: 1, junk: true)
             let server = m.server
-            server.lock.withLock {
-                server.manage.beforeDocumentGet = { kind, reads in if kind == "tags", reads == 2 { server.lock.withLock { server.manage.failDocumentGets = 1 } } }
-            }
+            Self.atTheSecondLook(m) { server.lock.withLock { server.manage.failDocumentGets = 1 } }
             #expect(try await Self.replace(m) == .pending(FamilyWords.noAnswer))
             #expect(try Self.calls(m).isEmpty && m.kept.count == 1)
             try Self.store(m, version: 1)
@@ -239,9 +249,14 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             try Self.store(m, version: 1)
             let stale = Self.refuse("document-stale", Self.staleTags(m))
-            Self.script(m, [{ try? Self.store(m, version: 2, junk: true); return stale() }, Self.noAnswer, Self.noAnswer, Self.noAnswer])
+            let server = m.server
+            Self.script(m, [{
+                try? Self.store(m, version: 2, junk: true)
+                server.lock.withLock { server.manage.documentGets = [:] }
+                return stale()
+            }, Self.noAnswer, Self.noAnswer, Self.noAnswer])
             guard case .pending = try await Self.replace(m) else { Issue.record("no answer wasn't pending"); return }
-            #expect(m.server.lock.withLock { m.server.manage.documentGets["tags"] } == 3)
+            #expect(server.lock.withLock { server.manage.documentGets["tags"] } == 2, "not read in the rebuild and once more")
             #expect(try await m.phone.sync.keptEnds().isEmpty, "said before it landed")
             let (next, ends) = try await Self.relaunched(m)
             defer { next.done() }
