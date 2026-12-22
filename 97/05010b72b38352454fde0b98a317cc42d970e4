@@ -1,0 +1,55 @@
+crates/hushos-core/AGENTS.md
+  s_c02fab64c0093c::t_05a883fa2094d0 70
+crates/hushos-core/fixtures/earlier-grant-cases.json
+  s_4677cab5ae2f49::t_dc4dd151ffaf91 1-1064
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_c06fba45b27d33 603-622
+crates/hushos-core/src/drive/shares.rs
+  s_4677cab5ae2f49::t_b78165b4ca19c2 228-262
+crates/hushos-core/src/groups/groups.rs
+  s_4677cab5ae2f49::t_f1dc735cf1e23c 12,1375-1423
+crates/hushos-core/tests/earlier_grants.rs
+  s_4677cab5ae2f49::t_501c45fc81e017 1-70
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_640bcbf3deb896 56
+packages/crypto/scripts/earlier-grant-cases.ts
+  s_4677cab5ae2f49::t_09301f25307171 1-402
+packages/crypto/src/groups/earlier-grants.test.ts
+  s_4677cab5ae2f49::t_472b5260cb51a4 1-116
+packages/crypto/src/groups/group-fixtures.test.ts
+  s_4677cab5ae2f49::t_6ec1cbc4f6b47b 21,257-261
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_4c062aecea38eb 38,1292-1334
+packages/crypto/src/primitives/sealing.ts
+  s_4677cab5ae2f49::t_39b639249dfbcd 175-210
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_710555ed48fd34 14,17
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_d3719ad1b48bb5 119,149,813-814,935,937
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_3b93ac7dcbe993 43,46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9705010b72b38352454fde0b98a317cc42d970e4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c02fab64c0093c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29df6-ccdb-79a3-b4d5-487d16da27ff",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
