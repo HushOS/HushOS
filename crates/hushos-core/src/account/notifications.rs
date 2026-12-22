@@ -420,10 +420,9 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
             two_step("Password reset", "Your password was reset with your recovery phrase.")
         }
         PushEventKind::AccountKeyRotated => two_step("Account key", "Your account key was rotated."),
-        PushEventKind::StepFailed => two_step(
-            "Sign-in attempt",
-            "Someone used your password but didn’t pass the second step.",
-        ),
+        PushEventKind::StepFailed => {
+            two_step("Sign-in attempt", "Someone used your password but didn’t pass the second step.")
+        }
         PushEventKind::ChangeStepFailed => two_step(
             "Change attempt",
             "Someone tried to change your account but didn’t pass the second step.",
