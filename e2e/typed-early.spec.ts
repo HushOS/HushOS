@@ -1,6 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import {
     hydrated,
+    isHydrated,
     newPage,
     PASSWORD,
     registerAccount,
@@ -16,6 +17,16 @@ import {
  * After such an Enter, Chromium never reports the page as loaded, so nothing here waits for that:
  * `toHaveURL` rather than `waitForURL`.
  */
+
+/*
+ * The browser as `page` left it, its cookies with it, and none of the scripts it has loaded: on a
+ * reload WebKit takes those from its memory, past `page.route`, and nothing would be held.
+ */
+async function secondVisit(browser: Browser, page: Page) {
+    const storageState = await page.context().storageState();
+    await page.context().close();
+    return newPage(browser, { storageState });
+}
 
 /* The page's script, on its way until it is let go. */
 async function holdScript(page: Page) {
@@ -41,10 +52,12 @@ async function typedEarly(page: Page, open: () => Promise<unknown>, boxes: [stri
     page.on('request', (request) => {
         if (request.method() === 'POST') sent.push(new URL(request.url()).pathname);
     });
+    expect(await isHydrated(last), 'the script is held before the Enter').toBe(false);
     // The browser may not send the form, and Playwright would wait for the page it leads to: here,
     // and before every later step, until the page has gone somewhere, if only to where it is.
     await last.press('Enter', { noWaitAfter: true });
     await page.evaluate(() => history.replaceState(history.state, ''));
+    expect(await isHydrated(last), 'and still held after it').toBe(false);
     letGo();
     await hydrated(last);
     await page.waitForLoadState('networkidle');
@@ -89,13 +102,18 @@ test('sign-up: the email, then the name and password, typed before the script ca
     await expect(page).toHaveURL(/\/register\/complete/, { timeout: 60_000 });
     await hydrated(page.locator('input[name=name]'));
     // Opened again, the page comes from the server with its form.
-    const password = await typedEarly(page, () => page.reload({ waitUntil: 'commit' }), [
-        ['name', 'Early Typer'],
-        ['password', PASSWORD],
-    ]);
+    const again = await secondVisit(browser, page);
+    const password = await typedEarly(
+        again,
+        () => again.goto('/register/complete', { waitUntil: 'commit' }),
+        [
+            ['name', 'Early Typer'],
+            ['password', PASSWORD],
+        ],
+    );
     await password.press('Enter');
-    await expect(page).toHaveURL(/\/setup\/recovery-key/, { timeout: 120_000 });
-    await page.context().close();
+    await expect(again).toHaveURL(/\/setup\/recovery-key/, { timeout: 120_000 });
+    await again.context().close();
 });
 
 test('reset: the email typed, and the recovery kit chosen, before the script came', async ({
@@ -124,10 +142,13 @@ test('reset: the email typed, and the recovery kit chosen, before the script cam
     await expect(page.getByRole('heading', { name: 'Use your recovery kit' })).toBeVisible({
         timeout: 60_000,
     });
-    const letGo = await holdScript(page);
-    await page.reload({ waitUntil: 'commit' });
-    await page.locator('input[type=file]').setInputFiles(kit);
+    const again = await secondVisit(browser, page);
+    const letGo = await holdScript(again);
+    await again.goto('/recover/complete', { waitUntil: 'commit' });
+    const file = again.locator('input[type=file]');
+    await file.setInputFiles(kit);
+    expect(await isHydrated(file), 'the script is held while the kit is chosen').toBe(false);
     letGo();
-    await expect(page.getByText('24 of 24 words read')).toBeVisible({ timeout: 60_000 });
-    await page.context().close();
+    await expect(again.getByText('24 of 24 words read')).toBeVisible({ timeout: 60_000 });
+    await again.context().close();
 });

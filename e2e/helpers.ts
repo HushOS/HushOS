@@ -394,17 +394,14 @@ export async function signupCode(email: string, after: string[] = []) {
  * runner: React marks the elements it owns with its props, and that is.
  */
 export async function hydrated(element: Locator) {
-    await expect
-        .poll(
-            () =>
-                element.evaluate((node) =>
-                    Object.keys(node).some((key) => key.startsWith('__reactProps$')),
-                ),
-            {
-                timeout: 60_000,
-            },
-        )
-        .toBe(true);
+    await expect.poll(() => isHydrated(element), { timeout: 60_000 }).toBe(true);
+}
+
+/* Whether React has hydrated an element by now: false while a test holds the page's script. */
+export function isHydrated(element: Locator) {
+    return element.evaluate((node) =>
+        Object.keys(node).some((key) => key.startsWith('__reactProps$')),
+    );
 }
 
 /*
