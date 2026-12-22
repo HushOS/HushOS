@@ -354,11 +354,18 @@ const NOT_DONE: Record<SecurityAction, string> = {
     'recovery-key':
         'Your recovery phrase was not replaced. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
 };
-/* The server's reason, when it gave one of its own, then what that means for the account. */
+/*
+ * The server's reason, when it gave one of its own, then what that means for the account. Its
+ * code stays on the error: a page acts on some refusals instead of showing the words.
+ */
 function notDone(error: unknown, action: SecurityAction) {
     const said = error instanceof Error ? error.message : '';
     const reason = said && said !== 'Please try again.' ? `${said} ` : '';
-    return new Error(`${reason}${NOT_DONE[action]}`, { cause: error });
+    const { code } = (error ?? {}) as { code?: unknown };
+    return Object.assign(
+        new Error(`${reason}${NOT_DONE[action]}`, { cause: error }),
+        typeof code === 'string' ? { code } : {},
+    );
 }
 /* A 200 that was not the server's answer to a change: what was asked for may or may not be done. */
 export class LostReply extends Error {

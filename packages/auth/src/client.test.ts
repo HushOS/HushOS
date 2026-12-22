@@ -769,3 +769,33 @@ describe('before a lock', () => {
         expect(auth.store.getState().unlockedUserId).toBeNull();
     });
 });
+
+/*
+ * Two tabs of one browser share its enrollment. The server refuses a reset whose enrollment another
+ * tab has replaced since it started, and the page then says where it went on instead of an error.
+ */
+test('a reset refused at its last step keeps the server’s code, beside words saying nothing changed', async () => {
+    const refusing = {
+        ...api,
+        recoverStart: async () => ({
+            userId: user.id,
+            attemptToken: 'recover',
+            credentialVersion: 1,
+            recovery: { recoveryVersion: 1 },
+        }),
+        recoverFinish: async () => {
+            throw Object.assign(new Error('Another tab has gone on.'), {
+                status: 409,
+                code: 'enrollment-changed',
+                answered: true,
+            });
+        },
+    } as unknown as AuthApi;
+    const auth = createAuthClient(() => transport, keyStore([]).store, refusing);
+    await expect(
+        auth.recover({ id: 'e1', email: 'maya@example.com' }, 'new horse', 'words'),
+    ).rejects.toMatchObject({
+        code: 'enrollment-changed',
+        message: expect.stringContaining('Your password was not changed.'),
+    });
+});
