@@ -108,6 +108,38 @@ class DriveViewModelTest {
     }
 
     /*
+     * The server refuses this account's drive while its lists are on screen, one listing read before the refusal still on its
+     * way: the folders' rows, Recent, search and the Trash let go of it, that listing isn't drawn, and Files offers to try
+     * again. Once the server has the drive again, trying does it. Fails if a row of it stays, or comes back with a late answer.
+     */
+    @Test
+    fun aRefusedDriveLeavesTheScreens() {
+        model.refresh(trips)
+        model.refreshRecents()
+        model.refreshTrash()
+        eventually("all of it shown") {
+            model.state.value.let { it.folders[trips]?.size == 1 && it.recents.isNotEmpty() && it.trashes[TrashPlace.Mine]?.loaded == true && it.loading.isEmpty() }
+        }
+        begin("redraw", listOf(server.root, trips))
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.lastOrNull() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else null
+        }
+        val vault = model.currentVault!!
+        assertTrue(kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.refreshWorkspace() } }.isFailure)
+        settle()
+        val after = model.state.value
+        assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
+        assertEquals(null to false, after.trashes[TrashPlace.Mine]?.list to (after.recentsRead == true))
+        assertEquals("search", emptyList<String>(), model.searchable().map { it.name })
+
+        model.refresh(server.root)
+        eventually("Files says so") { server.root in model.state.value.failedFolders }
+        server.extraRoutes = null
+        model.refresh(server.root)
+        eventually("open again") { model.state.value.folders[server.root]?.map { it.name } == listOf("Trips") }
+    }
+
+    /*
      * The server hangs on the sign-out. Sign-in shows all the same, with nothing of the account on the phone by then; someone
      * signs in, and the server answers. Fails if sign-in shows while the session, a key or the account's files are still here,
      * or if the late answer ends the session stored since.

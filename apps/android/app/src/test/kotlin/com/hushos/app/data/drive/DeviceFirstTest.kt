@@ -881,4 +881,162 @@ class DeviceFirstTest {
         assertTrue(outcomes.single().exceptionOrNull() is NotAuthenticated)
         assertNull(server.node(file).trashedAt)
     }
+
+    private fun said(status: Int, code: String? = null, message: String = "No") =
+        status to org.json.JSONObject().put("message", message).apply { if (code != null) put("code", code) }
+
+    /* `ask`'s requests ("workspace" or "changes", the feed's) answered with `answer`; null is no answer at all. */
+    private fun answering(ask: String, answer: Pair<Int, org.json.JSONObject>?) {
+        if (answer == null) server.beforeAnswer = { _, path -> if (path.endsWith("/$ask")) throw java.io.IOException("cut off") }
+        else server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == ask) answer else null }
+    }
+
+    private fun answeringAgain() { server.beforeAnswer = null; server.extraRoutes = null }
+
+    private fun document() = Mirror.shared(context).document("workspace:${server.userId}")
+
+    private fun oneFolder() { server.file(server.folder(server.root, "Folder"), "inside.txt", "1".toByteArray()) }
+
+    /* A start drawn from the device's copy; what the server says of the drive comes next. */
+    private fun drawn(): Vault {
+        freshMirror()
+        lastStart()
+        val vault = vault()
+        vault.savedWorkspaceFirst = true
+        assertNotNull(vault.loadSavedWorkspace())
+        assertTrue(vault.openFromDevice(server.root))
+        assertEquals(listOf("Folder"), names(vault, server.root))
+        return vault
+    }
+
+    /* Asks the server for what `ask` names, as a start does: the workspace after the saved one, or the feed. */
+    private fun asking(vault: Vault, ask: String): Throwable? =
+        runCatching { if (ask == "workspace") vault.refreshWorkspace() else vault.buildCatalogue() }.exceptionOrNull()
+
+    /*
+     * The server refuses the drive after the device drew it: the workspace, a workspace without this account's key, or the
+     * feed. The copy is off the disk by the time the screens are told, nothing of it is left in the vault, and a next start
+     * without a network has nothing to draw. Fails if the disk keeps the copy, or if the vault still answers from its rows.
+     */
+    @Test
+    fun aDriveTheServerRefusesTakesTheCopyAway() {
+        oneFolder()
+        val keyless = 200 to org.json.JSONObject().put("workspaceId", server.workspace).put("changeSeq", 1).put("grant", org.json.JSONObject.NULL)
+        for ((ask, answer) in listOf("workspace" to said(404, "not-found"), "workspace" to keyless, "changes" to said(403, "forbidden"), "changes" to said(404, "not-found"))) {
+            val which = "$ask ${answer.first}"
+            val vault = drawn()
+            val told = ArrayList<String>()
+            vault.onDriveRefused = { id, items ->
+                told.add(id)
+                assertNull("$which: on disk when the screens were told", document())
+                assertTrue("$which: its items named", server.root in items)
+            }
+            answering(ask, answer)
+            assertTrue("$which: refused", asking(vault, ask)?.let(::refusesDrive) == true)
+            assertEquals("$which: told once", listOf(server.workspace), told)
+            assertEquals("$which: rows on disk", 0 to 0, Mirror.shared(context).rows(server.workspace).size to Mirror.shared(context).cursor(server.workspace))
+            assertEquals("$which: rows in the vault", 0, vault.nodes.rowsIn(server.workspace).size)
+            assertNull("$which: still answers", vault.listFromDevice(server.root))
+            answeringAgain()
+
+            answering("workspace", null)
+            val next = vault()
+            next.savedWorkspaceFirst = true
+            assertNull("$which: the next start, offline", next.loadSavedWorkspace())
+            assertTrue(runCatching { next.buildCatalogue() }.exceptionOrNull() is Unreachable)
+            answeringAgain()
+
+            // The server has it again: the same vault opens it, whole.
+            vault.onDriveRefused = null
+            assertTrue(vault.buildCatalogue())
+            assertTrue("$which: open again", "Folder" in names(vault, server.root).orEmpty())
+        }
+    }
+
+    /*
+     * Anything but the server's own refusal takes nothing: no answer, the server's errors, an ended session, an app too old, a
+     * proxy's page, a manager's pause. The copy stays on the disk and the device goes on answering from it. Fails if any of
+     * these is taken for a refusal.
+     */
+    @Test
+    fun anAnswerThatIsNoRefusalLeavesTheCopy() {
+        oneFolder()
+        val answers = listOf(null, said(500), said(503), said(401, "signed-out"), said(426, "outdated"), said(404), said(403), said(410), said(403, "held"))
+        for (ask in listOf("workspace", "changes")) for (answer in answers) {
+            val which = "$ask ${answer?.first} ${answer?.second?.optString("code")}"
+            val vault = drawn()
+            val rows = Mirror.shared(context).rows(server.workspace).size
+            vault.onDriveRefused = { _, _ -> throw AssertionError("$which: taken for a refusal") }
+            answering(ask, answer)
+            asking(vault, ask)
+            assertNotNull("$which: the workspace on disk", document())
+            assertEquals("$which: the rows on disk", rows, Mirror.shared(context).rows(server.workspace).size)
+            assertEquals("$which: on screen", listOf("Folder"), names(vault, server.root))
+            answeringAgain()
+        }
+    }
+
+    /*
+     * A page of the feed is on its way when another of the phone's vaults (Files', an upload's) hears the refusal: the page
+     * isn't written over the copy that has just gone, and the build ends with that refusal. Fails if the page lands.
+     */
+    @Test
+    fun aPageOutWhenTheDriveIsRefusedIsNotWrittenBack() {
+        oneFolder()
+        val vault = drawn()
+        val other = vault()
+        other.loadWorkspace()
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("/changes")) {
+                server.beforeAnswer = null
+                answering("workspace", said(404, "not-found"))
+                runCatching { other.refreshWorkspace() }
+            }
+        }
+        assertTrue(refusesDrive(runCatching { vault.buildCatalogue() }.exceptionOrNull()!!))
+        assertEquals(emptyList<String>(), Mirror.shared(context).workspaces())
+        assertNull(document())
+        assertEquals(0, vault.nodes.rowsIn(server.workspace).size)
+        answeringAgain()
+    }
+
+    /*
+     * The refusal comes while a build has opened the whole tree and is about to put it in place: it doesn't become ready with
+     * the drive's rows, and nothing it opened stays. Fails if the build answers after the refusal.
+     */
+    @Test
+    fun aBuildUnderWayWhenTheDriveIsRefusedIsNotPutInPlace() {
+        oneFolder()
+        val vault = drawn()
+        vault.beforeHandoff = {
+            answering("workspace", said(404, "not-found"))
+            assertTrue(refusesDrive(runCatching { vault.refreshWorkspace() }.exceptionOrNull()!!))
+        }
+        assertTrue(refusesDrive(runCatching { vault.buildCatalogue() }.exceptionOrNull()!!))
+        assertEquals(CatalogueState.FAILED, vault.catalogueState)
+        assertEquals(0, vault.nodes.rowsIn(server.workspace).size)
+        assertNull("the rows it opened are named by no folder", vault.catalogueChildren[server.root])
+        answeringAgain()
+    }
+
+    /*
+     * The disk fails as the refused copy is taken off it: this run draws nothing from it, and it goes as soon as the disk
+     * lets it. Fails if a copy the server refused is read again because the first try failed.
+     */
+    @Test
+    fun aCopyTheDiskHeldOnToGoesBeforeItIsReadAgain() {
+        oneFolder()
+        val vault = drawn()
+        fun disk(sql: String) = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+        disk("CREATE TRIGGER held BEFORE DELETE ON nodes BEGIN SELECT RAISE(ABORT, 'held'); END")
+        answering("workspace", said(404, "not-found"))
+        assertTrue(refusesDrive(asking(vault, "workspace")!!))
+        assertNotNull("all of it or none", document())
+        assertNull("not read again", vault.loadSavedWorkspace())
+        disk("DROP TRIGGER held")
+        assertNull(vault.loadSavedWorkspace())
+        assertNull(document())
+        assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
+        answeringAgain()
+    }
 }

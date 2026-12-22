@@ -26,6 +26,9 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     private class Store(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
         /* Mirror.feedLock: one for every handle. */
         val feedLock = Any()
+        /* Mirror.refusals and the last of them: counted in the process, for every handle. */
+        val refusals = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var refused: Exception? = null
 
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
@@ -65,13 +68,15 @@ class Mirror private constructor(private val store: Store, val accountGeneration
 
     /*
      * Every write, in one transaction that first checks this handle's account is still the one on the phone. Nested in an
-     * outer one, it joins it.
+     * outer one, it joins it. `since`: how many refusals there were (`refusals`) when what it writes was asked for; one heard
+     * since, by any handle, refuses it.
      */
-    private fun <T> write(body: (SQLiteDatabase) -> T): T {
+    private fun <T> write(since: Int? = null, body: (SQLiteDatabase) -> T): T {
         val db = store.writableDatabase
         db.beginTransaction()
         try {
             if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated()
+            if (since != null) refusalSince(since)?.let { throw it }
             val out = body(db)
             db.setTransactionSuccessful()
             return out
@@ -131,8 +136,30 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         if (it.moveToFirst()) it.getString(0) else null
     }
 
-    fun putDocument(key: String, json: String) {
-        write { db -> db.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE) }
+    /*
+     * How many times the server refused this account's drive in this process, whichever handle heard it (`forgetDrive`): what
+     * was asked before a refusal is not written after it. `refusalSince`: the last one, if any came since `count`.
+     */
+    val refusals: Int get() = store.refusals.get()
+    fun refusalSince(count: Int): Exception? = if (store.refusals.get() == count) null else store.refused
+
+    /*
+     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
+     * none. `workspaceId` is the drive the server refused, whose document stays when it is of another by now; null is the one
+     * this account had (the mirror holds one, see buildCatalogue). Counted first, so nothing asked before lands after.
+     */
+    fun forgetDrive(workspaceId: String?, key: String, because: Exception) {
+        store.refused = because
+        store.refusals.incrementAndGet()
+        write { db ->
+            val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
+            if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) db.delete("documents", "key = ?", arrayOf(key))
+            for (drive in workspaces()) if (workspaceId == null || drive.equals(workspaceId, ignoreCase = true)) clear(drive)
+        }
+    }
+
+    fun putDocument(key: String, json: String, since: Int? = null) {
+        write(since) { db -> db.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE) }
     }
 
     /* The last change sequence applied for this workspace; 0 when nothing has been. */
@@ -141,7 +168,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
     }
 
     /* Applies a page and advances the cursor to `nextCursor`, atomically. */
-    fun apply(workspaceId: String, changes: List<NodeChange>, nextCursor: Int) = write { db ->
+    fun apply(workspaceId: String, changes: List<NodeChange>, nextCursor: Int, since: Int? = null) = write(since) { db ->
         for (change in changes) {
             when (change.kind) {
                 "node" -> change.node?.let { node ->

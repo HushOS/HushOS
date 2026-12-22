@@ -56,6 +56,7 @@ import com.hushos.app.data.drive.catalogueRecents
 import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
+import com.hushos.app.data.drive.refusesDrive
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.checkShare
@@ -184,6 +185,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.UUID
+import kotlin.concurrent.withLock
 
 /* What an item that doesn't open here is called, its own name unread (the web's word for it). */
 const val UNREADABLE_NAME = "Unreadable item"
@@ -456,6 +458,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Tests: runs in the handoff once each row's parent was read, before the index is put in place. */
     internal var whileHandingOff: (() -> Unit)? = null
 
+    /* The drive a refusal took out of this vault (`dropDrive`), by its id alone: what lands of it late goes too. */
+    @Volatile private var droppedDrive: String? = null
+    /* A refused drive the disk didn't let go of: tried again before the copy is read (`refusedCopyGone`). */
+    @Volatile private var refusedCopy: Pair<String?, Exception>? = null
+    /* Told once a refusal took the drive out of this vault, with its id and its items': the screens let go of its rows. */
+    @Volatile internal var onDriveRefused: ((workspaceId: String, items: Set<String>) -> Unit)? = null
+
     /*
      * Every write of this vault: the top-level `writing` (VaultFamilies.kt), after `requireAtHead` for the outermost one, so
      * no write takes a key or a place from a row opened from the device's copy before the feed was read to its head.
@@ -672,10 +681,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Kept sealed in the mirror, so a start without network still opens the drive.
         val key = "workspace:${api.session.userId}"
         var served = false
+        val since = mirror.refusals
         val json = try {
-            api.workspaceJson().also { keepDocument(key, it.toString()); served = true }
+            askingWorkspace().also { keepDocument(key, it.toString(), since); served = true; refusedCopy = null }
         } catch (error: Unreachable) {
-            mirror.document(key)?.let { JSONObject(it) } ?: throw error
+            savedCopy()?.let { JSONObject(it) } ?: throw error
+        } catch (error: Exception) {
+            // Nothing is drawn from a vault without a workspace: only the disk has a copy to let go of.
+            if (refusesDrive(error)) forgetRefused(null, error)
+            throw error
         }
         var view = api.workspace(json)
         val grant = view.grant ?: throw ApiError(404, "No workspace grant")
@@ -691,7 +705,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val sealed = metadataSeal(MetadataContext(ws, id, 1uL), key, NodeMetadata(ROOT_NAME, null, null, null, emptyMap()))
                 SealedRoot(base64urlEncode(wrapped), base64urlEncode(sealed), signMetadata(ws, id, NodeKind.FOLDER, 1uL, sealed))
             })
-            runCatching { keepDocument(key, api.workspaceJson().toString()) }
+            runCatching { keepDocument(key, api.workspaceJson().toString(), since) }
         }
         workspace = view
         workspaceConfirmed = served
@@ -713,7 +727,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Synchronized
     fun loadSavedWorkspace(): WorkspaceView? {
         workspace?.let { return it }
-        val json = mirror.document("workspace:${api.session.userId}") ?: return null
+        val json = savedCopy() ?: return null
         val view = runCatching { api.workspace(JSONObject(json)) }.getOrNull() ?: return null
         if (view.root == null) return null
         val grant = view.grant ?: return null
@@ -725,17 +739,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * The server's workspace after the saved one opened the drive: kept for the next start, and taken in here (a key the
      * account's own change re-wrapped, the newest change number). Kept as it was if the server's has no top folder or its
-     * key doesn't open. Throws as the request does.
+     * key doesn't open. Throws as the request does; a refusal takes the drive out of here first (`letGoOfRefused`).
      */
     fun refreshWorkspace() {
-        val json = api.workspaceJson()
+        val since = mirror.refusals
+        val json = askingDrive(null) { askingWorkspace() }
         synchronized(this) {
             val view = api.workspace(json)
             if (view.root == null) return
             val grant = view.grant ?: return
             val key = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return
             // The account left the phone while this was asked (a sign-out's wipe): nothing of it is kept, nor taken in.
-            if (!keepDocument("workspace:${api.session.userId}", json.toString())) return
+            if (!keepDocument("workspace:${api.session.userId}", json.toString(), since)) return
             // Another workspace than the one this drive opened from is the next start's: the tree on screen is this one's.
             if (workspace?.workspaceId?.equals(view.workspaceId, ignoreCase = true) == false) return
             workspaceKey = key
@@ -748,11 +763,111 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A sealed document of this account kept in the mirror, only while the account is still on the phone (Mirror.write): a
      * wipe (sign-out, the device removed) after the request it answers keeps nothing of it. False when the account left.
      */
-    internal fun keepDocument(key: String, json: String): Boolean = try {
-        mirror.putDocument(key, json)
+    internal fun keepDocument(key: String, json: String, since: Int? = null): Boolean = try {
+        mirror.putDocument(key, json, since)
         true
     } catch (_: NotAuthenticated) {
         false
+    }
+
+    /* The server's workspace. One served without a key for this account isn't this account's: refused, and never kept. */
+    private fun askingWorkspace(): JSONObject = api.workspaceJson().also {
+        if (it.isNull("grant")) throw ApiError(404, "No workspace grant", "not-found")
+    }
+
+    /* What `ask` asks of this account's drive (`workspaceId`, null for whichever it has): a refusal lets go of the drive here, then throws. */
+    internal fun <T> askingDrive(workspaceId: String?, ask: () -> T): T = try {
+        ask()
+    } catch (error: Exception) {
+        if (refusesDrive(error)) letGoOfRefused(workspaceId, error)
+        throw error
+    }
+
+    /*
+     * The server refused this account's drive: the copy kept here goes off the disk, then out of this vault, then off the
+     * screens. Left on disk, the next build, or the next start without a network, would show it again. The disk first, in one
+     * step, so a process stopped in between starts without it. Files kept on this phone aren't of this copy: they go by their
+     * own rules (`keptGone`). Never called holding this vault's own lock (`dropDrive`).
+     */
+    private fun letGoOfRefused(workspaceId: String?, because: Exception) {
+        forgetRefused(workspaceId, because)
+        dropDrive(workspaceId)
+    }
+
+    private fun forgetRefused(workspaceId: String?, because: Exception) {
+        refusedCopy = workspaceId to because
+        refusedCopyGone()
+    }
+
+    /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
+    private fun refusedCopyGone(): Boolean {
+        val (workspaceId, because) = refusedCopy ?: return true
+        try {
+            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because)
+        } catch (_: NotAuthenticated) {
+            // The account left the phone, and its whole mirror with it.
+        } catch (error: android.database.SQLException) {
+            android.util.Log.w("HushOSSync", "a refused drive is still on disk: ${error.javaClass.name}")
+            return false
+        }
+        refusedCopy = null
+        return true
+    }
+
+    /* The workspace as kept on this phone; none while a refused one couldn't be taken off the disk. */
+    private fun savedCopy(): String? = if (refusedCopyGone()) mirror.document("workspace:${api.session.userId}") else null
+
+    /*
+     * The drive (`refused`, null for whichever this vault holds) out of memory: its workspace and key, every row and key of
+     * it, and the catalogue. A build or a sync under way files nothing more to answer from (`unlessRefused`). Under the locks
+     * rows open and are put in place under, in their order, so none is half let go of. Files and the pickers read its folders
+     * again, and the screens are told.
+     */
+    internal fun dropDrive(refused: String? = null) {
+        val items = HashSet<String>()
+        var folders: Collection<String> = emptyList()
+        var top: String? = null
+        var held = false
+        val drive = earlyLock.withLock {
+            synchronized(this) {
+                synchronized(familyCopiesLock) {
+                    val id = workspace?.workspaceId ?: droppedDrive ?: return
+                    if (refused != null && !id.equals(refused, ignoreCase = true)) return
+                    held = workspace != null
+                    top = workspace?.root?.id
+                    folders = catalogueChildren.keys.toList()
+                    items.addAll(folders)
+                    items.addAll(catalogueParents.keys)
+                    items.addAll(nodes.forgetWorkspace(id))
+                    droppedDrive = id
+                    workspace = null
+                    workspaceKey = null
+                    workspaceConfirmed = false
+                    catalogueState = CatalogueState.FAILED
+                    // Nothing was served by this drive any more: a row missing here never reads as one that is gone.
+                    cataloguePulled = false
+                    catalogueCursor = 0
+                    catalogueGeneration = 0L
+                    catalogueChildren.clear()
+                    catalogueParents.clear()
+                    cataloguePurged.clear()
+                    catalogueHeldBack = emptySet()
+                    catalogueDevice = null
+                    catalogueRecent = null
+                    catalogueAnswers.clear()
+                    catalogueEarly.clear()
+                    earlyOpened = false
+                    earlyAtHead = false
+                    owedFiled = null
+                    owedTouched.clear()
+                    id
+                }
+            }
+        }
+        // Refused again with nothing of it left here (each sync asks): nobody has anything to let go of.
+        if (!held && items.isEmpty()) return
+        FilesRoots.foldersChanged(context, folders, top)
+        onDriveRefused?.invoke(drive, items)
     }
 
     val rootId: String get() = loadWorkspace().root?.id ?: throw NotFound("This drive has no root yet.")
@@ -2767,7 +2882,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun recents(limit: Int = 60, families: Boolean = false, keep: (Opened) -> Boolean = { true }): Recents {
         catalogueRecents(limit, keep, families)?.let { return it }
         val view = loadWorkspace()
-        val feed = api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400)
+        val feed = askingDrive(view.workspaceId) { api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400) }
         val latest = LinkedHashMap<String, NodeView>()
         for (change in feed.changes) {
             if (change.kind != "node") continue
