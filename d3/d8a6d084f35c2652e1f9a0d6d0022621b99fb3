@@ -1,0 +1,45 @@
+DESIGN.md
+  s_cb81e5f5723b58::t_bac9bdc8a2183b 342-343,347-348,369,371,375,505-515,519-528,532-540,641,707-710,712-713,718,720-722,724-725,732,748,751,756,763,766-767,770,772-775,779,781,788-793,823
+apps/web/src/components/account/settings.tsx
+  s_5579071ea2bbcf::t_70bad9c1a7523a 102-103,155,166-167,185-189
+apps/web/src/components/shared/copy-button.tsx
+  s_5579071ea2bbcf::t_f98c81fcc5a486 1-2,4-5,97-124,130-131,144
+apps/web/src/lib/account/device-data.ts
+  s_5579071ea2bbcf::t_6d06a06e819684 60-62,201
+apps/web/src/lib/billing/growth.ts
+  s_5579071ea2bbcf::t_07d74066808cec 67,76,79-81,83
+apps/web/src/lib/billing/invite.test.ts
+  s_5579071ea2bbcf::t_435815df02a74a 1-91
+apps/web/src/lib/billing/invite.ts
+  s_5579071ea2bbcf::t_6f7ee9923fb2ba 1-98
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_5579071ea2bbcf::t_42942ddc98df9a 1,3-8,12,14-23,27,31-33,36,44,60-78,80-136,138-187,189-244,246-266,268,273-275,277-281,284-288,290-296,298-303,305,309-315,317-480,484,493
+apps/web/src/styles.css
+  s_5579071ea2bbcf::t_9c2997f4792966 705-718
+e2e/referrals.spec.ts
+  s_5579071ea2bbcf::t_a183a4a87d4d4f 37-39,41-43,47-60,86-93,118-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d3d8a6d084f35c2652e1f9a0d6d0022621b99fb3",
+  "prompts": {},
+  "sessions": {
+    "s_5579071ea2bbcf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29bd4-7cfe-7e63-a989-cb5f6e11ed45",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_cb81e5f5723b58": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29bd4-8866-7471-bcca-55f2c1eefca6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
