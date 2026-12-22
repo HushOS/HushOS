@@ -171,7 +171,12 @@ export function PaddingDemo() {
 
 const SAMPLE_SIZE = 1_268_734;
 
-export function ServerView() {
+export function ServerView({
+    note = 'The ids are made up; the rest follows the table below.',
+}: {
+    /* What follows "One sample file." on a page without the security page's table. */
+    note?: string;
+}) {
     const [view, setView] = useState<'you' | 'us'>('us');
     const rows: [string, string][] =
         view === 'you'
@@ -219,7 +224,7 @@ export function ServerView() {
                 ))}
             </dl>
             <figcaption className="mt-3 text-xs text-muted-foreground">
-                One sample file. The ids are made up; the rest follows the table below.
+                One sample file. {note}
             </figcaption>
         </figure>
     );

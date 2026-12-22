@@ -1,8 +1,8 @@
 ---
-title: 'Family plans: one encrypted storage plan for up to 20 people'
-description: A HushOS family plan gives up to 20 people one plan's storage, from 800 GB for $10 a month, for their own private files and the family folders they share. End-to-end encrypted, on the web, iPhone and Android. How joining, checking each other and leaving work.
-# Set to the day families are switched on at hushos.com, when this is merged.
+title: A family plan that shares storage, not your files
+description: One plan for up to 20 people. Everyone’s own files stay private, even from whoever pays, and family folders are there for the things you share.
 date: 2026-11-05
+updated: 2026-12-22
 author: HushOS
 cover: FAMILY
 tone: sage
@@ -18,34 +18,41 @@ import {
     InviteScene,
 } from '../../components/family-scenes';
 import { StoreLinks } from '../../components/site/store-links';
+import { WhoSeesWhat } from '../../components/family-scenes/who-sees-what';
 
-HushOS has family plans. Up to 20 people share one plan's storage, and it covers both their own files and the family folders they share, end-to-end encrypted. Everyone's own files stay private to them. Families are on the web and in the [iPhone and Android apps](/blog/phone-apps).
+With a HushOS family plan you share the storage, not your files. Up to 20 people use one plan, everyone's own files stay private to them, and family folders hold the things you want in common. Whoever pays the bill can't open anyone else's files. Neither can we.
+
+It works on the web and in the [iPhone and Android apps](/blog/phone-apps), and starts at $8 a month, paid yearly, for four people.
 
 <StoreLinks className="mt-5" />
 
-## What a family is
+## Who can see what
 
-A family is a group of HushOS accounts with folders they share. Every member can open the family folders. Their keys are made and sealed on members' own devices, the same way your own files are.
+It's the first thing anyone asks before joining, usually a teenager. Pick a person and see what they'd see of yours.
 
-Each member keeps their own files. My files stays private from the rest of the family, exactly as it is private from us. The family folders sit beside it, under the family's name. An account can be in one family at a time.
+<WhoSeesWhat />
+
+The people who manage the family see how much space each person uses, so they can tell when it's time for a bigger plan. They see it in whole gigabytes, rounded up. Not what the files are called, not how many there are, and not what's in them.
+
+## A folder for the things you share
+
+Some things belong to everyone: the lease, the vaccination cards, the photos from the lake. Make a family folder and everyone in the family can open it, including whoever joins next year.
 
 <FamilyFoldersDemo />
 
+Your own files stay where they were, in My files. You can move something between the two whenever you like, and it takes no extra space, because both come out of the same plan.
+
 One person organizes the family. They can let others manage it too: invite people, let them in, make family folders and remove someone.
 
-## One plan's storage
+## One pool, nothing to divide up
 
-A family's storage covers everyone's own files and the family folders together. There is no separate allowance to keep track of: a file in My files and a file in a family folder draw from the same plan.
+There are no allowances to hand out. If Maya has eleven years of photos and Jonas has a tax folder, that's fine: it all comes out of one pool.
 
 <FamilyStorageView />
 
-Moving files between My files and a family folder uses no extra storage, because both sides are the same plan. Your device does the move: it downloads each file, locks it again under the keys of where it is going, uploads it, and the original is deleted as the copy lands.
+Everyone can see how much the family stores in all, so nobody is surprised when it fills up.
 
-The people who manage the family see how much space each person's own files take, rounded up to the whole gigabyte. They never see the files' names, how many there are, or what is in them. Everyone in the family sees how much the family stores in all, counted the same way, so nobody can work out exactly how much someone else stores.
-
-On a phone, your own files work as before, and the storage the app shows is the family's.
-
-## Plans
+## What it costs
 
 <Ledger
     rows={[
@@ -70,61 +77,73 @@ On a phone, your own files work as before, and the storage the app shows is the 
     ]}
 />
 
-The [pricing page](/pricing) shows the prices in your currency.
+So six people on Family Plus pay $126 a year. The [pricing page](/pricing) shows your own currency, and [family plans compared](/family-cloud-storage) puts ours beside everyone else's.
 
 Whoever chooses the plan pays for it. Letting in a member past the places paid for adds a place, charged straight away for the rest of the period, and only the person who pays can do that. Fewer places, or a smaller plan, start at the next renewal, and a smaller plan can be chosen only while everything the family stores fits in it.
 
-Polar, which takes the payment, is told it is a HushOS family, who pays and how many places are paid for. It is not told the family's name or who is in it.
+## Getting everyone in
 
-If you run HushOS on your own server, families are in the same code and on by default. Without billing there is no shared plan: each family folder has the space you set, and members' own files keep their own.
-
-## Joining
-
-Whoever starts a family names it, then chooses its plan before inviting anyone.
+Name the family and choose its plan. That part is on the web.
 
 <CreateFamilyScene />
 
-You invite someone by email, and the invitation is open for seven days. They sign in, or make an account, and accept. Then someone who manages the family lets them in, with one click on the family's page. Nobody reads anything out, on either side.
+Then invite people by email. They have seven days to accept, and they make an account if they don't have one. When they've accepted, someone who manages the family lets them in with one click. No codes to read out, and nothing to explain to your dad over the phone.
 
 <InviteScene />
 
-When they are let in, the manager's device writes the keys HushOS gives it for the newcomer into the family's signed member list. From then on the newcomer's device holds on to the family it was shown: every later member list has to follow on from it, signed by someone who manages the family, and anything else is noticed and paused, never used.
+If you'd like someone to help run things, tick **Let them manage the family** when you invite them, and they can from the moment they're let in.
 
-A newcomer's own files join the family's storage when they are let in, so they have to fit in the family's free space. If they don't, the person letting them in is asked to free up space or move to a bigger plan first.
+A newcomer's own files join the family's storage when they're let in, so they have to fit. If they don't, the person letting them in is asked to free up space or move to a bigger plan first.
 
 <Cta title="Start your family">
     Make an account, then open Family to create one and choose its plan.
 </Cta>
 
-## Checking each other
-
-Any two members can check each other whenever they like. Each opens the family, chooses Check it's Maya beside the other's name, and the two of you compare twelve words, in person or on a call.
-
-<CheckScene />
-
-**What a check gives you.** The twelve words are worked out from the member list that let the later of you in, and from both your accounts. Matching words mean you both see the same family and each of you has the other's real keys. If they do not match, nothing is saved, and the screen says what to do next. A check is best made with the person who made the family.
-
-**Managers from the start.** Tick Let them manage the family when you invite someone, and they manage it as soon as they're let in. The invitation is signed on your device, so it does exactly what you chose. Checking each other's twelve words is there whenever you want it.
-
 ## When someone leaves
 
-Someone who manages the family chooses Remove from family. The person removed loses the family folders straight away, and the device of whoever removed them replaces the keys of every family folder, which can take a few minutes. Someone who leaves on their own loses the folders straight away too, and their keys are replaced the next time a manager opens the family. Either way, their own files stay theirs, and once the keys are replaced, nothing they kept opens anything new.
+Children move out. Couples part. A plan should cope with that kindly.
 
-Their own files go back to their own storage: Free, unless they choose a plan. If the files take more than that, they can still open, download and delete everything, but can't upload until they make room. Nothing is deleted.
+Whoever leaves takes their own files with them. They go back to their own storage: Free, unless they choose a plan. If their files take more than that, they can still open, download and delete everything, and can upload again once they make room. Nothing is deleted.
 
-Files keep their authors through all of that. Every file in a family folder carries a signature from whoever wrote it. Replacing keys means sealing every file's keys again, and the easy way would sign each file as the work of whoever replaced the keys. HushOS keeps the writer's original signature instead, and the person replacing the keys signs only that they sealed it again. Info on the file shows both: Written by Sam, Keys replaced by Maya. Your device opens the original and the copy sealed again and compares them itself, so nobody can attach Sam's signature to something Sam did not write.
-
-A file written by someone who has since been removed reads "Written by Sam, who has left Lindqvist family." So you can tell which files came from someone who is no longer in the family.
+They lose the family folders straight away, and the locks on those folders are changed, so nothing they kept opens anything new. When someone is removed, the device of whoever removed them does that at once, which can take a few minutes. When someone leaves by themselves, it happens the next time a manager opens the family.
 
 ## When a plan or a family ends
 
-Whoever pays can cancel the plan from the family's page. It stays until the end of the time paid for. When it ends, everyone's own files go back to their own storage, as when someone leaves. Nothing is deleted, and uploading to the family folders starts again when someone chooses a plan.
+Whoever pays can cancel from the family's page, and the plan stays until the end of the time paid for. After that, everyone's own files go back to their own storage, as when someone leaves. Nothing is deleted, and uploading to the family folders starts again when someone chooses a plan.
 
-A family ends when its last member leaves it or deletes their account. 30 days later, its folders and everything in them are deleted from our servers, unless something in them has been reported and is under review. The [privacy policy](/privacy) says how long everything else is kept.
+A family itself ends when its last member leaves it or deletes their account. 30 days later, its folders and everything in them are deleted from our servers, unless something in them has been reported and is under review. The [privacy policy](/privacy) says how long everything else is kept.
 
-## Encrypted end to end
+## How this compares
 
-Family folders are end-to-end encrypted: their keys are made and sealed on members' devices, and our servers store only locked copies. Members can check each other with twelve words, which confirms that nobody, the server included, has slipped in keys of its own. To let the right people in, the server knows the family's name, who is in it and what each person can do. [How HushOS protects your files](/security#sees) lists everything the server knows about a family, and what checking each other rules out.
+The plans most families already know keep your files out of each other's sight too. They differ on how many people fit, whether there's a place for the things you share, and whether the company itself can look.
+
+- **Google One** can be shared with [up to five family members](https://support.google.com/googleone/answer/9004015), who can see how much storage each of you uses. Google holds the keys.
+- **iCloud+** can be shared with [up to five others](https://support.apple.com/108783). Apple holds the keys to files and photos [unless you turn on Advanced Data Protection](https://support.apple.com/102651), and folders you share need everyone in them to turn it on.
+- **Proton Family** gives [up to six people](https://proton.me/support/get-started-proton-family) 3 TB, and Proton can't open the files. It costs $299.88 a year and includes Proton's mail, calendar, VPN and password manager. Everyone's Drive is separate, and things are [shared from one person to another](https://proton.me/support/share-proton-drive-account) rather than kept in a folder the family has.
+
+We checked these on each company's own pages on 22 December 2026. If you only want storage, or there are more than six of you, ours is the one built for that. If you want private email in the same bill, theirs is a good plan.
+
+## Checking it's really them
+
+Any two people in the family can make sure there's nobody in between. Each opens the family, chooses **Check it's Maya** beside the other's name, and you compare twelve words, in person or on a call.
+
+<CheckScene />
+
+You don't have to do it to use the family, and you can do it any time. Matching words mean you both see the same family and each of you has the other's real keys, so nobody, us included, has slipped in keys of their own. If they don't match, nothing is saved, and the screen says what to do next. A check is best made with the person who made the family.
+
+## For people who like the details
+
+**How the folders are locked.** Family folders are end-to-end encrypted: their keys are made and sealed on members' devices, and our servers store only locked copies. To let the right people in, the server knows the family's name, who is in it and what each person can do. [How HushOS protects your files](/security#sees) lists everything it knows about a family, and what checking each other rules out.
+
+**How a newcomer is let in.** The manager's device writes the keys HushOS gives it for the newcomer into the family's signed member list. From then on the newcomer's device holds on to the family it was shown: every later member list has to follow on from it, signed by someone who manages the family. Anything else is noticed and paused, never used. The invitation is signed on your device too, so it does exactly what you chose.
+
+**How a move works.** When you move files between My files and a family folder, your device downloads each one, locks it again under the keys of where it's going and uploads it. The original is deleted as the copy lands.
+
+**Who wrote what.** Every file in a family folder carries a signature from whoever wrote it. When the locks change, HushOS keeps that signature, and the person changing them signs only that they sealed the file again. Info on the file shows both: Written by Sam, Keys replaced by Maya. Your device compares the original and the copy itself, so nobody can put Sam's name on something Sam didn't write. After Sam leaves, it reads "Written by Sam, who has left Lindqvist family."
+
+**What the payment company learns.** Polar, which takes the payment, is told it's a HushOS family, who pays and how many places are paid for. Not the family's name, or who is in it.
+
+**On your own server.** Families are in the same code and on by default. Without billing there is no shared plan: each family folder has the space you set, and members' own files keep their own.
 
 ## Questions people ask
 
@@ -132,12 +151,12 @@ Family folders are end-to-end encrypted: their keys are made and sealed on membe
     className="mt-6"
     items={[
         {
-            q: 'What happens to a plan I already pay for?',
-            a: "When you are let into a family that has a plan, your own plan ends at that moment and the days you paid for but won't use are refunded, prorated, through Polar. The join page tells you this before you accept. While your files use the family's storage, you can't buy a plan of your own. If you leave later, the plan that ended doesn't come back: you are on Free until you choose one. The same goes for whoever starts the family: their own plan ends, with the unused days refunded, when the family's plan starts.",
-        },
-        {
             q: 'Can the family see my files?',
             a: 'No. Nobody else in the family can open your own files unless you share them. The people who manage the family see how much space your files take, rounded up to the whole GB, never your files’ names, how many there are or what is in them. Everyone in the family can open the family folders.',
+        },
+        {
+            q: 'What happens to a plan I already pay for?',
+            a: 'When you are let into a family that has a plan, your own plan ends at that moment and the days you paid for but won’t use are refunded, prorated, through Polar. The join page tells you this before you accept. While your files use the family’s storage, you can’t buy a plan of your own. If you leave later, the plan that ended doesn’t come back: you are on Free until you choose one. The same goes for whoever starts the family: their own plan ends, with the unused days refunded, when the family’s plan starts.',
         },
         {
             q: 'Can I be in two families?',
