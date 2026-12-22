@@ -1,0 +1,119 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_5b72ad6f44a920 662-664,803-807,812,814-815,821
+apps/web/scripts/check-worker-code.ts
+  s_4677cab5ae2f49::t_a7bf71235aa2fd 26
+apps/web/src/components/marks/brand.tsx
+  s_4677cab5ae2f49::t_9fad8fb66c82f7 146,151,202
+apps/web/src/components/marks/folder-mark.tsx
+  s_4677cab5ae2f49::t_554d31ab15d262 1
+apps/web/src/components/site/contents.tsx
+  s_4677cab5ae2f49::t_bf7da5b6c3329f 1-3,5-6,8-10,12-14,17-38,40,42-60,63-84
+apps/web/src/components/site/dots.tsx
+  s_4677cab5ae2f49::t_9302294424944c 4-6,9-19,22-25,28-30,34-38,40-46
+apps/web/src/components/site/family/beside.tsx
+  s_4677cab5ae2f49::t_0daa1409bac383 1-160
+apps/web/src/components/site/family/seats.tsx
+  s_4677cab5ae2f49::t_7e87cb4198a40a 1-166
+apps/web/src/components/site/family/who-sees.tsx
+  s_4677cab5ae2f49::t_f207f45b0592b5 1-193
+apps/web/src/components/site/faq.tsx
+  s_4677cab5ae2f49::t_a7a2f9677500c5 34
+apps/web/src/components/site/home/lease.tsx
+  s_4677cab5ae2f49::t_67715eae21b970 2-4,7-9,12-13,15-43,45-48,50-54,57-59,61,63,67-88,93-102,104-105,107-109,111-117,122-155,157-183,185-186,188
+apps/web/src/components/site/home/line.tsx
+  s_4677cab5ae2f49::t_b79f07985b64de 1-354
+apps/web/src/components/site/legal-layout.tsx
+  s_4677cab5ae2f49::t_3d61bfe9587490 5
+apps/web/src/components/site/locked-name.tsx
+  s_4677cab5ae2f49::t_40b0872154c408 1-227
+apps/web/src/components/site/name-lock.ts
+  s_4677cab5ae2f49::t_83f454242d98d5 1-80
+apps/web/src/components/site/name-lock.worker.ts
+  s_4677cab5ae2f49::t_0080df3302145d 1-73
+apps/web/src/components/site/pricing/fit-answer.test.ts
+  s_4677cab5ae2f49::t_8877c5b0f0b8c6 3,138-155
+apps/web/src/components/site/pricing/fit-answer.ts
+  s_4677cab5ae2f49::t_9cfe81ea2464fe 1,116-118,120-123,125-134
+apps/web/src/components/site/pricing/fit-planner.tsx
+  s_4677cab5ae2f49::t_9bd9ecee7f6c58 2,4,6,8,12-13,15-16,25-26,41-42,45-46,52,75,84-85,103,178-206,208-217,232-233,247-248,251,267-274,291-304,309,311,318-325,339,347-348,352,357,364-367,369,372-412,414-419,422-429,431
+apps/web/src/components/site/screenshot.tsx
+  s_4677cab5ae2f49::t_9b8d6166141b2c 28-31,64
+apps/web/src/components/site/security-demos.tsx
+  s_4677cab5ae2f49::t_2ab26ef704f062 7-10,22-23,27-29,36,39-40,43-44,46,49,51-63,65-67,69,99-100,111,117,119-121,123-126,130
+apps/web/src/components/site/security-exact-page.tsx
+  s_4677cab5ae2f49::t_980d54ee64fdda 1-117
+apps/web/src/components/site/security-page.tsx
+  s_4677cab5ae2f49::t_db98ff4c9d0e88 1,3-18,20-21,24-27,30-78,80-92,94-96,98-100,102-104,106-108,110-113,115-118,120-122,124,126-134,136-153,155-156,158-164,168-170,172-184,186-250,252-316
+apps/web/src/components/site/site-header.tsx
+  s_4677cab5ae2f49::t_c722380e93eb97 3,6,8,10,16-20,23-24,27-28,30,34-48,94,100-101,110,120,123,143-149,152,154-155,161,164,171,173-174,176-232,234-237,239,241-242,256,279-281,291-292,298-301,305,307-308,321-330,340-341,351-359,363-384,389
+apps/web/src/components/site/site.tsx
+  s_4677cab5ae2f49::t_72220b67ed9174 32-33,91-123
+apps/web/src/components/theme/theme-toggle.tsx
+  s_4677cab5ae2f49::t_29206d2b68a798 1,42-44,49-52,56,58,65
+apps/web/src/content/blog/family-plans.mdx
+  s_4677cab5ae2f49::t_6e7f33d526048d 2-4,22,26,28,30,36,38,42-46,48,73,77,79-83,87,91,93,99,101,103,105,107,109,111,113,115,117,119,121,123,125,127,135-136,139-140,154-155
+apps/web/src/content/blog/fast-open.mdx
+  s_4677cab5ae2f49::t_6e7b0537a280b4 60
+apps/web/src/content/blog/how-hushos-1-0-was-built.mdx
+  s_4677cab5ae2f49::t_ec7c6dbe39d345 55-56
+apps/web/src/content/blog/lean-at-hushos.mdx
+  s_4677cab5ae2f49::t_7e083c8b20a1da 87
+apps/web/src/content/blog/one-core.mdx
+  s_4677cab5ae2f49::t_f87875be181cec 53
+apps/web/src/content/blog/post-quantum-sharing.mdx
+  s_4677cab5ae2f49::t_b2615086337aa9 2-3,14,39-53,55,57,59-63
+apps/web/src/content/blog/speed-without-cutting-corners.mdx
+  s_4677cab5ae2f49::t_a430089dd4184f 57-58
+apps/web/src/content/blog/two-step-sign-in.mdx
+  s_4677cab5ae2f49::t_9d684cd5d0dc2e 134
+apps/web/src/content/blog/why-your-password-never-leaves-your-device.mdx
+  s_4677cab5ae2f49::t_4785669d8a90a8 45
+apps/web/src/content/security.mdx
+  s_4677cab5ae2f49::t_f63df01bbd7077 3,6,9-11,26,33,43,136,138,290,292,343,345,443,445,489,491,518,520,546,548,577,712
+apps/web/src/identities.css
+  s_4677cab5ae2f49::t_de6270666c1ed5 158-168,196-299,560-606
+apps/web/src/lib/billing/plans.ts
+  s_4677cab5ae2f49::t_dc3dcfba81aed0 79,217-218
+apps/web/src/lib/billing/pricing-faq.ts
+  s_4677cab5ae2f49::t_5e646d5e2c9eb9 55,62-76
+apps/web/src/lib/site/in-app.ts
+  s_4677cab5ae2f49::t_17f18a455c8a92 9-15
+apps/web/src/lib/site/security.ts
+  s_4677cab5ae2f49::t_0f04f18f7d4cfd 1-2
+apps/web/src/routeTree.gen.ts
+  s_4677cab5ae2f49::t_491de17606e098 53-54,295-304,531,536,604,609,677,682,755,760,828,833,900,905,973,976,1268-1281,1723,1726
+apps/web/src/routes/family-cloud-storage/route.tsx
+  s_4677cab5ae2f49::t_cb7f92433c15a4 3-19,22-23,25-26,31-34,47-51,59,97,100-110,112-125,127-135,137,139-147,149,151,153,155,159,162-176,178-180,186-211,214-219,223-234,236-239,241-242,245-246,248,253
+apps/web/src/routes/index.tsx
+  s_4677cab5ae2f49::t_d04a8446c9713e 6,9-11,17-20,34,75-76,114-117,175,199,207,210-211,214-215,218,222-223,226-227,230-231,235-236,238-239,241,243-244,299-317,337-348,351-412,414-415,418,420-426,428-430,432-434,437-438,443,445-477,482-491,493-502,504-512,517-521,547-551,563,567
+apps/web/src/routes/llms[.]txt.ts
+  s_4677cab5ae2f49::t_db7814d2c358eb 93-94
+apps/web/src/routes/pricing/route.tsx
+  s_4677cab5ae2f49::t_560e943927d9ae 432-433,435,639
+apps/web/src/routes/security/exact.tsx
+  s_4677cab5ae2f49::t_1d19d061b07f32 1-47
+apps/web/src/routes/security/index.tsx
+  s_4677cab5ae2f49::t_5caf70c2f625ff 3,7,17,19,25-27,29,37
+apps/web/src/routes/sitemap[.]xml.ts
+  s_4677cab5ae2f49::t_5eb5a525660710 3,16,28-29
+e2e/screenshots.spec.ts
+  s_4677cab5ae2f49::t_a4d573ef2721fc 414-432
+packages/drive/package.json
+  s_4677cab5ae2f49::t_cca1baeaa6859a 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4744f4a6068f11b9d405f3d42ca07d7598989557",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
