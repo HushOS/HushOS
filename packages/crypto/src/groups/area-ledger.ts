@@ -174,6 +174,8 @@ export function createAreaLedger() {
      * sealed under any of them; they are never what a write in a group area wraps under (`lineage`).
      */
     const keptNodeKeys = new Map<string, Uint8Array<ArrayBuffer>[]>();
+    /* Those found for an item that opens, for its links alone: tried on what is in it, never to open it. */
+    const keptForLinks = new Map<string, Uint8Array<ArrayBuffer>[]>();
     /* The area key version each cached group area root key was opened under (driveOpenNodes). */
     const rootOpenedUnder = new Map<string, number>();
     /*
@@ -589,7 +591,8 @@ export function createAreaLedger() {
                 zeroPending(pending);
                 pendingNodeKeys.delete(at);
             }
-        for (const at of keptNodeKeys.keys()) if (at.startsWith(`${workspaceId}/`)) dropKept(at);
+        for (const pool of [keptNodeKeys, keptForLinks])
+            for (const at of pool.keys()) if (at.startsWith(`${workspaceId}/`)) dropKept(pool, at);
     }
     /* Every key, zeroed: a lock. */
     function clear() {
@@ -601,7 +604,8 @@ export function createAreaLedger() {
         }
         for (const pending of pendingNodeKeys.values()) zeroPending(pending);
         pendingNodeKeys.clear();
-        for (const at of keptNodeKeys.keys()) dropKept(at);
+        for (const pool of [keptNodeKeys, keptForLinks])
+            for (const at of pool.keys()) dropKept(pool, at);
         rootOpenedUnder.clear();
         lineage.clear();
         workspaceKeys.clear();
@@ -609,9 +613,9 @@ export function createAreaLedger() {
     }
     const keptSlot = (workspaceId: string, nodeId: string, epoch: number) =>
         `${slot(workspaceId, nodeId)}:${epoch}`;
-    function dropKept(at: string) {
-        for (const key of keptNodeKeys.get(at) ?? []) key.fill(0);
-        keptNodeKeys.delete(at);
+    function dropKept(pool: typeof keptNodeKeys, at: string) {
+        for (const key of pool.get(at) ?? []) key.fill(0);
+        pool.delete(at);
     }
     /* The keys an item has had at one epoch, the right one first: the ledger's from here. */
     function holdKept(
@@ -619,15 +623,17 @@ export function createAreaLedger() {
         nodeId: string,
         epoch: number,
         keys: Uint8Array<ArrayBuffer>[],
+        forLinks = false,
     ) {
+        const pool = forLinks ? keptForLinks : keptNodeKeys;
         // Those found before and not now stay, after these: a page may say less than an earlier one
         // did (cut short, or the item half settled), and a key change may still need them.
         const at = keptSlot(workspaceId, nodeId, epoch);
         const all = [...keys];
-        for (const key of keptNodeKeys.get(at) ?? [])
+        for (const key of pool.get(at) ?? [])
             if (all.some((each) => each.every((byte, n) => byte === key[n]))) key.fill(0);
             else all.push(key);
-        if (all.length) keptNodeKeys.set(at, all);
+        if (all.length) pool.set(at, all);
     }
     function keptAt(workspaceId: string, nodeId: string, epoch: number) {
         if (heldBack(workspaceId)) return [];
@@ -1274,7 +1280,8 @@ export function createAreaLedger() {
         const fresh = generateKey();
         try {
             const parent = freshKeyParent(workspaceId, node);
-            const others = keptAt(workspaceId, node.id, node.keyEpoch)
+            const forLinks = keptForLinks.get(keptSlot(workspaceId, node.id, node.keyEpoch)) ?? [];
+            const others = [...keptAt(workspaceId, node.id, node.keyEpoch), ...forLinks]
                 .filter((key) => key.some((byte, at) => byte !== old[at]))
                 .map((key) => key.slice());
             const correctedPrev = relabeled ? await wrappedAsNamed(workspaceId, node, old) : null;

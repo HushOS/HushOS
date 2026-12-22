@@ -140,6 +140,7 @@ function CompleteForm({
             }
         >
             <form
+                method="post"
                 onSubmit={(event) => {
                     event.preventDefault();
                     void form.handleSubmit();

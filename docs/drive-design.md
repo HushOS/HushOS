@@ -1501,7 +1501,12 @@ Which shares and links a rotation seals again is not the server's to say.
 - A link the ledger holds is ended, not sealed again, when it can't be carried into the new epoch. Rotation work sends each link's `kdfVersion`, and every client (web, iOS, Android) reports such a link `unsealable` and the server revokes it:
     - its row names an older derivation;
     - it has no sealed secret;
-    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry;
+    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry. In the browser the owner's device, or a family manager's, first looks at the item for the keys kept for it: the item may be healthy and its link still be under a key someone swapped in and took out again;
+        - One of several items that stopped before the last of its keys is looked at again by itself. A look that isn't answered ends no link: the change waits.
+        - Such a look is for the link alone. The item opens, so nothing the look says of the item freezes it or keeps it from its new keys.
+        - The link still ends where the look is refused, as it is to a family member who isn't a manager. Kept back, the item would leave this change and every later one of the drive waiting for a manager.
+        - It still ends if the look by itself stopped at its own limit (20,000 rows or 200,000 tries) before the key was found.
+        - It still ends if the kept key is under an older family key this device doesn't have.
     - it is a password link sealed before the password key was kept, which can't be sealed again without the password.
 - A key change never ends a link of a kind the device doesn't know (`rotations.ts`, `knownLinkRoles`). A device may name the kinds it knows: `linkRoles` on the request for work (route 29 of the groups API too) and in each rotated node. One that names none, as no app does yet, is taken to know view links only.
     - Any other link is left out of its work, and its batch neither seals nor ends it.

@@ -83,6 +83,8 @@ export type Looked = KeptOpened & {
     looks: LookVerdict[];
     /* The keys of each folder the items are or were wrapped under: for the next look (`known`). */
     folders: { nodeId: string; keyEpoch: number; keys: Uint8Array[]; whole: boolean }[];
+    /* The items something was left out for, whatever was decided: a key they had may not be among those found. */
+    cut: string[];
 };
 const SUITE = 1;
 
@@ -216,6 +218,7 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
                 return false;
         return true;
     }
+    const cut: string[] = [];
     async function look(item: LookItem): Promise<LookVerdict> {
         const { node } = item;
         const id = { id: node.id, changeSeq: node.changeSeq ?? 0 };
@@ -229,6 +232,7 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             placesOf(item).every(
                 ({ nodeId, keyEpoch }) => nodeId === null || wholeAt(nodeId, keyEpoch),
             );
+        if (!whole) cut.push(node.id);
         const present = keysOf(node.id, node.keyEpoch);
         // Only a family has anyone but the owner send a batch.
         const dead =
@@ -338,5 +342,5 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             ),
         ),
     );
-    return { ...opened, looks, folders: [...folders.values()] };
+    return { ...opened, looks, folders: [...folders.values()], cut };
 }
