@@ -187,6 +187,33 @@ export const familiesSyncQueryOptions = (userId: string) =>
     });
 
 /*
+ * The app-wide pass's answer for a family, for a page opened while that pass is still running (a
+ * reload, a link): both ask the server the same questions, the page's own only once the pass lets
+ * go of the family's lock, so a folder waited for two whole checks. Only the page's first answer:
+ * what is asked again later is asked because something changed, and a pass under way may have
+ * looked before it did. And only a pass that accepted the family, at the member list the page
+ * knows of or a later one; anything else, and the page checks for itself. The pass has told the
+ * folders' clients, started what is due and holds its own notices, so none of it is done twice.
+ */
+async function fromPass(queryClient: QueryClient, userId: string, summary: GroupSummary) {
+    const synced = queryClient.getQueriesData({
+        queryKey: familyKeys.familySyncs(userId, summary.id),
+    });
+    if (synced.some(([, data]) => data !== undefined)) return null;
+    const pass = queryClient.getQueryCache().find<FamiliesSync>({
+        queryKey: familiesSyncKey(userId),
+    });
+    if (pass?.state.fetchStatus !== 'fetching') return null;
+    const { results } = (await pass.promise?.catch(() => null)) ?? {};
+    const result = results?.get(summary.id);
+    return result?.status === 'accepted' &&
+        summary.state === 'active' &&
+        result.view.rosterVersion >= summary.rosterVersion
+        ? result
+        : null;
+}
+
+/*
  * One family synced (after the outbox), keyed by its state and member list
  * version. `pollWhileWalking` syncs again that often while a key change walks
  * one of its folders (a family space does, so its pages see the walk end;
@@ -220,12 +247,13 @@ export function useFamilySync(
         queryKey: familyKeys.familySync(userId, groupId, signature ?? ''),
         queryFn: async () => {
             const ctx = familyContext(userId);
+            const passed = summary ? await fromPass(queryClient, userId, summary) : null;
             const { dropped, resumed, result } = await checkingFamily(groupId, async () => ({
                 dropped: await dropHeldBack(ctx, groupId),
-                resumed: await resumeOutbox(ctx),
-                result: await syncGroup(ctx, groupId, { state: summary?.state }),
+                resumed: passed ? { notices: [] } : await resumeOutbox(ctx),
+                result: passed ?? (await syncGroup(ctx, groupId, { state: summary?.state })),
             }));
-            familySynced(groupId, result);
+            if (!passed) familySynced(groupId, result);
             const walking =
                 result.status === 'accepted' &&
                 result.areas.some((area) => area.view.rotation !== null);
@@ -236,7 +264,7 @@ export function useFamilySync(
                     ? walkPollDelay(walkingSince.current, now, options.pollWhileWalking)
                     : false;
             // What is due, and the walks, in the background (lib/families/family-work.ts, family pages only).
-            if (result.status === 'accepted' && summary?.state === 'active') {
+            if (!passed && result.status === 'accepted' && summary?.state === 'active') {
                 void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
                     startFamilyWork(userId, groupId, result, {
                         manager: canManage(summary.roles),
@@ -252,7 +280,7 @@ export function useFamilySync(
                 ...resumed.notices.filter(
                     (notice) => !('groupId' in notice) || notice.groupId === groupId,
                 ),
-                ...('notices' in result ? result.notices : []),
+                ...(!passed && 'notices' in result ? result.notices : []),
             ];
             return { result, notices };
         },

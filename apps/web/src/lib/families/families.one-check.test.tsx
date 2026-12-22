@@ -1,0 +1,107 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+
+/*
+ * A reload in a family's folder: the app-wide pass is checking the family already, so the page
+ * takes that answer rather than asking the same again after it (useFamilySync). Never one that
+ * could show the family as it was before a change, or after the server refused this person.
+ */
+type Result = { status: string; view?: { rosterVersion: number }; [key: string]: unknown };
+const world = vi.hoisted(() => ({
+    /* The app-wide pass's answer, given when the test says so. */
+    pass: null as unknown as { promise: Promise<Result>; resolve: (result: Result) => void },
+    /* The answer to a check the page makes itself, and how many it made. */
+    own: null as unknown as Result,
+    asked: 0,
+}));
+vi.mock('@/lib/auth/auth-view', () => ({
+    useAuthView: (select: (state: { unlockedUserId: string }) => unknown) =>
+        select({ unlockedUserId: 'u1' }),
+}));
+vi.mock('@/lib/groups/client', () => ({
+    groupContext: () => ({
+        api: { listGroups: async () => ({ groups: [{ id: 'g1', state: 'active', roles: [] }] }) },
+    }),
+}));
+vi.mock('@/lib/groups/outbox', () => ({
+    dropHeldBack: async () => [],
+    resumeOutbox: async () => ({ notices: [] }),
+}));
+vi.mock('@/lib/groups/sync', () => ({
+    syncAll: async () => new Map([['g1', await world.pass.promise]]),
+    syncGroup: async () => {
+        world.asked++;
+        return world.own;
+    },
+}));
+vi.mock('@/lib/families/family-work', () => ({ startFamilyWork: () => {} }));
+vi.mock('@/lib/families/spaces', () => ({ openForSearch: () => {} }));
+const { familiesSyncQueryOptions, useFamilySync } = await import('./families');
+
+const accepted = (rosterVersion: number, by: string): Result => ({
+    status: 'accepted',
+    view: { rosterVersion },
+    areas: [{ workspaceId: 'w1', name: by, view: { rotation: null } }],
+    notices: [{ kind: 'record-reset', groupId: 'g1' }],
+});
+const summary = { id: 'g1', state: 'active', rosterVersion: 3, roles: [] } as never;
+
+let client: QueryClient;
+const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+);
+/* A page of the family opened while the pass runs. */
+function opened() {
+    void client.prefetchQuery(familiesSyncQueryOptions('u1'));
+    return renderHook(() => useFamilySync('u1', 'g1', summary), { wrapper });
+}
+
+beforeEach(() => {
+    let resolve!: (result: Result) => void;
+    const promise = new Promise<Result>((done) => (resolve = done));
+    world.pass = { promise, resolve };
+    world.own = accepted(3, 'the page’s own');
+    world.asked = 0;
+    client = new QueryClient();
+});
+afterEach(() => client.clear());
+
+test('a page opened during the pass shows the pass’s answer, without a check of its own', async () => {
+    const page = opened();
+    world.pass.resolve(accepted(3, 'the pass'));
+    await waitFor(() => expect(page.result.current.data).toBeDefined());
+    expect(page.result.current.data!.result).toMatchObject({ areas: [{ name: 'the pass' }] });
+    expect(world.asked).toBe(0);
+    // The family page shows the pass's notices beside the page's own: not the same one twice.
+    expect(page.result.current.data!.notices).toEqual([]);
+});
+
+test.each([
+    ['the server refused this person', { status: 'wiped' }],
+    ['the pass got no answer', { status: 'failed', error: 'offline' }],
+    ['it saw an older member list than the page knows of', accepted(2, 'the pass')],
+])('the page checks for itself when %s', async (_why, answer) => {
+    const page = opened();
+    world.pass.resolve(answer);
+    await waitFor(() => expect(page.result.current.data).toBeDefined());
+    expect(page.result.current.data!.result).toBe(world.own);
+    expect(world.asked).toBe(1);
+});
+
+test('a check asked for after a change never takes the answer of a pass already running', async () => {
+    world.pass.resolve(accepted(3, 'the pass'));
+    const page = opened();
+    await waitFor(() => expect(page.result.current.data).toBeDefined());
+    // The next pass looks before the change and is still running when the page asks again.
+    world.pass = { promise: new Promise(() => {}), resolve: () => {} };
+    void client.refetchQueries({ queryKey: familiesSyncQueryOptions('u1').queryKey });
+    world.own = accepted(3, 'after the change');
+    void page.result.current.refetch();
+    await waitFor(() =>
+        expect(page.result.current.data!.result).toMatchObject({
+            areas: [{ name: 'after the change' }],
+        }),
+    );
+});
