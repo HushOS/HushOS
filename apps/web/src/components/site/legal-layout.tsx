@@ -5,7 +5,7 @@ import { Mdx } from '@/components/site/mdx';
 import { Contents } from '@/components/site/security-page';
 import { container, H1, Lede, ReadProgress, SitePage, type Identity } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 
 /*
  * A document page (about, the legal pages, the blog): laid out like the

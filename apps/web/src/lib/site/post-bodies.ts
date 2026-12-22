@@ -1,19 +1,26 @@
+import { lazyRouteComponent } from '@tanstack/react-router';
+import type { ComponentType, ReactNode } from 'react';
 import type { Heading } from '@/components/site/legal-layout';
-import type { ComponentType } from 'react';
 import { postSlug } from '@/lib/site/content';
 
-/* The compiled posts, keyed by slug. Only the post page imports this, so only it carries them. */
-const modules = import.meta.glob<{ default: ComponentType; headings: Heading[] }>(
-    '../../content/blog/*.mdx',
-    {
-        eager: true,
-    },
-);
+type PostModule = { default: ComponentType; headings: Heading[] };
+
+/*
+ * The compiled posts, keyed by slug, each a chunk of its own: a post's page downloads that post and
+ * the parts it uses. They load as the router loads a route's component, so a chunk that a deploy
+ * took away reloads the page here too. `children` gets the post's text and headings.
+ */
+const modules = import.meta.glob<PostModule>('../../content/blog/*.mdx');
 
 export const postBodies = Object.fromEntries(
-    Object.entries(modules).map(([path, module]) => [postSlug(path), module.default]),
-);
-
-export const postHeadings = Object.fromEntries(
-    Object.entries(modules).map(([path, module]) => [postSlug(path), module.headings]),
+    Object.entries(modules).map(([path, load]) => [
+        postSlug(path),
+        lazyRouteComponent(async () => {
+            const post = await load();
+            return {
+                default: ({ children }: { children: (post: PostModule) => ReactNode }) =>
+                    children(post),
+            };
+        }),
+    ]),
 );
