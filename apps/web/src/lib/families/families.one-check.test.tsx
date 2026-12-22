@@ -39,6 +39,7 @@ vi.mock('@/lib/groups/sync', () => ({
 vi.mock('@/lib/families/family-work', () => ({ startFamilyWork: () => {} }));
 vi.mock('@/lib/families/spaces', () => ({ openForSearch: () => {} }));
 const { familiesSyncQueryOptions, useFamilySync } = await import('./families');
+const { familySynced } = await import('./families-keys');
 
 const accepted = (rosterVersion: number, by: string): Result => ({
     status: 'accepted',
@@ -87,6 +88,18 @@ test.each([
     world.pass.resolve(answer);
     await waitFor(() => expect(page.result.current.data).toBeDefined());
     expect(page.result.current.data!.result).toBe(world.own);
+    expect(world.asked).toBe(1);
+});
+
+test('a check that found this person removed is never undone by a pass that asked before it', async () => {
+    const page = opened();
+    await waitFor(() => expect(page.result.current.fetchStatus).toBe('fetching'));
+    // An upload's own check of the family, after the pass had its answer and before it is given.
+    familySynced('g1', { status: 'wiped' });
+    world.own = { status: 'wiped' };
+    world.pass.resolve(accepted(3, 'the pass'));
+    await waitFor(() => expect(page.result.current.data).toBeDefined());
+    expect(page.result.current.data!.result).toEqual({ status: 'wiped' });
     expect(world.asked).toBe(1);
 });
 

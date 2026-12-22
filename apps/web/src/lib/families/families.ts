@@ -2,7 +2,12 @@ import type { GroupRole } from '@hushos/crypto';
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { checkingFamily, familiesSyncAllKey, familySynced } from '@/lib/families/families-keys';
+import {
+    checkingFamily,
+    familiesSyncAllKey,
+    familySynced,
+    onFamilySynced,
+} from '@/lib/families/families-keys';
 import { canManage, familyKeys } from '@/lib/families/families-shell';
 import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api';
 import { groupContext } from '@/lib/groups/client';
@@ -192,8 +197,10 @@ export const familiesSyncQueryOptions = (userId: string) =>
  * go of the family's lock, so a folder waited for two whole checks. Only the page's first answer:
  * what is asked again later is asked because something changed, and a pass under way may have
  * looked before it did. And only a pass that accepted the family, at the member list the page
- * knows of or a later one; anything else, and the page checks for itself. The pass has told the
- * folders' clients, started what is due and holds its own notices, so none of it is done twice.
+ * knows of or a later one, with no other check of it here meanwhile (an upload's, a walk's: it may
+ * have found this person removed after the pass had asked); anything else, and the page checks for
+ * itself. The pass has told the folders' clients, started what is due and holds its own notices,
+ * so none of it is done twice.
  */
 async function fromPass(queryClient: QueryClient, userId: string, summary: GroupSummary) {
     const synced = queryClient.getQueriesData({
@@ -204,9 +211,16 @@ async function fromPass(queryClient: QueryClient, userId: string, summary: Group
         queryKey: familiesSyncKey(userId),
     });
     if (pass?.state.fetchStatus !== 'fetching') return null;
+    const heard = new Set<unknown>();
+    const stop = onFamilySynced((groupId, checked) => {
+        if (groupId === summary.id) heard.add(checked);
+    });
     const { results } = (await pass.promise?.catch(() => null)) ?? {};
+    stop();
     const result = results?.get(summary.id);
+    heard.delete(result);
     return result?.status === 'accepted' &&
+        heard.size === 0 &&
         summary.state === 'active' &&
         result.view.rosterVersion >= summary.rosterVersion
         ? result
