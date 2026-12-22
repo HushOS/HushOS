@@ -460,11 +460,11 @@ class FamilySharesListTest {
     /* What a manager is told of shares a repair left off (the web's endingWords). Fails on any word that differs. */
     @Test
     fun theEndingWordsNameTheItemsOrSaySome() {
-        val again = "Share them again if you still need them."
+        val again = "Check who still has access."
         assertEquals(null, endingWords("Family", emptyList()))
-        assertEquals("The shares of “Beach” in “Family” will end. $again", endingWords("Family", listOf("Beach")))
-        assertEquals("The shares of “Beach” and “Tax” in “Family” will end. $again", endingWords("Family", listOf("Beach", "Tax", "Beach")))
-        assertEquals("The shares of “A”, “B” and “C” will end. $again", endingWords(null, listOf("A", "B", "C")))
+        assertEquals("Some shares of “Beach” in “Family” will end. $again", endingWords("Family", listOf("Beach")))
+        assertEquals("Some shares of “Beach” and “Tax” in “Family” will end. $again", endingWords("Family", listOf("Beach", "Tax", "Beach")))
+        assertEquals("Some shares of “A”, “B” and “C” will end. $again", endingWords(null, listOf("A", "B", "C")))
         assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("A", "B", "C", "D")))
         assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("Beach", null)))
         assertEquals("Some shares will end. $again", endingWords(null, listOf(null)))

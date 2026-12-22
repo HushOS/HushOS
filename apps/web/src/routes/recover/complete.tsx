@@ -101,7 +101,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
     const errors = {
         typed:
             mode === 'typing' && count !== WORDS
-                ? `${count < WORDS ? `${WORDS - count} ${WORDS - count === 1 ? 'word' : 'words'} missing.` : 'Too many words.'} Type all ${WORDS}, in order, with spaces between them.`
+                ? `${count < WORDS ? `${WORDS - count} ${WORDS - count === 1 ? 'word' : 'words'} missing.` : 'Too many words.'} Type all ${WORDS} in order.`
                 : '',
         password:
             password.length < PASSWORD_MIN_LENGTH
@@ -160,8 +160,8 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
             art="KEYS"
             description={
                 choosing
-                    ? 'Your email is confirmed. Your kit shows the account is yours; then you choose a new password.'
-                    : 'Resetting gives you a new recovery phrase; you’ll save it next.'
+                    ? 'Your recovery kit first, then a new password.'
+                    : 'You’ll get a new recovery phrase to save next.'
             }
         >
             <form

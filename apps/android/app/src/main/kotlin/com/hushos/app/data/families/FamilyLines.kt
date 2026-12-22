@@ -21,7 +21,7 @@ object FamilyWords {
     const val UNAVAILABLE = "This isn’t available in family folders."
     const val OPEN_AGAIN = "Open the family again, then try again."
     const val NOT_IN_FAMILY = "You’re not in this family any more."
-    const val KEY_CHANGE_WAIT = "HushOS is finishing a key change for this folder. Try again in a moment."
+    const val KEY_CHANGE_WAIT = "This folder is being updated. Try again in a moment."
     private const val KEY_CHANGE_PENDING = "This folder’s keys changed: the key change has not reached it yet."
     private const val NO_CHAIN = "Check the family’s member list first."
     private const val NOT_COMMITTED_ROOT = "This folder’s key is not the one the family’s member list names."

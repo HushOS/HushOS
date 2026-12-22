@@ -341,10 +341,10 @@ describe('what a key change tells the manager who ran it', () => {
             listUnchecked: true,
         });
         expect(unchecked).toBe(
-            '0 shares kept. 2 shares ended. This folder’s list of shares couldn’t be checked, so its shares ended.',
+            '0 shares kept. 2 shares ended. This folder’s sharing couldn’t be checked, so its shares ended.',
         );
         expect(LIST_UNCHECKED_WORDS).toBe(
-            'This folder’s list of shares couldn’t be checked, so its shares ended.',
+            'This folder’s sharing couldn’t be checked, so its shares ended.',
         );
         expect(carriedWords({ carried: 1, ended: 1, fromRemoved: 0 })).toBe(
             '1 share kept. 1 share ended.',
@@ -414,17 +414,17 @@ describe('what a repair of the list tells the manager whose device made it', () 
     test('names the items whose shares will end, and nothing when none will', () => {
         expect(endingWords('Family', [])).toBeNull();
         expect(endingWords('Family', ['Beach'])).toBe(
-            'The shares of “Beach” in “Family” will end. Share them again if you still need them.',
+            'Some shares of “Beach” in “Family” will end. Check who still has access.',
         );
         expect(endingWords('Family', ['Beach', 'Tax', 'Beach'])).toBe(
-            'The shares of “Beach” and “Tax” in “Family” will end. Share them again if you still need them.',
+            'Some shares of “Beach” and “Tax” in “Family” will end. Check who still has access.',
         );
         // One this device can't name, or too many to list: said without names.
         expect(endingWords('Family', ['Beach', null])).toBe(
-            'Some shares in “Family” will end. Share them again if you still need them.',
+            'Some shares in “Family” will end. Check who still has access.',
         );
         expect(endingWords(null, ['A', 'B', 'C', 'D'])).toBe(
-            'Some shares will end. Share them again if you still need them.',
+            'Some shares will end. Check who still has access.',
         );
     });
 });

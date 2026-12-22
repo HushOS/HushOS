@@ -120,7 +120,7 @@ data class FamilyArea(
         !openable -> "Couldn’t check this folder’s keys"
         write == AreaWrite.READ_ONLY -> "Open only: its keys couldn’t be checked here"
         write == AreaWrite.KEYS_CHANGED -> "Its keys changed. Open it to check again."
-        rotating -> "Finishing a key change…"
+        rotating -> "Updating this folder…"
         else -> null
     }
 }

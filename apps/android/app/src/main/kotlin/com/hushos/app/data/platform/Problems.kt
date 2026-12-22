@@ -21,7 +21,7 @@ object Problems {
     const val SERVER = "Something went wrong on HushOS. Try again in a moment."
     const val ROOM = "This doesn’t fit in your storage. Free up space to upload it."
     /* The server's own words for a 409 `rotating` (packages/drive/src/server.ts), as the web says them. */
-    const val KEY_CHANGE = "HushOS is finishing a key change for this folder. Try again in a moment."
+    const val KEY_CHANGE = "This folder is being updated. Try again in a moment."
 
     fun of(error: Throwable): Problem {
         val raw = error.message?.takeIf { it.isNotBlank() }
@@ -40,7 +40,7 @@ object Problems {
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)
                 error.status == 403 -> Problem("You can’t do that here", "You don’t have permission for this. Ask whoever shared it.")
                 // A key change hasn't reached the folder yet: nothing was changed elsewhere, and it passes by itself.
-                error.status == 409 && error.code == "rotating" -> Problem("Keys are being changed", KEY_CHANGE)
+                error.status == 409 && error.code == "rotating" -> Problem("Updating this folder", KEY_CHANGE)
                 error.status == 409 -> Problem("Something changed", "It was changed somewhere else in the meantime. Try again.")
                 error.status == 429 -> Problem("Too many tries", "Wait a moment, then try again.")
                 error.status >= 500 -> Problem("HushOS had a problem", SERVER)

@@ -732,7 +732,7 @@ let own = SaveSources.ownWriting
     /* A key change's re-listing that names another folder than the run's never becomes where results are saved. */
     @Test func aReListingNamingAnotherFolderNeverBecomesTheDestination() async throws {
         let writer = FakeWriter()
-        await writer.folderAnswer { throw DriveAPIError.rotating("Finishing a key change…") }
+        await writer.folderAnswer { throw DriveAPIError.rotating("Updating this folder…") }
         await writer.set(refreshedAs: opened("elsewhere"))
         let rows = journal()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows, pause: { _ in })
@@ -997,7 +997,7 @@ let own = SaveSources.ownWriting
 
     @Test func aKeyChangeStillWalkingTheFolderIsWaitedOutNotFailed() async throws {
         let writer = FakeWriter()
-        await writer.answer { _ in throw DriveAPIError.rotating("Finishing a key change…") }
+        await writer.answer { _ in throw DriveAPIError.rotating("Updating this folder…") }
         let run = try await SaveRun.start(writer: writer, targets: [opened("fam")], results: [], journal: journal(), pause: { _ in })
         let landed = try await run.file(Data([1]), name: "a", mime: nil, sources: own)
         #expect(landed.id == "node-2")
@@ -1097,7 +1097,7 @@ let own = SaveSources.ownWriting
 
     @Test func aResultFolderWaitsOutAKeyChangeAsItsUploadsDo() async throws {
         let writer = FakeWriter()
-        await writer.folderAnswer { throw DriveAPIError.rotating("Finishing a key change…") }
+        await writer.folderAnswer { throw DriveAPIError.rotating("Updating this folder…") }
         let run = try await SaveRun.start(writer: writer, targets: [opened("fam")], results: [], journal: journal(), pause: { _ in })
         let made = try await run.folder("Archive", sources: own)
         #expect(made.id == "made-Archive")
@@ -1809,7 +1809,7 @@ let own = SaveSources.ownWriting
     /* A key change's pause cut short (the task cancelled) stops the run and removes what it made, as any failure does. */
     @Test func aPauseCutShortStopsTheRunAndCleansUp() async throws {
         let writer = FakeWriter()
-        await writer.answer { _ in throw DriveAPIError.rotating("Finishing a key change…") }
+        await writer.answer { _ in throw DriveAPIError.rotating("Updating this folder…") }
         let rows = journal()
         let run = try await SaveRun.start(writer: writer, targets: [opened("fam")], results: [], journal: rows, pause: { _ in throw CancellationError() })
         _ = try await run.folder("Out", sources: own)
@@ -1914,14 +1914,14 @@ let own = SaveSources.ownWriting
     /* A refresh after a key-change pause: one the change still holds up waits again; any other failure stops the run. */
     @Test func aRefreshTheKeyChangeHoldsUpWaitsAndAnyOtherFailureStopsTheRun() async throws {
         let writer = FakeWriter()
-        await writer.answer { _ in throw DriveAPIError.rotating("Finishing a key change…") }
-        await writer.refreshAnswer { throw DriveAPIError.rotating("Finishing a key change…") }
+        await writer.answer { _ in throw DriveAPIError.rotating("Updating this folder…") }
+        await writer.refreshAnswer { throw DriveAPIError.rotating("Updating this folder…") }
         let run = try await SaveRun.start(writer: writer, targets: [opened("fam")], results: [], journal: journal(), pause: { _ in })
         _ = try await run.file(Data([1]), name: "a", mime: nil, sources: own)
         #expect(await writer.refreshes == 2)
 
         let broken = FakeWriter()
-        await broken.answer { _ in throw DriveAPIError.rotating("Finishing a key change…") }
+        await broken.answer { _ in throw DriveAPIError.rotating("Updating this folder…") }
         await broken.refreshAnswer { throw DriveAPIError.server(500, "Something went wrong.") }
         let rows = journal()
         let failing = try await SaveRun.start(writer: broken, targets: [opened("fam")], results: [], journal: rows, pause: { _ in })
@@ -1936,7 +1936,7 @@ let own = SaveSources.ownWriting
         await #expect(throws: SaveRunStopped.self) { _ = try await failing.file(Data([1]), name: "b", mime: nil, sources: own) }
 
         let folderBroken = FakeWriter()
-        await folderBroken.folderAnswer { throw DriveAPIError.rotating("Finishing a key change…") }
+        await folderBroken.folderAnswer { throw DriveAPIError.rotating("Updating this folder…") }
         await folderBroken.refreshAnswer { throw DriveAPIError.server(500, "Something went wrong.") }
         let folders = try await SaveRun.start(writer: folderBroken, targets: [opened("fam")], results: [], journal: journal(), pause: { _ in })
         await #expect(throws: SaveRunStopped.self) { _ = try await folders.folder("Archive", sources: own) }

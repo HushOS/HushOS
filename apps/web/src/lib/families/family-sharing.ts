@@ -413,7 +413,7 @@ export function endingWords(folder: string | null, names: readonly (string | nul
     if (names.length === 0) return null;
     const where = folder ? ` in “${folder}”` : '';
     const known = [...new Set(names.filter((name): name is string => name !== null))];
-    const again = 'Share them again if you still need them.';
+    const again = 'Check who still has access.';
     if (known.length === 0 || names.includes(null) || known.length > 3)
         return `Some shares${where} will end. ${again}`;
     const listed =
@@ -423,12 +423,12 @@ export function endingWords(folder: string | null, names: readonly (string | nul
                   .slice(0, -1)
                   .map((name) => `“${name}”`)
                   .join(', ')} and “${known.at(-1)}”`;
-    return `The shares of ${listed}${where} will end. ${again}`;
+    return `Some shares of ${listed}${where} will end. ${again}`;
 }
 
 /* The report's line when the folder's list of shares did not read or check (`list-unreadable`, `list-mismatch`). */
 export const LIST_UNCHECKED_WORDS =
-    'This folder’s list of shares couldn’t be checked, so its shares ended.';
+    'This folder’s sharing couldn’t be checked, so its shares ended.';
 
 /*
  * What a key change carried, in words for the manager who ran it (design 3,

@@ -1443,17 +1443,16 @@ extension Vault {
                     // hasn't reached the folder or the file yet: the server's 409 `rotating`.
                     let family = isFamilyWorkspace(target)
                     guard let waiting, KeyChangeWait.meets(error, waited: since != nil) else { throw error }
-                    let gaveUp = family ? KeyChangeWait.gaveUp : KeyChangeWait.gaveUpOwn
                     let start = since ?? waiting.now()
                     since = start
                     waiting.waiting(start)
-                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, gaveUp) }
+                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
                     attempt += 1
                     // The wait and the family's check without the write's turn: syncs, other writes and the walk that finishes
                     // the key change go on meanwhile. The next attempt takes it again, and looks the folder up afresh.
                     try await outsideWriteTurn {
                         try await waiting.pause(attempt)
-                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, gaveUp) }
+                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
                         // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
                         if family { await familyJudge?.recheck(target) }
                     }
@@ -1501,7 +1500,7 @@ extension Vault {
                 do { found = try await servedNow(ref, in: folder) } catch let shut as RowShut {
                     // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
                     guard let since else { throw shut.reason }
-                    guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
+                    guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
                     return .waits(since: since)
                 }
             }

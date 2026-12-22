@@ -248,7 +248,7 @@ async function joinOnFirstUseLocked(
     if (joined.status === 'fork') return { status: 'fork', fork: joined.fork };
     if (joined.status === 'record-unreadable') {
         await ctx.store.deleteChain(ctx.userId, groupId);
-        throw new Error('This device’s saved check of the family could not be opened. Try again.');
+        throw new Error('HushOS couldn’t read its record of the family here. Try again.');
     }
     sameSession(ctx, began);
     await ctx.store.putJoin({ userId: ctx.userId, groupId, envelope: joined.joinsRecord });

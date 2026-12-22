@@ -74,12 +74,12 @@ public enum FamilySharingWords {
     public static func ending(folder: String?, names: [String?]) -> String? {
         guard !names.isEmpty else { return nil }
         let place = folder.map { " in “\($0)”" } ?? ""
-        let again = "Share them again if you still need them."
+        let again = "Check who still has access."
         var known: [String] = []
         for case let name? in names where !known.contains(name) { known.append(name) }
         if known.isEmpty || names.contains(where: { $0 == nil }) || known.count > 3 { return "Some shares\(place) will end. \(again)" }
         let listed = known.count == 1 ? "“\(known[0])”" : known.dropLast().map { "“\($0)”" }.joined(separator: ", ") + " and “\(known.last!)”"
-        return "The shares of \(listed)\(place) will end. \(again)"
+        return "Some shares of \(listed)\(place) will end. \(again)"
     }
 
     /* The setting's name for each value. */

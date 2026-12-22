@@ -114,7 +114,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - For a new version it counts only while the server's `currentVersionId` is still the version replaced. Someone else's newer version stays an ordinary conflict.
 - A key change not reached yet is waited out inside the run: the ledger's refusal, the server's 409 `rotating`, or `stale` once waited.
     - A look every 30 s (`FamilyUploads.waitingOutKeyChanges`), for half an hour.
-    - Its row says "Finishing a key change…" (`KeyChangeWaits`, kept across runs).
+    - Its row says "Updating this folder…" (`KeyChangeWaits`, kept across runs).
     - The wait is the job's own (`runUpload`'s `waitKey`, the worker's id), never its ledger key's. A Retry starts its half hour afresh, and its row says so.
 
 ## Ending a family's uploads

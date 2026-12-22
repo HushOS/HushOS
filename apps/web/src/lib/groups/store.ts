@@ -243,9 +243,7 @@ export function createMemoryGroupStore(): GroupStore {
  */
 export function createUnavailableGroupStore(): GroupStore {
     const refuse = async () => {
-        throw new Error(
-            'This browser can’t keep family changes on this device. Allow site storage for HushOS, or use another browser.',
-        );
+        throw new Error('Allow site storage for HushOS, or use another browser.');
     };
     return {
         groups: async () => [],

@@ -73,7 +73,7 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
         switch write {
         case .readOnly: return "Open only: its keys couldn’t be checked here"
         case .keysChanged: return "Its keys changed. Open it to check again."
-        case .writable: return rotating ? "Finishing a key change…" : nil
+        case .writable: return rotating ? "Updating this folder…" : nil
         }
     }
 

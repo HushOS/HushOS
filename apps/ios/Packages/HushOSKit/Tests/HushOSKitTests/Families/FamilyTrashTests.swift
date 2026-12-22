@@ -116,7 +116,7 @@ extension OnFakeDrive {
                 _ = try await b.vault.restore(row.item, parentTrashed: true, top: b.family.rootId)
                 Issue.record("a restore under a folder the key change hasn't reached went through")
             } catch {
-                #expect(TrashWords.problem(error) == "HushOS is finishing a key change for this folder. Try again in a moment.")
+                #expect(TrashWords.problem(error) == "This folder is being updated. Try again in a moment.")
             }
             #expect(try await b.vault.trashList(inFamily: b.family.workspaceId).rows.contains { $0.item.id == b.tax.id })
             _ = try await b.vault.restore(row.item, parentTrashed: true, top: b.family.rootId)
@@ -145,7 +145,7 @@ extension OnFakeDrive {
                 _ = try await phone.vault.restore(row.item, parentTrashed: true, top: family.rootId)
                 Issue.record("an item the key change hasn't reached was wrapped under the new top folder")
             } catch {
-                #expect(FamilyWords.error(error) == "HushOS is finishing a key change for this folder. Try again in a moment.")
+                #expect(FamilyWords.error(error) == "This folder is being updated. Try again in a moment.")
             }
             #expect(server.writes.isEmpty)
             // Where it was, no key moves: its folder comes back, then the file in it.

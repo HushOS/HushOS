@@ -131,7 +131,7 @@ private const val TAGS_KIND = "tags"
 class TagKeysMoved(title: String, words: String) : Refused(title, words)
 
 /* The server refused a list sealed under a key version other than the folder's current one (409 `key-changed`). */
-private const val KEY_CHANGED_WORDS = "HushOS is finishing a key change for this folder. Try again in a moment."
+private const val KEY_CHANGED_WORDS = "This folder is being updated. Try again in a moment."
 
 /* The core's words for a family folder whose keys moved on (area_ledger.rs), and its document's (DOCUMENT_NOT_CURRENT). */
 internal val KEYS_MOVED = setOf(
