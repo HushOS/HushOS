@@ -90,6 +90,10 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
                     cursor.since = page.nextCursor;
                     changed ||= page.changes.length > 0;
                 }
+                // The server is back: no share waits out what it backed off to while nothing answered,
+                // which left the names of one that ended meanwhile on screen for minutes.
+                if (cursor.failures)
+                    for (const share of perShare.current.values()) share.failures = 0;
                 cursor.failures = 0;
             } catch {
                 cursor.failures++;
