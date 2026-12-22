@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { Brand, Wordmark } from '@/components/marks/brand';
 import { container, StartFree } from '@/components/site/site';
 import { StoreLinks } from '@/components/site/store-links';
-import { AppearanceMenu } from '@/components/theme/theme-toggle';
+import { AppearanceMenu, ThemeRow } from '@/components/theme/theme-toggle';
 import { buttonVariants } from '@/components/ui/button';
 import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { comparisons } from '@/lib/site/compare';
@@ -232,22 +232,24 @@ function PhoneMenu({ shown, pathname }: { shown: Page[]; pathname: string }) {
                                         {page.label}
                                     </Link>
                                 ))}
-                                <AppearanceMenu className="h-11" />
                             </div>
                         </nav>
-                        <div className="mt-4 flex flex-wrap gap-2">
-                            <StartFree />
-                            {!hasSession && (
-                                <Link
-                                    to="/login"
-                                    search={{ redirect: signIn.redirect }}
-                                    onClick={signIn.remember}
-                                    className={buttonVariants({ size: 'lg', variant: 'outline' })}
-                                >
-                                    Sign in
-                                </Link>
-                            )}
-                        </div>
+                        <ThemeRow className="mt-1" />
+                        {/* Start free, or Go to Drive, is in the header's line above. */}
+                        {!hasSession && (
+                            <Link
+                                to="/login"
+                                search={{ redirect: signIn.redirect }}
+                                onClick={signIn.remember}
+                                className={buttonVariants({
+                                    size: 'lg',
+                                    variant: 'outline',
+                                    className: 'mt-4',
+                                })}
+                            >
+                                Sign in
+                            </Link>
+                        )}
                     </div>
                 </SheetContent>
             </Sheet>
