@@ -1,0 +1,523 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_8ade7cc56ad67f 841
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyGuard.kt
+  s_4677cab5ae2f49::t_0383eeb704d442 12,88,97
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyJoin.kt
+  s_4677cab5ae2f49::t_98b60ded0e4ae9 215,217
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_30eb01394e2a2f 187-189,231,251,629-641,694,703
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_af4743ece23d62 303-304,307-310,312,375-413,424,481-482
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_4677cab5ae2f49::t_e4a440a4d64ed5 36-37,71,74
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_180c0d3c747666 15,530,712,714,863,865-866,868,872,880,953
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/KeptEnd.kt
+  s_4677cab5ae2f49::t_086e0341e807a5 8-9,15,25-29,38-39
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Resumable.kt
+  s_4677cab5ae2f49::t_6e184274968de8 7,35-36
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/UploadFinish.kt
+  s_4677cab5ae2f49::t_c00cb282601700 6,37,41,61-62
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactGuard.kt
+  s_4677cab5ae2f49::t_39bc2597443c4a 41-42,49-52
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Contacts.kt
+  s_4677cab5ae2f49::t_79d3528d699df0 4,17,526-534,539-541,543-546,548,550-551,554-555
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_2d311a7b64d338 105,110,570-574,643,1223-1227,1229-1239,1246-1250,1252-1254,1261-1262,1280-1292,1298-1299,1322-1323,1326,2284-2285,2964,2999-3000,3988-3990
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_acd9af63e15a3a 31,38,224-235,647,657-696,716,728,731,751,753
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_ce38c9d951b79d 127-135
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_d143d293c3174d 60,244,248,882-883,909-910,916,928,938
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_64174103dcdeb6 11,399,435-443,707-713
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_0c5def21f1ade7 136-140,342-348,1438-1464
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_71433519409a52 9,14-15,146,156,222,262-263,265-270,660-666,728
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/SettingsKeyTest.kt
+  s_4677cab5ae2f49::t_0ecfb9e9f2a874 8,69,76,88,90-92
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/SettingsReuseTest.kt
+  s_4677cab5ae2f49::t_608da1ca145570 54-56,115-156
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_14698cda7aa8e3 1130-1153
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyGuardTest.kt
+  s_4677cab5ae2f49::t_ca295407993dcd 69-70,73-74,78-91
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_f0020f2439ee47 76-80,174,179-182,192-193,596,931-1033
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySyncTest.kt
+  s_4677cab5ae2f49::t_3d19c4202d4261 578,599
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTrashTest.kt
+  s_4677cab5ae2f49::t_4907a7a14309bd 188
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyUploadsTest.kt
+  s_4677cab5ae2f49::t_5f55dd19abdfed 18,23,111-219,228
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyWritesTest.kt
+  s_4677cab5ae2f49::t_5af69e5a458805 296,303,437,454
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadFinishTest.kt
+  s_4677cab5ae2f49::t_9df4d66f7e8bb4 6,69-77
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_7649a2e3ea9023 22-23,141-161
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_4677cab5ae2f49::t_e9db27848a4b90 452
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WriteHandoverTest.kt
+  s_4677cab5ae2f49::t_98311701a4f8da 358-376
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  s_4677cab5ae2f49::t_c8637f2001c152 309-310,315-331
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_9a995ee99663f0 32
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_43572de8632c6c 5,32-33,54-59,171-182
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_ba38a72c4387fc 1295-1296,1766
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_afba20168133e1 154-160,299-306,1249,1270-1277,1343
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_f8825687361a3d 569-570,632
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Settings.swift
+  s_4677cab5ae2f49::t_2054b4e86cc2f3 478-489,493-496,523-524,541-551,553,558,575-576,578-582,588,618-619
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_88132b9b3bab0c 245,248,257,503
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Tags.swift
+  s_4677cab5ae2f49::t_de3cfcbd780e1a 321,325
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyGuard.swift
+  s_4677cab5ae2f49::t_9b3c5ef9cea3f5 139,144,235,238
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyJoin.swift
+  s_4677cab5ae2f49::t_db200327a2fe7f 249,255,258,283-291
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_008adf913e3e5d 457-458,481,527-528,552-553,634-643
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_f3ad2fd1064086 100,158
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRemoval.swift
+  s_4677cab5ae2f49::t_752efe359cb1a9 67-68,140-143,200-202,215-216,268,273-276,312-342,510-511
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyReplaceKeys.swift
+  s_4677cab5ae2f49::t_37da25e8a3ad02 117
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_f0e77db5ed62c9 849,851
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_84084cadee04ca 806,1032-1033,1045,1048,1056-1065,1301-1303,1305-1306,1308,1312,1321,1684-1685,1689-1690
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_92cf2f4c79bf90 198,240,580
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_4677cab5ae2f49::t_64237991eb9425 53-54
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_58f9da519efdd9 2017,2169,2246
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/ContactGuard.swift
+  s_4677cab5ae2f49::t_c04aabe3ef1c8f 33-34,40,45
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_bf88bb107f2483 482-483,491
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_70f3dd80128507 372-378,384,404-405,416,444-449,467,469,472-493,495-532,535-536,606-618
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_548c4ce2fe9675 265-266,270
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Kept.swift
+  s_4677cab5ae2f49::t_b55f92775354fb 358,412,417,445,475,527,541,562,596,603,649
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_df02c9c403bc04 116,245,306-307
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_d62c2a9c0cf519 48,61,100,223,226,232,270,273,365,523-524,526-527,550,600,627,638,647,701,748,783,791,832-833,870,872,882-883,898-899,1083,1125,1211,1256,1258,1262-1263,1265,1848,1850,1870
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_f9f349d60193ff 162-165,167-170,353-354
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SettingsReuseTests.swift
+  s_4677cab5ae2f49::t_adeeffc15c47ef 152-205
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyJoinTests.swift
+  s_4677cab5ae2f49::t_71bf76e631a795 310-326,336-337,340-341,344-345,351,386-387,408-409
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyQueueTests.swift
+  s_4677cab5ae2f49::t_45592471ee946a 104-138
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRemovalTests.swift
+  s_4677cab5ae2f49::t_db66c2c63bbdda 389,394,490-576
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_15d96371382981 1161,1165-1169
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_10e00b930dce7f 612-618,919-920,924,1103-1194,2073-2076
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ContactGuardTests.swift
+  s_4677cab5ae2f49::t_9403e041c98ed7 1123-1160
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_ce6fbe37f40e03 210
+apps/web/src/components/app/app-sidebar.test.tsx
+  s_4677cab5ae2f49::t_b01b78a9ce603e 38
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_d9ef3ec77c502e 49,55,381,383-387
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_110ca4f4129681 127-133
+apps/web/src/components/drive/family-area.tsx
+  s_4677cab5ae2f49::t_d27869b4898a6c 47-53
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_b1c7131addf46c 568-572,577-578,651-652,911-913
+apps/web/src/components/drive/viewers/late.tsx
+  s_4677cab5ae2f49::t_35787d5cd45c91 1-61
+apps/web/src/components/drive/viewers/pdf-viewer.tsx
+  s_4677cab5ae2f49::t_30f1cd0c7ee388 4,11,59,64-67,85,116,159-164,210-232,241,257-271,333,339-340,348,403,422
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_8385d4d3262519 25,33-40,47-48,96,863-865,879-881,909-919,921-931,935-959,990-1001,1057,1062-1065,1079,1099-1101,1104,1106-1108,1112-1114,1125-1127,1132-1137,1144-1151,1163-1164,1166,1168-1184,1189-1245,1360-1362,1365-1399
+apps/web/src/components/drive/viewers/viewer-parts.tsx
+  s_4677cab5ae2f49::t_acbcbc234da24d 258
+apps/web/src/components/families/families-gate.tsx
+  s_4677cab5ae2f49::t_3b033128691cf3 6-8,13-14,18-22
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_1d405d6761a7fd 201,244,345
+apps/web/src/components/families/family-space.test.tsx
+  s_4677cab5ae2f49::t_eacdb478857f4b 1-71
+apps/web/src/components/families/family-space.tsx
+  s_4677cab5ae2f49::t_c1414936bb4763 19,29,74-103,143,154-155,163-164,171-172,175-178,184,186,190-191,193,201,210,215,226-231,248-262,270-277,279-280,284-285
+apps/web/src/components/families/members.tsx
+  s_4677cab5ae2f49::t_b04f3442a61979 66,841-844,871,1104-1110,1185-1187
+apps/web/src/components/families/remove-dialog.tsx
+  s_4677cab5ae2f49::t_5c6160ff2d7db1 36-42,60,77-78,86-89,102,107-111,116-118,122,133,188,211-215,263-270,315,325
+apps/web/src/lib/account/account-database.test.ts
+  s_4677cab5ae2f49::t_337d92754fb3ae 86-90,117
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_3c0f9f732451fe 111-113,121,125
+apps/web/src/lib/api/add-links-off.test.ts
+  s_4677cab5ae2f49::t_be116596d6dde3 51-54
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_cca7473f839561 3-10,12,35,89-97,216-221,229,268-299,301-362,364-428,431-484,486-490,567,573-576
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_c3ed5a1b9bbf24 7,16,21-23,26,28,34,38-39,41,231-290
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_06c601fc874cff 91,116-130,132-147,642,648-649
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_5abd99b22e3d55 124-143,354,380-397,1002-1009,1044-1058,1170,1297
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_5e13cccc2f1a5b 21,402,750-764,771-775
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_2e50d4754a0bfb 116,653-655,921-923,930-944,969-1011
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_9a9e04bacf4670 8-11,1168-1181,1762-1765
+apps/web/src/lib/api/family-v3-body.test.ts
+  s_4677cab5ae2f49::t_96bd5b59606334 1-140
+apps/web/src/lib/api/groups-responses.server.ts
+  s_4677cab5ae2f49::t_e9195f3dc0e669 3,149
+apps/web/src/lib/api/groups-responses.test.ts
+  s_4677cab5ae2f49::t_ba728a67ef7708 114-135,357
+apps/web/src/lib/api/groups.server.ts
+  s_4677cab5ae2f49::t_6354d90685006f 24-27,85,88,91,205
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_612456e391d848 421-429,436-437,643-657,660-661,670,673,792-795,797,804-816,823,832
+apps/web/src/lib/auth/auth-api.ts
+  s_4677cab5ae2f49::t_d067ecbe0435b9 6-10,94,99-100,104-106,108-109
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_b729850cb02430 171-173,242-246,283,286-292
+apps/web/src/lib/drive/space-registry.test.ts
+  s_4677cab5ae2f49::t_1221881508c019 2-7,204-260
+apps/web/src/lib/drive/space-registry.ts
+  s_4677cab5ae2f49::t_f5c55db882c082 29-31,77-83,103-109,111,133,145-155,157,161,184,194-195,227-229,247-248,263,291-295
+apps/web/src/lib/families/device-family-state.ts
+  s_4677cab5ae2f49::t_e61a1af387c00e 1-44
+apps/web/src/lib/families/device-family.test.ts
+  s_4677cab5ae2f49::t_cd82600c8f837f 1-203
+apps/web/src/lib/families/device-family.ts
+  s_4677cab5ae2f49::t_26ffa7be42093b 1-116
+apps/web/src/lib/families/families-keys.ts
+  s_4677cab5ae2f49::t_c78874a79a11ce 31-38,42
+apps/web/src/lib/families/families.one-check.test.tsx
+  s_4677cab5ae2f49::t_299e3b1e92c9cb 144-179
+apps/web/src/lib/families/families.ts
+  s_4677cab5ae2f49::t_7413dd91d0038c 18,107-110,147,154,225-229,231,239-246,280,303,310,327-330,332-340
+apps/web/src/lib/families/family-work.test.ts
+  s_4677cab5ae2f49::t_657f7fb6000a3d 11,16,36,39-40,59-72,84
+apps/web/src/lib/families/family-work.ts
+  s_4677cab5ae2f49::t_1c431d739ff9e2 4,17-20,36-41,61-64
+apps/web/src/lib/families/share-list.db.test.ts
+  s_4677cab5ae2f49::t_df9d5b247f0d5f 29,345-352,575,590,614,628,653
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_8239303eb51091 25,41,158-161,249-254,848-857
+apps/web/src/lib/families/tag-places.ts
+  s_4677cab5ae2f49::t_0d217c40d016b5 74,111-112,120,166
+apps/web/src/lib/groups/client.ts
+  s_4677cab5ae2f49::t_cb53388703b4af 1,83-89
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_2c3f3a2a89eb19 8,58-62,107,112,118,121,221-225
+apps/web/src/lib/groups/delete-folder.test.ts
+  s_4677cab5ae2f49::t_abc3acddadbf5b 80-81
+apps/web/src/lib/groups/family-checks.test.ts
+  s_4677cab5ae2f49::t_0150cc34a66a7d 5,108-109,120,122,157,159
+apps/web/src/lib/groups/family-state.test.ts
+  s_4677cab5ae2f49::t_1670a58e331531 3-5,155,196-291
+apps/web/src/lib/groups/join.test.ts
+  s_4677cab5ae2f49::t_572e90aca0cc0d 342,352,372,374,676,678
+apps/web/src/lib/groups/join.ts
+  s_4677cab5ae2f49::t_073d10e3f641a8 210
+apps/web/src/lib/groups/kept-removals.ts
+  s_4677cab5ae2f49::t_4c36755dc8a321 1-175
+apps/web/src/lib/groups/kept-state.ts
+  s_4677cab5ae2f49::t_6ae840733dfff3 1-139
+apps/web/src/lib/groups/outbox.test.ts
+  s_4677cab5ae2f49::t_242122b3446da9 23,350-355
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_65096bd337d1d9 9,18-25,126-127,193,252-278,497,499-503,537-538,540,573,649,651,663,669,798-799,801,803,806-810,812,886-895,905-909,923,926-927,939,987-992,996,1094-1099,1101,1106-1111
+apps/web/src/lib/groups/pins.test.ts
+  s_4677cab5ae2f49::t_c49e799342ed11 5-6,16-18,28-31,33,47,77-81,83,107,121-145,151,206
+apps/web/src/lib/groups/pins.ts
+  s_4677cab5ae2f49::t_0c8a7d6adfe88e 22-23,37,67,77,81,90,92
+apps/web/src/lib/groups/refused-worker.test.ts
+  s_4677cab5ae2f49::t_c1d8904fd3641f 1-95
+apps/web/src/lib/groups/refused.ts
+  s_4677cab5ae2f49::t_3140c3099e0958 1-4
+apps/web/src/lib/groups/removal.test.ts
+  s_4677cab5ae2f49::t_65b60cb4886ef9 6,8-15,20,40-46,71,75-112,145,197,221,255,279,308,331,345,357,365,377,387,409,416,425,434,457,470,493,507,511,516-962,976-978,1004,1091,1115,1225,1250
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_f0c733ede0cb14 3,5-19,26,77,79,101,104,113,116-129,136,140,145-150,161-233,235-240,242,245-246,248-349,351,355-377,379-389,402-404,406-426,429,431-432,435-437,447,453-454,459,461-462,467,470,484,486,488-490,497-498,501,503,509,530,543,550,555-556,568,574,577-582
+apps/web/src/lib/groups/store.test.ts
+  s_4677cab5ae2f49::t_4b813d2e0f39d8 157-158,168,171-196
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_263bc26fcbf2b2 2,27,34-37,55-56,88-89,91-92,115-118,136-138,152,158-162,171-172,181-186,239-250,296-310,313,320-322,333,358-363,381,387-389,413-415,425-426,462-465
+apps/web/src/lib/groups/sync.test.ts
+  s_4677cab5ae2f49::t_a2513e06072087 14-24,304,306,312-318,338,569,611
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_f32959e76f4c23 1-8,32,42-43,279,285,288,403-404,561-568,664,755-756,766,770,781,783,826,838-842
+apps/web/src/lib/groups/test-harness.ts
+  s_4677cab5ae2f49::t_4e6e845a8740d6 2,49-61,240,248
+apps/web/src/lib/trust/contact-guard.ts
+  s_4677cab5ae2f49::t_6ab558ed61de4a 2-8,97-102,118-124,640,646,689,691
+apps/web/src/lib/trust/contacts.settings-reads.test.ts
+  s_4677cab5ae2f49::t_e95d7cd2b6cc47 284-316,497,499-500
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_e29d688b820743 251,470-496,511-516,713
+apps/web/src/lib/trust/family-guard.test.ts
+  s_4677cab5ae2f49::t_bacf590e805268 3,45-56,81-83,103,120-122,124-126,129-130,134-141,143-144,146-149,162-163,173
+apps/web/src/lib/trust/guard-turn.test.ts
+  s_4677cab5ae2f49::t_eb4a2ecf9d5d8d 3,24,26
+apps/web/src/lib/trust/guard-turn.ts
+  s_4677cab5ae2f49::t_7b6a3ed0a204c6 14,17-19,91-92
+apps/web/src/lib/viewers/preload.ts
+  s_4677cab5ae2f49::t_b2ae1dbd2ccf08 1-7,38-40,43,45
+apps/web/src/lib/viewers/stand-in.ts
+  s_4677cab5ae2f49::t_498ec502d65a6f 1-73
+apps/web/src/lib/viewers/thumbnails.ts
+  s_4677cab5ae2f49::t_a53a1bfe25d32e 22-25,99,329-330,337-342
+apps/web/src/routes/_authenticated/app/_drive/family/_page/folders/index.tsx
+  s_4677cab5ae2f49::t_a4cf2eefbca74c 17,35-50,54,68,89-90,112,119,121,134,137,168-181
+apps/web/src/routes/_authenticated/app/_drive/family/folders/$folderId.tsx
+  s_4677cab5ae2f49::t_f616b3c9f28913 4,13-17,39-44,57-58,60,70-72,100,114-115,120-127,142,144,169,177-189
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_4ae345ee2f4049 533,540,550,552-553,570
+crates/hushos-core/fixtures/files-v4-cases.json
+  s_4677cab5ae2f49::t_0b29d017af3253 1388-1504,1519,1526,1533-1534,1536,1545,1551,1585,1592,1599-1600,1602,1638,1645,1652-1653,1655,1664,1699,1706,1713-1714,1716,1726,1760,1767,1774-1775,1777,1786,1792,1826,1840-1841,1843,1852,1858,1892,1899,1906-1907,1909,1918,1924,1958,1965,1972-1973,1984,1990,2024,2031,2038-2039,2050,2056,2086,2093,2100-2101,2113,2147,2154,2161-2162,2173,2179,2213,2220,2227-2228,2230,2239,2245,2279,2286,2293-2294,2296,2305,2311,2345,2352,2359-2360,2362,2371,2377,2400,2407,2414-2415,2417,2426,2432,2466,2473,2480-2481,2483,2492,2498,2532,2539,2546-2547,2549,2558,2564,2598,2605,2612-2613,2615,2624,2630,2664,2678-2679,2681,2696,2730,2737,2744-2745,2747,2756,2762,2796,2803,2810-2811,2813,2822,2828,2863,2873,2880-2881,2883,2892,2898,2933,2943,2950-2951,2953,2990,3000,3007-3008,3010,3019,3055,3065,3072-3073,3075,3085,3120,3130,3137-3138,3140,3149,3155,3190,3207-3208,3210,3219,3225,3260,3270,3277-3278,3280,3289,3295,3330,3340,3347-3348,3359,3365,3400,3410,3417-3418,3429,3435,3466,3476,3483-3484,3496,3531,3541,3548-3549,3560,3566,3601,3611,3618-3619,3621,3630,3636,3671,3681,3688-3689,3691,3700,3706,3741,3751,3758-3759,3761,3770,3776,3800,3810,3817-3818,3820,3829,3835,3870,3880,3887-3888,3890,3899,3905,3940,3950,3957-3958,3960,3969,3975,4010,4020,4027-4028,4030,4039,4045,4080,4097-4098,4100,4115,4150,4160,4167-4168,4170,4179,4185,4220,4230,4237-4238,4240,4249,4255,4289,4296,4303-4304,4306,4315,4350,4357,4364-4365,4367,4376,4411,4418,4425-4426,4428,4437,4468,4475,4482-4483,4485,4494,4529,4536,4543-4544,4546,4555,4590,4597,4604-4605,4607,4616,4651,4658,4665-4666,4668,4677,4712,4719,4726-4727,4729,4738,4774,4782,4789-4790,4792,4801,4837,4845,4852-4853,4855,4864,4900,4908,4915-4916,4918,4927,4959,4967,4974-4975,4977,4986,5022,5030,5037-5038,5040,5049,5085,5093,5100-5101,5103,5112,5148,5156,5163-5164,5166,5175,5211,5219,5226-5227,5229,5238,5274,5284,5291-5292,5294,5303,5338,5345,5352-5353,5355,5364,5370,5405,5415,5422-5423,5425,5434,5440,5496-5554
+crates/hushos-core/fixtures/merge-pin-cases.json
+  s_4677cab5ae2f49::t_6a3168a6e67a87 2,18-22,75-79,132-136,177-181,214-218,245-249,276-280,307-311,338-342,369-373,400-404,431-435,462-466,509-513,556-560,612-616,661-665,679-979
+crates/hushos-core/fixtures/web-area-ledger.json
+  s_4677cab5ae2f49::t_5f848109f5be8c 95-96,105-107,116,118,131,140,142,210,221,232,313,377-378,391,402,413,482-483,492-494,507,518,529,540,595-596,609,620,631,642,706-707,720,731,742,753,764,823-824,833,835,848,859,870,881,892,901,903,914,925,994-995,1008,1019,1030,1087-1088,1101,1178-1179,1188-1190,1203,1303-1304,1317,1326,1328,1337,1339,1348,1350,1359,1361,1372,1381,1383,1483-1484,1497,1506,1508,1517,1519,1528,1530,1539,1541,1552,1561,1563,1643-1644,1657,1668,1679,1690,1802-1803,1813-1814,1827,1838,1849,1906,1917,1928,1939,1950,2005,2016,2055,2066,2077,2135,2146,2203-2204,2217,2228,2239,2250,2352-2353,2366,2377,2388,2445-2446,2455-2457,2470,2567-2568,2581,2592,2603,2663-2664,2673-2675,2688,2750-2751,2760-2762,2775,2838,2915,2926,2937,2948,3026-3027,3037-3038,3051,3062,3073,3084,3095,3106,3117,3165,3176,3187,3198,3209,3277-3278,3291,3302,3313,3324,3335,3346,3357,3422-3423,3436,3552,3563,3571,3577,3680,3688,3707,3709,3711,3716,3720,3759,3762,3765-3766,3773,3776-3777,3797,3802,3804-3805,3807,3820,3825,3827-3828,3830,3845,3847,3849-3850,3852-3853,3886,3888,3890-3891,3893-3894,3933,3935,3942,3949,3951-3952,3954,3960,3967,3969-3970,3972,3978,3985,3987-3988,3990,3998,4000-4001,4003,4049,4052,4055-4056,4063,4066-4067,4073-4074,4080-4081,4101,4106,4108-4109,4111,4124,4129,4131-4132,4134,4147,4149,4162,4164,4179,4181,4183-4184,4186-4187,4221,4223,4225-4226,4228-4229,4268,4270,4277,4284,4286-4287,4289,4295,4302,4304-4305,4307,4313,4320,4323,4325,4333,4335-4336,4338,4377,4380,4383-4384,4391-4392,4398-4399,4405-4406,4426,4431,4433-4434,4436,4449,4451,4464,4466,4479,4481,4496,4498,4500-4501,4503-4504,4543,4545,4547,4552,4556,4561,4609,4612,4615-4616,4623,4626-4627,4633-4634,4654,4659,4661-4662,4664,4677,4682,4684-4685,4687,4700,4702,4717,4719,4721-4722,4724-4725,4758,4760,4762-4763,4765-4766,4805,4807,4809,4821,4845,4847,4849,4861,4863,4865,4870,4874,4887,4889,4891,4896,4900,4913,4991,4994,4997-4998,5008,5011,5014-5015,5022,5025-5026,5036,5039,5042-5043,5050,5053-5054,5074,5079,5081-5082,5084,5098,5103,5105-5106,5108,5121,5126,5128-5129,5131,5145,5150,5152-5153,5155,5168,5173,5175-5176,5178,5193,5195,5197-5198,5200-5201,5234,5236,5238-5239,5241-5242,5276,5278,5280-5281,5283-5284,5317,5319,5321-5322,5324-5325,5358,5360,5362-5363,5365-5366,5404,5406,5408,5413,5417,5422,5426,5431,5435,5491,5494,5497-5498,5505,5508-5509,5515,5518-5519,5525-5526,5546,5551,5553-5554,5556,5569,5574,5576-5577,5579,5592,5597,5599-5600,5602,5615,5617,5632,5634,5636-5637,5639-5640,5674,5676,5678-5679,5681-5682,5716,5718,5720-5721,5723-5724,5762,5764,5766,5771,5775,5814,5817,5820-5821,5828,5831-5832,5852,5857,5859-5860,5862,5875,5880,5882-5883,5885,5900,5902,5904-5905,5907-5908,5942,5944,5946-5947,5949-5950,5989,5991,5993,5998,6034,6037,6040-6041,6048-6049,6069,6074,6076-6077,6079,6092,6094,6109,6111,6113-6114,6116-6117,6156,6158,6160,6193,6195,6197,6221,6295,6297,6334,6408,6410,6422,6424,6430,6432,6438,6440,6477,6560,6562,6586,6669,6671,6695,6778,6780,6804,6887,6889,6913,6993,6995,7001,7003,7009,7011,7048,7128,7130,7136,7138,7144,7146,7183,7272,7274,7280,7282,7307,7391,7393,7399,7401,7426,7505,7507,7513,7515,7552,7629,7631,7637,7639,7645,7647,7672,7747,7749,7755,7757,7763,7765,7825,7827,7833,7835,7841,7843,7867,7869,7875,7877,7924,7926,7932,7934,7940,7942,7966,7968,7974,7976,7982,7984,8039,8041,8047,8049,8055,8057,8082,8153,8155,8161,8163,8169,8171,8225,8295,8297,8303,8305,8311,8313,8342,8344,8350,8352,8378,8449,8451,8457,8459,8465,8467,8496,8498,8504,8506,8512,8514,8551,8618,8620,8626,8628,8634,8636,8665,8667,8673,8675,8681,8683,8720,8808,8810,8816,8818,8843,8959,9029,9031,9037,9039,9045,9047,9071,9073,9085,9087,9093,9095,9121,9196,9198,9204,9206,9212,9214,9253,9327,9329,9354,9428,9430,9454,9680-9707
+crates/hushos-core/src/account/device_record.rs
+  s_4677cab5ae2f49::t_27ca2eb3e73970 49,653,656,864-870,1162-1219,1231-1235,1247-1250,1253,1260,1262-1264,1266-1268,1275,1281-1283,1306-1309,2169-2172,2326-2337,2339-2340,2351,2433-2439,2443-2444
+crates/hushos-core/src/drive/content_root.rs
+  s_4677cab5ae2f49::t_86dea712903182 155,157-160
+crates/hushos-core/src/drive/content_v4.rs
+  s_4677cab5ae2f49::t_0c6eedc7fabd22 356-375,383-386,451-454
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_d0e43b1e6a4fc3 253-254,1624,1630,1645,1650-1655,1662
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_95ba47a6047bd7 20,257-260
+crates/hushos-core/src/primitives/signature_batch.rs
+  s_4677cab5ae2f49::t_c92ba3fe6e9b5a 270-272
+crates/hushos-core/tests/common/device_records.rs
+  s_4677cab5ae2f49::t_49b5e8b686722a 639-648
+crates/hushos-core/tests/roster_call_fixtures.rs
+  s_4677cab5ae2f49::t_77f9bd651d48a5 130-135,139,151,153
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_a17f6c5adca102 3,317-318,321,378,382,560,563,585-604
+docs/families-clients.md
+  s_4677cab5ae2f49::t_b9e7cc50767925 28
+docs/family-fast-open-design.md
+  s_4677cab5ae2f49::t_b096fba69e2426 3,343-359
+docs/groups-design.md
+  s_4677cab5ae2f49::t_12e05b56a15fc5 827
+docs/groups-server.md
+  s_4677cab5ae2f49::t_aa613f666d960f 30-31,159-165,247,285
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_0e96d96a32a3fe 51,186,204-209,254,626-632,717
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_cbdf8a345083fe 221-222,306,383,389
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_6650578330a817 2611-2623
+e2e/areas.ts
+  s_4677cab5ae2f49::t_78fa9bb46b7c42 37
+e2e/family-fast-open.spec.ts
+  s_4677cab5ae2f49::t_e3f73ef9e151b3 1-182
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_82a0a3557cd690 87
+packages/auth/src/limits.test.ts
+  s_4677cab5ae2f49::t_ba487bf9ad5249 1,11-12
+packages/auth/src/limits.ts
+  s_4677cab5ae2f49::t_610bd9167cb4f9 3-5,8
+packages/auth/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_b4064656581c93 1-190
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_04c60e1f6c14f7 9,23,489,526,831-833,835,837,898,901-903,927-968,979,982-986,992-996,1122,1135-1138,1145-1148,2084-2085,2088,2104,2114-2119,2121-2122,2128-2129,2171-2173,2176-2177,2179,2181,2183-2184,2186,2191-2198,2351,2365,2426-2428,2431-2433,2518,2520-2521
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_f1f8fef866f773 21,40-41
+packages/crypto/scripts/files-v4-cases.ts
+  s_4677cab5ae2f49::t_3789014ef62d95 26-32,34,384-425
+packages/crypto/src/__fixtures__/core-area-ledger.json
+  s_4677cab5ae2f49::t_f3aeb303e83a31 32,100,102,145,213,215,227,229,235,237,243,245,275,343,345,384,452,454,493,561,563,602,670,672,724,798,800,806,808,814,816,859,933,935,941,943,949,951,982,1056,1058,1064,1066,1106,1175,1177,1183,1185,1237,1301,1303,1309,1311,1351,1413,1415,1421,1423,1429,1431,1485,1554,1556,1562,1564,1570,1572,1602,1604,1610,1612,1618,1620,1652,1654,1660,1662,1701,1703,1709,1711,1717,1719,1764,1766,1772,1774,1780,1782,1832,1834,1840,1842,1848,1850,1881,1883,1889,1891,1897,1899,1931,2023,2025,2031,2033,2039,2041,2063,2136,2138,2144,2146,2177,2179,2185,2187,2193,2195,2227,2301,2303,2309,2311,2317,2319,2350,2352,2358,2360,2366,2368,2400,2470,2472,2478,2480,2486,2488,2519,2592,2594,2600,2602,2656,2757,2759,2765,2767,2773,2775,2797,2865,2867,2879,2881,2887,2889,2934,3003,3005,3011,3013,3019,3021,3052,3120,3122,3152,3220,3222,3402-3429,3437,3536,3540,3542,3550,3556,3567,3590,3592-3594,3598,3607,3631,3633-3635,3639,3652,3656,3658-3659,3668,3671-3672,3682,3687-3689,3692,3704,3709-3711,3714,3778,3782,3785-3787,3790,3800,3807-3809,3812,3818,3825-3827,3830,3836,3843-3845,3848,3861,3885,3887-3889,3893,3902,3926,3928-3930,3934,3947,3951,3953-3954,3963,3966-3967,3973,3976,3980,3983,3991,3996-3998,4001,4013,4018-4020,4023,4036,4040,4051,4055,4110,4114,4117-4119,4122,4132,4139-4141,4144,4150,4157-4159,4162,4168,4175-4176,4180,4193,4217,4219-4221,4225,4237,4241,4243-4244,4253,4256,4260,4263,4267,4270,4278,4283-4285,4288,4300,4304,4315,4319,4330,4334,4391,4395,4397,4405,4411,4415,4432,4455,4457-4459,4463,4472,4496,4498-4500,4504,4517,4521,4523-4524,4533,4536-4537,4543,4546,4554,4559-4561,4564,4576,4581-4583,4586,4599,4603,4628,4632,4634,4650,4739,4743,4745,4756,4760,4762,4770,4776,4784,4788,4790,4798,4804,4815,4839,4841-4843,4847,4856,4880,4882-4884,4888,4897,4921,4923-4925,4929,4939,4962,4964-4966,4970,4979,5002,5004-5006,5010,5023,5027,5029-5030,5040,5044,5046-5047,5056,5059-5060,5068,5072,5074-5075,5084,5087-5088,5098,5103-5105,5108,5122,5127-5129,5132,5144,5149-5151,5154,5169,5174-5176,5179,5191,5196-5198,5201,5218,5282,5286,5288,5296,5302,5306,5312,5316,5322,5333,5357,5359-5361,5365,5374,5398,5400-5402,5406,5416,5439,5441-5443,5447,5460,5464,5466-5467,5476,5479-5480,5486,5489-5490,5496,5499,5507,5512-5514,5517,5529,5534-5536,5539,5552,5557-5559,5562,5575,5579,5631,5635,5637,5645,5651,5662,5686,5688-5690,5694,5703,5727,5729-5731,5735,5748,5752,5754-5755,5764,5767-5768,5778,5783-5785,5788,5800,5805-5807,5810,5857,5861,5863,5871,5888,5912,5914-5916,5920,5932,5936,5938-5939,5948,5951,5959,5964-5966,5969,5981,5985,6010,6014,6016,6051,6061,6063,6090-6091,6101-6102,6106,6113,6117,6207,6218,6223,6286,6297,6308,6389,6404-6405,6467,6478,6489,6504-6505,6515-6516,6520,6583,6594,6605,6616,6631-6632,6685,6696,6707,6718,6733-6734,6796,6807,6818,6829,6840,6855-6856,6867,6871,6924,6935,6946,6957,6968,6979,6984,6990,7001,7016-7017,7084,7095,7106,7121-7122,7177,7192-7193,7203-7204,7208,7279,7294-7295,7393,7404,7409,7415,7420,7426,7431,7437,7442,7448,7459,7464,7474-7475,7573,7584,7589,7595,7600,7606,7611,7617,7622,7628,7639,7644,7654-7655,7733,7744,7755,7766,7781-7782,7792-7793,7903,7914,7925,7982,7993,8004,8015,8026,8081,8092,8131,8142,8153,8211,8222,8237-8238,8293,8304,8315,8326,8341-8342,8442,8453,8464,8479-8480,8490-8491,8495,8546,8598-8599,8657,8668,8679,8694-8695,8705-8706,8710,8764,8779-8780,8790-8791,8795,8851,8914,8991,9002,9013,9024,9039-9040,9050-9051,9127,9138,9149,9160,9171,9182,9193,9241,9252,9263,9274,9285,9300-9301,9367,9378,9389,9400,9411,9422,9433,9448-9449,9512,9561,9567,9641,9652,9723,9763
+packages/crypto/src/account/device-record-testkit.ts
+  s_4677cab5ae2f49::t_34cb2473d38bf0 17,686,693
+packages/crypto/src/account/identity-v3.ts
+  s_4677cab5ae2f49::t_8c8dc0e3c682a4 680-740
+packages/crypto/src/groups/device-ledgers.ts
+  s_4677cab5ae2f49::t_d706608bdc7bf2 1-40
+packages/crypto/src/groups/group-testkit.ts
+  s_4677cab5ae2f49::t_c305a6a90af6d6 61,340-341,399-400,415-416,423,519
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_7cb4dddf2c70bd 48-49,757-790,1936-1945
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_fcb46174443f8f 47,1058-1097
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_948c1d33610c73 1-2,57,60,72,150,533-534,538-539,861-884,980-981,1087-1093,1109-1113,1219-1224,1261,1313-1384,2020,2027-2028,2111,2130,2149,3158,3168,3183,3195,4570-4678,4833,4840,4856-4857,4862-4875,4877-4879,4895-4896
+packages/crypto/src/index.ts
+  s_4677cab5ae2f49::t_d76de5233164ef 104
+packages/crypto/src/primitives/sealing-v3.ts
+  s_4677cab5ae2f49::t_f71063a2893289 170-207,227
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_7333058c7f4546 67-70
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_1376393c8ee9c7 1130,1225,1431,4742,4780-4793,5962,5968,6106-6354
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_82908cd101bf82 107,2191-2244,2499,3723-3724
+packages/crypto/src/trust/pins.test.ts
+  s_4677cab5ae2f49::t_708566593da67c 8,257-263,267-269,272,277,282,285-286,288-289,293-314,317-348
+packages/crypto/src/trust/pins.ts
+  s_4677cab5ae2f49::t_925b6f8edc52d4 299-313,322-329,335,340-348,370-375,411,414
+packages/db/drizzle/20261222203957_taken_in/migration.sql
+  s_4677cab5ae2f49::t_ce9e089e3bda7b 1-9
+packages/db/drizzle/20261222203957_taken_in/snapshot.json
+  s_4677cab5ae2f49::t_afb03115b0e24f 1-123
+packages/db/drizzle/20261222215559_identity_v3/migration.sql
+  s_4677cab5ae2f49::t_172ca808b7b8b6 1-19
+packages/db/drizzle/20261222215559_identity_v3/snapshot.json
+  s_4677cab5ae2f49::t_90107ed78ceb73 1-241
+packages/db/drizzle/20261222221158_others_seq/migration.sql
+  s_4677cab5ae2f49::t_56a244a5848478 1-41
+packages/db/drizzle/20261222221158_others_seq/snapshot.json
+  s_4677cab5ae2f49::t_824196d149f924 1-63
+packages/db/drizzle/20261222224217_identity_v3_families/migration.sql
+  s_4677cab5ae2f49::t_b7ddf680f7554b 1-18
+packages/db/drizzle/20261222224217_identity_v3_families/snapshot.json
+  s_4677cab5ae2f49::t_0874593f644265 1-215
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_449c1bb20a33e7 75-91,151,153-156
+packages/db/src/auth.test.ts
+  s_4677cab5ae2f49::t_04771bb5900a13 655,758-763,765,773-776
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_3d8eeaa1c2cd37 18-25,55,1885-1905,1941-1944,1947,1957-1958,1961-1964,1966-1979,1994-1995,2006-2010,2017,2020,2038-2039,2065-2077,2079-2198,2200-2201,2203-2210,2212-2223,2225,2333,2384-2399,2412
+packages/db/src/auth.v3.test.ts
+  s_4677cab5ae2f49::t_57ab04d67e7975 1-330
+packages/db/src/drive.kept-judge.test.ts
+  s_4677cab5ae2f49::t_f50b25b5255fa4 130
+packages/db/src/drive.kept.test.ts
+  s_4677cab5ae2f49::t_8ca002c499aa88 71-72
+packages/db/src/drive.moves.test.ts
+  s_4677cab5ae2f49::t_16f07fb1f9f12e 6,149,155-168,170-182,184-185,200,202,955,957-964,972-987,989-990,1004-1016
+packages/db/src/drive.purge-batch.test.ts
+  s_4677cab5ae2f49::t_8597142fbbc34b 13,16,26,633-645
+packages/db/src/drive.rekeyed.test.ts
+  s_4677cab5ae2f49::t_7b7f9e84c38bc4 1472-1476,1495-1510,1513,1527-1536
+packages/db/src/drive.signatures.test.ts
+  s_4677cab5ae2f49::t_c0270f44e419dd 243-271
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_f1073bfea71489 54,881-886,995,1032,1035-1069,1391-1398,1405-1406,1634,1649,2556-2558,2846-2851,3631-3635,4094,4128,4176-4177,4180-4289,4331-4332,4335-4336,4338-4339,4347-4351,4354,4770-4771
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_f2c88ce21eab98 7,9,30,43,85,93-94,280,285,462-487,1273-1287,1368-1369,1384-1487
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_6b26bcf6c2f17d 5-6,179
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_d5f3b005c0c7ec 1055,2986,3009,3026
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_fa4b7b15fbaa48 5-6
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_a8be4600e20cc2 14
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_bb4b101e4abe1e 11,748-749,759-760,774,873-876,878-880,902-903,1027,1101-1103,1116,1189
+packages/db/src/schema/auth.ts
+  s_4677cab5ae2f49::t_5bf9d2d5af9875 423-425,436-437,448,452,456,505-509,526,530,534,538,542
+packages/db/src/schema/bytes.ts
+  s_4677cab5ae2f49::t_58cf9c7c75d20c 1,3,11-20
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_a7fd1e791132ed 21,117-125,296-302,315-317,628,687,749-752
+packages/db/src/schema/groups.ts
+  s_4677cab5ae2f49::t_e07aeefad0b355 20,56-58,103,229,271,309,375
+packages/db/src/schema/workspace-keys.ts
+  s_4677cab5ae2f49::t_b16a7647560be7 14,107
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_0e57ea47304480 1,8,19,96-100,103-105,107-108,115-124
+packages/db/src/signatures.ts
+  s_4677cab5ae2f49::t_ade6391f51c423 33-34
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_466b8997c46079 20-27,34,37,39,42,45,47-55,57-59,61-64,66-69,77-78,98-99
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_f239f35137dfdb 1-574
+packages/db/src/take-in.ts
+  s_4677cab5ae2f49::t_f815d3e71a61b9 1-173
+packages/db/src/undo-link.test.ts
+  s_4677cab5ae2f49::t_7e8825a1a0c4b8 1-382
+packages/db/src/undo-link.ts
+  s_4677cab5ae2f49::t_be2650929c39b4 1-155
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_f4c8a32d5cd220 292-293
+packages/db/test/signed.ts
+  s_4677cab5ae2f49::t_cdffb16db7de8f 6,20,41,46-55,60-70,113,122-131,150,162-163,171-182,192,201-210,220,233-234,239-293,313-318,325-336,347-357,520-521,575,615
+packages/db/test/taking.ts
+  s_4677cab5ae2f49::t_8198a41b0636d0 1-98
+packages/drive/package.json
+  s_4677cab5ae2f49::t_b8ea3eaec17907 11,17
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_1335f4984b625c 3-10,91-93,98-99,155-159,162-170,232-248
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_5d18ebbc55f54b 864,938-942,945-1020
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_2b5fefcac0e448 324-363
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_00ec5c4c838cf6 618-654,677-678,680-681
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_fd110e6bfe0a95 1068
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_894c57dd7172b8 453-459,1766-1767,1818,6642-6646,6648
+packages/drive/src/device-reader.test.ts
+  s_4677cab5ae2f49::t_b855587dd2d7e3 1-136
+packages/drive/src/device-reader.ts
+  s_4677cab5ae2f49::t_2f7cf3fba0175e 1-154
+packages/drive/src/mirror.test.ts
+  s_4677cab5ae2f49::t_e0ee85fdcfadb8 117-136
+packages/drive/src/mirror.ts
+  s_4677cab5ae2f49::t_84d5126ec36cdb 46-49,57,59-63,139-140,231,259-260,265-276,348,357,373-374,377-380,402,406
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_6acf7523a28faa 160-162
+packages/drive/src/sent-files.ts
+  s_4677cab5ae2f49::t_be9442502de4c5 164
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_b91bb4ffba15dc 24,38,120-122,353,371-376,397,545,564-566,569-573,612,615,631,711,1208,2396,2419,2425,2445-2446
+packages/drive/src/take-in.ts
+  s_4677cab5ae2f49::t_5b521828c3b18d 1-154
+packages/env/package.json
+  s_4677cab5ae2f49::t_f4cffc6df6b9dd 17
+packages/env/src/identity-v3.ts
+  s_4677cab5ae2f49::t_ade65e7f65c733 1-15
+packages/groups/src/protocol.test.ts
+  s_4677cab5ae2f49::t_d944e0f8d79433 2-12,31-82
+packages/groups/src/protocol.ts
+  s_4677cab5ae2f49::t_5891b77b520d1a 1,78-89,131,135,137,153
+packages/groups/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_faa8c7e3f78165 1-529
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_41c2b981dbd00f 15-16,24,26,170-171,174-177,191-198,204,206,448-478,643-646,654,682-685,687,691,693,697-698,701-717,720-722,740-742,744,760-761,788-790,792,812-813,1081-1082,1084,1087-1088,1417,1447,1449,1496-1497,1505,1757
+packages/groups/test/kit.ts
+  s_4677cab5ae2f49::t_59d4a05f08feb3 24-25,34-35,83-97,111,127-164,171,181-197,203,214,225-242,249,407,409,415-419,436
+packages/logging/src/privacy.ts
+  s_4677cab5ae2f49::t_a58bd43677ea53 113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f4096094bb2ac92bca16ba592d8e61c67f8e4a4d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
