@@ -1,0 +1,19 @@
+docs/photos-design.md
+  s_650467e72cddca::t_d625dcc0a311f7 20,94,118-124,127,135,139,141-150,156,160,163,165-166,170-175,178,314,569,606,609,630,633,636,650,684,702-707,712,791-799
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c6c7f736c589493a33d2a9fbcc8afe160f82aa2f",
+  "prompts": {},
+  "sessions": {
+    "s_650467e72cddca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b0b-9544-7201-9758-3e9e10c40fd2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
