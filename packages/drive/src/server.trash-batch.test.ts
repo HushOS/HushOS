@@ -231,7 +231,7 @@ describe('delete forever for a selection', () => {
             owner.userId,
             owner.workspaceId,
             made.map(({ id }) => id),
-            made,
+            { made },
         );
         expect(results).toEqual([
             { id: same.id, status: 'purged', changeSeq: expect.any(Number) },

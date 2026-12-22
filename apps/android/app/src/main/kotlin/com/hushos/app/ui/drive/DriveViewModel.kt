@@ -89,6 +89,7 @@ import com.hushos.app.data.drive.StorageBreakdown
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.TriedAgain
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.DeletedForever
 import com.hushos.app.data.vault.deleteForever
 import com.hushos.app.data.vault.opensNowhere
 import com.hushos.app.data.vault.tryAgain
@@ -3466,9 +3467,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = vault
         _state.update { it.copy(trashing = it.trashing + node.id) }
         try {
-            val gone = io({ why -> notify("Couldn’t delete it. $why") }) { it.deleteForever(node); true } == true
+            val outcome = io({ why -> notify("Couldn’t delete it. $why") }) { it.deleteForever(node) }
             if (vault !== asked) return@launch
-            if (gone) { dropRows(setOf(node.id)); notify("Deleted forever") }
+            when (outcome) {
+                DeletedForever.GONE -> { dropRows(setOf(node.id)); notify("Deleted forever") }
+                DeletedForever.OPENS -> notify("It opens again")
+                DeletedForever.IN_TRASH -> { dropRows(setOf(node.id)); notify("It opens again. It’s in the Trash.") }
+                null -> {}
+            }
             settle(setOfNotNull(node.parentId))
         } finally { _state.update { it.copy(trashing = it.trashing - node.id) } }
     }

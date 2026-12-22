@@ -2568,9 +2568,13 @@ final class DriveStore {
         guard trashingIds.insert(item.id.nodeId).inserted else { return }
         defer { trashingIds.remove(item.id.nodeId) }
         do {
-            try await vault.deleteForever(item)
-            unreadable[folder]?.removeAll { $0.id == item.id }
-            notify("Deleted forever")
+            let outcome = try await vault.deleteForever(item)
+            if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
+            switch outcome {
+            case .gone: notify("Deleted forever")
+            case .opens: notify("It opens again")
+            case .inTrash: notify("It opens again. It’s in the Trash.")
+            }
         } catch {
             if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
         }

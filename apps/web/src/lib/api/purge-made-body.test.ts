@@ -7,7 +7,8 @@ import { loadApi, type ApiRoute } from '@/test/api-app';
  * A save run's clean-up deletes forever only what is still what it made, and says what that is in
  * place of the ids (packages/drive/src/api.ts, purge-batch). A phone may meet a server from before
  * that. Beside the ids, the field would have been dropped there without a word and all of it
- * deleted; instead of them, that server refuses the request and deletes nothing.
+ * deleted; instead of them, that server refuses the request and deletes nothing. The same for an
+ * item a key change set aside, deleted for not opening only while it is still set aside.
  */
 
 const ID = '00000000-0000-4000-8000-000000000001';
@@ -57,7 +58,12 @@ test('a delete forever takes ids, or what was made of each, which is never dropp
         { ...made[0], trashedAt: 'yesterday' },
     ])
         expect(await send({ made: [wrong] })).toBe(422);
+    const frozen = [{ id: ID, changeSeq: 7 }];
+    expect(await send({ frozen })).toEqual({ frozen });
+    for (const wrong of [{ id: ID }, { id: ID, changeSeq: 0 }, { changeSeq: 7 }])
+        expect(await send({ frozen: [wrong] })).toBe(422);
     // What every release before took, as restore still does: ids, or nothing happens.
     const before = await bodyOf('/api/drive/workspaces/:id/restore-batch');
     expect(await before({ made })).toBe(422);
+    expect(await before({ frozen })).toBe(422);
 }, 60_000);

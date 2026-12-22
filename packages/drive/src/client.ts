@@ -3721,6 +3721,54 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* Whether this device found that nothing opens the item as it is now. */
     const opensNowhere = (node: Pick<NodeView, 'id' | 'changeSeq' | 'frozen'>) =>
         node.frozen === true && node.changeSeq !== null && shutHere.get(node.id) === node.changeSeq;
+    /*
+     * Delete forever, for a frozen item a look here found nothing opens. By the server's row as it is when
+     * it goes, not the one listed: another device may have given it its keys back since. `opens`: it
+     * did, nothing was deleted, and it is where it was; `in-trash`: the same, but it is in the trash.
+     */
+    async function deleteShut(node: DriveNode): Promise<'deleted' | 'opens' | 'in-trash'> {
+        const ws = node.workspaceId;
+        const changed = () =>
+            new DriveApiError('This item changed since you last saw it.', 'stale', 409);
+        if (!opensNowhere(node)) throw changed();
+        const served = async () => {
+            const page = await api.lookAt(ws, { items: [node.id], had: [] });
+            if (!page.items[0]) throw changed();
+            return page.items[0].node;
+        };
+        let trashed: DriveNode | null = null;
+        let now: NodeView;
+        if (node.trashedAt) now = await served();
+        else {
+            now = (await api.trash(ws, node.id)).node;
+            trashed = withPlace(node, now);
+        }
+        if (now.frozen) {
+            // Only while it is still set aside: a change since that answer is the server's to refuse.
+            const frozen = [{ id: node.id, changeSeq: now.changeSeq! }];
+            const [answer] = (
+                await sendAdmitted(ws, undefined, () => server.purgeFrozen(ws, frozen), {
+                    waits: true,
+                })
+            ).results;
+            if (answer?.status === 'purged') {
+                shutHere.delete(node.id);
+                return 'deleted';
+            }
+            if (answer?.status !== 'refused') throw changed();
+            if (answer.reason !== 'changed')
+                throw new DriveApiError(answer.message, 'conflict', 409);
+            now = await served();
+            if (now.frozen) throw changed();
+        }
+        if (!trashed) return 'in-trash';
+        try {
+            await restore(trashed);
+            return 'opens';
+        } catch {
+            return 'in-trash';
+        }
+    }
     /* How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. */
     async function putBackForm(item: LookPage['items'][number], version: number) {
         const name = item.names.find((each) => each.metadataVersion === version)!;
@@ -6534,6 +6582,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         settleKept,
         changeKeptKeys,
         tryAgain,
+        deleteShut,
         opensNowhere,
         copyFile,
         photoOf,

@@ -568,7 +568,12 @@ export type RestoreBatchItem =
  * decided in the purge's own transaction. One that isn't is refused `changed` and stays in the Trash
  * whole; `not-trashed` is one someone put back. `nodeIds` is left out so that a server from before
  * this refuses the request (422) rather than delete without looking.
+ *
+ * Or `{ frozen: [{ id, changeSeq }] }`: Delete forever for items a key change set aside, which the
+ * caller found nothing opens at that change number. One that isn't set aside any more, or has changed
+ * since, is refused `changed` and stays in the Trash. Alone in the body too, for the same reason.
  */
+export type FrozenNode = { id: string; changeSeq: number };
 export type MadeNode = { id: string; trashedAt: string } & Made;
 export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'forbidden' | 'busy' | 'changed';
 export type PurgeBatchItem =
@@ -933,6 +938,7 @@ export interface DriveApi {
     restoreBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: RestoreBatchItem[] }>;
     purgeBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: PurgeBatchItem[] }>;
     purgeMade(workspaceId: string, made: MadeNode[]): Promise<{ results: PurgeBatchItem[] }>;
+    purgeFrozen(workspaceId: string, frozen: FrozenNode[]): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
     emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;

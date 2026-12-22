@@ -8,6 +8,7 @@ import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
+import com.hushos.core.ItemAt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -806,13 +807,22 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * Sent without `nodeIds`, so a server from before it refuses the body (422; 413 where it is past that server's smaller
      * cap) and deletes nothing: BatchUnsupported.
      */
-    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit = {}): List<BatchAnswer> {
-        val items = made.map { (id, what) ->
+    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit = {}): List<BatchAnswer> =
+        purgeBatch(workspaceId, "made", made.map { (id, what) ->
             JSONObject().put("id", id).put("trashedAt", what.trashedAt).put("key", what.made.key).put("count", what.made.count.toInt())
                 .put("digest", what.made.digest)
-        }
+        }, before)
+
+    /*
+     * Deletes forever what is set aside and in the trash, each only while the server still has it so, at the change number given.
+     * Like `purgeMade`, refused whole by a server from before it.
+     */
+    fun purgeFrozen(workspaceId: String, frozen: List<ItemAt>): List<BatchAnswer> =
+        purgeBatch(workspaceId, "frozen", frozen.map { JSONObject().put("id", it.id).put("changeSeq", it.changeSeq.toLong()) })
+
+    private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit = {}): List<BatchAnswer> {
         return try {
-            againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put("made", org.json.JSONArray(items))) }
+            againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put(kind, org.json.JSONArray(items))) }
         } catch (error: ApiError) {
             throw if (error.status == 422) BatchUnsupported() else error
         } catch (error: BatchRefused) {
@@ -842,9 +852,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         return batchAnswers(status, text)
     }
 
-    fun trash(nodeId: String, workspaceId: String) {
-        write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId))
-    }
+    /* The item as the server has it now, once it is there. */
+    fun trash(nodeId: String, workspaceId: String): NodeView? =
+        write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId)).optJSONObject("node")?.let(NodeView::from)
 
     fun restore(nodeId: String, workspaceId: String, toRoot: Rewrapped?, onSend: () -> Unit = {}): NodeView {
         val body = JSONObject().put("workspaceId", workspaceId)

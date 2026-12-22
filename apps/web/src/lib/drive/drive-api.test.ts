@@ -63,6 +63,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     restoreBatch: ['w', ['n']],
     purgeBatch: ['w', ['n']],
     purgeMade: ['w', []],
+    purgeFrozen: ['w', []],
     trashListing: ['w'],
     purge: ['w', 'n'],
     emptyTrash: ['w'],

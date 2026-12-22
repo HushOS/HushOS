@@ -195,8 +195,11 @@ async function browser(
     const ws = owner.workspaceId;
     const requests: { what: string; of: string }[] = [];
     const tried: string[] = [];
-    /* Run as each batch goes out, before the server takes it. */
-    const hooks = { beforeBatch: async (_ids: string[]): Promise<void> => {} };
+    /* Run as each batch or delete goes out, before the server takes it. */
+    const hooks = {
+        beforeBatch: async (_ids: string[]): Promise<void> => {},
+        beforePurge: async (_id: string): Promise<void> => {},
+    };
     const asked = <T>(what: string, of: string, answer: Promise<unknown>) => {
         requests.push({ what, of });
         return answer.catch((error: unknown) => {
@@ -231,6 +234,17 @@ async function browser(
             asked('freeze', id, server.freezeNodes(owner.userId, ws, id, nodes)),
         rotationItems: (_ws: string, id: string, items: string[]) =>
             asked('items', id, server.rotationItems(owner.userId, ws, id, items)),
+        trash: (_ws: string, id: string) =>
+            asked('trash', id, server.trashNode(owner.userId, ws, id)),
+        restore: (_ws: string, id: string) =>
+            asked('restore', id, server.restoreNode(owner.userId, ws, id)),
+        trashListing: (_ws: string, after?: string) =>
+            asked('trash listing', ws, server.listTrash(owner.userId, ws, after)),
+        purgeFrozen: async (_ws: string, frozen: { id: string; changeSeq: number }[]) => {
+            const ids = frozen.map(({ id }) => id);
+            await hooks.beforePurge(ids[0]!);
+            return asked('purge', ids[0]!, server.purgeNodes(owner.userId, ws, ids, { frozen }));
+        },
         allocateEpochs: (_ws: string, count: number) =>
             asked('epochs', ws, server.allocateEpochs(owner.userId, ws, count)),
         createLink: (_ws: string, id: string, input: Parameters<typeof server.createLink>[3]) =>
@@ -655,6 +669,50 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         await server.restoreNodes(owner.userId, owner.workspaceId, [planted!]);
         const back = await row();
         expect([back.frozen, client.opensNowhere(back)]).toEqual([true, false]);
+        await expect(client.deleteShut(back)).rejects.toMatchObject({ code: 'stale' });
+        expect((await row()).trashedAt).toBeNull();
+    });
+
+    test('deletes one forever only while the server still has it frozen', async () => {
+        const [gone, thawed, left, late, moved] = await plant(shared, 5);
+        const { client, hooks } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
+        const listed = async () => (await client.listFolder(shared.id)).children;
+        const rows = new Map((await listed()).map((node) => [node.id, node]));
+        const inTrash = async () => (await client.listTrash()).map(({ node }) => node);
+        // Not frozen: as another device's key change leaves one it could open.
+        const mark = (id: string, frozen: boolean) =>
+            db.$client.query('update drive_kept_keys set frozen = $2 where node_id = $1', [
+                id,
+                frozen,
+            ]);
+        await mark(thawed!, false);
+        expect(await client.deleteShut(rows.get(gone!)!)).toBe('deleted');
+        expect(await client.deleteShut(rows.get(thawed!)!)).toBe('opens');
+        // As late as between its going to the trash and the delete.
+        hooks.beforePurge = (id) => mark(id, false).then(() => undefined);
+        expect(await client.deleteShut(rows.get(late!)!)).toBe('opens');
+        // Changed by then, and still frozen: not said to open, and not deleted either.
+        hooks.beforePurge = async (id) => {
+            await server.restoreNodes(owner.userId, owner.workspaceId, [id]);
+            await server.trashNode(owner.userId, owner.workspaceId, id);
+        };
+        await expect(client.deleteShut(rows.get(moved!)!)).rejects.toMatchObject({ code: 'stale' });
+        hooks.beforePurge = async () => {};
+        expect((await inTrash()).map((node) => node.id)).toEqual([moved]);
+        await server.purgeNode(owner.userId, owner.workspaceId, moved!);
+        // Listed in the trash, and looked at there: it is asked after again too.
+        await server.trashNode(owner.userId, owner.workspaceId, left!);
+        const row = (await inTrash()).find((node) => node.id === left)!;
+        expect(await client.tryAgain(row)).toBe('shut');
+        await mark(left!, false);
+        expect(await client.deleteShut(row)).toBe('in-trash');
+        expect((await inTrash()).map((node) => node.id)).toEqual([left]);
+        expect(new Set((await listed()).map((node) => node.id))).toEqual(new Set([thawed, late]));
+        // Frozen still, it goes from the trash too.
+        await mark(left!, true);
+        expect(await client.deleteShut(row)).toBe('deleted');
+        expect(await inTrash()).toEqual([]);
     });
 
     test('freezes 250 planted items, re-keys everything else, and finishes', async () => {

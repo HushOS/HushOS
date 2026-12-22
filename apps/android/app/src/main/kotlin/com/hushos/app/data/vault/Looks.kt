@@ -1,8 +1,10 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.BatchRefusal
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Purged
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.Rekey
@@ -168,18 +170,53 @@ private fun Vault.opensNowhere(items: List<ItemAt>, ws: String) { for (item in i
 fun Vault.opensNowhere(node: NodeView): Boolean =
     node.frozen && node.changeSeq != null && shutHere["${node.workspaceId.lowercase()}/${node.id.lowercase()}"] == node.changeSeq.toULong()
 
-/* Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. */
-fun Vault.deleteForever(node: NodeView) {
-    if (!opensNowhere(node)) throw ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
-    if (node.trashedAt == null) trashUnread(node)
-    writing {
-        val family = familyTarget(node.workspaceId)
-        sendingIntoFamily(node.workspaceId)
-        api.purge(node.id, node.workspaceId)
-        if (!family) cataloguePurged.add(node.id)
-        remove(node.workspaceId, node.id)
+/* What Delete forever came to: it is gone; or it opens again since it was listed, and is where it was, or in the Trash. */
+enum class DeletedForever { GONE, OPENS, IN_TRASH }
+
+/*
+ * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed, and only while
+ * the server still has it set aside as it goes. Another device may have given it its keys back since.
+ */
+fun Vault.deleteForever(node: NodeView): DeletedForever {
+    fun changed() = ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+    if (!opensNowhere(node)) throw changed()
+    /* The row as the server has it, in the Trash too. */
+    fun served() = JSONObject(api.lookAt(node.workspaceId, LookAsk(listOf(node.id), emptyList()))).getJSONArray("items").optJSONObject(0)
+        ?.let { NodeView.from(it.getJSONObject("node")) } ?: throw ApiError(404, "This item no longer exists.", "not-found")
+    var moved = false
+    var now = try {
+        trashUnread(node).also { moved = true }
+    } catch (error: ApiError) {
+        // Trashed elsewhere: read again, since that answer says nothing of the item.
+        if (error.code != "trashed") throw error
+        served()
     }
-    shutHere.remove("${node.workspaceId.lowercase()}/${node.id.lowercase()}")
+    if (now?.frozen == true) {
+        // Only while it is still set aside: a change since that answer is the server's to refuse.
+        val aside = ItemAt(node.id, (now.changeSeq ?: 0).toULong())
+        val answer = writing {
+            val family = familyTarget(node.workspaceId)
+            sendingIntoFamily(node.workspaceId)
+            api.purgeFrozen(node.workspaceId, listOf(aside)).firstOrNull().also {
+                if (it is Purged) {
+                    if (!family) cataloguePurged.add(node.id)
+                    remove(node.workspaceId, node.id)
+                }
+            }
+        }
+        when {
+            answer is Purged -> {
+                shutHere.remove("${node.workspaceId.lowercase()}/${node.id.lowercase()}")
+                return DeletedForever.GONE
+            }
+            answer is BatchRefusal && answer.reason == "changed" -> now = served()
+            answer is BatchRefusal -> throw ApiError(409, answer.message, answer.reason)
+            else -> throw changed()
+        }
+        if (now.frozen) throw changed()
+    }
+    if (!moved) return DeletedForever.IN_TRASH
+    return try { restoreUnread(node); DeletedForever.OPENS } catch (_: ApiError) { DeletedForever.IN_TRASH } catch (_: Unreachable) { DeletedForever.IN_TRASH }
 }
 
 /* What a set-aside item's Try again came to: it opens, and has new keys; nothing opens it, for certain; something was out of reach, or isn't this app's to read; or another key change is in the way. */
@@ -190,7 +227,13 @@ fun Vault.tryAgain(node: NodeView): TriedAgain {
     val ws = node.workspaceId.lowercase()
     if (closed) throw SessionEnded()
     val key = lookKey(ws)
-    val body = api.lookAt(ws, LookAsk(listOf(node.id), emptyList()))
+    val ask = LookAsk(listOf(node.id), emptyList())
+    val body = try { api.lookAt(ws, ask) } catch (error: ApiError) {
+        if (error.status != 429) throw error
+        // Too many looks in a minute: a rest, and once more.
+        lookRest(LOOK_REST_MS)
+        api.lookAt(ws, ask)
+    }
     if (closed) throw SessionEnded()
     val verdict = LookPaths().use { paths ->
         judging { if (key != null) judgeLook(ws, listOf(key), body, paths, null) else areaLedger.judgeLook(ws, body) }.use { it.looks().firstOrNull() }

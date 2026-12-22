@@ -25,6 +25,7 @@ import {
     linkSecretSchema,
     linkTokenSchema,
     metadataEnvelopeSchema,
+    frozenBatchSchema,
     madeBatchSchema,
     nodeBatchSchema,
     nodeEnvelopesSchema,
@@ -477,26 +478,30 @@ export const driveApi = new Elysia()
                     drive.restoreNodes(user.id, params.id, body.nodeIds),
             )
             // Delete forever for a selection in the Trash: per-item results, in order. `made`: a
-            // clean-up's, each only while it is still what was made (packages/drive/src/api.ts).
+            // clean-up's, each only while it is still what was made; `frozen`: each only while it is
+            // still set aside in a key change (packages/drive/src/api.ts).
             .post(
                 '/drive/workspaces/:id/purge-batch',
                 {
                     params: t.Object({ id: uuidSchema }),
                     body: t.Union([
                         t.Object({ made: madeBatchSchema }),
+                        t.Object({ frozen: frozenBatchSchema }),
                         t.Object({ nodeIds: nodeBatchSchema }),
                     ]),
                     response: { 200: purgeBatchResponse },
                 },
-                async ({ user, params, body }) =>
-                    'made' in body
-                        ? drive.purgeNodes(
-                              user.id,
-                              params.id,
-                              body.made.map((item) => item.id),
-                              body.made,
-                          )
-                        : drive.purgeNodes(user.id, params.id, body.nodeIds),
+                async ({ user, params, body }) => {
+                    if ('nodeIds' in body)
+                        return drive.purgeNodes(user.id, params.id, body.nodeIds);
+                    const items = 'made' in body ? body.made : body.frozen;
+                    return drive.purgeNodes(
+                        user.id,
+                        params.id,
+                        items.map((item) => item.id),
+                        body,
+                    );
+                },
             )
             .post(
                 '/drive/uploads',
