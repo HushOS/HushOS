@@ -3291,7 +3291,7 @@ describe('in-memory bytes after the upload stops', () => {
         await h.manager.resume(id!);
         await settle(500);
         expect(h.item(id!).status).toBe('failed');
-        expect(h.item(id!).error).toMatch(/did not finish/);
+        expect(h.item(id!).error).toMatch(/didn’t finish/);
     });
 
     test('a lock that cuts the move to the worker short, with no stash, reports the copy lost', async () => {
@@ -3303,7 +3303,7 @@ describe('in-memory bytes after the upload stops', () => {
         await h.manager.resume(id!);
         await settle(300);
         expect(h.item(id!).status).toBe('failed');
-        expect(h.item(id!).error).toMatch(/did not finish/);
+        expect(h.item(id!).error).toMatch(/didn’t finish/);
     });
 });
 

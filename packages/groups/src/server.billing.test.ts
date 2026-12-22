@@ -1498,7 +1498,7 @@ describe('a family without a plan', () => {
                 email: 'sam@hushos.test',
                 roles: [],
             }),
-        ).rejects.toThrow('Choose a plan for The Family first.');
+        ).rejects.toThrow('Choose a plan for The Family first');
         expect(await groupsRepository.listOpenInvitations(fam.groupId)).toEqual([]);
         expect(
             await refusal(

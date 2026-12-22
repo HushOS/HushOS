@@ -313,7 +313,7 @@ describe('deleting an account', () => {
                 },
             ),
         ).rejects.toMatchObject({
-            message: 'Could not delete your account. Check your password and try again.',
+            message: 'Your account wasn’t deleted. Check your password and try again.',
         });
         expect(billing).not.toHaveBeenCalled();
         expect(await db.select().from(users)).toHaveLength(1);

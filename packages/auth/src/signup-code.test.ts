@@ -134,7 +134,7 @@ describe('the code', () => {
         });
         expect(enrollment).toMatchObject({ email: NEW, purpose: 'register' });
         expect(await auth.getEnrollment(enrollmentToken)).toMatchObject({ email: NEW });
-        await expect(auth.verifyEmail(asked.link!)).rejects.toThrow(/invalid or has expired/);
+        await expect(auth.verifyEmail(asked.link!)).rejects.toThrow(/This link has ended/);
     });
 
     test('is not in the subject, and the email says to tell it to nobody before the link’s button', async () => {

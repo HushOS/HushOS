@@ -4875,7 +4875,7 @@ describe('unpaid places', () => {
             (error: Error) => error,
         );
         expect(refusal).toMatchObject({ status: 503 });
-        expect(refusal?.message).toMatch(/isn’t clear yet whether the places were added/);
+        expect(refusal?.message).toMatch(/couldn’t tell whether the places were added/);
         expect(refusal?.message).not.toMatch(/nothing was charged|try again/i);
         expect(subscription.units).toBe(7);
         expect(await seatLimit(groupId)).toBe(6);
@@ -9507,7 +9507,7 @@ describe('family tiers', () => {
         await setTestUsedBytes(areaIds[0]!, PLUS_POOL + 1n);
         await expect(billing.changeGroupPlan(payer, groupId, PLUS)).rejects.toMatchObject({
             status: 409,
-            message: expect.stringContaining('Free at least 1 GB'),
+            message: expect.stringContaining('Free 1 GB first'),
         });
         expect(updates()).toEqual([]);
         expect((await live(groupId))?.intendedProductId).toBeNull();
@@ -9764,7 +9764,10 @@ describe('family tiers', () => {
         const monthly = await familyOnPlan({ product: PLUS });
         await expect(
             billing.changeGroupPlan(monthly.payer, monthly.groupId, PRO_YEARLY),
-        ).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/monthly plan/) });
+        ).rejects.toMatchObject({
+            status: 400,
+            message: expect.stringMatching(/between monthly and yearly/),
+        });
         expect(monthly.subscription.product_id).toBe(PLUS);
         const { payer, groupId, subscription } = await familyOnPlan({ product: PRO_FAMILY });
         await expect(billing.changeGroupPlan(payer, groupId, PRO_YEARLY)).rejects.toMatchObject({
