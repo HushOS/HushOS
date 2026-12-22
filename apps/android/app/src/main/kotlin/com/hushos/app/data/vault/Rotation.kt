@@ -317,7 +317,6 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, spares
         epochs[at.second] = kept.epoch
         previous[at.second] = kept.previousEpoch to kept.previousKey
     }
-    var done = 0
     val cursor = WorkCursor()
     // What couldn't be sealed again here, and what is below it, which waits for its folder's new key.
     val damaged = HashSet<String>()
@@ -538,7 +537,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, spares
                         if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This change was not signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
                         applied += kept.size
-                        done += kept.size
+                        spares.done += kept.size
                         landed.addAll(kept)
                         // A node the server refused (or left out) keeps the key it holds there.
                         unstage(ids.filter { it !in kept })
@@ -573,7 +572,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, spares
                 }
                 throw stopped
             }
-            progress(done)
+            progress(spares.done)
             // What didn't open for want of a page: the others have their keys, and the change goes on from here once it is read.
             if (spares.wanted) throw KeptWanted()
             if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in landed })) throw if (newer) NewerFormat() else RotationStuck()
@@ -590,7 +589,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, spares
     nodes.forgetRows()
     // Every node is under the new keys now: no child is left wrapped under a previous one.
     rotatedKeys.entries.removeIf { (at, kept) -> at.first == ws && kept.root == rootId }
-    return RotationResult(done, skipped.toList())
+    return RotationResult(spares.done, skipped.toList())
 }
 
 /*

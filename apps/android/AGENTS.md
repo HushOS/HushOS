@@ -597,7 +597,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - A page of work that took no new keys is passed, as on the iPhone (`WorkCursor`): what doesn't open, or can't be tried yet, comes first in the work for good, and starting over there would hide everything after it. Four rounds of the whole work with nothing applied end the walk (`RotationStuck`).
     - Test: `DamagedItemTest`.
     - The family's walk uses the same cursor: a page the server refuses whole hides nothing after it (`FamilyWalksTest`).
-- Nothing is called broken before every key it and its folder have had was tried (`KeptSpares`, the core's `KeptKeys`), in both walks. What the server kept is read once for a change, when the first thing in it doesn't open, outside its locks (`KeptWanted` leaves them).
+- Nothing is called broken before every key it and its folder have had was tried (`KeptSpares`, the core's `KeptKeys`), in both walks. What the server kept is read once for a change, when the first thing in it doesn't open, outside its locks (`KeptWanted` leaves them). Which pages count as everything, and how many are asked for at once, is as on the iPhone (`KeptSpares`). What a change did before it left its locks is counted on (`KeptSpares.done`, `leftOut`).
 - A batch goes in parts of at most 4 MiB, each node whole (`rotationParts`), in both walks. Each part is settled as it lands.
     - Test: `RotationPartsTest`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
@@ -606,6 +606,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - A `stale` move is listed again and wrapped once more; a restore is said, and the Trash read again.
     - Test: `MovesTest`.
 - **Every move, restore to the top folder and rename names the change number of the row its key came from** (`Vault.seen`), only when that row's own envelope opens to the key held. A swapped key has the epoch of the one it replaced, so a number read beside a key opened earlier could have the server drop the only copy of the right one. Not sure, it names none, and what it replaces is kept.
+    - A new version's name goes only under the key its file's row has when the completion is answered (`finishLanded`): after a lost answer that can be another one than the upload began with.
 - Test: `RotationRaceTest`. FakeDrive judges each node; `rekeyedElsewhere` and `beforeRotationSend` stand in for the other device.
 
 ### Kept keys and names

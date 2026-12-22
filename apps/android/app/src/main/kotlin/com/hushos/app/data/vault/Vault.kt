@@ -476,6 +476,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val keptRunning: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* What the passes take the time from; tests set it. */
     internal var keptNow: () -> Long = System::currentTimeMillis
+    /* How long a key change rests when the server has answered too many questions about what is kept. */
+    internal var keptRest = 10_000L
     /* The identity in use and the earlier ones, opened once and kept until forgotten (see OpenedIdentities). */
     private val ownIdentities = OpenedIdentities(
         open = {
@@ -1480,7 +1482,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress, spares = spares) else null
                     val own = rotateSubtree(item, progress, spares) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
                     if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
-                    if (before == null) own else RotationResult(before.done + own.done, (before.skipped + own.skipped).distinct())
+                    // Each counts all the goes at it so far (`KeptSpares.done`).
+                    if (before == null) own else RotationResult(own.done, (before.skipped + own.skipped).distinct())
                 } catch (stopped: Exception) {
                     if (unnoted) unnotedStops.add(ws to item.id)
                     throw stopped
@@ -2863,14 +2866,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * replaced, so a row read since can have another. Null then, and what is replaced is kept for a look. Null in someone's
      * share: only a drive's own people are told what changed there, and the server refuses a number from anyone else.
      */
-    internal fun seen(node: NodeView, key: ByteArray?): Int? {
+    internal fun seen(node: NodeView, key: ByteArray): Int? {
         val seq = node.changeSeq?.takeIf { it > 0 } ?: return null
-        val ws = node.workspaceId
-        if (isFamilyWorkspace(ws)) return seq.takeIf { runCatching { areaLedger.holdsKeyOf(ws, servedKey(node)) }.getOrDefault(false) }
-        if (!ws.equals(workspaceId, ignoreCase = true) || key == null) return null
-        val ctx = NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch)
-        return seq.takeIf { runCatching { nodeOpen(ctx, parentKeyFor(node), base64urlDecode(node.keyEnvelope)).contentEquals(key) }.getOrDefault(false) }
+        if (!isFamilyWorkspace(node.workspaceId) && !node.workspaceId.equals(workspaceId, ignoreCase = true)) return null
+        return seq.takeIf { rowKey(node)?.contentEquals(key) == true }
     }
+
+    /* The key this very row's envelope opens to; null where that can't be told here. In a family folder, the ledger's, while it is this row's. */
+    private fun rowKey(node: NodeView): ByteArray? = runCatching {
+        val ws = node.workspaceId
+        if (isFamilyWorkspace(ws)) return if (areaLedger.holdsKeyOf(ws, servedKey(node))) areaLedger.nodeKey(ws, node.id)?.key else null
+        nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))
+    }.getOrNull()
 
     private fun sealRecord(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened {
         val id = item.id
@@ -2892,7 +2899,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* A node's key wrapped under a new parent's; both in one workspace, or the envelope would name the wrong one. */
     private fun rewrap(item: Opened, parent: Opened): DriveApi.Rewrapped {
         // The key this row's own envelope holds, under another folder: the same key, and said so. Otherwise neither is.
-        val seen = seen(item.node, nodes.key(item))
+        // In a family folder that is the key the ledger wraps, below.
+        val held = if (isFamilyWorkspace(item.node.workspaceId)) areaLedger.nodeKey(item.node.workspaceId, item.id)?.key else nodes.key(item)
+        val seen = held?.let { seen(item.node, it) }
         fun wrapped(envelope: ByteArray) = DriveApi.Rewrapped(parent.node.keyEpoch, base64urlEncode(envelope), item.node.keyEpoch, seen, sameKey = seen != null)
         if (!parent.node.workspaceId.equals(item.node.workspaceId, ignoreCase = true)) throw ApiError(400, "Move it within one drive.")
         // The key choke point of a move: a family folder's item is re-wrapped by the ledger, under a parent rooted at the
@@ -3669,22 +3678,30 @@ class Vault(internal val context: Context, val api: DriveApi) {
             return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
         }
         var final = metadata
+        var key = nodeKey
         if (replacing != null && !keepName) {
             // The name is signed again only while the family write still stands (its reply gate, before anything is sealed).
             synchronized(familyCopiesLock) { requireWriteStands(ws) }
             // A new version has a new size and date; the sealed metadata says so too, as the lists read it.
             final = metadata.copy(mime = mime ?: metadata.mime, size = size, modified = modified)
+            // An answer that took its time (the first one lost) can name the file after a key change: a name under the key from
+            // before it would open for nobody, so it goes under the one the file has now.
+            val now = rowKey(node)
+            if (if (now != null) !now.contentEquals(nodeKey) else node.keyEpoch != replacing.node.keyEpoch) {
+                val served = if (isFamilyWorkspace(ws)) openListed(node) else open(node, replace = true)
+                key = if (isFamilyWorkspace(ws)) writableKey(served) else nodes.key(served) ?: throw ApiError(500, "Node not opened")
+            }
             val next = node.metadataVersion + 1uL
-            val sealed = metadataSeal(MetadataContext(ws, nodeId, next), nodeKey, final)
+            val sealed = metadataSeal(MetadataContext(ws, nodeId, next), key, final)
             // The rename's answer carries no version (packages/db renameNode returns the node's own columns): the version
             // the completion landed is kept on the row.
             val completed = node.currentVersion
             node = api.rename(nodeId, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed), signMetadata(ws, nodeId, NodeKind.FILE, next, sealed, keptName),
-                changeSeq = seen(node, nodeKey))
+                changeSeq = seen(node, key))
             if (node.currentVersion == null) node = node.copy(currentVersion = completed)
         }
         // Told once it has landed, wherever it was started from (the app, a transfer job, Files writing a file back).
-        return adoptWritten(node, nodeKey, final, ws, nodeId).also {
+        return adoptWritten(node, key, final, ws, nodeId).also {
             if (replacing != null) SavedHere.note(it.node)
             foldersChanged(listOf(it.node.parentId))
         }

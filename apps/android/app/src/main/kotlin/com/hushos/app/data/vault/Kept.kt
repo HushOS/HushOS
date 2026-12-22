@@ -305,6 +305,10 @@ private fun Vault.settle(page: KeptPage, ws: String, pass: KeptWalk, budget: Kep
             pass.tried.remove(verdict.id.lowercase())
             pass.moved = true
             return false
+        } catch (error: Exception) {
+            // Nor when its confirmation got no answer: the pass ends there, and the next asks again.
+            pass.tried.remove(verdict.id.lowercase())
+            throw error
         }
     }
     return true
@@ -605,7 +609,7 @@ internal class KeptWanted : Exception()
  */
 internal class KeptSpares : AutoCloseable {
     private var drive: List<KeptKeys>? = null
-    /* Every page of the drive's was read, so no item's own has more. */
+    /* Every page of the drive's was read, and judged to its end, so no item's own has more. */
     private var whole = false
     /*
      * An item as a row of it was, and null for one whose row isn't at hand. What was read of it before someone changed it says
@@ -623,11 +627,14 @@ internal class KeptSpares : AutoCloseable {
     val wanted get() = wantsDrive || wantsOwn.isNotEmpty()
     /* Whom the change's items were sealed again without, and why, over every go at it: a later one never sees those items again. */
     val leftOut = LinkedHashSet<String>()
+    /* How many items the server took their new keys of, over every go at it, for the same reason. */
+    var done = 0
 
     /* What may open `node`, which doesn't by itself; null when it has to be read first. */
     fun around(node: NodeView): List<KeptKeys>? {
         val pages = drive ?: run { wantsDrive = true; return null }
-        return if (whole) pages else pagesOf(asked(node), node.parentId?.let { asked(it) })
+        val folder = node.parentId?.let { asked(it) }
+        return if (whole) read(asked(node), folder) + pages else pagesOf(asked(node), folder)
     }
 
     /* The item's own page first, and what else was read; null when that page has to be read first. */
@@ -637,7 +644,12 @@ internal class KeptSpares : AutoCloseable {
         val items = asked.filterNotNull()
         val unread = items.filter { it !in own }
         if (unread.isNotEmpty()) { wantsOwn.addAll(unread); return null }
-        return items.mapNotNull { own[it] } + drive.orEmpty()
+        return read(*asked) + drive.orEmpty()
+    }
+
+    /* What was read of these by themselves, as they are first: judged with the larger allowance, so it can hold a key the drive's pages don't. */
+    private fun read(vararg asked: Asked?): List<KeptKeys> = asked.filterNotNull().flatMap { item ->
+        own.entries.filter { it.key.id == item.id }.sortedBy { it.key != item }.mapNotNull { it.value }
     }
 
     fun load(vault: Vault, workspaceId: String, root: String) {
@@ -648,11 +660,14 @@ internal class KeptSpares : AutoCloseable {
             val found = ArrayList<KeptKeys>()
             try {
                 var after: String? = null
+                // A page of several items the judge had too few tries for says so of each: one of them may have a key left on it.
+                var judged = true
                 for (n in 0 until MOST) {
-                    val page = vault.keptPage(ws, after = after)
+                    val page = readPage(vault, ws, after = after)
                     found.add(page.judged)
+                    judged = judged && page.judged.verdicts().none { (it.answer as? KeptAnswer.Wait)?.reason == KeptWait.ALONE }
                     after = page.nextCursor
-                    if (after == null) { whole = true; break }
+                    if (after == null) { whole = judged; break }
                 }
             } catch (error: Exception) {
                 if (!nothingThere(error)) { found.forEach { it.close() }; throw error }
@@ -661,14 +676,24 @@ internal class KeptSpares : AutoCloseable {
             }
             drive = found
         }
-        for (item in wantsOwn.toList()) readOwn(vault, ws, item)
+        // Some at a time: what they open goes out before more is asked for, and the walk asks again for the rest.
+        for (item in wantsOwn.take(AT_ONCE)) readOwn(vault, ws, item)
         wantsDrive = false
         wantsOwn.clear()
     }
 
     private fun readOwn(vault: Vault, ws: String, item: Asked) {
         if (item in own) return
-        own[item] = try { vault.keptPage(ws, item = item.id).judged } catch (error: Exception) { if (nothingThere(error)) null else throw error }
+        own[item] = try { readPage(vault, ws, item = item.id).judged } catch (error: Exception) { if (nothingThere(error)) null else throw error }
+    }
+
+    /* A page, after a rest where too many were asked for in a minute: what was read before it stays, so the walk gets through however many there are. */
+    private fun readPage(vault: Vault, ws: String, after: String? = null, item: String? = null): KeptPage {
+        repeat(RESTS) {
+            try { return vault.keptPage(ws, after, item) } catch (error: ApiError) { if (error.status != 429) throw error }
+            Thread.sleep(vault.keptRest)
+        }
+        return vault.keptPage(ws, after, item)
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */
@@ -681,6 +706,10 @@ internal class KeptSpares : AutoCloseable {
 
     companion object {
         private const val MOST = 25
+        /* The items read by themselves between two batches; the server answers 120 such questions a minute. */
+        private const val AT_ONCE = 40
+        /* With `keptRest`, longer than the minute the server counts in. */
+        private const val RESTS = 8
     }
 }
 

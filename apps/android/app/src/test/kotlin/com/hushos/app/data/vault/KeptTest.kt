@@ -14,6 +14,7 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.keptInFront
 import com.hushos.app.data.linkUnder
 import com.hushos.app.data.movedBy
+import com.hushos.app.data.rekeyedBy
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.renamedBy
 import com.hushos.app.data.worded
@@ -238,6 +239,8 @@ class KeptTest {
         val changed = vault.rotate(vault.item(a)!!)
         assertEquals(listOf(listOf(a)) to setOf(listOf(f), listOf(g)), server.rotationBatches.take(1) to server.rotationBatches.drop(1).toSet())
         assertEquals(1, changed.skipped.size)
+        // And what it had applied by then is still counted.
+        assertEquals(3, changed.done)
         assertEquals(listOf("A", "f.txt", "g.txt"), names(a, f, g))
     }
 
@@ -486,6 +489,29 @@ class KeptTest {
     }
 
     /*
+     * A file whose right key wasn't on the page of several items, which said it stops short, in its folder's key change; and the
+     * server says once that too many questions were asked. The file's own page is read after a rest, and opens it. Fails if a page
+     * that stops short counts as all there is, or if the change ends at the refusal.
+     */
+    @Test
+    fun whatThePageOfSeveralHadNoRoomForIsReadByItself() {
+        vault.listChildren(server.root)
+        server.movedBy(carol, f, a, Wrapped.Garbage)
+        server.movedBy(carol, g, b)
+        shelf.crowded = true
+        vault.keptRest = 1
+        var refused = false
+        listening { _, path, _ ->
+            if (!refused && path.last() == "kept" && shelf.asked.isNotEmpty()) { refused = true; 429 to JSONObject().put("message", "Too many requests") } else null
+        }
+        vault.rotate(vault.item(a)!!)
+        assertTrue(refused)
+        assertEquals(listOf("page:", "item:$f"), shelf.asked.filter { it != "item:$a" })
+        assertFalse(server.running(a))
+        assertEquals(listOf("A", "f.txt"), names(a, f))
+    }
+
+    /*
      * A name with a field this app can't show (a later app's, or a careless one's): the judge and the web read it, so a key change
      * goes through it, and it says word for word what it did. Fails if the change stops at a name it can't show, for good, or
      * writes it again in its own words.
@@ -589,6 +615,23 @@ class KeptTest {
         assertTrue(shelf.isEmpty)
     }
 
+    /*
+     * A new version's completion loses its answer, and another device gives the file new keys before it is asked again. The name
+     * goes with the new version under the key the file has by then. Fails if it goes under the one the version was begun with: the
+     * file would have no name anyone can open.
+     */
+    @Test
+    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() {
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
+        var lost = false
+        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.rekeyedBy(carol, f) } } }
+        vault.upload(file, "f.txt", "text/plain", a, vault.item(f)!!)
+        assertTrue(lost)
+        assertEquals("f.txt" to 10uL, server.record(f).let { it.name to it.size })
+        assertEquals(server.node(f).changeSeq, vault.item(f)!!.node.changeSeq)
+    }
+
     // Asking no more than it has to.
 
     /* Nothing opens the item: what is kept stays, and it isn't asked about again until something in the drive changes, the app opened again or not. */
@@ -668,6 +711,20 @@ class KeptTest {
     @Test
     fun aConfirmThatFailsIsAskedAgainAtTheNextLook() {
         server.movedBy(carol, f, b)
+        listening { _, path, _ -> if (path.last() == "confirm") 500 to JSONObject().put("message", "Broken") else null }
+        look()
+        assertFalse(shelf.isEmpty)
+        listening { _, _, _ -> null }
+        look()
+        assertTrue(shelf.isEmpty)
+    }
+
+    /* The same for an item read by itself. Fails if it counts as tried before its confirm was answered: the next look goes by it. */
+    @Test
+    fun aConfirmThatFailsForAnItemReadAloneIsAskedAgain() {
+        server.movedBy(carol, f, b)
+        server.movedBy(carol, g, a)
+        shelf.crowded = true
         listening { _, path, _ -> if (path.last() == "confirm") 500 to JSONObject().put("message", "Broken") else null }
         look()
         assertFalse(shelf.isEmpty)
@@ -764,9 +821,12 @@ class KeptTest {
     fun aPageTooMuchAtOnceIsTakenApartHere() {
         repeat(143) { server.movedBy(carol, f, a, Wrapped.Garbage) }
         repeat(143) { server.movedBy(carol, a, b, Wrapped.Swapped(randomBytes(32u))) }
+        // Up to the folder's key change, which reads for itself.
+        var asked: List<String>? = null
+        listening { _, path, _ -> if (asked == null && path.last() == "rotation") asked = shelf.asked.toList(); null }
         look()
-        assertEquals("page:", shelf.asked.first())
-        assertFalse("item:$f" in shelf.asked)
+        assertEquals("page:", asked!!.first())
+        assertFalse("item:$f" in asked!!)
         assertEquals(listOf("A"), names(a))
         repeat(2) { look() }
         assertEquals(listOf("f.txt"), names(f))

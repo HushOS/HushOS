@@ -9,6 +9,7 @@ import com.hushos.app.data.addedBy
 import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.linkUnder
 import com.hushos.app.data.movedBy
+import com.hushos.app.data.rekeyedBy
 import com.hushos.app.data.renamedBy
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.RestoredItem
@@ -165,6 +166,58 @@ class KeptFamilyTest {
         assertEquals(server.node(deep).keyEpoch, epoch)
         linkSecretOpen(LinkContext(family.workspaceId, deep, epoch.toULong(), link), server.keyOf(deep), base64urlDecode(secret))
         assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /*
+     * The same for a link that comes once every page of what is kept was read, on a file those pages open: the file's own page
+     * has the link's key, and they don't. Fails if that page is read and its keys not tried: the link ends for good.
+     */
+    @Test
+    fun aLinkMadeOnceTheDriveWasReadStandsAfterAKeyChange() {
+        letShare()
+        for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        phone.vault.createLink(phone.vault.item(family.workspaceId, deep)!!, null, null)
+        val made = server.linksMade.single()
+        val link = made.getString("linkId")
+        val other = randomBytes(32u)
+        server.movedBy(dave, deep, sub, Wrapped.Garbage)
+        // A phone that never opened the file.
+        phone = family.phone()
+        accepted()
+        var late = false
+        server.dropReply = { _, path ->
+            if (!late && path.endsWith("/kept") && shelf.asked.last().startsWith("page:")) {
+                late = true
+                server.movedBy(dave, deep, sub, Wrapped.Swapped(other))
+                server.rotationLinks[deep] = mutableListOf(server.linkUnder(other, deep, link).put("record", made.get("record")))
+                server.movedBy(dave, deep, sub, Wrapped.Garbage)
+            }
+            false
+        }
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
+        assertTrue(late)
+        val (secret, epoch) = server.linksNow.getValue(link)
+        assertEquals(server.node(deep).keyEpoch, epoch)
+        linkSecretOpen(LinkContext(family.workspaceId, deep, epoch.toULong(), link), server.keyOf(deep), base64urlDecode(secret))
+    }
+
+    /*
+     * A new version whose completion lost its answer, the file given new keys before it was asked again: named under those, and a
+     * key that isn't the row's never said to be. Fails if the name goes under the key from before, with the row's number: the
+     * server would drop the last name that opens.
+     */
+    @Test
+    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() {
+        for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        val held = phone.vault.item(family.workspaceId, deep)!!
+        val key = server.keyOf(deep)
+        assertEquals(listOf(held.node.changeSeq, null), listOf(key, randomBytes(32u)).map { phone.vault.seen(held.node, it) })
+        val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
+        var lost = false
+        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.rekeyedBy(dave, deep) } } }
+        phone.vault.upload(file, "Packing.txt", "text/plain", sub, held)
+        assertTrue(lost)
+        assertEquals("Packing.txt" to 10uL, server.record(deep).let { it.name to it.size })
     }
 
     /* An honest move is confirmed under the ledger's keys, and a key that opens for nobody put back. */

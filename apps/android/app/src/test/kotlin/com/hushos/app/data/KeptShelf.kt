@@ -27,6 +27,8 @@ class KeptShelf {
     var page = 200
     /* Every answer is said to leave something out. */
     var cut = false
+    /* Pages of several items have no room for the keys kept of them: each has to be asked for by itself. */
+    var crowded = false
     /* Pages asked for and confirms sent, in order: what each named. */
     val asked = ArrayList<String>()
     val confirmed = ArrayList<List<Pair<String, Int>>>()
@@ -72,8 +74,8 @@ class KeptShelf {
             runCatching { node(key.row.getString("parentId")) }.getOrNull()?.takeIf { it.keyEpoch == key.row.getLong("parentKeyEpoch") }
         }
         val folders = (ids.flatMap { above(node(it)) } + former.flatMap { above(it) + it }).map { it.id }.distinct().filter { it !in ids }
-        return JSONObject().put("items", JSONArray(ids.map { view(node(it)) })).put("above", JSONArray(folders.map { view(node(it)) }))
-            .put("steps", JSONArray(if (ids.isEmpty()) emptyList<JSONObject>() else steps.values)).put("cut", cut).put("nextCursor", next ?: JSONObject.NULL)
+        return JSONObject().put("items", JSONArray(ids.map { id -> view(node(id)).also { if (crowded && item == null) it.put("keys", JSONArray()) } })).put("above", JSONArray(folders.map { view(node(it)) }))
+            .put("steps", JSONArray(if (ids.isEmpty()) emptyList<JSONObject>() else steps.values)).put("cut", cut || (crowded && item == null)).put("nextCursor", next ?: JSONObject.NULL)
     }
 
     /* POST …/kept/confirm. */
@@ -154,6 +156,19 @@ fun FakeDrive.addedBy(who: String, folder: String, key: ByteArray, name: String,
 fun FakeDrive.linkUnder(key: ByteArray, node: String, id: String): JSONObject = node(node).let {
     JSONObject().put("id", id).put("hasPassword", false).put("kdfVersion", JSONObject.NULL)
         .put("secretEnvelope", linkCreate(LinkContext(it.workspaceId, node, it.keyEpoch.toULong(), id), key, null).secretEnvelope)
+}
+
+/* `id` given new keys by another device's key change, its name with them. */
+fun FakeDrive.rekeyedBy(who: String, id: String) = write {
+    val (node, name, fresh) = Triple(node(id), record(id), randomBytes(32u))
+    val parent = node(node.parentId!!)
+    node.keyEpoch += 1
+    node.parentKeyEpoch = parent.keyEpoch
+    node.keyEnvelope = base64urlEncode(nodeWrap(NodeKeyContext(node.workspaceId, id, parent.id, parent.keyEpoch.toULong(), node.keyEpoch.toULong()), keyOf(parent.id), fresh))
+    node.metadataEnvelope = base64urlEncode(metadataSeal(MetadataContext(node.workspaceId, id, node.metadataVersion.toULong()), fresh, name))
+    node.signer = who
+    node.signature = ""
+    node
 }
 
 /* `count` files in `folder`, each moved by someone else since, whose ids come before every other's: that many kept items at the front. */
