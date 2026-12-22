@@ -415,7 +415,9 @@ describe('Remove location and camera details', () => {
         );
         // A new file by default, named before anything is made.
         expect(screen.getByRole('radio', { name: 'Save as a new file' })).toBeChecked();
-        expect(screen.getByText(/“IMG_0001 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+        expect(
+            screen.getByText(/“IMG_0001 \(cleaned\)\.jpg”, saved beside the original/),
+        ).toBeVisible();
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
@@ -647,7 +649,7 @@ describe('Remove location and camera details', () => {
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'No network. “IMG_0001 (cleaned).jpg” is still in the folder. Delete it if you don’t need it.',
+            'No network. “IMG_0001 (cleaned).jpg” is still in the folder.',
         );
     });
 
@@ -757,7 +759,9 @@ describe('Remove location and camera details', () => {
             await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
         );
         expect(screen.queryByRole('radio')).toBeNull();
-        expect(screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+        expect(
+            screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, saved beside the original/),
+        ).toBeVisible();
     });
 });
 
@@ -962,7 +966,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                         ? [
                               {
                                   type: 'warning',
-                                  title: 'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+                                  title: '“IMG_0001 (cleaned).jpg” may have been shared, so it was kept. Check who can open it.',
                                   timeout: 0,
                               },
                           ]
@@ -993,7 +997,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             expect(said.mock.calls.map(([notice]) => notice)).toEqual([
                 {
                     type: 'warning',
-                    title: 'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+                    title: '“IMG_0001 (cleaned).jpg” may have been shared, so it was kept. Check who can open it.',
                     timeout: 0,
                 },
             ]);
@@ -1017,11 +1021,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                 sending();
                 await settled();
                 expect(said.mock.calls.map(([notice]) => notice.title)).toEqual(
-                    left
-                        ? [
-                              '“IMG_0001 (cleaned).jpg” is still in the folder. Delete it if you don’t need it.',
-                          ]
-                        : [],
+                    left ? ['“IMG_0001 (cleaned).jpg” is still in the folder.'] : [],
                 );
             }
             said.mockRestore();
@@ -1066,7 +1066,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         answer(() => Promise.reject(new TypeError('Failed to fetch')));
         await shareCleaned();
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'HushOS couldn’t tell whether “IMG_0001 (cleaned).jpg” was shared, so it was kept. Check who can open it.',
+            '“IMG_0001 (cleaned).jpg” may have been shared, so it was kept. Check who can open it.',
         );
         expect(cleaned.remove).not.toHaveBeenCalled();
     });
@@ -1082,7 +1082,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         answer(refused);
         await shareCleaned();
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'Changed since. “IMG_0001 (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.',
+            'Changed since. “IMG_0001 (cleaned).jpg” was changed or shared meanwhile, so it was kept.',
         );
     });
 
@@ -1105,7 +1105,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'Location and camera details can’t be removed from “IMG_0001” now, so nothing was shared. Turn the option off to share it as it is.',
+            'Nothing was shared: “IMG_0001” can’t be cleaned now. Turn the option off to share it with its details.',
         );
         fireEvent.click(screen.getByRole('button', { name: /New link/ }));
         await new Promise((resolve) => setTimeout(resolve, 20));

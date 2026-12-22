@@ -156,7 +156,9 @@ test('a grantee past the limit is told who can clear it, and the owner isn’t h
     const refused = {
         code: 'owner-first',
         status: 409,
-        message: expect.stringContaining('until its owner or a family manager opens'),
+        message: expect.stringContaining(
+            'owner or a family manager needs to open the latest HushOS',
+        ),
     };
     await expect(move(carol, doc.id, shared)).rejects.toMatchObject(refused);
     await expect(rename(carol, { ...doc, kind: 'folder' })).rejects.toMatchObject(refused);

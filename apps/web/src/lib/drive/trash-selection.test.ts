@@ -85,7 +85,7 @@ test('Undo pressed once its session is over, by the same person, says where the 
     world.session++;
     shown()[0]!.actionProps!.onClick();
     expect(shown()).toMatchObject([
-        { title: 'Still in Trash', description: 'Restore it from there.', actionProps: undefined },
+        { title: 'Still in Trash', description: undefined, actionProps: undefined },
     ]);
     expect(world.sent).toEqual(['trash taxes']);
 });

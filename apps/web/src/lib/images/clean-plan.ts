@@ -61,16 +61,15 @@ export function cleanPlan(node: DriveNode): CleanPlan | null {
  * missing): nothing is shared, least of all the photo as it is. Only switching the option off does that.
  */
 export const CLEAN_GONE = (name: string) =>
-    `Location and camera details can’t be removed from “${name}” now, so nothing was shared. Turn the option off to share it as it is.`;
+    `Nothing was shared: “${name}” can’t be cleaned now. Turn the option off to share it with its details.`;
 
 /* A copy that wasn't shared, and why it is still there (its clean-up is the guarded one, removeUnsharedCopy). */
 export const COPY_CHANGED = (name: string) =>
-    `“${name}” was changed or shared by someone else meanwhile, so it was kept.`;
-export const COPY_LEFT = (name: string) =>
-    `“${name}” is still in the folder. Delete it if you don’t need it.`;
+    `“${name}” was changed or shared meanwhile, so it was kept.`;
+export const COPY_LEFT = (name: string) => `“${name}” is still in the folder.`;
 /* Its share or link went out and no answer says whether it was made: the copy stays, since it may be. */
 export const COPY_UNKNOWN = (name: string) =>
-    `HushOS couldn’t tell whether “${name}” was shared, so it was kept. Check who can open it.`;
+    `“${name}” may have been shared, so it was kept. Check who can open it.`;
 
 /* What stopped it left a copy behind, and these words say so: said even once the sheet has closed. */
 export class CopyKept extends Error {}

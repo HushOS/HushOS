@@ -194,9 +194,9 @@ export function personalPlanEnding(
     if (standing === 'live')
         return `Your ${name} plan ends when ${when}, and the unused days are refunded.`;
     if (standing === 'payment-failed')
-        return `Your ${name} plan, whose payment didn’t go through, ends when ${when}. Nothing is refunded: no part of it is in use.`;
+        return `Your ${name} plan, unpaid, ends when ${when}. Nothing is refunded.`;
     if (standing === 'paused')
-        return `Your paused ${name} plan ends when ${when}. Nothing is refunded: no part of it is in use.`;
+        return `Your paused ${name} plan ends when ${when}. Nothing is refunded.`;
     return null;
 }
 
@@ -305,7 +305,7 @@ export function familyOffers(
  * said the same way on the pricing page and on Plans. "Storage", never "pool", in what people read.
  */
 export const FAMILY_POOL_LINE =
-    'A family’s storage covers everyone’s own files and the family folders. Each person’s own files stay private to them.';
+    'A family’s storage covers everyone’s files. Each person’s own files stay private to them.';
 
 /*
  * The pricing page's lede. "Nothing else" holds only while no family plan is

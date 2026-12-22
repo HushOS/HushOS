@@ -449,9 +449,6 @@ function RecentView({ page }: { page: RecentPage }) {
                     <p className="px-6 text-center text-xl font-bold text-accent-foreground">
                         Drop to add to “My files”
                     </p>
-                    <p className="text-sm text-accent-foreground">
-                        Files and whole folders both work.
-                    </p>
                 </div>
             )}
             <PageHeader

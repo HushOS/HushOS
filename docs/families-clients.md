@@ -47,7 +47,7 @@ A relaunch finishes from the joins record. Nobody compares words to join.
     - each file is downloaded at the version read and uploaded under the destination's keys, with `moveOf` on begin;
     - the server deletes the source in the transaction that completes the upload. Nothing goes to the Trash, and a source that changed fails `stale` and stays;
     - a folder is made at the destination, its files moved one by one, and the source folder goes to the Trash once it holds only folders. It is never purged.
-- A completion refused because a key change reached the file while its parts went up (409 `conflict` with `data.conflicted`, a late `rotating` or `stale`) is waited out: aborted, and sealed afresh. The wait gives up after half an hour, and its row says "Finishing a key change…" meanwhile.
+- A completion refused because a key change reached the file while its parts went up (409 `conflict` with `data.conflicted`, a late `rotating` or `stale`) is waited out: aborted, and sealed afresh. The wait gives up after half an hour, and its row says "Updating this folder…" meanwhile.
 
 ### New family folder
 
@@ -68,7 +68,7 @@ A key change carried through a folder, node by node, with the core's `rotate_nod
 
 - **Invite** (route 11): the client picks the invitation's id, a fresh lowercase UUID. The core signs the statement (`invitation_sign`) with roles `[members]` or none and an expiry of now + 7 days in whole seconds, worked out once per send; the server takes it within five minutes of its own. `SyncFirst` syncs the family once in its turn and signs again.
 - **Let them in** opens a dialog once this device has checked what the invitation gives (the core's `invited_roles`, with the inviter's ML-DSA key from route 6). It says "{first} will manage the family." only when the statement gives `members`. A check that couldn't be made says so, with Try again, and Let them in waits for one that succeeded.
-- The roles the dialog showed are held to. An admission whose member list gives the newcomer other roles is never written or sent, a kept one from an earlier press included, and is said as "What {first}’s invitation gives has changed. Open Let them in again."
+- The roles the dialog showed are held to. An admission whose member list gives the newcomer other roles is never written or sent, a kept one from an earlier press included, and is said as "{first}’s invitation changed. Open Let them in again."
 - A statement that doesn't check out gives nothing: a plain member, logged, and nothing said to the person.
 - Admitting, in this order:
     1. The newcomer is pinned first-seen (`firstSeen: "family"`). A changed account goes to the changed-account steps.

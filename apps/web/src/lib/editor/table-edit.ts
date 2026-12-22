@@ -127,9 +127,9 @@ export type TableFile = { format: TextFormat; dialect: TableDialect };
 /* What the grid says of a formula-looking cell. */
 export const FORMULA_WORDS = 'Other spreadsheet apps may run this as a formula.';
 /* What the editor says of a row's or a column's move that would take the table past them (rowMoveFits, columnMoveFits). */
-export const MOVE_TOO_LARGE_WORDS = 'This can’t be moved there. The table would be too large.';
+export const MOVE_TOO_LARGE_WORDS = 'The table would be too large.';
 /* What the editor says when a table is past its limits. */
-export const TOO_LARGE_WORDS = 'This table is too large to show as a table. Edit it as text.';
+export const TOO_LARGE_WORDS = 'Too large for a table. Edit it as text.';
 
 type Kind = { named: true; tab: boolean } | { named: false; sniffed: boolean };
 

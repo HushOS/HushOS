@@ -8,7 +8,6 @@ import { EXTRACT_LIMITS, type LeftReason } from './plan';
  */
 
 const DAMAGED = 'This archive is damaged, or isn’t something HushOS can read.';
-const ON_COMPUTER = 'Download it to extract it on your computer.';
 
 /* Why a run was refused or stopped, by the code the worker or the plan gave. */
 export const extractRefusals: Record<string, string> = {
@@ -19,18 +18,17 @@ export const extractRefusals: Record<string, string> = {
     size: DAMAGED,
     short: DAMAGED,
     local: DAMAGED,
-    'too-many-entries': `This archive has more than ${EXTRACT_LIMITS.entries.toLocaleString('en-US')} items, too many to extract here. ${ON_COMPUTER}`,
-    'too-large': `This archive expands to more than ${formatBytes(EXTRACT_LIMITS.totalBytes)}, too much to extract here. ${ON_COMPUTER}`,
-    ratio: 'An item in this archive expands far more than ordinary files do, which is how some zip bombs work. HushOS won’t extract it.',
-    method: `This archive uses a kind of compression HushOS can’t open. ${ON_COMPUTER}`,
-    encryption: `This archive uses a kind of encryption HushOS can’t open. ${ON_COMPUTER}`,
-    'too-many-folders': `This archive makes more than ${EXTRACT_LIMITS.folders.toLocaleString('en-US')} folders, too many to extract here. ${ON_COMPUTER}`,
+    'too-many-entries': `This archive has over ${EXTRACT_LIMITS.entries.toLocaleString('en-US')} items, too many to extract here.`,
+    'too-large': `This archive expands to over ${formatBytes(EXTRACT_LIMITS.totalBytes)}, too much to extract here.`,
+    ratio: 'This may be a zip bomb, so HushOS won’t open it.',
+    method: 'HushOS can’t open this archive. Download it instead.',
+    encryption: 'HushOS can’t open this archive. Download it instead.',
+    'too-many-folders': `This archive has over ${EXTRACT_LIMITS.folders.toLocaleString('en-US')} folders, too many to extract here.`,
     empty: 'Nothing in this archive can be extracted.',
     password: 'This archive needs its password.',
     'wrong-password': 'That password doesn’t open this archive.',
-    'password-unproven': 'An item didn’t open with that password. It may be wrong: try again.',
-    'too-deep-here':
-        'This folder is too deep to extract this archive into. Extract it into a folder nearer the top.',
+    'password-unproven': 'That password didn’t open an item. Check it and try again.',
+    'too-deep-here': 'This folder is too deep. Extract it nearer the top.',
 };
 
 export const extractWords = {
@@ -44,10 +42,10 @@ export const extractWords = {
         }, ${formatBytes(total)}`,
     leftOut: (count: number) =>
         count === 1
-            ? '1 item won’t be extracted: a link, a special file or a path outside the folder.'
-            : `${count.toLocaleString('en-US')} items won’t be extracted: links, special files or paths outside the folder.`,
+            ? '1 item won’t be extracted: a link, a special file or an unsafe path.'
+            : `${count.toLocaleString('en-US')} items won’t be extracted: links, special files or unsafe paths.`,
     large: (total: number) =>
-        `This archive expands to ${formatBytes(total)}. Extracting it takes a while and uses that much of your storage.`,
+        `Extracting takes a while and uses ${formatBytes(total)} of your storage.`,
     password: 'Password',
     passwordNeeded: 'This archive needs its password.',
     wrongPassword: 'That password doesn’t open this archive.',

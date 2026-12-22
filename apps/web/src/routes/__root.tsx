@@ -141,10 +141,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     shellComponent: RootDocument,
     component: Outlet,
     notFoundComponent: () => (
-        <StatusPage
-            title="This page doesn’t exist."
-            description="The link may be out of date, or the page may have moved."
-        />
+        <StatusPage title="This page doesn’t exist." description="The page may have moved." />
     ),
     errorComponent: ({ error, reset }) =>
         error instanceof MissingFile ? (
@@ -160,7 +157,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         ) : (
             <StatusPage
                 title="Something went wrong."
-                description="Nothing about your account changed. Try again, and if it keeps happening, reload the page."
+                description="Try again, or reload the page."
                 action={
                     <Button onClick={reset} variant="outline">
                         Try again

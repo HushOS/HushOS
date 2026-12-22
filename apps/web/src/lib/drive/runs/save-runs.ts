@@ -58,7 +58,7 @@ export {
  * would forget it with the tab (it stays for tests only, in packages/drive). Every browser HushOS
  * supports has both.
  */
-export const NO_RECORD = 'This browser can’t keep a record of this save, so it wasn’t started.';
+export const NO_RECORD = 'This browser can’t keep track of this save, so nothing was started.';
 const persistent = () => typeof indexedDB !== 'undefined' && locks() !== undefined;
 
 let runJournal: RunJournal | undefined;

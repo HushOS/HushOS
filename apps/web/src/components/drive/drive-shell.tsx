@@ -353,8 +353,7 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
                     {signOutFailed && (
                         <Alert variant="destructive" className="mt-5 text-left">
                             <AlertDescription>
-                                Signing out didn’t finish. Check your connection and try again from
-                                your account menu.
+                                Signing out didn’t finish. Check your connection and try again.
                             </AlertDescription>
                         </Alert>
                     )}
@@ -438,7 +437,7 @@ function Opening({ onLate }: { onLate: () => void }) {
                 <Spinner className="size-5 text-primary" />
                 <span className="text-base font-semibold">Opening your files…</span>
                 <span className="h-5 text-sm text-muted-foreground">
-                    {late ? 'Still opening. This can take a moment on a slow connection.' : ''}
+                    {late ? 'Still opening' : ''}
                 </span>
             </output>
         </div>

@@ -298,12 +298,9 @@ test('paths and links are cleaned as section 3 says, and what was left out is na
 test('a bomb, a declared ratio and a compression it can’t read are refused before anything is made', async () => {
     const before = await liveNodes();
     for (const [name, words] of [
-        [
-            'overlap.zip',
-            'This archive’s items overlap each other, which is how some zip bombs work.',
-        ],
-        ['ratio.zip', 'expands far more than ordinary files do'],
-        ['methods.zip', 'uses a kind of compression HushOS can’t open'],
+        ['overlap.zip', 'This may be a zip bomb, so HushOS won’t open it.'],
+        ['ratio.zip', 'This may be a zip bomb, so HushOS won’t open it.'],
+        ['methods.zip', 'HushOS can’t open this archive. Download it instead.'],
     ] as const) {
         await openExtract(page, name);
         await expect(dialog(page).getByRole('alert')).toContainText(words, { timeout: 30_000 });
@@ -317,7 +314,7 @@ test('a run that doesn’t fit is refused before anything is created', async () 
     const before = await liveNodes();
     await openExtract(page, 'extract-roomy.zip');
     // 2.2 GB declared within every cap: the dialog offers it, past the large-file card.
-    await expect(dialog(page)).toContainText('This archive expands to 2.2 GB', { timeout: 30_000 });
+    await expect(dialog(page)).toContainText('uses 2.2 GB of your storage', { timeout: 30_000 });
     await dialog(page).getByRole('button', { name: 'Continue' }).click();
     await expect(transfers(page)).toContainText(
         'There isn’t enough room for this. Nothing was saved.',
@@ -472,7 +469,7 @@ test('a cancel leaves in the Trash, not deleted, a folder in which another tab s
         .click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
     await expect(transfers(page)).toContainText(
-        'Cancelled. What was made is in the Trash, not deleted, since it may have changed.',
+        'Cancelled. It may have changed, so it’s in the Trash, not deleted.',
         { timeout: 60_000 },
     );
     await page.unrouteAll({ behavior: 'ignoreErrors' });

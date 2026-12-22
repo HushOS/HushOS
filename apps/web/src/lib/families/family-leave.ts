@@ -39,5 +39,5 @@ export function removeBlocker(
     const target = active.find((member) => member.userId === targetId);
     if (!target?.roles.includes('billing')) return null;
     if (active.some((member) => member !== target && member.roles.includes('billing'))) return null;
-    return `${who} is the only one who manages the family’s plan. Make someone else the organizer first.`;
+    return `${who} is the family’s only organizer. They need to make someone else one first.`;
 }

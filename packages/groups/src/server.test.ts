@@ -50,6 +50,7 @@ import {
     groupKeySuccessions,
     groupMemberships,
     groupRosters,
+    groups as groupRows,
     personalWorkspaces,
     users,
     workspaceStorage,
@@ -1199,6 +1200,32 @@ describe('signed invitations', () => {
         verify.mockRestore();
     });
 
+    test('a full family on a server without billing is only full: nobody there can buy a place', async () => {
+        const fam = await family();
+        const newcomer = await member();
+        await accepted(fam, newcomer);
+        await db.update(groupRows).set({ seatLimit: 1 }).where(eq(groupRows.id, fam.groupId));
+        const { at, call } = await nextRoster(fam, fam.organizer, [
+            ...entries(fam.h),
+            newcomer.who.entry([]),
+        ]);
+        await expect(
+            groups.admit(fam.organizer.userId, fam.groupId, newcomer.userId, {
+                ...call,
+                grants: [
+                    await grantWire(
+                        fam.groupId,
+                        fam.areaId,
+                        1,
+                        fam.organizer.who,
+                        newcomer.who,
+                        at,
+                    ),
+                ],
+            }),
+        ).rejects.toMatchObject({ code: 'seats', message: 'This family is full.' });
+    });
+
     test('an admission that gives `members` stores the newcomer’s key seal with the roster, or nothing at all', async () => {
         const fam = await family();
         const newcomer = await member();
@@ -1308,7 +1335,7 @@ describe('one family per account (families-shared-pool 3.2)', () => {
             code: 'in-family',
             status: 409,
             message:
-                'You’re joining Ortega family already. Decline that invitation first, then you can create your own.',
+                'You’re joining Ortega family already. Decline that invitation to create your own.',
             data: { reason: 'waiting', family: { groupId: ortega.groupId, name: 'Ortega family' } },
         });
         expect((await groupsRepository.listGroupsFor(sam.userId)).map((g) => g.id)).toEqual([

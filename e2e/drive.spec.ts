@@ -378,14 +378,14 @@ test('versions opened while a new version is still on its way catch up when it l
     await page.getByRole('menuitem', { name: 'Versions' }).click();
     await expect(dialog(page)).toContainText('Versions of “README”');
     // The list as it stood before the new version landed: the previous test deleted the earlier one.
-    await expect(dialog(page).getByText(/No earlier version/)).toBeVisible();
+    await expect(dialog(page).getByText(/Older versions stay here/)).toBeVisible();
 
     release();
     // The same dialog, never reopened, now shows the version the upload replaced.
     await expect(dialog(page).getByText('Earlier version', { exact: true })).toBeVisible({
         timeout: 30_000,
     });
-    await expect(dialog(page).getByText(/No earlier version/)).toHaveCount(0);
+    await expect(dialog(page).getByText(/Older versions stay here/)).toHaveCount(0);
     await page.unroute(complete);
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toHaveCount(0);
@@ -412,7 +412,7 @@ test('a taken name can also be kept under another name or skipped, once or for t
     // Skip, applied to the rest of the drop: one dialog, nothing uploads.
     await input.setInputFiles([samples.files.markdown, samples.files.text]);
     await expect(dialog(page)).toContainText('“notes.md” is already here');
-    await expect(dialog(page)).toContainText('1 other file');
+    await expect(dialog(page)).toContainText('Do the same for the other one');
     await dialog(page).getByRole('radio', { name: /Skip/ }).click();
     await dialog(page).getByRole('checkbox').click();
     await dialog(page).getByRole('button', { name: 'Continue' }).click();

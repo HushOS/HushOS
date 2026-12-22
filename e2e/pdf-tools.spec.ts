@@ -313,7 +313,7 @@ test('the signed PDF warns before saving, a form warns, and the password and inf
     await editPages(page, ['encrypted.pdf']);
     form = dialog(page);
     await expect(form.getByRole('alert')).toHaveText(
-        'This PDF has a password. Remove it in another app, then try again.',
+        'This PDF has a password. Remove it in another app first.',
         { timeout: 30_000 },
     );
     await expect(form.locator('[data-page]')).toHaveCount(0);
@@ -322,7 +322,7 @@ test('the signed PDF warns before saving, a form warns, and the password and inf
     // Merging it with another is refused the same way, naming it.
     await editPages(page, ['plain.pdf', 'encrypted.pdf']);
     await expect(dialog(page).getByRole('alert')).toHaveText(
-        '“encrypted.pdf” has a password. Remove it in another app, then try again.',
+        '“encrypted.pdf” has a password. Remove it in another app first.',
         { timeout: 30_000 },
     );
     await dialog(page).locator('form').getByRole('button', { name: 'Close' }).click();

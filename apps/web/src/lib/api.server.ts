@@ -81,7 +81,7 @@ async function largeBodyAllowed(request: Request): Promise<Response | null> {
     return allowed
         ? null
         : Response.json(
-              { message: 'Too many requests. Wait a minute and try again.', code: 'rate-limited' },
+              { message: 'Too many tries. Wait a minute, then try again.', code: 'rate-limited' },
               { status: 429 },
           );
 }

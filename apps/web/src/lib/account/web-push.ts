@@ -134,9 +134,7 @@ async function currentSubscription(sw: ServiceWorkerRegistration) {
         // The browser's push service refused or doesn't exist (Chromium says "Registration failed -
         // push service error"; browsers built without Google's services have none): say so plainly.
         if (error instanceof DOMException && error.name === 'AbortError')
-            throw new Error(
-                'This browser has no push service, so it can’t show notifications while HushOS is closed.',
-            );
+            throw new Error('This browser can’t show notifications while HushOS is closed.');
         throw error;
     }
 }
@@ -211,11 +209,11 @@ const TWO_STEP_NOTICES = {
     'account-key-rotated': ['Account key', 'Your account key was rotated.'],
     'step-failed': [
         'Sign-in attempt',
-        'Someone signed in with your password but did not pass the second step.',
+        'Someone used your password but didn’t pass the second step.',
     ],
     'change-step-failed': [
         'Change attempt',
-        'Someone tried to change your account and did not pass the second step.',
+        'Someone tried to change your account but didn’t pass the second step.',
     ],
     'totp-frozen': [
         'Authenticator app paused',
@@ -294,7 +292,7 @@ async function noticeFor(id: string): Promise<Notice | null> {
         case 'approval-request':
             return {
                 title: 'Confirm it’s you',
-                body: 'Another device is asking to confirm it’s you. Open HushOS to answer.',
+                body: 'Is it you? Open HushOS to answer.',
                 url: '/app/settings/devices',
             };
         case 'backup-code-used':

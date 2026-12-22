@@ -249,7 +249,7 @@ export const contactKeys = {
 export { pinVerified };
 
 const ROLLED_BACK =
-    'The server sent older settings than this device has seen, so nothing was changed. Try again later, and tell your operator if it keeps happening.';
+    'HushOS sent older settings than before, so nothing was changed. Try again later.';
 
 /*
  * The settings key in the worker, once per unlock: the one the server keeps,
@@ -587,8 +587,7 @@ export function readSettingsForWrite(userId: string) {
  * if the server were hiding them. Adding a contact saves settings the person
  * chose to, and from then on they open here.
  */
-export const FAMILY_SETTINGS_NEEDED =
-    'Add someone in Contacts first. That sets up where HushOS keeps your family checks on this account.';
+export const FAMILY_SETTINGS_NEEDED = 'Add someone in Contacts first, then try again.';
 
 /* The settings as families read them (lib/groups/client.ts): refused, plainly, when none opened. */
 export async function readSettingsForFamilies(userId: string, { fresh = false } = {}) {
@@ -685,7 +684,7 @@ export async function saveSettings(
             settingsChanges++;
         }
     }
-    throw new Error('Your settings keep changing on another device. Try again.');
+    throw new Error('This is changing somewhere else. Try again.');
 }
 
 /*
@@ -849,7 +848,7 @@ function firstNameOf(name: string) {
     return name.trim().split(/\s+/)[0] || name;
 }
 export const notUpgradedWords = (name: string) =>
-    `${firstNameOf(name)} needs to sign in to HushOS once more before you can share with them.`;
+    `${firstNameOf(name)} needs to sign in to HushOS again first.`;
 
 /*
  * The people this tab found changed, so every place that shows them (Contacts,
@@ -1714,9 +1713,7 @@ export async function continueWith(
 export async function pinContact(queryClient: QueryClient, userId: string, lookup: Lookup) {
     const { contact } = lookup;
     if (!lookup.upgraded || !contact.mlDsaPublicKey || !contact.kemPublicKey)
-        throw new Error(
-            `${contact.name} needs to sign in to HushOS once more before you can compare words.`,
-        );
+        throw new Error(`${contact.name} needs to sign in to HushOS again first.`);
     const keys = await pinOfServed({
         ...contact,
         mlDsaPublicKey: contact.mlDsaPublicKey,
@@ -1859,14 +1856,12 @@ export async function trustGrantee(
             sealUnsaved,
         });
         if (standing.kind === 'new' || (standing.kind === 'changed' && standing.pin === null))
-            throw new GranteeRefusedError(
-                'This person is not in your contacts. Add them before sharing.',
-            );
+            throw new GranteeRefusedError('Add them to Contacts first.');
         if (standing.kind === 'not-upgraded')
             throw new GranteeRefusedError(notUpgradedWords(standing.pin.name));
         if (standing.kind === 'succession')
             throw new GranteeRefusedError(
-                `${firstNameOf(standing.pin.name)} updated their account. Share with them again to follow it.`,
+                `${firstNameOf(standing.pin.name)}’s account changed. Share with them again.`,
             );
         if (standing.kind === 'changed') {
             const pin = standing.pin!;
@@ -1991,8 +1986,7 @@ export class GranterWaitingError extends Error {
  * device has acted on before (its guard holds them, their pin gone), so a
  * removal sticks.
  */
-const removedWords = (first: string) =>
-    `You removed ${first} from your contacts. Open this to add them again.`;
+const removedWords = (first: string) => `You removed ${first}. Open this to add them again.`;
 
 export async function trustGranter(
     granter: { id: string; name: string; email: string } & Served,

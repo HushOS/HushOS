@@ -439,7 +439,7 @@ test.describe.serial('sharing from a family folder', () => {
         await expect.poll(() => readyVersions(db, maya.page, copy), { timeout: 60_000 }).toBe(2);
         share.release();
         await expect(sheet).toContainText(
-            `“${copy}” was changed or shared by someone else meanwhile, so it was kept.`,
+            `“${copy}” was changed or shared meanwhile, so it was kept.`,
             { timeout: 60_000 },
         );
         await sam.page.screenshot({ path: test.info().outputPath('08-sam-kept.png') });

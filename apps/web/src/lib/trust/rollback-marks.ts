@@ -66,7 +66,7 @@ export const PLAINTEXT_MARK_PREFIXES = [
 ] as const;
 
 export const MARKS_UNREADABLE =
-    'HushOS couldn’t read what this browser last saw of your account, so nothing was opened. Sign out and sign in again to start this browser afresh.';
+    'HushOS couldn’t read its record of your account here. Sign out, then sign in again.';
 
 /* The marks are there and do not open: never "nothing seen". */
 export class MarksUnreadableError extends Error {
@@ -77,8 +77,7 @@ export class MarksUnreadableError extends Error {
 }
 
 /* Saving a mark failed: what was just opened is not taken, since a later visit could not tell. */
-export const MARKS_UNSAVED =
-    'HushOS couldn’t record what this browser has seen of your account, so nothing was opened. Try again.';
+export const MARKS_UNSAVED = 'HushOS couldn’t save its record of your account here. Try again.';
 export class MarksUnsavedError extends Error {
     override name = 'MarksUnsavedError';
     constructor(cause?: unknown) {
@@ -411,4 +410,4 @@ export function identityRolledBack(
     return served.identityVersion < seen.identityVersion;
 }
 export const IDENTITY_ROLLED_BACK =
-    'The server sent older sharing keys for your account than this device has opened, so nothing was opened. Try again later, and tell your operator if it keeps happening.';
+    'HushOS sent older sharing keys than before, so nothing was opened. Try again later.';

@@ -100,11 +100,7 @@ export function LinkOptionsForm({
             await onChanged();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             cue('success');
-            toast.add({
-                type: 'success',
-                title: 'Link updated',
-                description: 'The link itself is the same.',
-            });
+            toast.add({ type: 'success', title: 'Link updated' });
             onDone();
         } catch (cause) {
             cue('error');

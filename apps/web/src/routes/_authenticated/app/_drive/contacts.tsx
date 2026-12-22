@@ -211,11 +211,7 @@ function People() {
                 </Alert>
             )}
             {settings.data && contacts.length === 0 && (
-                <EmptyState
-                    icon={ContactIcon}
-                    title="Nobody here yet"
-                    body="Add someone by their email, or add them while you share."
-                />
+                <EmptyState icon={ContactIcon} title="Nobody here yet" />
             )}
             {filtering && (
                 <div className="relative mx-5 mb-3 max-w-md sm:mx-8">

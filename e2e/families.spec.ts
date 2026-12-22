@@ -541,15 +541,13 @@ test.describe.serial('two people', () => {
         // The family's tag opens on its list, and its file opens where it is, in the family folder.
         await entry.getByRole('link', { name: 'Receipts' }).click();
         await expect(maya.page).toHaveURL(/\/app\/tags\/[0-9a-f-]{36}\?in=[0-9a-f-]{36}$/);
-        await expect(
-            maya.page.getByText(`In ${family} › Family. 1 item has this tag.`),
-        ).toBeVisible({ timeout: 60_000 });
+        await expect(maya.page.getByText(`In ${family} › Family.`)).toBeVisible();
+        const tagged = maya.page.getByRole('link', { name: /from-(maya|sam)\.txt/ });
+        await expect(tagged).toHaveCount(1, { timeout: 60_000 });
         // Sam tags his own file too while the page is open: it catches up without a reload.
         await openFamilyFolder(sam, family, 'Family');
         await tagFile(sam, 'from-sam.txt', 'Receipts');
-        await expect(
-            maya.page.getByText(`In ${family} › Family. 2 items have this tag.`),
-        ).toBeVisible({ timeout: 90_000 });
+        await expect(tagged).toHaveCount(2, { timeout: 90_000 });
         await maya.page.getByRole('link', { name: /from-maya\.txt/ }).click();
         await expect(maya.page).toHaveURL(/\/app\/family\/folders\/[0-9a-f-]{36}\?preview=/, {
             timeout: 30_000,
@@ -1024,18 +1022,18 @@ test.describe.serial('removal, leaving and key changes', () => {
             .getByRole('listitem')
             .filter({ hasText: 'trip.txt' })
             .last();
-        await expect(row).toContainText('Finishing a key change…', { timeout: 60_000 });
+        await expect(row).toContainText('Updating this folder…', { timeout: 60_000 });
         // The panel says what it waits for, and shows nothing moving: no bar, no Pause.
         const panel = ana.page.locator('section[aria-label=Transfers]');
-        await expect(panel.locator('header')).toContainText('1 file waiting for a key change');
+        await expect(panel.locator('header')).toContainText('1 file waiting for a folder update');
         await expect(panel.getByRole('button', { name: 'Pause all' })).toHaveCount(0);
         await expect(row.locator('progress')).toHaveCount(0);
         await ana.page.screenshot({ path: test.info().outputPath('upload-waiting.png') });
         // Past a recheck it still waits: the walk has not reached Trips, and nothing it does
         // between checks reads as uploading.
         await ana.page.waitForTimeout(6_000);
-        await expect(row).toContainText('Finishing a key change…');
-        await expect(panel.locator('header')).toContainText('1 file waiting for a key change');
+        await expect(row).toContainText('Updating this folder…');
+        await expect(panel.locator('header')).toContainText('1 file waiting for a folder update');
         await expect(fileRow(ana.page, 'trip.txt')).toHaveCount(0);
 
         // The walk goes on: it ends, and the waiting upload lands by itself.
@@ -1188,7 +1186,7 @@ test.describe.serial('removal, leaving and key changes', () => {
             .getByRole('listitem')
             .filter({ hasText: 'late.txt' })
             .last();
-        await expect(late).toContainText('Finishing a key change…', { timeout: 60_000 });
+        await expect(late).toContainText('Updating this folder…', { timeout: 60_000 });
         // Her own device refused to seal it: nothing reached the server.
         expect(uploads).toEqual([]);
         // The listing goes through: the wait goes on, now for the walk.
@@ -1197,7 +1195,7 @@ test.describe.serial('removal, leaving and key changes', () => {
             timeout: 60_000,
         });
         await ana.page.waitForTimeout(6_000);
-        await expect(late).toContainText('Finishing a key change…');
+        await expect(late).toContainText('Updating this folder…');
         // While the walk is held, no upload has been accepted: any begin the server saw was refused
         // as rotating, never published under the folder's old keys.
         expect(uploads.filter((u) => u.status < 400)).toEqual([]);
@@ -1660,7 +1658,7 @@ test.describe.serial('a member’s account changes', () => {
             timeout: 120_000,
         });
         await expect(
-            maya.page.getByText('You can let Leo manage the family again from Leo’s row.'),
+            maya.page.getByText('You can let Leo manage again from their row.'),
         ).toBeVisible();
         // One call, on POST rosters, which takes the role from an entry with new keys; it landed.
         const writes = answers.filter((answer) => answer.method !== 'GET');
@@ -2595,7 +2593,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await maya.page.unroute(plan);
 
         // Refused, and the plan set to end before the person read why: the form stays to say it.
-        const refusal = 'Another change to this plan is in progress. Try again in a moment.';
+        const refusal = 'This plan is already changing. Try again in a moment.';
         await maya.page.route(units, (route: Route) =>
             route.fulfill({ status: 409, json: { error: 'busy', message: refusal } }),
         );
@@ -2613,8 +2611,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         // Refused because another tab already took the family to twenty: read again, it has no
         // room left, and the refusal still shows, with nothing more to add.
-        const moved =
-            'Your family’s places changed a moment ago. Check the new total and try again.';
+        const moved = 'The number of places just changed. Check the new total and try again.';
         const before = live({ units: 18, paidUnits: 18 });
         before.seats = { used: 1, limit: 18 };
         const full = live({ units: 20, paidUnits: 20 });
@@ -3384,12 +3381,12 @@ test.describe.serial('moving between My files and a family folder', () => {
         await location.getByRole('button', { name: 'Places' }).click({ timeout: 60_000 });
         await dialog.getByRole('button', { name: 'Family', exact: true }).click();
         await expect(location.locator('[aria-current=location]')).toHaveText('Family');
-        // Said before it starts: what a move to another place loses, and what it costs.
+        // Said before it starts: what a move to another place loses.
         const notice = dialog.locator('[data-move-across]');
         await expect(notice).toContainText(
-            'Only the current version of each file moves; earlier versions are deleted.',
+            'Only the current version of each file moves. Earlier versions are deleted.',
         );
-        return { dialog, notice };
+        return { dialog };
     }
 
     async function storage() {
@@ -3423,8 +3420,7 @@ test.describe.serial('moving between My files and a family folder', () => {
         await ada.page.goto('/app/drive');
         await upload(ada, 'stays.txt', 'Not moving\n');
         await upload(ada, 'recipe.txt', 'Jollof, for eight\n');
-        const { dialog, notice } = await moveToFamilyFolder('recipe.txt');
-        await expect(notice).toContainText('It needs free space in Family for the copy');
+        const { dialog } = await moveToFamilyFolder('recipe.txt');
         await dialog.getByRole('button', { name: 'Move here' }).click();
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
         // Done when it leaves My files, as the person sees it, and nothing more is on its way.
@@ -3470,8 +3466,7 @@ test.describe.serial('moving between My files and a family folder', () => {
         await expect.poll(async () => (await storage()).usedBytes).not.toBe('0');
         await ada.page.reload();
         const before = { api: (await storage()).usedBytes, shown: await meter.innerText() };
-        const { dialog, notice } = await moveToFamilyFolder('budget.txt');
-        await expect(notice).toContainText('It uses no more of the family’s storage.');
+        const { dialog } = await moveToFamilyFolder('budget.txt');
         await dialog.getByRole('button', { name: 'Move here' }).click();
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
         // Done when it leaves My files, as the person sees it, and nothing more is on its way.
@@ -4449,7 +4444,7 @@ test.describe
                 name: 'Empty the family folders’ Trash?',
             });
             await expect(confirm).toContainText(
-                '1 item in the family folders’ Trash is deleted for good, for everyone in the family. 1 item in folders this device can’t change stays. If a folder’s keys changed, use Check again on that folder.',
+                '1 item is deleted for everyone in the family. 1 item this device can’t change stays. If a folder’s keys changed, check it again.',
             );
             await confirm.getByRole('button', { name: 'Empty Trash' }).click();
             await expect(ben.page.getByText('Some items are still in the Trash')).toBeVisible({
@@ -4460,7 +4455,7 @@ test.describe
             await expect(row('beach.txt')).toBeVisible();
             // What stays is explained under the list, not only in the toast.
             await expect(ben.page.locator('[data-family-trash-stays]')).toHaveText(
-                'Items in folders this device can’t change stay until they’re deleted from a device that can, or after 30 days. If a folder’s keys changed, use Check again on that folder.',
+                'Items this device can’t change stay up to 30 days. If a folder’s keys changed, check it again.',
             );
         } finally {
             await ben.page.unrouteAll({ behavior: 'ignoreErrors' });

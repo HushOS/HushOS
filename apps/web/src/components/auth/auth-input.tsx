@@ -142,10 +142,9 @@ export function strength(password: string, min: number) {
         re.test(password),
     ).length;
     if (password.length >= 20 || (password.length >= 14 && kinds >= 3))
-        return { score: 3, label: 'Strong', hint: 'Hard to guess. Make sure you can remember it.' };
-    if (kinds >= 2)
-        return { score: 2, label: 'Good', hint: 'Longer is stronger. Another word would help.' };
-    return { score: 1, label: 'Weak', hint: 'Easy to guess. Add another word or two.' };
+        return { score: 3, label: 'Strong', hint: 'Hard to guess' };
+    if (kinds >= 2) return { score: 2, label: 'Good', hint: 'Add another word' };
+    return { score: 1, label: 'Weak', hint: 'Easy to guess. Add a word.' };
 }
 
 export function StrengthHint({ password, min }: { password: string; min: number }) {

@@ -768,7 +768,7 @@ An editor of a shared folder can send a move or a rename whose envelope opens fo
 
 In a family folder, anyone who manages the family counts as the owner here, in that family's folders only.
 
-**At 100 keys and names** left on one item by other people's writes, only the owner may move, rename or restore it to the top folder, until it is settled. Anyone else gets 409 `owner-first`: “This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.” The owner's own writes never count. It bounds what one item can make the owner's device do.
+**At 100 keys and names** left on one item by other people's writes, only the owner may move, rename or restore it to the top folder, until it is settled. Anyone else gets 409 `owner-first`: “Its owner or a family manager needs to open the latest HushOS before this can move.” The owner's own writes never count. It bounds what one item can make the owner's device do.
 
 **The owner's device** reads them page by page at `workspaces/:id/kept`; the change feed's `kept` says when there are any. Nobody else is served them: not a family member who doesn't manage it, and never through a share, a link or their feeds.
 

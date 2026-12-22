@@ -175,7 +175,7 @@ export function PdfViewer({
                     />
                 }
                 title="This PDF can’t be shown"
-                text="It may be damaged or use something the viewer doesn’t support. Download it to try another app."
+                text="It may be damaged. Download it to try another app."
                 onDownload={onDownload}
             />
         );
@@ -240,7 +240,7 @@ function PdfPassword({
                 />
             }
             title="This PDF has a password"
-            text="Whoever made it set one. Type it to open the PDF here."
+            text="Enter it to open the PDF."
         >
             <form
                 className="flex w-full flex-col gap-1.5 pt-1 text-left"
@@ -270,7 +270,7 @@ function PdfPassword({
                 </span>
                 {wrong && (
                     <span id={`${id}-wrong`} role="alert" className="text-[13px] text-destructive">
-                        That password didn’t open it. Check it and try again.
+                        That password didn’t work. Try again.
                     </span>
                 )}
             </form>

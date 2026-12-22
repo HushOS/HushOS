@@ -94,7 +94,7 @@ export function NoFamily({
                 <EmptyState
                     icon={UsersIcon}
                     title="No family yet"
-                    body="Create one, or join from the link in an invitation email."
+                    body="Create one, or open the link in an invitation."
                     className="flex-1 justify-center"
                 >
                     <Button onClick={() => setCreating(true)}>Create a family</Button>
@@ -121,8 +121,7 @@ export function NoFamily({
                                 >
                                     <span className="flex flex-col items-start gap-1">
                                         <span className="text-muted-foreground">
-                                            You accepted. You’re in once someone who manages it lets
-                                            you in.
+                                            Someone who manages it needs to let you in.
                                         </span>
                                         {/* Quiet, under the words: Continue is the row's way on. */}
                                         <DeclineInvitation
@@ -153,8 +152,8 @@ export function NoFamily({
                                                     : `You’re invited to ${invitation.name}`}
                                             </span>
                                             <span className="text-[13px] text-muted-foreground">
-                                                Open the link in the invitation email to join. It
-                                                stays open until {until(invitation.expiresAt)}.
+                                                Open the link in the email to join, by{' '}
+                                                {until(invitation.expiresAt)}.
                                             </span>
                                         </li>
                                     ))}

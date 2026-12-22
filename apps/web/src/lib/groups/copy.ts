@@ -108,7 +108,7 @@ export function refusalCopy(
         case 'invalid':
             return 'Couldn’t save that change. Reload and try again.';
         case 'succession-due':
-            return `A manager of ${family} needs to finish an earlier change first. Reload and try again.`;
+            return 'A manager needs to finish an earlier change first. Try again later.';
         case 'left-due':
             return leftDueCopy(data, ctx);
         case 'members-changed':
@@ -117,7 +117,7 @@ export function refusalCopy(
             return `${family} changed while you were working on it. Try again.`;
         // The family's payer leaving or removed while a change to its plan holds the plan's claim.
         case 'busy':
-            return 'Another change to this plan is in progress. Try again in a moment.';
+            return 'This plan is already changing. Try again in a moment.';
         case 'seats': {
             // With billing on, the server says why no place could be had (docs/groups-design.md 3.5).
             switch (stringField(data, 'reason')) {
@@ -134,11 +134,11 @@ export function refusalCopy(
                 case 'confirm':
                     return 'Confirm the charge for another place with your bank, then let them in again.';
                 case 'payment':
-                    return 'The payment for another place didn’t go through. Nobody was let in.';
+                    return 'The charge didn’t go through. Nobody was let in.';
                 case 'busy':
-                    return 'Another change to this plan is in progress. Try again in a moment.';
+                    return 'This plan is already changing. Try again in a moment.';
                 case 'upgrade-waiting':
-                    return 'Confirm the plan change with your bank first, then let them in.';
+                    return 'Confirm the plan change with your bank first.';
                 case 'changed':
                     return 'The charge went through, but the plan changed too. Refresh to see your places.';
             }
@@ -189,24 +189,24 @@ export function refusalCopy(
         case 'not-pending':
             return `${person} isn’t waiting to join any more.`;
         case 'held':
-            return 'Another manager paused your changes in this family for now.';
+            return 'Another manager paused your changes for now.';
         case 'rotating':
         case 'epoch-stale':
         case 'root-moved':
         case 'document-stale':
-            return 'A family folder was changing at the same time. Try again in a moment.';
+            return 'A family folder is being updated. Try again in a moment.';
         case 'root-mid-rotation':
             return 'A family folder is stuck in a key change. Contact the server’s operator.';
         case 'not-rotating':
         case 'area-moved':
-            return 'A family folder changed meanwhile. Reload and try again.';
+            return 'A family folder was just updated. Reload and try again.';
         case 'no-seal':
             return 'Another manager needs to open the family first. Try again later.';
         case 'area-limit': {
             const limit = numberField(data, 'limit');
             return limit !== null
-                ? `A family can have at most ${limit} shared folders on this server.`
-                : 'This family has as many shared folders as this server allows.';
+                ? `A family can have at most ${limit} folders here.`
+                : 'This family can’t have more folders here.';
         }
         case 'group-limit': {
             const limit = numberField(data, 'limit');
@@ -225,9 +225,9 @@ export function refusalCopy(
         case 'too-large':
             return 'That change is too large for this server.';
         case 'rate-limited':
-            return 'That’s been tried too often. Wait a little, then try again.';
+            return 'Too many tries. Try again later.';
         case 'unavailable':
-            return 'HushOS couldn’t save that just now. Try again in a moment.';
+            return 'Something went wrong. Try again in a moment.';
         default:
             return 'Couldn’t save that change. Reload and try again.';
     }
@@ -239,9 +239,11 @@ export function errorCopy(error: unknown, ctx: CopyContext = {}) {
         if (error.status === 0) return NO_ANSWER;
         if (error.status === 401 || error.code === 'signed-out')
             return 'You were signed out. Sign in again, then retry.';
+        // The server knows which limit was met, and says when it ends if that is soon or tomorrow.
+        if (error.code === 'rate-limited' && error.message) return error.message;
         if (error.code) return refusalCopy(error.code, error.data, ctx);
         if (error.status === 501) return 'Families aren’t available on this server.';
-        return 'HushOS couldn’t do that just now. Try again in a moment.';
+        return 'Something went wrong. Try again in a moment.';
     }
     // A request the client gave up on (lib/platform/api-client.ts, 30 s), in each browser's words:
     // "signal timed out" (Chromium), "The operation timed out." (Safari, Firefox). A DOMException,
@@ -308,7 +310,7 @@ export function noticeCopy(
                     : [
                           `It names ${notice.count === 1 ? 'one' : notice.count} of the folders belonging to ${familyOf(notice.owner!) ?? 'another family'}.`,
                       ]),
-                `HushOS ignored that, so nothing in ${them} was shared or changed.`,
+                `HushOS ignored that, so nothing in ${them} changed.`,
                 `Someone who manages, or managed, ${family} signed it. Tell its other members.`,
             ].join(' ');
         }

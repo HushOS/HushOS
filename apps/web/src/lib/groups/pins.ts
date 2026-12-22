@@ -103,5 +103,5 @@ export async function settlePin(
         const fork = await again();
         if (fork) return fork;
     }
-    throw new Error('Your settings keep changing on another device. Try again.');
+    throw new Error('This is changing somewhere else. Try again.');
 }

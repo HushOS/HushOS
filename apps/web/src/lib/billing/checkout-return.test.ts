@@ -39,11 +39,11 @@ describe('checkoutReturn', () => {
             for (const tries of [0, 1, CHECKOUT_SYNC_TRIES - 1]) {
                 const state = checkoutReturn({ synced, tries });
                 expect(state.kind, synced?.status).toBe('finishing');
-                expect(checkoutNotice(state).text).not.toMatch(/received/i);
+                expect(checkoutNotice(state).text).not.toMatch(/You’re on/);
             }
     });
 
-    test('says the payment was received for an active or trialing plan, naming that plan, even on the last try', () => {
+    test('names the plan for an active or trialing plan, even on the last try', () => {
         for (const status of ['active', 'trialing'])
             for (const tries of [1, CHECKOUT_SYNC_TRIES]) {
                 const synced = subscription({ status, productName: 'Max (yearly)' });
@@ -51,8 +51,7 @@ describe('checkoutReturn', () => {
                 expect(state, status).toEqual({ kind: 'received', planName: 'Max (yearly)' });
                 const notice = checkoutNotice(state);
                 expect(notice.tone).toBe('success');
-                expect(notice.text).toMatch(/received/i);
-                expect(notice.text).toContain('Max (yearly)');
+                expect(notice.text).toBe('You’re on Max (yearly)');
             }
     });
 
@@ -64,7 +63,7 @@ describe('checkoutReturn', () => {
             expect(notice.tone).toBe('warning');
             expect(notice.text).toMatch(/may still be processing/);
             expect(notice.text).toMatch(/contact support/);
-            expect(notice.text).not.toMatch(/received/i);
+            expect(notice.text).not.toMatch(/You’re on/);
         }
     });
 

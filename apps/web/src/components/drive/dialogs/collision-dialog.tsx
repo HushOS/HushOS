@@ -41,10 +41,10 @@ function skip(prompt: CollisionPrompt) {
 
 type Choice = 'replace' | 'keep' | 'skip';
 
-const CHOICES: { value: Choice; label: string; detail: string }[] = [
+const CHOICES: { value: Choice; label: string; detail?: string }[] = [
     { value: 'replace', label: 'Replace', detail: 'Keeps the old one as an earlier version' },
-    { value: 'keep', label: 'Keep both', detail: 'Adds this one under another name' },
-    { value: 'skip', label: 'Skip', detail: 'Leaves the one here as it is' },
+    { value: 'keep', label: 'Keep both' },
+    { value: 'skip', label: 'Skip' },
 ];
 
 function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
@@ -108,9 +108,11 @@ function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
                         />
                         <span className="flex flex-col gap-0.5">
                             <span className="text-sm font-semibold">{entry.label}</span>
-                            <span className="text-[13px] text-muted-foreground">
-                                {entry.detail}
-                            </span>
+                            {entry.detail && (
+                                <span className="text-[13px] text-muted-foreground">
+                                    {entry.detail}
+                                </span>
+                            )}
                         </span>
                     </label>
                 ))}
@@ -146,8 +148,9 @@ function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
                 <label className="flex items-center gap-2.5 text-sm">
                     <Checkbox checked={all} onCheckedChange={(value) => setAll(value === true)} />
                     <span>
-                        Do the same for the {prompt.remaining} other{' '}
-                        {prompt.remaining === 1 ? 'file' : 'files'} with taken names
+                        {prompt.remaining === 1
+                            ? 'Do the same for the other one'
+                            : `Do the same for the other ${prompt.remaining}`}
                     </span>
                 </label>
             )}

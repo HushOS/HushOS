@@ -117,13 +117,13 @@ export function polarForChange() {
 export function unavailable(error: unknown) {
     if (error instanceof PolarClientError && error.statusCode === 403)
         return new BillingError(
-            'Polar does not allow that change on this subscription right now. Manage it in Card and invoices, or contact support.',
+            'The plan can’t change that way now. Use Card and invoices, or contact support.',
             409,
             { cause: error },
         );
     if (error instanceof PolarClientError && error.statusCode === 422)
         return new BillingError(
-            'Polar could not accept these details. Check your account name and email, then try again.',
+            'These details weren’t accepted. Check your account name and email, then try again.',
             400,
             { cause: error },
         );

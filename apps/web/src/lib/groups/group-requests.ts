@@ -108,7 +108,7 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                   : null;
             if (bucket && !(await deps.consumeRateLimit(bucket.name, bucket.count, 60_000)))
                 return refuse(429, {
-                    message: 'Too many requests to groups just now. Please try again shortly.',
+                    message: 'Too many tries. Wait a minute, then try again.',
                     code: 'rate-limited',
                 });
             if (mutation) {
@@ -136,8 +136,7 @@ export function createGroupRequestHandler(deps: GroupRequestDeps) {
                     const inFlight = rosterBodies.get(user.id) ?? 0;
                     if (inFlight >= MAX_ROSTER_BODIES_IN_FLIGHT)
                         return refuse(429, {
-                            message:
-                                'Too many changes to groups at once. Please try again shortly.',
+                            message: 'Too many tries. Wait a minute, then try again.',
                             code: 'rate-limited',
                         });
                     rosterBodies.set(user.id, inFlight + 1);

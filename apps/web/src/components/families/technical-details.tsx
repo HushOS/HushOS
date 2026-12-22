@@ -89,9 +89,7 @@ export function TechnicalDetailsDialog({
                         </>
                     ) : (
                         <Setting label="Member list">
-                            <span className="text-muted-foreground">
-                                Not checked on this device yet.
-                            </span>
+                            <span className="text-muted-foreground">Not checked here yet</span>
                         </Setting>
                     )}
                 </div>

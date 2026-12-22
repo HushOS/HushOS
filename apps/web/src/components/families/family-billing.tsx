@@ -409,7 +409,6 @@ function useCheckoutReturn({ userId, groupId, checkoutId, onCheckoutSeen, summar
             toast.add({
                 type: 'success',
                 title: `Payment received. ${summary.subscription?.productName ?? 'The plan'} is on`,
-                description: 'You can invite people now.',
             });
             void queryClient.invalidateQueries({ queryKey: key.slice(0, 4) });
         }
@@ -1990,9 +1989,7 @@ function RemovePlacesDialog({ groupId, summary, open, onOpenChange, onDone }: Di
                     </dl>
                 )}
                 <p className="text-[13px] text-muted-foreground">
-                    {TAX_ON_CHARGES} It can’t go below the family’s {summary.seats.used}{' '}
-                    {summary.seats.used === 1 ? 'member' : 'members'} or the {live.includedMembers}{' '}
-                    the plan includes.
+                    {TAX_ON_CHARGES} It can’t go below {places(range.min)}.
                 </p>
                 {error && (
                     <p role="alert" className="text-sm text-destructive">

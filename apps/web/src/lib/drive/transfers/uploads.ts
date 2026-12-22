@@ -234,7 +234,7 @@ export async function untilWritable(queryClient: QueryClient, folder: DriveNode)
         if (!waitsForKeyChange(current)) throw new Error(refused);
         if (Date.now() > giveUpAt)
             throw new Error(
-                'The family folder’s key change hasn’t reached this folder yet, so its folders weren’t made. Try again later.',
+                'This folder is being updated, so its folders weren’t made. Try again later.',
             );
         await new Promise((resolve) => setTimeout(resolve, KEY_CHANGE_RECHECK_MS));
         // The parent's listing names the folder with its key epoch as it is now.

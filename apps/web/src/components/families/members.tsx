@@ -460,7 +460,7 @@ function PendingRow({
                 ).find((at) => at.userId === person.userId);
                 if (!fresh?.identity) {
                     // Let in meanwhile (another manager, or a send this device never heard back from).
-                    if (attempt > 0) return landed(false);
+                    if (attempt > 0) return landed();
                     throw new Error(`${first} isn’t waiting to join any more.`);
                 }
                 const result = await letInWithoutWords(queryClient, userId, ctx, groupId, {
@@ -477,9 +477,7 @@ function PendingRow({
                 }
                 const { staged } = result;
                 if (staged.status === 'roles-changed') {
-                    throw new Error(
-                        `What ${first}’s invitation gives has changed. Open Let them in again.`,
-                    );
+                    throw new Error(`${first}’s invitation changed. Open Let them in again.`);
                 }
                 if (staged.status === 'kept-other-keys') {
                     setKeptOther(staged.entry);
@@ -487,7 +485,7 @@ function PendingRow({
                 }
                 if (staged.status === 'not-synced' && staged.sync.status === 'fork')
                     throw new Error(
-                        `${family} looks different on this device. Nobody can be let in until that’s sorted.`,
+                        `${family} looks different on this device, so nobody can be let in yet.`,
                     );
                 if (staged.status !== 'sent')
                     throw new Error(`Couldn’t check ${family}. Try again.`);
@@ -495,7 +493,7 @@ function PendingRow({
                 void afterMembershipChange(queryClient, userId);
                 switch (outcome.status) {
                     case 'landed':
-                        return landed(manages(outcome.sync));
+                        return landed();
                     case 'stale':
                         // Dropped and synced by the outbox: signed again over the new head.
                         continue;
@@ -503,7 +501,7 @@ function PendingRow({
                         toast.add({
                             type: 'info',
                             title: 'Saved on this device',
-                            description: `HushOS couldn’t reach the server. ${first} is let in once it can.`,
+                            description: 'HushOS sends this when it can.',
                         });
                         return;
                     case 'membership-moved':
@@ -533,22 +531,11 @@ function PendingRow({
         }
     }
 
-    /* Whether the member list this device took after the admission says they manage the family. */
-    function manages(sync: { status: string; view?: GroupView } | null) {
-        return Boolean(
-            sync?.status === 'accepted' &&
-            sync.view?.members
-                .find((entry) => entry.userId === person.userId)
-                ?.roles.includes('members'),
-        );
-    }
-
-    function landed(manager: boolean) {
+    function landed() {
         cue('success');
         toast.add({
             type: 'success',
             title: `${first} is in ${family}`,
-            description: manager ? `${first} manages the family.` : undefined,
         });
     }
 
@@ -586,7 +573,6 @@ function PendingRow({
             toast.add({
                 type: 'success',
                 title: `${first} won’t join ${family}`,
-                description: 'You can invite them again.',
             });
             void queryClient.invalidateQueries({ queryKey: familyKeys.pending(userId, groupId) });
         } catch (cause) {
@@ -1276,9 +1262,9 @@ export function ChangedMembers({
                 title: `${who} ${list.length === 1 ? 'has' : 'have'} the family folders again`,
                 description:
                     waiting.length === 1
-                        ? `You can let ${waiting[0]} manage the family again from ${waiting[0]}’s row.`
+                        ? `You can let ${waiting[0]} manage again from their row.`
                         : waiting.length > 1
-                          ? `You can let ${namesInWords(waiting)} manage the family again from their rows.`
+                          ? `You can let ${namesInWords(waiting)} manage again from their rows.`
                           : undefined,
             });
         } catch (cause) {

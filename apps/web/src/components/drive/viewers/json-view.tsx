@@ -132,7 +132,7 @@ function InvalidJson({
                 This isn’t valid JSON: {problem.reason}
                 {problem.line !== null &&
                     ` (line ${number(problem.line)}${problem.column !== null ? `, column ${number(problem.column)}` : ''})`}
-                {layout && '. Its lines are too long to show as written, so it’s laid out.'}
+                {layout && '. Its long lines are laid out to read.'}
             </p>
             <div className="min-h-0 flex-1 overflow-auto">
                 <CodeView

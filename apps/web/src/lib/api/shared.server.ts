@@ -203,6 +203,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                           code: 'held' as const,
                       })
                     : status(404, {
+                          // Clients compare this whole sentence (iPhone's Files): keep it.
                           message: 'This item no longer exists.',
                           code: 'not-found' as const,
                       });
@@ -800,7 +801,7 @@ export const groupWriteFloor = groupWriteMinimums(
     parseMinimums(storageEnv.GROUP_WRITE_CLIENT_MINIMUMS),
 );
 
-/* What a signed-out request to each feature is told. */
+/* What a signed-out request to each feature is told. Clients read "Sign in" in Drive's (Android): keep it. */
 const SIGN_IN = {
     drive: 'Sign in to open Drive.',
     billing: 'Sign in to manage billing.',

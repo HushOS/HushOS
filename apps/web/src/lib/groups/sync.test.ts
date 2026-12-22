@@ -462,14 +462,16 @@ describe('writeRefusal', () => {
         const walking = state('writable', { targetEpoch: 7 });
         expect(writeRefusal(walking, { keyEpoch: 7 })).toBeNull();
         expect(writeRefusal(walking, { keyEpoch: 8 })).toBeNull();
-        expect(writeRefusal(walking, { keyEpoch: 6 })).toMatch(/^Finishing a key change\./);
+        expect(writeRefusal(walking, { keyEpoch: 6 })).toMatch(/^This folder is being updated\./);
         // No walk: any folder.
         expect(writeRefusal(state('writable', null), { keyEpoch: 1 })).toBeNull();
     });
     test('no state, or a folder the worker may not write, refuses whatever the epoch', () => {
         expect(writeRefusal(undefined, { keyEpoch: 99 })).toMatch(/Open the family again/);
-        expect(writeRefusal(state('read-only', null), { keyEpoch: 99 })).toMatch(/couldn’t check/);
-        expect(writeRefusal(state('keys-changed', null), { keyEpoch: 99 })).toMatch(/keys changed/);
+        expect(writeRefusal(state('read-only', null), { keyEpoch: 99 })).toMatch(/read only here/);
+        expect(writeRefusal(state('keys-changed', null), { keyEpoch: 99 })).toMatch(
+            /Use Check again/,
+        );
     });
 });
 
@@ -495,8 +497,8 @@ describe('a lock as the worker answers an acceptance', () => {
 describe('changeRefusal', () => {
     test('read-only, re-keyed or not open here refuses; writable, a walk under way included, does not', () => {
         expect(changeRefusal(undefined)).toMatch(/Open the family again/);
-        expect(changeRefusal({ write: 'read-only' })).toMatch(/couldn’t check/);
-        expect(changeRefusal({ write: 'keys-changed' })).toMatch(/keys changed/);
+        expect(changeRefusal({ write: 'read-only' })).toMatch(/read only here/);
+        expect(changeRefusal({ write: 'keys-changed' })).toMatch(/Use Check again/);
         expect(changeRefusal({ write: 'writable' })).toBeNull();
     });
 });

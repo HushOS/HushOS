@@ -17,14 +17,14 @@ import { cue } from '@/lib/platform/sounds';
 const words = {
     reset: {
         applied:
-            'Your password is changed, and your old recovery phrase no longer works. These 24 words replace it.',
+            'Your password is changed, and your old phrase no longer works. Save these 24 words.',
         unknown:
-            'We couldn’t confirm that your password was changed. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you have signed in.',
+            'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
     },
     rotation: {
-        applied: 'Your old recovery phrase no longer works. These 24 words replace it.',
+        applied: 'Your old phrase no longer works. Save these 24 words.',
         unknown:
-            'We couldn’t confirm that your recovery phrase was replaced. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you know which one your account uses.',
+            'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
     },
 } as const;
 
@@ -57,10 +57,7 @@ export function NewPhrase({ made, action }: { made: Made; action: ReactNode }) {
                     </AuthNote>
                 )}
                 <PhraseGrid phrase={made.phrase} />
-                <p className="text-sm text-muted-foreground">
-                    They are shown here once. If your account asks for a second step when you sign
-                    in, these words answer it.
-                </p>
+                <p className="text-sm text-muted-foreground">They’re shown only once.</p>
                 <div className="flex flex-wrap items-center gap-3">
                     <Button type="button" variant="outline" onClick={() => void copy()}>
                         {copied ? 'Copied' : 'Copy'}

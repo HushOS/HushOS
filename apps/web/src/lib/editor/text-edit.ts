@@ -30,9 +30,9 @@ export type ReadOnlyReason = 'too-large' | 'encoding' | 'binary' | 'line-endings
 /* What each reason says, in one sentence, on every client. */
 export const READ_ONLY_WORDS: Record<ReadOnlyReason, string> = {
     'too-large': 'This file is too large to edit here.',
-    encoding: 'This file uses an encoding HushOS can’t edit without changing it.',
-    binary: 'This file isn’t plain text, so it can’t be edited here.',
-    'line-endings': 'This file uses line endings HushOS can’t edit without changing them.',
+    encoding: 'HushOS can’t edit this file without changing it.',
+    binary: 'Only plain text can be edited here.',
+    'line-endings': 'HushOS can’t edit this file without changing it.',
 };
 
 export type TextEncoding = 'utf-8' | 'utf-8-bom' | 'utf-16le' | 'utf-16be';

@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { endRun, type SaveRun } from '@hushos/drive/save-runs';
+import { endRun, MAY_ASK_AGAIN, type SaveRun } from '@hushos/drive/save-runs';
 import { UploadFeed } from '@hushos/drive/upload-feed';
 import type { QueryClient } from '@tanstack/react-query';
 import { openStorageFull } from '@/components/drive/dialogs/storage-full-dialog';
@@ -286,7 +286,7 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
             phase: 'done',
             line: retired
                 ? compressWords.savedIn(job.folderName)
-                : `${compressWords.savedIn(job.folderName)}. You may be asked about it next time.`,
+                : `${compressWords.savedIn(job.folderName)}. ${MAY_ASK_AGAIN}`,
             progress: null,
         });
     } catch (error) {

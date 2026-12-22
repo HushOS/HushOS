@@ -97,8 +97,8 @@ function ReportForm({
                 type: 'success',
                 title: result.duplicate ? 'Already reported' : 'Report sent',
                 description: result.duplicate
-                    ? `You’ve reported “${node.name}” before. They have it; there’s nothing more to do.`
-                    : `Thank you. The people who run this HushOS can now open “${node.name}” and will look at it.`,
+                    ? 'There’s nothing more to do.'
+                    : 'Thank you. The people who run this HushOS will look at it.',
             });
             onDone();
         } catch (cause) {
@@ -121,9 +121,9 @@ function ReportForm({
             <DialogHeader>
                 <DialogTitle>Report “{node.name}”</DialogTitle>
                 <DialogDescription>
-                    Reporting lets the people who run this HushOS open{' '}
+                    If you report it, the people who run this HushOS can open{' '}
                     {node.kind === 'folder'
-                        ? 'this folder, everything inside it, and anything added to it later'
+                        ? 'this folder, everything in it and anything added later'
                         : 'this file and its earlier versions'}
                     .
                 </DialogDescription>

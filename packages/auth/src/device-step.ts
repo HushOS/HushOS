@@ -353,9 +353,7 @@ export async function openApproval(
     if (scanned !== undefined && scanned !== (before ?? asked).commitment)
         throw await refuse('That code is for another request. Start again.');
     if (!before && asked.approverKey)
-        throw await refuse(
-            'This request was opened before this page was reloaded. Ask again on the other device.',
-        );
+        throw await refuse('This request ended. Ask again on the other device.');
     const mine: OpenedApproval = before ?? {
         id: asked.id,
         purpose: asked.purpose,

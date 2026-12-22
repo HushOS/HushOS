@@ -39,25 +39,25 @@ export function InterruptedRuns() {
             if (outcome === 'no-access')
                 toast.add({
                     type: 'error',
-                    title: 'You can no longer change that folder, so what was made may still be there.',
+                    title: 'Some of it may still be there, and you can’t change that folder any more.',
                 });
             else if (outcome === 'kept-in-trash')
                 toast.add({
                     type: 'success',
-                    title: 'What was made is in the Trash, not deleted, since it may have changed.',
+                    title: 'It may have changed, so it’s in the Trash, not deleted.',
                 });
             else if (outcome === 'put-back')
                 toast.add({
                     type: 'success',
-                    title: 'Some of what was made was put back from the Trash, so it’s still there.',
+                    title: 'Some of it was put back from the Trash.',
                 });
             else if (outcome === 'left' || outcome === 'busy' || outcome === 'not-recorded')
                 toast.add({
                     type: 'error',
                     title:
                         choice === 'delete'
-                            ? 'Not everything it made could be deleted. You’ll be asked again next time.'
-                            : 'This couldn’t be recorded. You’ll be asked again next time.',
+                            ? 'Some of it couldn’t be deleted. HushOS will ask again.'
+                            : 'HushOS will ask again next time.',
                 });
         } finally {
             inFlight.current = null;
@@ -70,7 +70,7 @@ export function InterruptedRuns() {
                 <AlertDialogHeader>
                     <AlertDialogTitle>
                         {row.tool === 'extract'
-                            ? 'Extracting into a folder was interrupted. Delete what was made?'
+                            ? 'Extracting was interrupted. Delete what was made?'
                             : folder
                               ? 'Making a folder was interrupted. Delete what was made?'
                               : count === 1
@@ -81,10 +81,10 @@ export function InterruptedRuns() {
                     {folder && (
                         <AlertDialogDescription>
                             {row.uncounted
-                                ? 'What it holds couldn’t be counted. Deleting it deletes everything in it.'
+                                ? 'Everything in it is deleted too.'
                                 : row.holds === 1
-                                  ? 'It holds 1 item now, which would be deleted with it.'
-                                  : `It holds ${row.holds} items now, which would be deleted with it.`}
+                                  ? 'The item in it is deleted too.'
+                                  : `The ${row.holds} items in it are deleted too.`}
                         </AlertDialogDescription>
                     )}
                 </AlertDialogHeader>

@@ -241,8 +241,7 @@ function AppLayout() {
                                         HushOS couldn’t stay unlocked on this browser
                                     </AlertTitle>
                                     <AlertDescription>
-                                        You’ll be asked for your password next time you open it
-                                        here.
+                                        Your password opens it again.
                                     </AlertDescription>
                                 </Alert>
                             )}
@@ -273,10 +272,7 @@ function AppLayout() {
                         <div className="flex flex-1 items-center justify-center px-5 py-16">
                             <div className="flex flex-col items-center gap-4 text-center">
                                 <Spinner className="size-4 text-muted-foreground" />
-                                <p className="text-sm text-muted-foreground">
-                                    Your account is ready. Taking you to checkout for the plan you
-                                    chose…
-                                </p>
+                                <p className="text-sm text-muted-foreground">Opening checkout</p>
                             </div>
                         </div>
                     ) : (

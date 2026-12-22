@@ -134,7 +134,11 @@ describe('the code', () => {
         });
         expect(enrollment).toMatchObject({ email: NEW, purpose: 'register' });
         expect(await auth.getEnrollment(enrollmentToken)).toMatchObject({ email: NEW });
-        await expect(auth.verifyEmail(asked.link!)).rejects.toThrow(/invalid or has expired/);
+        // How the web and the installed phones (1.15.1) tell a link that is over from any other
+        // failure: without a match they say "This link didn’t work" instead.
+        await expect(auth.verifyEmail(asked.link!)).rejects.toThrow(
+            /expired|invalid|used|not valid|no longer/i,
+        );
     });
 
     test('is not in the subject, and the email says to tell it to nobody before the link’s button', async () => {

@@ -747,6 +747,10 @@ describe('admission with billing on', () => {
             await billing.reconcileGroup(fam.groupId);
             // Nothing live: they may leave, and as its last member, dissolve it, once they
             // confirm the plan ends (asked first, by id).
+            // A plan paused by choice is never called unpaid.
+            await expect(groups.leave(fam.organizer.userId, fam.groupId)).rejects.toThrow(
+                `Your ${status} Family plan for the family ends at once when you leave.`,
+            );
             expect(await refusal(groups.leave(fam.organizer.userId, fam.groupId))).toEqual({
                 code: 'ends-lapsed',
                 status: 409,
@@ -796,7 +800,7 @@ describe('admission with billing on', () => {
             code: 'payer',
             status: 409,
             message:
-                'Polar is still working on a change to the family’s Family plan, so it can’t be ended yet. Try again later, or contact support.',
+                'The family’s Family plan is still changing, so it can’t be ended yet. Try again later, or contact support.',
         });
         expect(await state(fam.groupId, fam.organizer.userId)).toBe('active');
         expect((await groupsRepository.getGroupRow(fam.groupId))?.dissolvedAt).toBeNull();
@@ -964,7 +968,7 @@ describe('admission with billing on', () => {
         ).rejects.toMatchObject({
             code: 'payer',
             message:
-                'The family’s plan was just paid for again, so it runs, on your card. Cancel it under Billing on the family’s page at hushos.com first, or contact support.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.',
         });
         expect(polar.revokes).toEqual([]);
         expect(await state(fam.groupId, plain.userId)).toBe('active');
@@ -978,8 +982,7 @@ describe('admission with billing on', () => {
             groups.removalPreview(fam.organizer.userId, fam.groupId, plain.userId),
         ).rejects.toMatchObject({
             code: 'payer',
-            message:
-                'They pay for this family’s plan. They can cancel it in Billing on the family’s page; then you can remove them.',
+            message: 'They pay for the family’s plan. They need to cancel it first.',
         });
     });
 
@@ -991,7 +994,7 @@ describe('admission with billing on', () => {
         ).rejects.toMatchObject({
             code: 'payer',
             message:
-                'They pay for the family’s plan, which was just paid for again. They can cancel it under Billing; then you can remove them.',
+                'They pay for the family’s plan. They need to cancel it first, or contact support.',
         });
         expect(polar.revokes).toEqual([]);
     });
@@ -1031,7 +1034,7 @@ describe('admission with billing on', () => {
         ).rejects.toMatchObject({
             code: 'payer',
             message:
-                'The family’s plan was just paid for again, so it runs, on your card. Cancel it under Billing on the family’s page at hushos.com first, or contact support.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first, or contact support.',
         });
         expect(polar.revokes).toEqual([]);
         expect(await state(fam.groupId, plain.userId)).toBe('active');
@@ -1067,7 +1070,7 @@ describe('admission with billing on', () => {
             // The write asks again under the plan's lock: the plan runs, on their card, so they
             // pay for it and may not leave.
             message:
-                'You pay for this family’s plan. Cancel it in Billing on the family’s page before you leave; the family keeps it until the end of the period.',
+                'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first; the family keeps it until the period ends.',
         });
         expect(await state(fam.groupId, fam.organizer.userId)).toBe('active');
         expect((await groupsRepository.getGroupRow(fam.groupId))?.dissolvedAt).toBeNull();
@@ -1232,7 +1235,7 @@ describe('admission with billing on', () => {
         ).toISOString();
         await billing.reconcileGroup(fam.groupId);
         const waiting =
-            'A checkout for the family’s Family plan is still waiting for the bank. Finish or abandon it, then try again tomorrow.';
+            'A checkout for the family’s Family plan is waiting for the bank. Finish it, or try again tomorrow.';
         await expect(groups.leave(plain.userId, fam.groupId)).rejects.toMatchObject({
             code: 'payer',
             message: waiting,
@@ -1244,7 +1247,7 @@ describe('admission with billing on', () => {
         ).rejects.toMatchObject({
             code: 'payer',
             message:
-                'A checkout for the family’s Family plan, which they pay for, is still waiting for the bank. Try again tomorrow.',
+                'A checkout for the family’s Family plan, which they pay for, is waiting for the bank. Try again tomorrow.',
         });
         expect(polar.revokes).toEqual([]);
         expect(await state(fam.groupId, plain.userId)).toBe('active');
@@ -1500,7 +1503,7 @@ describe('a family without a plan', () => {
                 email: 'sam@hushos.test',
                 roles: [],
             }),
-        ).rejects.toThrow('Choose a plan for The Family first.');
+        ).rejects.toThrow('Choose a plan for The Family first');
         expect(await groupsRepository.listOpenInvitations(fam.groupId)).toEqual([]);
         expect(
             await refusal(

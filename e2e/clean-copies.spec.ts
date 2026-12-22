@@ -298,7 +298,7 @@ test('replace and delete the original asks first, then leaves one cleaned versio
     await dialog(owner).getByRole('button', { name: 'New link' }).click();
     await expect(dialog(owner)).toContainText('Replace “beach.jpg” and delete the original?');
     await expect(dialog(owner)).toContainText(
-        'The original, with its location and camera details, and its earlier versions are deleted for good. E2E Tester could already have opened or kept it.',
+        'The original and its earlier versions are deleted for good. E2E Tester could already have opened or kept it.',
     );
     // Cancel changes nothing.
     await dialog(owner).getByRole('button', { name: 'Cancel' }).click();
@@ -348,7 +348,7 @@ test('a HEIC is cleaned to a JPEG copy where the browser reads HEIC, refused in 
         await dialog(owner).getByRole('button', { name: 'New link' }).click();
         await expect(
             owner.getByText(
-                'This browser can’t open HEIC photos such as “quadrants.heic”. Use Safari, or HushOS on your phone.',
+                'This browser can’t open HEIC photos such as “quadrants.heic”. Use Safari or the HushOS app.',
             ),
         ).toBeVisible({ timeout: 60_000 });
         await closeShare();
@@ -370,13 +370,13 @@ for (const { name, words, copy } of [
     {
         // Typed as a still WebP: only its bytes say it moves.
         name: 'animated.webp',
-        words: '“animated.webp” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.',
+        words: '“animated.webp” is animated, so it can’t be cleaned. Nothing was shared.',
         copy: 'animated (cleaned).webp',
     },
     {
         // A Pixel's motion photo: a JPEG with its video after the picture.
         name: 'motion-google.jpg',
-        words: '“motion-google.jpg” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared.',
+        words: '“motion-google.jpg” is a motion photo, so it can’t be cleaned. Nothing was shared.',
         copy: 'motion-google (cleaned).jpg',
     },
 ]) {

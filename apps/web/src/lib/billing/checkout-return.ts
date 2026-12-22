@@ -53,12 +53,12 @@ export function checkoutNotice(state: CheckoutReturn) {
         case 'received':
             return {
                 tone: 'success' as const,
-                text: `Payment received. You’re on ${state.planName}. Thank you.`,
+                text: `You’re on ${state.planName}`,
             };
         case 'processing':
             return {
                 tone: 'warning' as const,
-                text: `Your payment may still be processing. Refresh in a minute. If your plan doesn’t appear, ${SUPPORT_LABEL}.`,
+                text: `Your payment may still be processing. Refresh in a minute, or ${SUPPORT_LABEL}.`,
             };
     }
 }

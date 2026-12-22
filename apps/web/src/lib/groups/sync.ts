@@ -92,7 +92,7 @@ export function writeRefusal(
     const refused = changeRefusal(state);
     if (refused) return refused;
     if (waitsForKeyChange(state, folder))
-        return 'Finishing a key change. Uploads to this folder wait for it; anything else can be added once it’s done.';
+        return 'This folder is being updated. Uploads wait for it.';
     return null;
 }
 /*
@@ -102,10 +102,8 @@ export function writeRefusal(
  */
 export function changeRefusal(state: Pick<AreaState, 'write'> | undefined) {
     if (!state) return 'Open the family again, then try again.';
-    if (state.write === 'read-only')
-        return 'HushOS couldn’t check this folder’s keys on this device, so nothing can be added to it.';
-    if (state.write === 'keys-changed')
-        return 'This folder’s keys changed. Use Check again on the folder, then try again.';
+    if (state.write === 'read-only') return 'This folder is read only here.';
+    if (state.write === 'keys-changed') return 'Use Check again on the folder, then try again.';
     if (state.write !== 'writable') return 'Open the family again, then try again.';
     return null;
 }
@@ -590,8 +588,7 @@ export async function wipeGroup(
     return true;
 }
 /* A wipe the worker didn't let through yet: the family is still held here, and asked about again. */
-export const NOT_WIPED =
-    'HushOS couldn’t clear this family from this device yet. It will try again.';
+export const NOT_WIPED = 'Some family data is still on this device. HushOS will try again.';
 async function wiped(ctx: GroupContext, groupId: string): Promise<{ status: 'wiped' }> {
     if (!(await wipeGroup(ctx, groupId))) throw new Error(NOT_WIPED);
     return { status: 'wiped' };

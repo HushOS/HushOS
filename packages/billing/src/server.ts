@@ -247,7 +247,7 @@ async function refuseWhilePooled(user: BillingUser) {
     const family = await billingRepository.getPooledFamily(user.id);
     if (family)
         throw new BillingError(
-            `Your storage comes from the plan for ${family.name}. Leave the family to choose a plan of your own.`,
+            `Your storage comes from ${family.name}. Leave it to choose your own plan.`,
             409,
             { code: 'in-family' },
         );
@@ -293,19 +293,19 @@ async function revokeLapsedPlans(userId: string) {
             const name = productId ? await planNameOf(productId) : 'personal';
             if (statusOf(error) === 409 && polarErrorName(error) === 'SubscriptionLocked')
                 throw new BillingError(
-                    `Polar is still working on a change to your ${name} plan, so it can’t be ended yet. Try again later, or contact support.`,
+                    `Your ${name} plan is still changing, so it can’t be ended yet. Try again later, or contact support.`,
                     409,
                     { cause: error },
                 );
             if (error instanceof LapsedRevokeError && error.reason === 'paid')
                 throw new BillingError(
-                    `Polar shows a payment for your ${name} plan that hasn’t taken effect yet, so it can’t be ended. Try again in a few minutes, or contact support.`,
+                    `A payment for your ${name} plan is still going through, so it can’t be ended yet. Try again later, or contact support.`,
                     409,
                     { cause: error },
                 );
             if (error instanceof LapsedRevokeError)
                 throw new BillingError(
-                    `Your ${name} plan is still being ended. Try again in a few minutes.`,
+                    `Your old ${name} plan is still ending. Try again in a few minutes.`,
                     409,
                     { cause: error },
                 );
@@ -484,10 +484,7 @@ export async function askProviderDiscount(
         const bucket = createHash('sha256').update(`billing:discount-lookup:${caller}`).digest();
         const { count, windowMs } = DISCOUNT_LOOKUP_LIMIT;
         if (!(await authRepository.consumeRateLimit(bucket, count, windowMs)))
-            throw new BillingError(
-                'Too many codes just now. Please try again in a few minutes.',
-                429,
-            );
+            throw new BillingError('Too many tries. Wait a few minutes, then try again.', 429);
     }
     let page: { items: PolarDiscount[] };
     try {
@@ -800,10 +797,7 @@ const SYNC_LIMIT = { count: 10, windowMs: 10 * 60 * 1000 };
 export async function sync(user: BillingUser) {
     const bucket = createHash('sha256').update(`billing:sync:${user.id}`).digest();
     if (!(await authRepository.consumeRateLimit(bucket, SYNC_LIMIT.count, SYNC_LIMIT.windowMs)))
-        throw new BillingError(
-            'Too many refreshes just now. Please try again in a few minutes.',
-            429,
-        );
+        throw new BillingError('Too many tries. Wait a few minutes, then try again.', 429);
     await reconcileCustomer(user.id);
     return getSummary(user);
 }
@@ -904,7 +898,7 @@ export async function revokeForDeletion(userId: string) {
     if (!billingEnabled()) return;
     if ((await billingRepository.listGroupsPaidBy(userId)).length)
         throw new BillingError(
-            'You pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.',
+            'You pay for a family plan. Hand over its billing or cancel it on the family’s page at hushos.com, then delete your account.',
             409,
         );
     // A family plan they pay for that gives nothing (unpaid, incomplete, paused) is still on their
@@ -949,7 +943,7 @@ export async function revokeForDeletion(userId: string) {
         if (state) await polar().customers.deleteExternal(userId);
     } catch (error) {
         throw new BillingError(
-            'Your subscription could not be cancelled, so the account was not deleted. Please try again.',
+            'Your plan couldn’t be cancelled, so your account wasn’t deleted. Try again.',
             503,
             { cause: error },
         );
@@ -968,7 +962,7 @@ async function endLapsedFamilyPlansFor(userId: string) {
         } catch (error) {
             if (!(error instanceof LapsedFamilyPlanError)) throw error;
             throw new BillingError(
-                `${lapsedPlanStaysRefusal(error, 'payer')} Your account was not deleted.`,
+                `${lapsedPlanStaysRefusal(error, 'payer')} Your account wasn’t deleted.`,
                 409,
                 { cause: error },
             );

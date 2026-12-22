@@ -100,11 +100,10 @@ export function resultSignatures(sources: ResultSources): UploadSignatures {
 
 /* Why a run did not start: nothing was made. */
 /* A reply naming another item than the one written: no answer to file (Android's checkWritten). */
-export const OTHER_ITEM =
-    'HushOS answered with a different item than the one written. Nothing was kept.';
+export const OTHER_ITEM = 'HushOS answered with a different item, so nothing was saved.';
 
 /* A result asked into a folder of another workspace than the run's: refused, nothing made. */
-export const OUTSIDE_RUN = 'This is saved in another Drive than the rest. Save it on its own.';
+export const OUTSIDE_RUN = 'Save this one on its own.';
 
 export class SaveRefused extends Error {
     constructor(
@@ -162,8 +161,7 @@ export class RunStopped extends Error {
 }
 
 export const NO_ROOM = 'There isn’t enough room for this. Nothing was saved.';
-export const NO_ROOM_SHARED =
-    'There isn’t enough room in this shared folder for this. Nothing was saved.';
+export const NO_ROOM_SHARED = 'There isn’t enough room in this shared folder. Nothing was saved.';
 export const RUN_CANCELLED = 'Cancelled. Nothing was saved.';
 export const RUN_FAILED = 'This couldn’t be saved, so nothing was kept.';
 /* What a run says when this device would not keep its record (the browser's storage full): it stops. */
@@ -185,7 +183,7 @@ export const ALREADY_SAVED = 'This was already saved, so it was kept.';
  */
 export class RecordNotUpdated extends Error {
     constructor() {
-        super('This was saved, but this device couldn’t update its record of it. Try again.');
+        super('Saved, but this device’s record didn’t update. Try again.');
         this.name = 'RecordNotUpdated';
     }
 }
@@ -218,23 +216,23 @@ export function stoppedWords(
     const uncertain = options.uncertainVersions ?? 0;
     const remains =
         options.remains === 'left'
-            ? ' Some of what was made may still be there. You’ll be asked about it next time.'
+            ? ' Some of it may still be there. HushOS will ask again.'
             : options.remains === 'no-access'
-              ? ' Some of what was made may still be there, and you can no longer remove it.'
+              ? ' Some of it may still be there, and you can’t change that folder any more.'
               : options.remains === 'stays'
                 ? ' Some of what was made may still be there.'
                 : options.remains === 'held'
-                  ? ' Changes are paused in this family, so what was made is still there. You’ll be asked about it next time.'
+                  ? ' Changes are paused in this family, so what was made is still there.'
                   : options.remains === 'in-trash'
-                    ? ' What was made is in the Trash, not deleted, since it may have changed.'
+                    ? ' It may have changed, so it’s in the Trash, not deleted.'
                     : options.remains === 'put-back'
-                      ? ' Some of what was made was put back from the Trash, so it’s still there.'
+                      ? ' Some of it was put back from the Trash.'
                       : '';
     const opening =
         reason === 'failed'
             ? sentence(options.failure ?? 'This couldn’t be saved.')
             : reason === 'no-room' && options.shared
-              ? 'There isn’t enough room in this shared folder for this.'
+              ? 'There isn’t enough room in this shared folder.'
               : OPENINGS[reason];
     if (!kept && !uncertain && !remains)
         return reason === 'failed' && !options.failure
@@ -690,6 +688,9 @@ function ownedParts(bytes: Uint8Array | Uint8Array[], keepCallers = false) {
         return owned;
     });
 }
+
+/* What a save says after its result when endRun answers false: the next open may take it for an interrupted one. */
+export const MAY_ASK_AGAIN = 'HushOS may ask about it again.';
 
 /*
  * Ends a run whose results are in (an editor's save): its record goes, its lock and listener with

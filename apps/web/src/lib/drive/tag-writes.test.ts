@@ -4,8 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { createTagPlaces, TAGS_FOLDER_NOT_OPEN, type TagClient } from './tag-writes';
 
 const FAMILY = 'ws-family';
-const READ_ONLY =
-    'HushOS couldn’t check this folder’s keys on this device, so nothing can be added to it.';
+const READ_ONLY = 'This folder is read only here.';
 
 /* A client that records every call that would reach the worker or the server. */
 function recordingClient(name: string, calls: string[], fail: unknown[] = []): TagClient {
