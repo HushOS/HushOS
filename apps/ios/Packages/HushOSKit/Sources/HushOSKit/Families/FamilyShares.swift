@@ -56,7 +56,7 @@ public enum FamilySharingWords {
     }
 
     /* A walk ended a folder's shares because its list couldn't be checked (unreadable, or not this folder's): Android's words. */
-    public static let listUnreadable = "This folder’s list of shares couldn’t be checked, so its shares ended."
+    public static let listUnreadable = "This folder’s sharing couldn’t be checked, so some shares ended."
 
     /*
      * A key change whose items with a share or link wait for the folder's list of shares to be written again (the web's

@@ -40,7 +40,7 @@ public enum JoinOutcome: Sendable, Equatable {
 public enum JoinWords {
     /* The invitation for someone already in a family (one per account; the web's joinInFamilyCopy). */
     public static func inFamily(_ yours: String, invitedTo: String, expiresAt: String) -> String {
-        "You’re in \(yours). To join \(invitedTo), leave yours first, from its page. This invitation stays open until \(day(expiresAt))."
+        "You’re in \(yours). Leave it first to join \(invitedTo). This invitation stays open until \(day(expiresAt))."
     }
 
     /* "26 October", as the web's en-GB day and month. */
@@ -72,9 +72,9 @@ public enum JoinWords {
                 ? "\(family ?? "This family") can’t take anyone new right now. Ask whoever invited you; this invitation works again once the family has a plan."
                 : "Choose a plan for \(family ?? "this family") first. Until it has one, nobody can be invited and no family folders can be made."
         case "unsupported": return "Update HushOS to do this."
-        case "rate-limited": return "That’s been tried too often. Wait a little, then try again."
+        case "rate-limited": return "Too many tries. Try again later."
         case "not-member": return "You’re not in this family any more."
-        case "unavailable": return "HushOS couldn’t save that just now. Try again in a moment."
+        case "unavailable": return "Something went wrong. Try again in a moment."
         default: return FamilyWords.error(error)
         }
     }

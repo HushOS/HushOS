@@ -529,9 +529,9 @@ internal val FamilySync.outbox: FamilyOutbox get() = FamilyOutbox.of(vault.conte
 internal fun callWords(answer: CallAnswer, first: String?, family: String = "this family"): String = when (answer.code) {
     "invalid" -> "Couldn’t save that change. Try again."
     "succession-due" -> "A manager of $family needs to finish an earlier change first. Try again."
-    "left-due" -> "Someone left the family. A manager needs to finish that before anyone can join or roles change."
+    "left-due" -> "Someone left the family. A manager must finish that before anyone joins or roles change."
     "members-changed", "stale" -> "$family changed while you were working on it. Try again."
-    "busy" -> "Another change to this plan is in progress. Try again in a moment."
+    "busy" -> "This plan is already changing. Try again in a moment."
     // The web's seats words. A phone never buys a place (billing is read only there): the server
     // refuses one that would need a purchase as `full`, said as the web's plain "no free places".
     "seats" -> when (answer.data?.optString("reason")) {
@@ -551,20 +551,20 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
     "forbidden" -> "Only someone who manages the family can do that."
     "not-member" -> FamilyWords.NOT_IN_FAMILY
     "not-pending" -> first?.let { "$it isn’t waiting to join any more." } ?: "They aren’t waiting to join any more."
-    "held" -> "Another manager paused your changes in this family for now."
-    "rotating", "epoch-stale", "root-moved", "document-stale" -> "A family folder was changing at the same time. Try again in a moment."
-    "root-mid-rotation" -> "A family folder is in the middle of a key change this server can’t account for. Contact the server’s operator."
+    "held" -> "Another manager paused your changes for now."
+    "rotating", "epoch-stale", "root-moved", "document-stale" -> "A family folder is being updated. Try again in a moment."
+    "root-mid-rotation" -> "A family folder is stuck in a key change. Contact the server’s operator."
     "not-rotating", "area-moved" -> "A family folder changed meanwhile. Try again."
-    "no-seal" -> "Another manager needs to open the family before you can change it. Try again later."
-    "area-limit" -> answer.data?.takeIf { it.has("limit") }?.optInt("limit")?.let { "A family can have at most $it shared folders on this server." }
+    "no-seal" -> "Another manager needs to open the family first. Try again later."
+    "area-limit" -> answer.data?.takeIf { it.has("limit") }?.optInt("limit")?.let { "A family can have at most $it folders here." }
         ?: "This family has as many shared folders as this server allows."
     "grants-due" -> GRANTS_DUE
     "already-member" -> "That person is already in the family."
     "too-large" -> "That change is too large for this server."
-    "rate-limited" -> "That’s been tried too often. Wait a little, then try again."
-    "unavailable" -> "HushOS couldn’t save that just now. Try again in a moment."
+    "rate-limited" -> "Too many tries. Try again later."
+    "unavailable" -> "Something went wrong. Try again in a moment."
     // A code this app doesn't know (a newer server): the web's own fallback.
-    null -> if (answer.status == 0) GroupsApiError.NO_ANSWER else "HushOS couldn’t do that just now. Try again in a moment."
+    null -> if (answer.status == 0) GroupsApiError.NO_ANSWER else "Something went wrong. Try again in a moment."
     else -> "Couldn’t save that change. Try again."
 }
 
@@ -644,7 +644,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
             ledger.outboxOpen(groupId, current.outboxId, userId, current.entry)
         } catch (sealed: CoreException.Sealed) {
             // Not an entry of this account's any more (sealed before a master-key change): never sent, deleted, said lost.
-            return finish(CallEnd.Refused("A change to ${summary.name} hadn’t reached the server and couldn’t be opened on this device. Make it again."))
+            return finish(CallEnd.Refused("A change to ${summary.name} was lost before it was sent. Make it again."))
         }
         on = read.route()
         if (only != null && !sameRoute(read.route(), only)) return CallEnd.Other
@@ -821,7 +821,7 @@ internal fun OutboxCall.route(): ChainRoute = when (this) {
 }
 
 /* The web's grants-due words: a member still lacks a folder's keys, and the call waits for them. */
-private const val GRANTS_DUE = "Someone in the family is still missing a folder’s keys. Try again in a moment."
+private const val GRANTS_DUE = "A folder isn’t ready for everyone yet. Try again in a moment."
 
 private sealed interface Granted {
     data object Sent : Granted
@@ -1004,7 +1004,7 @@ fun FamilySync.letIn(summary: GroupSummary, person: PendingPerson, shown: List<G
 }
 
 /* Words for an admission dropped unsent because it gives other roles than the dialog said. */
-fun invitationChanged(first: String) = "What $first’s invitation gives has changed. Open Let them in again."
+fun invitationChanged(first: String) = "$first’s invitation changed. Open Let them in again."
 
 /* The roles a staged call's member list gives `userId` (its roster statement read back), none when it doesn't name them. */
 internal fun stagedRoles(body: String, userId: String): Set<GroupRole> {
@@ -1170,7 +1170,7 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
             // Synced at the top of the next round.
             RosterCall.SyncFirst, RosterCall.OpenFoldersFirst -> {}
             RosterCall.OpenKeyFirst -> {
-                if (keyOpened) return Staged.Refused("Another manager needs to open the family before you can change it. Try again later.", retry = true)
+                if (keyOpened) return Staged.Refused("Another manager needs to open the family first. Try again later.", retry = true)
                 keyOpened = true
                 openGroupKey(groupId, identities)
             }
@@ -1455,7 +1455,7 @@ private fun FamilySync.openGroupKey(groupId: String, identities: Map<String, Mem
     val seal = try {
         api.keySeal(groupId)
     } catch (error: GroupsApiError) {
-        if (error.code == "no-seal") throw FamilyFailure("Another manager needs to open the family before you can change it. Try again later.")
+        if (error.code == "no-seal") throw FamilyFailure("Another manager needs to open the family first. Try again later.")
         throw error
     }
     val sealer = identities[seal.sealerUserId.lowercase()]?.takeIf { it.identity != null }

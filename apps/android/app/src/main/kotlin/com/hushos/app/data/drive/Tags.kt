@@ -146,7 +146,7 @@ internal val KEYS_MOVED = setOf(
  */
 internal fun familyTagRefusal(title: String, error: Exception): Exception {
     val raw = (error as? com.hushos.app.data.families.FamilyFailure)?.raw ?: error.message.orEmpty()
-    val words = if (raw == "This document is not sealed under the folder’s current key.") "This folder’s tags couldn’t be opened with its current keys. Try again in a moment."
+    val words = if (raw == "This document is not sealed under the folder’s current key.") "This folder’s tags didn’t open. Try again in a moment."
         else com.hushos.app.data.families.FamilyWords.keyChangeWords(raw)
     return if (raw in KEYS_MOVED) TagKeysMoved(title, words) else Refused(title, words)
 }

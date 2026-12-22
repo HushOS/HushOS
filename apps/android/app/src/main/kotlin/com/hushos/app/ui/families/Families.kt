@@ -843,7 +843,7 @@ private fun removeBlocker(targetId: String, who: String, members: List<com.husho
     val target = active.firstOrNull { it.userId.equals(targetId, ignoreCase = true) } ?: return null
     if ("billing" !in target.roles) return null
     if (active.any { it !== target && "billing" in it.roles }) return null
-    return "$who is the only one who manages the family’s plan. Make someone else the organizer first."
+    return "$who is the family’s only organizer. They need to make someone else one first."
 }
 
 /* The web's namesInWords: "Sam", "Sam and Maya", "Sam, Maya and Lea". */
@@ -957,7 +957,7 @@ private fun DeleteFolderDialog(model: DriveViewModel, ask: FolderAsk, family: St
         title = { Text("Delete “${ask.name}”?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text("It disappears for everyone in $family now. Its files are deleted from the server, normally after 30 days, and their space is freed when they are. Anyone who kept copies or keys keeps them, as after someone is removed. The folder can’t be restored.")
+                Text("Everyone in $family loses it now, and it can’t be restored. Copies people kept stay with them.")
                 ask.error?.let { Text(it, color = alpine.danger) }
             }
         },

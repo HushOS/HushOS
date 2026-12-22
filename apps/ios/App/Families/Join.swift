@@ -114,13 +114,13 @@ struct InvitationSheet: View {
         case .incomplete:
             Section {} header: { title("This invitation link is incomplete") }
             Section {
-                Text("Open the link from the invitation email again. If it still doesn’t work, ask for a new invitation.")
+                Text("Open the link in the email again, or ask for a new invitation.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
             }
         case .failed(let gone, let words):
             Section {} header: { title(gone ? "This invitation is no longer open" : "This invitation didn’t open") }
             Section {
-                Text(gone ? "It was used, cancelled, or it ran out. Ask the person who invited you for a new one." : words)
+                Text(gone ? "Ask for a new invitation." : words)
                     .font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
                 if !gone {
                     Button("Try again") { run { await open() } }.foregroundStyle(Alpine.primary).alpineRow()

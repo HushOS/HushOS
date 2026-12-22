@@ -42,8 +42,7 @@ public struct FamilyLapsedPlan: Sendable, Equatable, Codable {
         let several = plans.count > 1
         let names = plans.map { word($0.name) }.joined(separator: " and ") + (several ? " plans" : " plan")
         let how = several ? "which give nothing now" : (plans.first?.paused == true ? "which is paused" : "whose payment didn’t go through")
-        let after = several ? "Nothing of them is refunded: no part of them is in use." : "Nothing of it is refunded: no part of it is in use."
-        return "The \(names) for \(family), which you pay for and \(how), \(several ? "end" : "ends") at once when you leave. \(after)"
+        return "The \(names) for \(family), which you pay for and \(how), \(several ? "end" : "ends") at once when you leave. Nothing is refunded."
     }
 }
 

@@ -46,7 +46,7 @@ class GroupsApiError(
     val words: String get() = when {
         status == 0 -> NO_ANSWER
         code == "not-member" -> "You’re not in this family any more."
-        code == "rate-limited" -> "That’s been tried too often. Wait a little, then try again."
+        code == "rate-limited" -> "Too many tries. Try again later."
         code == "unsupported" -> "Update HushOS to do this."
         status == 501 -> "Families aren’t available on this server."
         else -> "HushOS couldn’t do that just now. Try again in a moment."

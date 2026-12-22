@@ -140,8 +140,8 @@ data class ForeignNotice(val owner: String?, val count: Int) {
     fun body(family: String, familyOf: (String) -> String?): String {
         val them = if (count == 1 && owner != null) "it" else "them"
         val what = owner?.let { "${if (count == 1) "one" else count.toString()} of ${familyOf(it) ?: "another family"}’s folders" } ?: "your own files, in My files"
-        return listOf("It names $what.", "HushOS ignored that, so nothing in $them was shared or changed.",
-            "Someone who manages, or managed, $family signed it, and the server accepted it.",
+        return listOf("It names $what.", "HushOS ignored that, so nothing in $them changed.",
+            "Someone who manages, or managed, $family signed it.",
             "A member list keeps everything it names, so this notice stays.", "Tell the other members of $family.").joinToString(" ")
     }
 }
@@ -869,7 +869,7 @@ class FamilySync(
                 else -> throw FamilyFailure("This device’s saved check of the family could not be opened.")
             }
         }
-        throw FamilyFailure("Your settings keep changing on another device. Try again.")
+        throw FamilyFailure("This is changing somewhere else. Try again.")
     }
 
     // Not a member

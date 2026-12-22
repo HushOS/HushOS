@@ -373,7 +373,7 @@ internal fun StepUpFields(holder: StepUpHolder, enabled: Boolean) {
     RetainedEffect(holder) { onRetire { holder.ask.stop() } }
     val step = holder.step
     if (!step.asked) return
-    Text("Two-step sign-in is on, so this needs your second step too.", style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
+    Text("This needs your second step too.", style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
     StepFields(
         step.methods, step.draft, holder::typed, step.problem, enabled && !holder.asking, offered = step.challenge?.methods?.isNotEmpty() == true, note = holder.note,
         ask = holder.ask.phase, onAsk = holder::askDevice, inlineAsk = true,
@@ -896,7 +896,7 @@ private fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack: 
                             try {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             } catch (missing: ActivityNotFoundException) {
-                                local = "No authenticator app on this phone opened it. Type the key into your app instead."
+                                local = "No app here opened it. Type the key into your authenticator app."
                             }
                         }, modifier = Modifier.fillMaxWidth()) { Text("Open in authenticator app") }
                     }
@@ -1175,7 +1175,7 @@ private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, la
     AccountPage(title, onBack = if (pending) null else onBack) {
         FormBody {
             when {
-                last -> "Your password alone will sign you in, and your backup codes will stop working."
+                last -> "Your password alone will sign you in. Your backup codes stop working."
                 // The title says it all.
                 device -> null
                 method.isApp -> "Its codes will stop working for sign-in."

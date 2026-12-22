@@ -501,7 +501,7 @@ extension DriveStore {
                 case .pending:
                     // Kept and sent again by itself: never "retry", which would make a second folder.
                     creatingFolder = nil
-                    notify("“\(name)” is saved on this phone, and HushOS sends it again by itself. You don’t need to create it again.")
+                    notify("“\(name)” is saved here, and HushOS sends it by itself.")
                 case .refused(let words):
                     creatingFolder?.busy = false
                     creatingFolder?.error = words
@@ -531,7 +531,7 @@ extension DriveStore {
     func renameFamilyFolder(_ groupId: String, workspace: String, rootId: String, to name: String) {
         guard let summary = familyList?.first(where: { $0.id == groupId }) else { return }
         guard mayRenameFolder(groupId, workspace: workspace) else {
-            notify("Couldn’t rename it. This folder can’t be changed on this phone right now.")
+            notify("Couldn’t rename it. This folder can’t be changed here now.")
             return
         }
         guard let session = beginSession() else { return }
@@ -1058,7 +1058,7 @@ struct FamilyManageDialogs: ViewModifier {
                 Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
-                Text("It disappears for everyone in \(ask.family) now. Its files are deleted from the server, normally after 30 days, and their space is freed when they are. Anyone who kept copies or keys keeps them, as after someone is removed. The folder can’t be restored.")
+                Text("Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.")
             }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
                    isPresented: Binding(get: { settings && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),

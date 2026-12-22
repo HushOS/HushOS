@@ -335,7 +335,7 @@ object Offline {
     data class Removed(val id: String, val family: String?, val name: String?, val count: Int) {
         val words: String get() {
             val where = family ?: "the family"
-            return if (count == 1 && name != null) "“$name” was removed from this phone because you’re no longer in $where."
+            return if (count == 1 && name != null) "“$name” was removed from this phone: you’re no longer in $where."
                 else "$count files and folders were removed from this phone because you’re no longer in $where."
         }
     }

@@ -194,7 +194,7 @@ fun AskForNotifications(userId: String?, focused: Boolean) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { offering = null },
             title = { Text("Turn on notifications?") },
-            text = { Text("Get told about new sign-ins, removed devices, things shared with you and family invitations, even while HushOS is closed.") },
+            text = { Text("Get notified about sign-ins, shares and invitations") },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     offering = null

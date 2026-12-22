@@ -46,7 +46,7 @@ sealed interface JoinOutcome {
 object JoinWords {
     /* The invitation for someone already in a family (one per account; the web's joinInFamilyCopy). */
     fun inFamily(yours: String, invitedTo: String, expiresAt: String) =
-        "You’re in $yours. To join $invitedTo, leave yours first, from its page. This invitation stays open until ${day(expiresAt)}."
+        "You’re in $yours. Leave it first to join $invitedTo. This invitation stays open until ${day(expiresAt)}."
 
     /* "26 October", as the web's en-GB day and month. */
     fun day(iso: String): String = runCatching {
@@ -65,9 +65,9 @@ object JoinWords {
             "no-plan" -> if (error.invitee) "${family ?: "This family"} can’t take anyone new right now. Ask whoever invited you; this invitation works again once the family has a plan."
                 else "Choose a plan for ${family ?: "this family"} first. Until it has one, nobody can be invited and no family folders can be made."
             "unsupported" -> "Update HushOS to do this."
-            "rate-limited" -> "That’s been tried too often. Wait a little, then try again."
+            "rate-limited" -> "Too many tries. Try again later."
             "not-member" -> FamilyWords.NOT_IN_FAMILY
-            "unavailable" -> "HushOS couldn’t save that just now. Try again in a moment."
+            "unavailable" -> "Something went wrong. Try again in a moment."
             else -> FamilyWords.error(error)
         }
     }

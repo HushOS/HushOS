@@ -105,12 +105,12 @@ fun InvitationSheet(model: DriveViewModel, state: DriveState, token: String, don
                 }
                 InviteStep.Incomplete -> {
                     title("This invitation link is incomplete")
-                    Text("Open the link from the invitation email again. If it still doesn’t work, ask for a new invitation.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Open the link in the email again, or ask for a new invitation.", style = MaterialTheme.typography.bodyMedium)
                     Button(onClick = done, modifier = buttons) { Text("Done") }
                 }
                 is InviteStep.Failed -> {
                     title(if (shown.gone) "This invitation is no longer open" else "This invitation didn’t open")
-                    Text(if (shown.gone) "It was used, cancelled, or it ran out. Ask the person who invited you for a new one." else shown.words, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (shown.gone) "Ask for a new invitation." else shown.words, style = MaterialTheme.typography.bodyMedium)
                     signedInAs()
                     if (!shown.gone) Button(onClick = { step = InviteStep.Opening; attempt++ }, modifier = buttons) { Text("Try again") }
                     TextButton(onClick = done) { Text("Done") }

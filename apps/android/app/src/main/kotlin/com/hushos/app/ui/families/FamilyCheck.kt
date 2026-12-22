@@ -109,9 +109,9 @@ private fun FamilyCheckContent(model: DriveViewModel, check: MemberCheck, done: 
     Text("Check it’s $who", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
     val shown = code as? FamilyCheckCode.Code
     when {
-        mismatch -> Text("These don’t match. Make sure you’re both in $family, reload, and compare again. If they still don’t match, ${check.organizer?.let { "ask $it to help" } ?: "contact support"}.",
+        mismatch -> Text("These don’t match. Reload on both sides and compare again. If they still don’t match, ${check.organizer?.let { "ask $it to help" } ?: "contact support"}.",
             style = MaterialTheme.typography.bodyMedium)
-        shown != null -> Text("Ask $who to open $family and choose Check it’s ${check.me} beside your name. If the twelve words on both screens match, you’ve checked each other.",
+        shown != null -> Text("Ask $who to choose Check it’s ${check.me} beside your name in $family. If the words match on both screens, you’ve checked each other.",
             style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
     }
     when {
@@ -123,7 +123,7 @@ private fun FamilyCheckContent(model: DriveViewModel, check: MemberCheck, done: 
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             Text("Getting the latest", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
         }
-        code == FamilyCheckCode.OwnEntryWrong -> Text("This device can’t check the family with $who. You can check $who’s own twelve words instead.", style = MaterialTheme.typography.bodyMedium)
+        code == FamilyCheckCode.OwnEntryWrong -> Text("This device can’t check the family with $who. Check $who’s own twelve words instead.", style = MaterialTheme.typography.bodyMedium)
         code == FamilyCheckCode.NotAdmitted -> Text("$who isn’t in $family on this device yet. Try again in a moment.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
         shown != null && !mismatch -> {
             WordGrid(shown.code)

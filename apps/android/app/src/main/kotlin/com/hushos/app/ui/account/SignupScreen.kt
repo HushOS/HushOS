@@ -82,7 +82,7 @@ fun SignupScreen(model: DriveViewModel, state: DriveState) {
                 DriveViewModel.SignupStep.LINK_FAILED -> SignupLinkFailed(model, flow)
                 DriveViewModel.SignupStep.DETAILS -> SignupDetails(model, flow)
                 DriveViewModel.SignupStep.CREATED -> {
-                    FlowHeading("Your account is ready", "Sign in with your new password to carry on. You’ll save your recovery kit next.")
+                    FlowHeading("Your account is ready", "Sign in with your new password. You’ll save your recovery kit next.")
                     Button(onClick = model::leaveSignup, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Sign in") }
                 }
                 DriveViewModel.SignupStep.PHRASE -> {}
@@ -140,7 +140,7 @@ private fun SignupEmail(model: DriveViewModel, state: DriveState, flow: DriveVie
 
 @Composable
 private fun SignupSent(model: DriveViewModel, flow: DriveViewModel.SignupFlow) {
-    FlowHeading("Check your inbox", "We sent a link to ${flow.email}. Open it to carry on. It works once, for 30 minutes.")
+    FlowHeading("Check your inbox", "We sent a link to ${flow.email}. Open it to carry on.")
     if (flow.resent) FlowNote("New link sent to ${flow.email}.", danger = false)
     flow.error?.let { FlowNote(it) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +160,7 @@ private fun SignupLinkFailed(model: DriveViewModel, flow: DriveViewModel.SignupF
     FlowHeading(
         when { otherFlow -> "This link is for something else"; expired -> "This link has expired"; else -> "This link didn’t work" },
         when {
-            otherFlow -> "It resets a password rather than creating an account. Open the newest email, or ask for a new link here."
+            otherFlow -> "It resets a password. Open the newest email, or send a new one."
             expired -> "Links work once, for 30 minutes. Send yourself a new one and open the newest email."
             else -> error
         },

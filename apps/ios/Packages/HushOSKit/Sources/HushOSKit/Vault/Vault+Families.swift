@@ -54,7 +54,7 @@ public struct UploadLanded: Error, LocalizedError {
         self.published = published
         self.landed = landed
     }
-    public var errorDescription: String? { "Uploaded. Its size and date in the list may not match the new version." }
+    public var errorDescription: String? { "Uploaded. The list may show its old size for a while." }
 }
 
 /*
@@ -217,7 +217,7 @@ extension Vault {
         _ = try await identityKeys()
         if let current = identityEnvelope, current.keyVersion == version { return current }
         if let earlier = try await Auth.identityHistory(as: session).first(where: { $0.keyVersion == version }) { return earlier }
-        throw DriveAPIError.server(400, "This family folder was shared with keys this account no longer has.")
+        throw DriveAPIError.server(400, "This folder was shared with keys you no longer have.")
     }
 
     /* The account key's version, as the personal workspace's grant names it: what a self-grant names. */

@@ -68,18 +68,18 @@ struct StageRefused: Error { let words: String }
 public enum ManageWords {
     public static let keptOnDevice = "Kept on this device."
     public static let keysUnread = "HushOS couldn’t load everyone’s keys. Try again."
-    public static let noSeal = "Another manager needs to open the family before you can change it. Try again later."
-    public static let grantsDue = "Someone in the family is still missing a folder’s keys. Try again in a moment."
+    public static let noSeal = "Another manager needs to open the family first. Try again later."
+    public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."
     public static let poolFull = "Their files don’t fit in the family’s free space. Free up space, then let them in."
 
     static func changesLost(_ family: String) -> String {
-        "A change to \(family) hadn’t reached the server and couldn’t be opened on this device. Make it again."
+        "A change to \(family) was lost before it was sent. Make it again."
     }
 
     static func keepsChanging(_ family: String) -> String { "\(family) keeps changing. Try again in a moment." }
     static func couldntCheck(_ family: String) -> String { "Couldn’t check \(family). Try again." }
     /* A new family folder kept on this phone that another manager's change overtook: nothing of it was made. */
-    public static func folderNotMade(_ family: String) -> String { "A new folder wasn’t made because \(family) changed meanwhile. Make it again." }
+    public static func folderNotMade(_ family: String) -> String { "The folder wasn’t made because \(family) changed. Make it again." }
     /* The gate's words (Android #281's): an earlier change of this phone's is still unresolved. */
     public static func earlierWaiting(_ family: String) -> String { "An earlier change to \(family) hasn’t reached the server yet. Try again once it has." }
     /* The core's and the web's words (roster_calls.rs). */
@@ -89,7 +89,7 @@ public enum ManageWords {
     static let organizerFirst = "Make someone else the organizer first."
     /* The roles the admission would give aren't what Let them in showed: nothing was sent. */
     public static func invitationChanged(_ first: String?) -> String {
-        "What \(first.map { "\($0)’s" } ?? "their") invitation gives has changed. Open Let them in again."
+        "\(first.map { "\($0)’s" } ?? "Their") invitation changed. Open Let them in again."
     }
     public static func notWaiting(_ first: String?) -> String {
         first.map { "\($0) isn’t waiting to join any more." } ?? "They aren’t waiting to join any more."
@@ -115,7 +115,7 @@ public enum ManageWords {
     public static func resumed(_ end: CallEnd, route: ChainRoute?, family: String = "The family", name: (String) -> String?) -> String? {
         switch (end, route) {
         case (.refused(let words), _): return words
-        case (.stale, .admit(let userId)?): return "An earlier admission of \(name(userId) ?? "someone waiting to join") wasn’t sent; let them in again."
+        case (.stale, .admit(let userId)?): return "\(name(userId) ?? "Someone waiting to join") wasn’t let in earlier. Let them in again."
         // A role change another change overtook: nothing of it was made (Android #276's words, the web's `stale`).
         case (.stale, .member?): return "\(family) changed while you were working on it. Try again."
         // A new folder kept here that another manager's change overtook: it wasn't made (Android's words).
@@ -131,9 +131,9 @@ public enum ManageWords {
         switch answer.code {
         case "invalid": return "Couldn’t save that change. Try again."
         case "succession-due": return "A manager of \(family) needs to finish an earlier change first. Try again."
-        case "left-due": return "Someone left the family. A manager needs to finish that before anyone can join or roles change."
+        case "left-due": return "Someone left the family. A manager must finish that before anyone joins or roles change."
         case "members-changed", "stale": return "\(family) changed while you were working on it. Try again."
-        case "busy": return "Another change to this plan is in progress. Try again in a moment."
+        case "busy": return "This plan is already changing. Try again in a moment."
         case "seats":
             switch detail["reason"] as? String {
             case "no-plan": return "Choose a plan for \(family) before letting anyone in."
@@ -150,21 +150,21 @@ public enum ManageWords {
         case "forbidden": return "Only someone who manages the family can do that."
         case "not-member": return "You’re not in this family any more."
         case "not-pending": return notWaiting(first)
-        case "held": return "Another manager paused your changes in this family for now."
-        case "rotating", "epoch-stale", "root-moved", "document-stale": return "A family folder was changing at the same time. Try again in a moment."
-        case "root-mid-rotation": return "A family folder is in the middle of a key change this server can’t account for. Contact the server’s operator."
+        case "held": return "Another manager paused your changes for now."
+        case "rotating", "epoch-stale", "root-moved", "document-stale": return "A family folder is being updated. Try again in a moment."
+        case "root-mid-rotation": return "A family folder is stuck in a key change. Contact the server’s operator."
         case "not-rotating", "area-moved": return "A family folder changed meanwhile. Try again."
         case "no-seal": return noSeal
         case "area-limit":
-            if let limit = detail["limit"] as? Int { return "A family can have at most \(limit) shared folders on this server." }
+            if let limit = detail["limit"] as? Int { return "A family can have at most \(limit) folders here." }
             return "This family has as many shared folders as this server allows."
         case "grants-due": return grantsDue
         case "already-member": return "That person is already in the family."
         case "too-large": return "That change is too large for this server."
-        case "rate-limited": return "That’s been tried too often. Wait a little, then try again."
-        case "unavailable": return "HushOS couldn’t save that just now. Try again in a moment."
+        case "rate-limited": return "Too many tries. Try again later."
+        case "unavailable": return "Something went wrong. Try again in a moment."
         case nil:
-            return answer.status == 0 ? GroupsAPIError.noAnswer : "HushOS couldn’t do that just now. Try again in a moment."
+            return answer.status == 0 ? GroupsAPIError.noAnswer : "Something went wrong. Try again in a moment."
         default: return "Couldn’t save that change. Try again."
         }
     }
@@ -850,7 +850,7 @@ extension FamilySync {
             async let pinRead = vault.familyPin(groupId)
             async let identitiesRead = fetchIdentities(groupId)
             let head = try await api.head(groupId)
-            guard let version = head.version, let revision = head.revision else { return .refused("HushOS couldn’t do that just now. Try again in a moment.") }
+            guard let version = head.version, let revision = head.revision else { return .refused("Something went wrong. Try again in a moment.") }
             // A change landed between the sync and the head read: synced again before anything is signed.
             if version != view.rosterVersion { continue }
             _ = try await pinRead

@@ -145,11 +145,11 @@ public struct StepAnswer: Sendable, Equatable {
 /* What HushOS says itself about a step; everything else on these screens is the server's own sentence. */
 public enum StepWords {
     /* The password's reply was not the server's answer: the person tries again from the password. */
-    public static let lostSignIn = "The server’s answer didn’t arrive, so HushOS can’t tell whether you were signed in. Try again."
+    public static let lostSignIn = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
-    public static let lostStep = "The server’s answer didn’t arrive, so HushOS can’t tell whether you were signed in. Try again. If you used a code, you may need to wait for the next one."
+    public static let lostStep = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
-    public static func lost(whether what: String) -> String { "The server’s answer didn’t arrive, so HushOS can’t tell whether \(what). Check before you try again." }
+    public static func lost(whether what: String) -> String { "The answer didn’t arrive. Check whether \(what) before you try again." }
     public static let lostChange = lost(whether: "that went through")
     public static let lostSaved = lost(whether: "your change was saved")
     public static let lostDeleted = lost(whether: "your account was deleted")
@@ -160,17 +160,17 @@ public enum StepWords {
     public static let lostTurnedOff = lost(whether: "two-step sign-in was turned off")
     public static let lostNewCodes = lost(whether: "new backup codes were made")
     /* A sign-in with no step screen (the Files sheet). */
-    public static let openApp = "This account asks for a second step. Open HushOS and sign in there."
+    public static let openApp = "This account has two-step sign-in. Sign in from HushOS."
     /* A step none of whose methods this build knows. */
-    public static let cannotAnswer = "This version of HushOS can’t answer this account’s second step. Update HushOS, then try again."
+    public static let cannotAnswer = "Update HushOS to sign in."
     /* The ways ran out after refusals (a paused app, a spent budget): updating would not help. */
-    public static let noWayLeft = "There is no other way to answer this step from here right now. Start again in a while."
+    public static let noWayLeft = "No other way works from here right now. Try again later."
     /* A rotation whose reply was lost, and the session then said it had not happened. */
-    public static let notRotated = "Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again."
+    public static let notRotated = "Nothing changed. Your recovery phrase is still the same. Try again."
     /* A rotation whose reply was lost, and nothing could say whether it happened: the words are shown, and the old ones kept. */
     public static let rotationUncertain = "We couldn’t confirm that your recovery phrase was replaced. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you know which one your account uses."
     /* A phrase reset whose reply was lost, and the account still shows its old versions: nothing changed, and the new words are not handed over. */
-    public static let notReset = "Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again."
+    public static let notReset = "Your password wasn’t changed, and your recovery phrase is still the same. Try again."
     /* A phrase reset whose reply was lost, and nothing could say whether it happened. */
     public static let resetUncertain = "We couldn’t confirm that your password was changed. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you have signed in."
     /*
@@ -188,7 +188,7 @@ public enum StepWords {
     /* After a reset whose sign-in didn't happen. */
     public static let signInAfterReset = "Your password was changed. Sign in with your new password."
     /* The removal of other devices, asked for while turning the step on, did not happen. */
-    public static let othersNotRemoved = "Your other devices weren’t removed. You can remove them under Devices."
+    public static let othersNotRemoved = "Your other devices are still signed in. Remove them under Devices."
     /* A password exchange that waited a minute for its turn behind another: nothing was sent. The web's words for its own timeout. */
     public static let tookTooLong = "This took too long. Please try again."
     /* A change that waited its turn while this phone was signed out, and maybe into another account. */
@@ -196,7 +196,7 @@ public enum StepWords {
     /* A step that ended with nothing said. */
     public static let over = "This sign-in timed out. Enter your password again."
     /* The system's sheet was closed, or no key answered: nothing was sent, and the step is still there. */
-    public static let keyUnused = "Your passkey or security key wasn’t used. Try again, or use another way."
+    public static let keyUnused = "That didn’t work. Try again, or use another way."
     /* The same while adding one: the setup still stands. */
     public static let keyNotAdded = "Your passkey or security key wasn’t added. Try again."
     public static let lostKeyAdded = lost(whether: "your passkey or security key was added")
@@ -205,7 +205,7 @@ public enum StepWords {
     public static let usualWaySignIn = "Your usual way isn’t available for this sign-in."
     public static let usualWayChange = "Your usual way isn’t available for this change."
     /* Settings, on a server this build cannot use a key for (self-hosted, localhost). */
-    public static let keysInBrowser = "Passkeys and security keys are added in a browser on this server."
+    public static let keysInBrowser = "Passkeys and security keys are added on the web."
     /*
      * Approve on another device (docs/two-step-design.md 12), on the device that asks: what it says
      * before a device opened its request, over the code once one has, while it waits, and when the
@@ -244,9 +244,9 @@ public enum StepWords {
     /* A request that left this phone's list while it was being answered: the server's own words for one that is over. */
     public static let approvalOver = "This request is over."
     /* The server answered an open with another value than this phone made: it chose this phone's half of the code itself. */
-    public static let approvalChanged = "The server changed this device’s part of the code, so nothing was approved. Ask again on the other device."
+    public static let approvalChanged = "The server changed the code on the way, so nothing was approved. Ask again on the other device."
     /* The list says this phone opened the request, and this run of the app holds no value for it. */
-    public static let approvalRestarted = "This request was opened before HushOS was restarted. Ask again on the other device."
+    public static let approvalRestarted = "This request ended. Ask again on the other device."
     /* Under the sheet's title, when the asking device named this one to answer. */
     public static let approvalChosen = "The other device asked for this device to approve."
     /* Settings. */
@@ -1294,7 +1294,7 @@ public enum TwoStep {
     /* The codes as a note to keep: what the web's download writes. */
     public static func codesNote(_ codes: [String], email: String, made: Date = Date()) -> String {
         let day = made.formatted(Date.FormatStyle(date: .long, time: .omitted).locale(Locale(identifier: "en_GB")))
-        return (["HushOS backup codes", "Account: \(email)", "Made: \(day)", "", "Each code works once, in place of a code from your authenticator app.", ""] + codes + [""])
+        return (["HushOS backup codes", "Account: \(email)", "Made: \(day)", "", "Each code works once, instead of your authenticator app.", ""] + codes + [""])
             .joined(separator: "\n")
     }
 }

@@ -150,7 +150,7 @@ struct CheckContactView: View {
 
     /* They don't match (6.6), awaiting the owner's approval, as on the web. */
     private var mismatchWords: String {
-        "These don’t match. Check \(first)’s email address with them. If it’s right and they still don’t match, remove \(first) for now and add them again once they do. To stop sharing something with \(first), open Share on it."
+        "These don’t match. Check \(first)’s email with them. If it’s right, remove \(first) for now, and stop sharing from Share on each item."
     }
 
     var body: some View {

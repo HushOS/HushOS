@@ -46,7 +46,7 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
         if status == 0 { return GroupsAPIError.noAnswer }
         switch code {
         case "not-member": return "You’re not in this family any more."
-        case "rate-limited": return "That’s been tried too often. Wait a little, then try again."
+        case "rate-limited": return "Too many tries. Try again later."
         case "unsupported": return "Update HushOS to do this."
         default: break
         }

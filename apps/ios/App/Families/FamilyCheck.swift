@@ -72,10 +72,10 @@ struct FamilyCheckView: View {
             Section {
                 if stage == .mismatch {
                     let help = organizer.map { "ask \($0) to help" } ?? "contact support"
-                    Text("These don’t match. Make sure you’re both in \(family), reload, and compare again. If they still don’t match, \(help).")
+                    Text("These don’t match. Reload on both sides and compare again. If they still don’t match, \(help).")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
                 } else if shown != nil {
-                    Text("Ask \(who) to open \(family) and choose Check it’s \(me) beside your name. If the twelve words on both screens match, you’ve checked each other.")
+                    Text("Ask \(who) to choose Check it’s \(me) beside your name in \(family). If the words match on both screens, you’ve checked each other.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                 }
                 if let failure {
@@ -84,7 +84,7 @@ struct FamilyCheckView: View {
                 } else if code == nil {
                     HStack(spacing: Alpine.Space.s2) { ProgressView(); Text("Getting the latest").foregroundStyle(Alpine.inkMuted) }.alpineRow()
                 } else if code == .ownEntryWrong {
-                    Text("This device can’t check the family with \(who). You can check \(who)’s own twelve words instead.")
+                    Text("This device can’t check the family with \(who). Check \(who)’s own twelve words instead.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
                 } else if code == .notAdmitted {
                     Text("\(who) isn’t in \(family) on this device yet. Try again in a moment.")

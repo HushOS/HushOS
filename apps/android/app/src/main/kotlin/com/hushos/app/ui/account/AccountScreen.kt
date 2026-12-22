@@ -632,7 +632,7 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                         }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
                     }
                     Text(if (firstKit) "Print it, save it or write it down, and keep it somewhere safe."
-                        else "Anyone with these words and your email can open your account. HushOS can’t recover them.",
+                        else "Anyone with these words and access to your email can open your account. HushOS can’t recover them.",
                         style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
                     if (checkOffered) {
                         Row(Modifier.fillMaxWidth().toggleable(value = saved, role = Role.Checkbox) { saved = it }, verticalAlignment = Alignment.CenterVertically) {

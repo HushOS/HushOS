@@ -217,7 +217,7 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
     val first = firstNameOf(lookup?.contact?.displayName ?: name.ifEmpty { email })
     StepTitle("Check it’s $first")
     Text(
-        if (mismatch) "These don’t match. Check $first’s email address with them. If it’s right and they still don’t match, remove $first for now and add them again once they do. To stop sharing something with $first, open Share on it."
+        if (mismatch) "These don’t match. Check $first’s email with them. If it’s right, remove $first for now, and stop sharing from Share on each item."
         else "Ask $first to open Contacts in HushOS and choose Your twelve words. If theirs match these, it’s really them. Do it in person or on a call.",
         style = MaterialTheme.typography.bodyMedium, color = if (mismatch) Alpine.colors.ink else Alpine.colors.inkMuted,
     )

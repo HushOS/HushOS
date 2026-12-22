@@ -25,7 +25,7 @@ object StopWords {
 
     /* A family folder's: due on the server, for any manager's device. */
     fun family(who: String?, name: String): String = over(who, name) + ", but its keys haven’t changed yet. $MANAGERS"
-    const val MANAGERS = "A manager’s device finishes it the next time they open the family."
+    const val MANAGERS = "A manager’s device finishes this later."
 
     fun unanswered(who: String?, name: String, kept: Boolean): String {
         val may = if (who != null) "$who may still be able to open “$name”" else "The link to “$name” may still open it"

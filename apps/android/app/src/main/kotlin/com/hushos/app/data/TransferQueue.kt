@@ -85,7 +85,7 @@ object TransferQueue {
     fun reasonWords(message: String?): String {
         val said = message.orEmpty()
         return when {
-            said.contains("reach", ignoreCase = true) || said.contains("network", ignoreCase = true) -> "Couldn’t reach HushOS. Check your connection, then retry."
+            said.contains("reach", ignoreCase = true) || said.contains("network", ignoreCase = true) -> "Couldn’t reach HushOS. Check your connection and try again."
             said.contains("gone", ignoreCase = true) || said.contains("Pick it again") -> "The file isn’t there any more. Pick it again."
             said.contains("Sign in", ignoreCase = true) -> "Sign in again to finish this."
             said.contains("downloaded copy") -> "This phone’s copy didn’t update. Retry, or keep it again later."

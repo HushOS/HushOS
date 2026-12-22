@@ -32,7 +32,7 @@ public struct SessionUser: Codable, Sendable, Equatable {
 
 public enum AuthError: Error, LocalizedError, Sendable, Equatable {
     /* What a request that got no answer says: callers that must tell no answer from a refusal compare with it. */
-    public static let unreachable = "We couldn’t reach HushOS. Check your connection, then try again."
+    public static let unreachable = "Couldn’t reach HushOS. Check your connection and try again."
 
     case message(String)
     case wrongPassword
