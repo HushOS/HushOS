@@ -176,6 +176,7 @@ import com.hushos.core.settingsKeyOpen
 import com.hushos.core.versionSeal
 import com.hushos.core.workspaceOpen
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.io.ByteArrayOutputStream
@@ -1847,26 +1848,38 @@ class Vault(internal val context: Context, val api: DriveApi) {
      *
      * While the server refuses a whole drive or share, it answers 404 for everything in it. So after a first 404 the drive is
      * asked for, and the shares for an item of one: a share the server no longer lists has ended, and what was kept from it
-     * goes. Then the item once more, now that what it is in is served. A question without an answer throws, and
-     * a drive answered without a key for this account isn't served: neither takes anything.
+     * goes. Then the item once more, now that what it is in is served. A drive answered without a key for this account isn't
+     * served, and nor is one answered as another drive than this vault opened, whose items are no share's: neither takes
+     * anything. A question without an answer throws (`answer`), to be asked again.
      */
     internal fun keptGone(workspaceId: String, id: String, folder: Boolean, ask: Boolean = true): Boolean {
         heldNode(workspaceId, id)?.let { return it.trashedAt != null }
         if (removed(workspaceId, id) || (id in cataloguePurged && workspaceId.equals(ownWorkspaceId, ignoreCase = true))) return true
         if (!ask || !answersGone(workspaceId, id, folder)) return false
-        val own = api.workspace()
-        if (own.grant == null) return false
+        // The grant is read here, where one that doesn't read is no answer: GrantView reads it only when it is asked for.
+        val own = answer { api.workspace().also { it.grant?.grant } }
+        if (own.grant == null || !own.workspaceId.equals(ownWorkspaceId, ignoreCase = true)) return false
         val mine = workspaceId.equals(own.workspaceId, ignoreCase = true)
-        if (!mine && api.sharedWithMe().none { it.workspaceId.equals(workspaceId, ignoreCase = true) }) return true
+        if (!mine && answer { api.sharedWithMe() }.none { it.workspaceId.equals(workspaceId, ignoreCase = true) }) return true
         return answersGone(workspaceId, id, folder)
+    }
+
+    /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */
+    private fun <T> answer(ask: () -> T): T = try {
+        ask()
+    } catch (gone: NotFound) {
+        gone.answered()
+        throw gone
+    } catch (_: JSONException) {
+        throw Unreachable()
     }
 
     /* Whether the server answers for this very item that it isn't there, or is in the Trash; any other failure throws. */
     private fun answersGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
-        if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId)
+        answer { if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId) }
         false
-    } catch (gone: NotFound) {
-        gone.answered()
+    } catch (_: NotFound) {
+        true
     } catch (error: ApiError) {
         if (error.status == 409 && error.code == "trashed") true else throw error
     }

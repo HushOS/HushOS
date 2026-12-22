@@ -377,7 +377,11 @@ extension OnFakeDrive {
         var drive = Answer.serves
         var shares = Answer.serves
         var folder = Answer.refuses
+        /* The folder's answer until the drive was asked for, if another. */
+        var first: Answer?
         var listed = true
+        /* The drive answers as another than the one opened here. */
+        var another = false
         /* Whether the drive names a key for this account: its own, `null`, or nothing about one. */
         var grant: String? = "own"
     }
@@ -387,7 +391,8 @@ extension OnFakeDrive {
      * or the shares, or any of the questions gets no answer (offline half-way), its copies stay; so do they when the folder is
      * back by the second look. The folder's own 404, with what it is in served, says it is gone; so does a share the server
      * lists no more. Fails if a refusal of the whole, a proxy's 404, an answer that isn't the drive's, or silence deletes what
-     * is kept on the phone, or if access that ended leaves it there.
+     * is kept on the phone, or if access that ended leaves it there; or if the listing's 404, whoever said it, counts as one of
+     * the folder's two, or the drive opened here is taken for a share that ended when the server names another.
      */
     @Test(arguments: [false, true]) func aKeptFolderIsGoneOnlyByItsOwnAnswer(shared: Bool) async throws {
         let server = try FakeDrive()
@@ -399,6 +404,7 @@ extension OnFakeDrive {
                                      createdAt: "", granter: .init(id: "eve", name: "Eve", email: "eve@example.com", encryptionPublicKey: ""), node: try #require(server.nodes[server.a]))
         let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(share))
         func gone(_ answers: Answers) async -> Bool {
+            nonisolated(unsafe) var askedDrive = false
             server.intercept = { _, parts, _ in
                 func say(_ answer: Answers.Answer, _ body: Any) throws -> (Int, Any) {
                     switch answer {
@@ -410,11 +416,15 @@ extension OnFakeDrive {
                 }
                 switch parts.last {
                 case "workspace":
+                    askedDrive = true
                     var said = workspace
+                    if answers.another { said["workspaceId"] = UUID().uuidString.lowercased() }
                     if answers.grant == nil { said["grant"] = nil } else if answers.grant == "null" { said["grant"] = NSNull() }
                     return try say(answers.drive, said)
                 case "shares": return try say(answers.shares, ["shares": answers.listed ? [row] : []])
-                case "children": return answers.folder == .serves ? nil : try say(answers.folder, [:])
+                case "children":
+                    let answer = askedDrive ? answers.folder : answers.first ?? answers.folder
+                    return answer == .serves ? nil : try say(answer, [:])
                 default: return nil
                 }
             }
@@ -423,9 +433,12 @@ extension OnFakeDrive {
         #expect(await gone(Answers()), "a folder deleted for good stayed")
         #expect(await !gone(Answers(drive: .refuses)), "the drive refused took it")
         #expect(await !gone(Answers(drive: .none)))
-        #expect(await !gone(Answers(folder: .serves)), "a folder that is back went")
-        #expect(await !gone(Answers(folder: .none)))
-        #expect(await !gone(Answers(folder: .foreign)), "a proxy's 404 took it")
+        #expect(await !gone(Answers(folder: .serves, first: .refuses)), "a folder that is back went")
+        #expect(await !gone(Answers(folder: .none, first: .refuses)))
+        #expect(await !gone(Answers(folder: .foreign, first: .refuses)), "a proxy's 404 took it")
+        #expect(await !gone(Answers(first: .serves)), "one 404 of its own took it")
+        #expect(await !gone(Answers(first: .foreign)), "a proxy's 404 counted as the first")
+        #expect(await !gone(Answers(listed: false, another: true)), "the drive opened here went as a share that ended")
         #expect(await !gone(Answers(drive: .foreign)))
         #expect(await !gone(Answers(grant: "null")), "a drive without a key for this account counted as served")
         #expect(await !gone(Answers(grant: nil)), "an answer that isn't the drive's counted as served")
@@ -433,7 +446,7 @@ extension OnFakeDrive {
             #expect(await !gone(Answers(shares: .refuses)), "the shares refused took it")
             #expect(await !gone(Answers(shares: .none)))
             #expect(await !gone(Answers(shares: .foreign)))
-            #expect(await gone(Answers(folder: .none, listed: false)), "a share that ended left its copies")
+            #expect(await gone(Answers(folder: .none, first: .refuses, listed: false)), "a share that ended left its copies")
         }
     }
 

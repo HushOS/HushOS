@@ -6,14 +6,17 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.KeepWorker
 import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.WebFixture
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.LinkVault
+import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.catalogueAll
 import com.hushos.app.data.drive.familyFolderStale
@@ -258,7 +261,8 @@ class DamagedItemTest {
         }
     }
 
-    /* The folder's own row stops opening: its job keeps what is here, and only a deletion takes it. Fails if it is taken for deleted. */
+    /* The folder's own row stops opening: its job keeps what is here, and only a deletion takes it. Fails if it is taken for deleted,
+     * or if a deletion that can't be confirmed for now ends the job for good. */
     @Test
     fun aKeptFoldersJobNeverTakesADamagedFolderForADeletedOne() {
         androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app)
@@ -278,6 +282,10 @@ class DamagedItemTest {
         assertEquals(listOf(folder), Offline.folders(app).map { it.id })
         assertFalse("asked for again at every look", vault().also { it.buildCatalogue() }.keptFolderStale(folder))
         server.bury(folder)
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("drive", "workspace")) 404 to JSONObject().put("message", "Not found.") else null }
+        assertEquals("a proxy's 404 for the drive", ListenableWorker.Result.retry(), job())
+        assertEquals(setOf(file), kept())
+        server.extraRoutes = null
         assertEquals(ListenableWorker.Result.success(), job())
         assertEquals(emptySet<String>() to emptyList<String>(), kept() to Offline.folders(app).map { it.id })
 
@@ -302,7 +310,7 @@ class DamagedItemTest {
      * shares, or any of the questions gets no answer (offline half-way), nothing says it is gone; nor when it is back by the
      * second look. Its own 404, with what it is in served, does; so does a share the server lists no more. Fails if a refusal of
      * the whole, a proxy's 404, an answer that isn't the drive's, or silence deletes what is kept on the phone, or if access
-     * that ended leaves it there.
+     * that ended leaves it there; or if a question without an answer (`null`) is taken for one, and so never asked again.
      */
     @Test
     fun whatIsKeptIsGoneOnlyByItsOwnAnswer() {
@@ -318,7 +326,8 @@ class DamagedItemTest {
             val foreign = 404 to JSONObject().put("message", "Not found.")
             val silence = 0 to JSONObject()
             /* `answers`: by path, and by how many times it was asked; null is the server's own, `silence` a connection lost. */
-            fun gone(why: String, expected: Boolean, answers: (path: List<String>, time: Int) -> Pair<Int, JSONObject>?) {
+            fun gone(why: String, expected: Boolean?, answers: (path: List<String>, time: Int) -> Pair<Int, JSONObject>?) {
+                val phone = vault().also { it.loadWorkspace() }
                 val asked = HashMap<List<String>, Int>()
                 var answer: Pair<Int, JSONObject>? = null
                 server.beforeAnswer = { _, path ->
@@ -327,28 +336,40 @@ class DamagedItemTest {
                     if (answer === silence) throw java.io.IOException("no answer")
                 }
                 server.extraRoutes = { _, _, _, _ -> answer }
-                assertEquals("$why (shared $shared, folder $folder)", expected, runCatching { vault().keptGone(workspace, id, folder) }.getOrDefault(false))
+                assertEquals("$why (shared $shared, folder $folder)", expected,
+                    try { phone.keptGone(workspace, id, folder) } catch (_: Unreachable) { null } catch (_: NotFound) { false })
                 server.beforeAnswer = null
                 server.extraRoutes = null
             }
             val drive = listOf("drive", "workspace")
             val shares = listOf("drive", "shares")
             gone("the drive refused", false) { path, _ -> refusal.takeIf { path == item || path == drive } }
-            gone("no answer for the drive", false) { path, _ -> if (path == drive) silence else refusal.takeIf { path == item } }
+            gone("no answer for the drive", null) { path, _ -> if (path == drive) silence else refusal.takeIf { path == item } }
             gone("back at the second look", false) { path, time -> refusal.takeIf { path == item && time == 1 } }
             // From the second on: a request on a connection that was dropped is sent once more by itself.
-            gone("no answer the second time", false) { path, time -> if (path == item && time >= 2) silence else refusal.takeIf { path == item } }
-            gone("a proxy's 404", false) { path, _ -> foreign.takeIf { path == item } }
-            gone("a proxy's 404 the second time", false) { path, time -> if (path != item) null else if (time == 1) refusal else foreign }
+            gone("no answer the second time", null) { path, time -> if (path == item && time >= 2) silence else refusal.takeIf { path == item } }
+            gone("a proxy's 404", null) { path, _ -> foreign.takeIf { path == item } }
+            gone("a proxy's 404 the second time", null) { path, time -> if (path != item) null else if (time == 1) refusal else foreign }
             gone("a drive with no key for this account", false) { path, _ ->
                 if (path == drive) 200 to JSONObject().put("workspaceId", server.workspace).put("changeSeq", 1).put("grant", JSONObject.NULL) else refusal.takeIf { path == item }
             }
-            gone("an answer that isn't the drive's", false) { path, _ -> if (path == drive) 200 to JSONObject().put("ok", true) else refusal.takeIf { path == item } }
+            gone("an answer that isn't the drive's", null) { path, _ -> if (path == drive) 200 to JSONObject().put("ok", true) else refusal.takeIf { path == item } }
+            gone("a proxy's 404 for the drive", null) { path, _ -> if (path == drive) foreign else refusal.takeIf { path == item } }
+            gone("a key that doesn't read", null) { path, _ ->
+                if (path == drive) 200 to JSONObject().put("workspaceId", server.workspace).put("changeSeq", 1).put("grant", JSONObject()) else refusal.takeIf { path == item }
+            }
+            gone("another drive than the one opened, and no shares", false) { path, _ ->
+                when (path) {
+                    drive -> 200 to JSONObject().put("workspaceId", UUID.randomUUID().toString()).put("changeSeq", 1).put("grant", WebFixture.json.getJSONObject("workspace").getJSONObject("grant"))
+                    shares -> 200 to JSONObject().put("shares", org.json.JSONArray())
+                    else -> refusal.takeIf { path == item }
+                }
+            }
             gone("its own 404", true) { path, _ -> refusal.takeIf { path == item } }
             if (!shared) continue
             gone("the shares refused", false) { path, _ -> refusal.takeIf { path == item || path == shares } }
-            gone("a proxy's 404 for the shares", false) { path, _ -> if (path == shares) foreign else refusal.takeIf { path == item } }
-            gone("no answer for the shares", false) { path, _ -> if (path == shares) silence else refusal.takeIf { path == item } }
+            gone("a proxy's 404 for the shares", null) { path, _ -> if (path == shares) foreign else refusal.takeIf { path == item } }
+            gone("no answer for the shares", null) { path, _ -> if (path == shares) silence else refusal.takeIf { path == item } }
             gone("the share ended", true) { path, _ -> if (path == shares) 200 to JSONObject().put("shares", org.json.JSONArray()) else refusal.takeIf { path == item } }
         }
     }

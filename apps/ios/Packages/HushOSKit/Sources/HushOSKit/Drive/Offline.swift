@@ -628,7 +628,6 @@ extension Vault {
             // This drive's rows follow its feed; a share's are only as it was last listed, so its server is asked.
             if own { return false }
         }
-        guard (try? await answersGone(ref, isFolder: false)) == true else { return false }
         return await goneByItself(ref, isFolder: false)
     }
 
@@ -645,13 +644,16 @@ extension Vault {
     }
 
     /*
-     * Whether an item the server just answered 404 for is gone itself. While it refuses a whole drive or share, it answers 404
-     * for everything in it. So the drive is asked for first, and the shares for an item of one: a share the server no longer
-     * lists has ended, and what was kept from it goes. Then the item once more, now that what it is in is served. Any question
-     * without an answer decides nothing, and the copy stays.
+     * Whether an item is gone itself, by the server's own 404 for it. While it refuses a whole drive or share, it answers 404
+     * for everything in it. So after the first the drive is asked for, and the shares for an item of one: a share the server no
+     * longer lists has ended, and what was kept from it goes. Then the item once more, now that what it is in is served. A drive
+     * answered as another than this vault opened says nothing: what is in the one opened is no share's. Any question without an
+     * answer decides nothing either, and the copy stays.
      */
     private func goneByItself(_ ref: NodeRef, isFolder: Bool) async -> Bool {
-        guard let drive = try? await api.workspace(), drive.grant != nil else { return false }
+        guard (try? await answersGone(ref, isFolder: isFolder)) == true else { return false }
+        guard let drive = try? await api.workspace(), drive.grant != nil,
+              drive.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return false }
         if ref.workspaceId.lowercased() != drive.workspaceId.lowercased() {
             guard let shares = try? await api.sharedWithMe() else { return false }
             guard shares.contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { return true }
@@ -659,7 +661,10 @@ extension Vault {
         return (try? await answersGone(ref, isFolder: isFolder)) == true
     }
 
-    /* Whether a kept folder of this drive or of a share, just answered 404 when it was listed, is gone, so that its copies go too. */
+    /*
+     * Whether a kept folder of this drive or of a share is gone, so that its copies go too. Asked once its listing was answered
+     * 404, which counts for nothing here: it may have been a proxy's.
+     */
     public func keptFolderGone(_ folder: Offline.KeptFolder) async -> Bool {
         await goneByItself(NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id), isFolder: true)
     }
