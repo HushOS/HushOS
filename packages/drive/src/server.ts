@@ -13,6 +13,7 @@ import {
     type VersionRow,
 } from '@hushos/db';
 import { familySharesRepository, keptRepository } from '@hushos/db';
+import { log, sanitizeFailure } from '@hushos/logging';
 import {
     documentPadStep,
     METADATA_PAD_STEP,
@@ -29,6 +30,7 @@ import type {
     MoveOf,
     NameBeforeView,
     ShareRecordView,
+    UploadRefusedView,
 } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
@@ -58,6 +60,12 @@ import {
     METADATA_MAX_BYTES,
     NAME_MAX_CODE_POINTS,
     PART_URL_TTL_SECONDS,
+    QUEUED_PART_URL_TTL_SECONDS,
+    QUEUED_UPLOAD_TTL_HOURS,
+    BATCH_PART_URLS,
+    MAX_BATCH_PARTS,
+    MAX_UPLOAD_BATCH,
+    UPLOAD_BATCHES_PER_MINUTE,
     SHARE_URL_TTL_SECONDS,
     TOMBSTONE_DAYS,
     TRASH_RETENTION_DAYS,
@@ -587,6 +595,19 @@ const removedByOperator = () =>
     );
 const parentTrashed = () =>
     new DriveError('parent-trashed', 'The destination folder is in the trash.', 409);
+/* More or other people can open the folder than its uploader said yes to (audienceDigest). */
+const audienceChanged = (audience: string[]) =>
+    new DriveError(
+        'audience-changed',
+        'Who can open this folder has changed. Check before adding to it.',
+        409,
+        { audience },
+    );
+/* One begun with an audience, finished without, or the other way round: no app of ours sends it. */
+const noAudience = () => new DriveError('invalid', 'This upload can’t be finished this way.', 409);
+/* As the API says AccessEndedError's `held` for Drive: here for an upload that was kept. */
+const paused = () =>
+    new DriveError('held', 'A group manager has paused changes to this folder.', 403);
 const tooDeep = () =>
     new DriveError('too-deep', `Folders cannot be nested more than ${MAX_DEPTH} levels deep.`, 409);
 /* The repository verified the writer's signature against their current signing key and it failed. */
@@ -1830,6 +1851,7 @@ async function presignParts(upload: UploadRow, from: number, count: number) {
     const row = live(upload);
     const store = primaryStore();
     const total = row.chunkCount;
+    const ttl = row.audience ? QUEUED_PART_URL_TTL_SECONDS : PART_URL_TTL_SECONDS;
     const size = Number(row.ciphertextSize);
     const to = Math.min(total, from + count - 1);
     const parts = [];
@@ -1838,27 +1860,17 @@ async function presignParts(upload: UploadRow, from: number, count: number) {
         parts.push({
             partNumber,
             length,
-            url: await store.presignPart(
-                row.objectKey,
-                row.multipartId,
-                partNumber,
-                length,
-                PART_URL_TTL_SECONDS,
-            ),
+            url: await store.presignPart(row.objectKey, row.multipartId, partNumber, length, ttl),
         });
     }
     return {
         parts,
-        urlExpiresAt: new Date(Date.now() + PART_URL_TTL_SECONDS * 1000).toISOString(),
+        urlExpiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
     };
 }
 
-/*
- * Begin: the store's multipart upload is opened first (an abandoned one costs
- * nothing until parts arrive and is swept), then the reservation and pending rows
- * are written in one transaction; a refusal there aborts the multipart upload.
- */
-export async function beginUpload(userId: string, workspaceId: string, input: UploadBeginInput) {
+/* What one begin asks of the repository, once everything that needs no database has been checked. */
+function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
     requireMadeFor(workspaceId, [
         ...(input.node.existing
             ? []
@@ -1868,30 +1880,14 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
     ]);
     if (input.node.existing && input.node.amends && !input.node.editSessionId)
         throw new DriveError('invalid', 'Only a save in an editing session amends a version.');
-    if (input.node.existing) await requireAccess(userId, workspaceId, input.node.id, 'editor');
-    else await requireAccess(userId, workspaceId, input.node.parentId, 'editor');
-    // A move is between the mover's own workspaces (their files, their family's folders), never
-    // into or out of something shared with them; the repository asks again under the locks.
-    if (input.moveOf) {
-        if (input.node.existing || input.moveOf.workspaceId === workspaceId)
-            throw new DriveError('invalid', 'A move makes a new file in another workspace.');
-        await requireMember(userId, workspaceId);
-        await requireMember(userId, input.moveOf.workspaceId);
-    }
     // Suite 3 alone is written: an older suite would hand the server the file's exact size.
     if (input.contentSuite !== CONTENT_SUITE)
         throw new DriveError('unsupported', 'Update HushOS to upload.', 409);
-    const ciphertextSize = parseCiphertextSize(input.ciphertextSize, input.chunkCount);
-    const contentNonce = decodeEnvelope(input.contentNonce, 16);
-    const key = objectKey(workspaceId, input.objectId);
-    const store = primaryStore();
-    const multipartId = await store.createMultipart(key);
-    const result = await driveRepository.beginUpload({
+    return {
         workspaceId,
-        userId,
         node: input.node.existing
             ? {
-                  existing: true,
+                  existing: true as const,
                   id: input.node.id,
                   keyEpoch: input.node.keyEpoch,
                   expectedVersionId: input.node.expectedVersionId,
@@ -1906,7 +1902,7 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                   }),
               }
             : {
-                  existing: false,
+                  existing: false as const,
                   id: input.node.id,
                   parentId: input.node.parentId,
                   envelopes: envelopes(input.node),
@@ -1918,19 +1914,51 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
         },
         object: {
             id: input.objectId,
-            objectKey: key,
+            objectKey: objectKey(workspaceId, input.objectId),
             contentSuite: CONTENT_SUITE,
             chunkSize: CHUNK_SIZE,
             chunkCount: input.chunkCount,
-            contentNonce,
-            ciphertextSize,
+            contentNonce: decodeEnvelope(input.contentNonce, 16),
+            ciphertextSize: parseCiphertextSize(input.ciphertextSize, input.chunkCount),
         },
-        multipartId,
+    };
+}
+
+/*
+ * Begin: the store's multipart upload is opened first (an abandoned one costs
+ * nothing until parts arrive and is swept), then the reservation and pending rows
+ * are written in one transaction; a refusal there aborts the multipart upload.
+ */
+export async function beginUpload(userId: string, workspaceId: string, input: UploadBeginInput) {
+    const asked = uploadToBegin(workspaceId, input);
+    if (input.node.existing) await requireAccess(userId, workspaceId, input.node.id, 'editor');
+    else await requireAccess(userId, workspaceId, input.node.parentId, 'editor');
+    // A move is between the mover's own workspaces (their files, their family's folders), never
+    // into or out of something shared with them; the repository asks again under the locks.
+    if (input.moveOf) {
+        if (input.node.existing || input.moveOf.workspaceId === workspaceId)
+            throw new DriveError('invalid', 'A move makes a new file in another workspace.');
+        await requireMember(userId, workspaceId);
+        await requireMember(userId, input.moveOf.workspaceId);
+    }
+    const row = await reserveUpload({
+        ...asked,
+        userId,
+        multipartId: await primaryStore().createMultipart(asked.object.objectKey),
         expiresAt: new Date(Date.now() + UPLOAD_TTL_HOURS * 3600 * 1000),
         ...(input.moveOf && { moveOf: input.moveOf }),
     });
+    return { upload: uploadView(row), ...(await presignParts(row, 1, MAX_PART_URLS_PER_REQUEST)) };
+}
+
+/* Begin's second half, its multipart upload open at the store: closed there again when refused. */
+async function reserveUpload(input: driveRepository.UploadBegin) {
+    const { userId, workspaceId } = input;
+    const result = await driveRepository.beginUpload(input);
     if (result.status !== 'ok') {
-        await store.abortMultipart(key, multipartId).catch(() => {});
+        await primaryStore()
+            .abortMultipart(input.object.objectKey, input.multipartId)
+            .catch(() => {});
         switch (result.status) {
             case 'over-quota':
                 throw await overQuota(
@@ -1944,6 +1972,8 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                 throw notFound();
             case 'forbidden':
                 throw forbidden();
+            case 'audience-changed':
+                throw audienceChanged(result.audience);
             case 'held':
                 throw new driveRepository.AccessEndedError('held');
             case 'trashed':
@@ -1986,7 +2016,7 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
     }
     const row = await driveRepository.getUpload(workspaceId, result.uploadId);
     if (!row) throw notFound();
-    return { upload: uploadView(row), ...(await presignParts(row, 1, MAX_PART_URLS_PER_REQUEST)) };
+    return row;
 }
 
 async function openUpload(userId: string, workspaceId: string, uploadId: string) {
@@ -1996,7 +2026,7 @@ async function openUpload(userId: string, workspaceId: string, uploadId: string)
     return row;
 }
 
-/* More presigned part URLs; they expire after an hour and can always be reissued. */
+/* More presigned part URLs; they expire (presignParts) and can always be reissued. */
 export async function uploadPartUrls(
     userId: string,
     workspaceId: string,
@@ -2041,6 +2071,36 @@ export type CompletedNameInput = {
     changeSeq?: number;
 };
 
+/* A finished upload, seen as whoever asks stands when it was settled, not when they asked. */
+const completed = (result: {
+    status: 'published' | 'completed';
+    node: NodeRow | null;
+    shareId: string | null;
+}) => ({
+    status: 'completed' as const,
+    // Not for one that was completed before: what it answers with may be someone else's change.
+    published: result.status === 'published',
+    node: result.node ? viewFor(result)(result.node) : null,
+});
+/* `error`, for an upload that was kept (an audience's): until when it may still be finished. */
+const keeping = (error: DriveError, { keptUntil }: { keptUntil?: Date }) =>
+    keptUntil
+        ? new DriveError(error.code, error.message, error.status, {
+              ...(error.data as object | undefined),
+              keptUntil: keptUntil.toISOString(),
+          })
+        : error;
+
+type Part = { partNumber: number; etag: string };
+type Completion = {
+    userId: string;
+    workspaceId: string;
+    uploadId: string;
+    parts: Part[];
+    name?: CompletedNameInput;
+    audience?: Buffer;
+};
+
 /*
  * Complete, in the design's three steps. Between one and three the store does the
  * work; a failure there leaves the upload `completing`, which expiry resolves.
@@ -2049,22 +2109,26 @@ export async function completeUpload(
     userId: string,
     workspaceId: string,
     uploadId: string,
-    parts: { partNumber: number; etag: string }[],
+    parts: Part[],
     name?: CompletedNameInput,
 ) {
     const access = await requireUploadAccess(userId, workspaceId, uploadId);
     requireOwnNumber(access, name?.changeSeq);
-    /* Seen as whoever asks stands when it was settled, not when they asked. */
-    const completed = (result: {
-        status: 'published' | 'completed';
-        node: NodeRow | null;
-        shareId: string | null;
-    }) => ({
-        status: 'completed' as const,
-        // Not for one that was completed before: what it answers with may be someone else's change.
-        published: result.status === 'published',
-        node: result.node ? viewFor(result)(result.node) : null,
-    });
+    const asked = { userId, workspaceId, uploadId, parts, name };
+    const started = await startCompletion(asked);
+    if (!('row' in started)) return started;
+    return settleUpload(asked, started.row, await storeUpload(started.row, parts));
+}
+
+/* Step one: what it came to when it was completed before, or the upload to finish. */
+async function startCompletion({
+    userId,
+    workspaceId,
+    uploadId,
+    parts,
+    name,
+    audience,
+}: Completion) {
     const started = await driveRepository.startCompleting(
         workspaceId,
         uploadId,
@@ -2074,6 +2138,7 @@ export async function completeUpload(
             metadataEnvelope: metadataEnvelope(name.metadataEnvelope),
             metadataSignature: signature(name.metadataSignature),
         },
+        audience,
     );
     switch (started.status) {
         case 'not-found':
@@ -2084,6 +2149,8 @@ export async function completeUpload(
             throw new driveRepository.AccessEndedError('held');
         case 'bad-signature':
             throw badSignature();
+        case 'no-audience':
+            throw noAudience();
         case 'aborted':
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':
@@ -2098,29 +2165,48 @@ export async function completeUpload(
     const row = live(started.upload);
     if (parts.length !== row.chunkCount)
         throw new DriveError('invalid', 'Every part must be listed exactly once.');
-    const store = primaryStore();
-    const stored = await store.completeMultipart(
+    return { row };
+}
+
+/* Step two, at the store: the object whole, also when an earlier request made it so. */
+const storeUpload = (row: LiveUploadRow, parts: Part[]) =>
+    primaryStore().completeMultipart(
         row.objectKey,
         row.multipartId,
         [...parts].sort((a, b) => a.partNumber - b.partNumber),
     );
+
+/* Step three: published, or why not. */
+async function settleUpload(
+    { userId, workspaceId, uploadId }: Completion,
+    row: LiveUploadRow,
+    stored: { size: number } | null,
+) {
     const finished = await driveRepository.finishCompleting(
         workspaceId,
         uploadId,
         stored ? BigInt(stored.size) : null,
         userId,
     );
+    const kept = 'keptUntil' in finished ? { keptUntil: finished.keptUntil } : {};
     switch (finished.status) {
         case 'published':
         case 'completed':
             return completed(finished);
         case 'conflicted':
-            throw new DriveError('conflict', 'This file changed while it was uploading.', 409, {
-                conflicted: true,
-                currentVersionId: finished.currentVersionId,
-            });
+            throw keeping(
+                new DriveError('conflict', 'This file changed while it was uploading.', 409, {
+                    conflicted: true,
+                    currentVersionId: finished.currentVersionId,
+                }),
+                kept,
+            );
+        case 'audience-changed':
+            throw keeping(audienceChanged(finished.audience), kept);
         case 'size-mismatch':
-            await store.abortMultipart(row.objectKey, row.multipartId).catch(() => {});
+            await primaryStore()
+                .abortMultipart(row.objectKey, row.multipartId)
+                .catch(() => {});
             throw new DriveError('invalid', 'This didn’t upload whole. Upload it again.', 409);
         case 'purged':
             throw new DriveError(
@@ -2135,10 +2221,11 @@ export async function completeUpload(
         case 'frozen':
             throw frozen();
         case 'parent-trashed':
-            throw parentTrashed();
+            throw keeping(parentTrashed(), kept);
         case 'forbidden':
             throw forbidden();
         case 'held':
+            if ('keptUntil' in finished) throw keeping(paused(), kept);
             throw new driveRepository.AccessEndedError('held');
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
@@ -2168,15 +2255,31 @@ export async function attachUpload(
     uploadId: string,
     input: UploadAttachInput,
 ) {
+    // Before the upload is looked up (attachOne asks too late for that): the answer to a wrong id
+    // says nothing about whether the upload exists.
     if (input.mode === 'sibling')
         requireMadeFor(workspaceId, [{ kind: 'node', id: input.node.id, seed: input.node.idSeed }]);
     await requireUploadAccess(userId, workspaceId, uploadId);
+    return attachOne(userId, workspaceId, uploadId, input);
+}
+
+/* One upload's new keys: the repository asks for access too, under its lock. */
+async function attachOne(
+    userId: string,
+    workspaceId: string,
+    uploadId: string,
+    input: UploadAttachInput,
+    audience?: Buffer,
+) {
+    if (input.mode === 'sibling')
+        requireMadeFor(workspaceId, [{ kind: 'node', id: input.node.id, seed: input.node.idSeed }]);
     const result = await driveRepository.attachUpload(
         workspaceId,
         uploadId,
         input.mode === 'same-node'
             ? {
                   mode: 'same-node',
+                  audience,
                   userId,
                   keyEpoch: input.keyEpoch,
                   contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
@@ -2184,6 +2287,7 @@ export async function attachUpload(
               }
             : {
                   mode: 'sibling',
+                  audience,
                   userId,
                   node: {
                       id: input.node.id,
@@ -2198,13 +2302,13 @@ export async function attachUpload(
     switch (result.status) {
         case 'published':
         case 'completed':
-            return {
-                status: 'completed' as const,
-                published: result.status === 'published',
-                node: result.node ? viewFor(result)(result.node) : null,
-            };
+            return completed(result);
         case 'not-found':
             throw new DriveError('not-found', 'This upload no longer exists.', 404);
+        case 'no-audience':
+            throw noAudience();
+        case 'audience-changed':
+            throw audienceChanged(result.audience);
         case 'not-conflicted':
             throw new DriveError('conflict', `This upload is ${result.uploadStatus}.`, 409, {
                 status: result.uploadStatus,
@@ -2246,6 +2350,218 @@ export async function attachUpload(
         case 'conflict':
             throw new DriveError('conflict', 'An item with this id already exists.', 409);
     }
+}
+
+/*
+ * Uploads in batches, for a phone's backup, which finishes with nobody watching
+ * (docs/photos-design.md 3.3 and 3.9). Each file goes through the same steps as one alone, in a
+ * transaction of its own, and is answered for itself, in the order asked: one bad file stops none of
+ * the others, and what was answered is saved. Sending a batch again is safe, its answer lost.
+ *
+ * Every file says who the person agreed may open the folder it lands in (`audience`), which single
+ * uploads are never asked. Only for members of the drive: someone who writes through a share isn't
+ * told who else can open the folder.
+ */
+type Tried<T> = { value: T } | { error: unknown };
+async function tried<T>(work: () => Promise<T>): Promise<Tried<T>> {
+    try {
+        return { value: await work() };
+    } catch (error) {
+        return { error };
+    }
+}
+/* What an earlier step came to, taken one step further unless it failed. */
+const next = <T, U>(before: Tried<T>, step: (value: T) => Promise<U>): Promise<Tried<U>> =>
+    'error' in before ? Promise.resolve(before) : tried(() => step(before.value));
+
+/* How many of a batch's calls to the store run at once. */
+const STORE_CALLS = 8;
+async function eachAtStore<T, U>(items: readonly T[], work: (item: T, at: number) => Promise<U>) {
+    const results = Array.from<U>({ length: items.length });
+    const rest = items.entries();
+    const lane = async () => {
+        for (const [at, item] of rest) results[at] = await work(item, at);
+    };
+    await Promise.all(Array.from({ length: STORE_CALLS }, lane));
+    return results;
+}
+/* One after another: they would only queue on the workspace's lock, a database connection each. */
+async function inTurn<T, U>(items: readonly T[], work: (item: T, at: number) => Promise<U>) {
+    const results: U[] = [];
+    for (const [at, item] of items.entries()) results.push(await work(item, at));
+    return results;
+}
+
+function uploadRefused(id: string, error: unknown): UploadRefusedView {
+    const refused = (code: UploadRefusedView['code'], message: string, data?: unknown) => ({
+        id,
+        status: 'refused' as const,
+        code,
+        message,
+        ...(data !== undefined && { data: data as UploadRefusedView['data'] }),
+    });
+    if (error instanceof DriveError) return refused(error.code, error.message, error.data);
+    if (error instanceof driveRepository.AccessEndedError) {
+        const { code, message } = error.reason === 'held' ? paused() : notFound();
+        return refused(code, message);
+    }
+    if (error instanceof driveRepository.OutdatedIdentityError)
+        return refused('unsupported', 'Update HushOS to save changes.');
+    // The store or the database failed for this one. The others go on; it can be sent again.
+    log.error({ message: 'An upload in a batch failed', failure: sanitizeFailure(error) });
+    return refused('unavailable', 'This didn’t go through. Try again in a moment.');
+}
+
+async function requireUploadBatch(
+    kind: 'begin' | 'complete' | 'attach',
+    userId: string,
+    workspaceId: string,
+    ids: string[],
+) {
+    if (ids.length < 1 || ids.length > MAX_UPLOAD_BATCH)
+        throw new DriveError('invalid', `Send between 1 and ${MAX_UPLOAD_BATCH} files at a time.`);
+    if (new Set(ids).size !== ids.length) throw new DriveError('invalid', 'A file is named twice.');
+    const key = hashToken(`drive:upload-batch:${kind}:user:${userId}`);
+    if (!(await authRepository.consumeRateLimit(key, UPLOAD_BATCHES_PER_MINUTE, 60_000)))
+        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
+    await requireMember(userId, workspaceId);
+}
+
+type BatchFile = Omit<UploadBeginInput, 'node' | 'moveOf'> & {
+    node:
+        | ({ existing: false; id: string; idSeed?: string } & NodeEnvelopesInput)
+        | { existing: true; id: string; keyEpoch: number; expectedVersionId: string };
+};
+/*
+ * Begins up to MAX_UPLOAD_BATCH files in one folder: new ones, and new versions of files in it. Its
+ * uploads last longer than one alone, and so do their part addresses. A file with shares or links of
+ * its own has an audience of its own: a batch of its own too.
+ */
+export async function beginUploads(
+    userId: string,
+    workspaceId: string,
+    input: { parentId: string; audience: string; files: BatchFile[] },
+) {
+    const { parentId, files } = input;
+    const ids = files.map((file) => file.versionId);
+    await requireUploadBatch('begin', userId, workspaceId, ids);
+    const audience = decodeEnvelope(input.audience, 32);
+    const open = await driveRepository.audienceOf(workspaceId, parentId);
+    if (!open) throw notFound();
+    // Asked again of each as it is begun; here so that nothing is opened at the store in vain.
+    const changed = !audience.equals(driveRepository.audienceDigest(open));
+    const begun = await driveRepository.uploadsOfVersions(workspaceId, userId, ids);
+    const opened = await eachAtStore(files, (file) =>
+        tried(async () => {
+            const { node, ...rest } = file;
+            const asked = uploadToBegin(workspaceId, {
+                ...rest,
+                node: node.existing
+                    ? { ...node, expectedParentId: parentId }
+                    : { ...node, parentId },
+            });
+            const { objectKey: key } = asked.object;
+            const before = begun.find(
+                (row) => row.versionId === file.versionId && row.objectKey === key,
+            );
+            if (before) return { row: before };
+            if (changed && !node.existing) throw audienceChanged(open);
+            return { asked, multipartId: await primaryStore().createMultipart(key) };
+        }),
+    );
+    const results = await inTurn(opened, (step) =>
+        next(step, async (file) => {
+            const row =
+                file.row ??
+                (await reserveUpload({
+                    ...file.asked,
+                    userId,
+                    audience,
+                    multipartId: file.multipartId,
+                    expiresAt: new Date(Date.now() + QUEUED_UPLOAD_TTL_HOURS * 3600 * 1000),
+                }));
+            // Sent already, or let go of since: nothing more to send.
+            if (row.status !== 'open')
+                return { parts: [], urlExpiresAt: row.expiresAt.toISOString(), row };
+            if (row.expiresAt.getTime() <= Date.now())
+                throw new DriveError('expired', 'This upload expired. Start it again.', 409);
+            return { ...(await presignParts(row, 1, BATCH_PART_URLS)), row };
+        }),
+    );
+    return {
+        results: results.map((result, at) => {
+            if ('error' in result) return uploadRefused(ids[at]!, result.error);
+            const { row, ...parts } = result.value;
+            return { id: ids[at]!, status: 'begun' as const, upload: uploadView(row), ...parts };
+        }),
+    };
+}
+
+/* Each upload's answer once it is a file, or why it isn't. */
+type Landed = ReturnType<typeof completed>;
+const landings = (ids: string[], results: Tried<Landed>[]) => ({
+    results: results.map((result, at) =>
+        'error' in result
+            ? uploadRefused(ids[at]!, result.error)
+            : { ...result.value, id: ids[at]! },
+    ),
+});
+
+/* Completes uploads begun in batches; also ones refused before, by a new yes (startCompleting). */
+export async function completeUploads(
+    userId: string,
+    workspaceId: string,
+    uploads: { id: string; audience: string; parts: Part[]; name?: CompletedNameInput }[],
+) {
+    const ids = uploads.map((upload) => upload.id);
+    if (uploads.reduce((sum, { parts }) => sum + parts.length, 0) > MAX_BATCH_PARTS)
+        throw new DriveError('invalid', `Send at most ${MAX_BATCH_PARTS} parts at a time.`);
+    await requireUploadBatch('complete', userId, workspaceId, ids);
+    const started = await inTurn(uploads, ({ id: uploadId, audience, parts, name }) =>
+        tried(async () => {
+            const asked = {
+                userId,
+                workspaceId,
+                uploadId,
+                parts,
+                name,
+                audience: decodeEnvelope(audience, 32),
+            };
+            return { asked, step: await startCompletion(asked) };
+        }),
+    );
+    const stored = await eachAtStore(started, (one) =>
+        next(one, async ({ asked, step }) =>
+            'row' in step
+                ? { asked, row: step.row, object: await storeUpload(step.row, asked.parts) }
+                : step,
+        ),
+    );
+    const settled = await inTurn(stored, (one) =>
+        next(one, async (step) =>
+            'row' in step ? settleUpload(step.asked, step.row, step.object) : step,
+        ),
+    );
+    return landings(ids, settled);
+}
+
+/*
+ * New keys for uploads whose folder or file got new ones while they were on their way, nothing of them
+ * sent again: a new file goes in as a new item (`sibling`), a new version as itself (`same-node`).
+ */
+export async function attachUploads(
+    userId: string,
+    workspaceId: string,
+    uploads: { id: string; audience: string; attach: UploadAttachInput }[],
+) {
+    const ids = uploads.map((upload) => upload.id);
+    await requireUploadBatch('attach', userId, workspaceId, ids);
+    return landings(
+        ids,
+        await inTurn(uploads, ({ id, audience, attach }) =>
+            tried(() => attachOne(userId, workspaceId, id, attach, decodeEnvelope(audience, 32))),
+        ),
+    );
 }
 
 /*

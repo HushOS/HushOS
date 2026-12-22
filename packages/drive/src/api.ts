@@ -676,6 +676,47 @@ export type UploadAttachInput =
           versionSignature: string;
       };
 
+/*
+ * Who may open a folder as the person agreed to it, for uploads in a batch: 32 bytes, Base64url, the
+ * SHA-256 of `hushos/upload-audience/v1` and a line for each, sorted, joined by line feeds. The lines:
+ * `person:<account id>` for each share and `link:<link id>` for each link of the folder or one above
+ * it that hasn't ended or passed its end date, and `family:<group id>` in a family's folder. Ids in
+ * lower case. Never the owner of a personal drive (packages/db/src/drive.ts, audienceDigest).
+ */
+export type AudienceDigest = string;
+/*
+ * One file of a batch that didn't go through; the others did what their own answers say.
+ * `audience-changed`: `audience` is who can open the folder now. `keptUntil`: its bytes are here and
+ * wait, nothing has to be sent again. With `conflicted` it needs new keys (attachUploads); without, it
+ * goes through completeUploads again once the person said yes, the folder is back from the Trash or
+ * the pause is over. `unavailable`: this server failed; the same request may be sent again.
+ */
+export type UploadRefusedView = {
+    id: string;
+    status: 'refused';
+    code: DriveErrorCode | 'unavailable';
+    message: string;
+    data?: {
+        audience?: string[];
+        keptUntil?: string;
+        conflicted?: boolean;
+        currentVersionId?: string | null;
+        freeBytes?: string;
+    };
+};
+/*
+ * A file of a batch, begun: `id` is its version's. Begun before, `upload.status` says how far it got;
+ * one that is `aborted` takes a new begin, under new ids.
+ */
+export type UploadBegunView = { id: string; status: 'begun'; upload: UploadView } & PartUrls;
+/* A file of a batch that landed, or had: `id` is its upload's. */
+export type UploadLandedView = {
+    id: string;
+    status: 'completed';
+    published: boolean;
+    node: NodeView | null;
+};
+
 export type UploadView = {
     id: string;
     nodeId: string;
@@ -907,6 +948,50 @@ export interface DriveApi {
         input: UploadAttachInput,
     ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     abortUpload(workspaceId: string, uploadId: string): Promise<{ aborted: boolean }>;
+    /*
+     * Up to MAX_UPLOAD_BATCH uploads at once, for a phone's backup, by a member of the drive. Each is
+     * answered for itself, in order, and a batch may be sent again. What single uploads don't do: they
+     * name who may open the folder (AudienceDigest), which is asked again as each is published, and
+     * one refused then is kept 72 hours. A server from before them answers 501: wait for its update,
+     * and never send the same files one by one, which would publish them with nobody asked.
+     */
+    beginUploads(
+        workspaceId: string,
+        input: {
+            /* The folder they all go in, or, for a new version, are in. */
+            parentId: string;
+            audience: AudienceDigest;
+            files: {
+                node:
+                    | ({ existing: false; id: string; idSeed: string } & NodeEnvelopes)
+                    | { existing: true; id: string; keyEpoch: number; expectedVersionId: string };
+                versionId: string;
+                versionIdSeed: string;
+                objectId: string;
+                objectIdSeed: string;
+                contentKeyEnvelope: string;
+                versionSignature: string;
+                contentNonce: string;
+                contentSuite: number;
+                chunkCount: number;
+                ciphertextSize: string;
+            }[];
+        },
+    ): Promise<{ results: (UploadBegunView | UploadRefusedView)[] }>;
+    completeUploads(
+        workspaceId: string,
+        /* At most MAX_BATCH_PARTS parts in all. */
+        uploads: {
+            id: string;
+            audience: AudienceDigest;
+            parts: { partNumber: number; etag: string }[];
+            name?: CompletedNameInput;
+        }[],
+    ): Promise<{ results: (UploadLandedView | UploadRefusedView)[] }>;
+    attachUploads(
+        workspaceId: string,
+        uploads: { id: string; audience: AudienceDigest; attach: UploadAttachInput }[],
+    ): Promise<{ results: (UploadLandedView | UploadRefusedView)[] }>;
     downloadUrl(
         workspaceId: string,
         versionId: string,
@@ -1111,7 +1196,7 @@ export interface DriveApi {
      * (docs/photos-design.md 3.5). At most MAX_COPIES_CHECK, none twice. `within`: the folder others
      * can open that the photo is meant for. Left out, `placed` asks whether nobody else can open the
      * file, which only a member may ask. In a folder someone shared with this person, to edit, it has
-     * to be named, and what isn't in it is `gone`. No answer, or an older server (404), is a no.
+     * to be named, and what isn't in it is `gone`. No answer, or an older server (501), is a no.
      */
     checkCopies(
         workspaceId: string,

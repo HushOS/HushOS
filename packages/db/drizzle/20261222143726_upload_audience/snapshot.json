@@ -1,0 +1,154 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "29eaafb0-872f-47db-876d-d2c910d90c54",
+    "prevIds": ["55e532ff-2c45-46c4-a150-2f2d8e731e4e"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "audience"],
+            "writes": [
+                "s|col|public.drive_uploads.audience",
+                "n|col|public.drive_uploads.audience",
+                "e|col|public.drive_uploads.audience"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "refused_for"],
+            "writes": [
+                "s|col|public.drive_uploads.refused_for",
+                "n|col|public.drive_uploads.refused_for",
+                "e|col|public.drive_uploads.refused_for"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "refused_at"],
+            "writes": [
+                "s|col|public.drive_uploads.refused_at",
+                "n|col|public.drive_uploads.refused_at",
+                "e|col|public.drive_uploads.refused_at"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_uploads", "drive_uploads_refused_idx"],
+            "writes": [
+                "s|idx|public.drive_uploads_refused_idx",
+                "n|idx|public.drive_uploads_refused_idx",
+                "e|idx|public.drive_uploads_refused_idx",
+                "n|rel|public.drive_uploads_refused_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.refused_at"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_uploads"],
+            "writes": [
+                "s|ck|public.drive_uploads.drive_uploads_audience_whole",
+                "n|ck|public.drive_uploads.drive_uploads_audience_whole",
+                "e|ck|public.drive_uploads.drive_uploads_audience_whole",
+                "n|con|public.drive_uploads.drive_uploads_audience_whole"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.audience",
+                "n|col|public.drive_uploads.refused_for",
+                "n|col|public.drive_uploads.refused_at"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "audience",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "refused_for",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "refused_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_refused_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "refused_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "refused_at is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_audience_whole",
+                "value": "(\"audience\" is null or octet_length(\"audience\") = 32) and (\"refused_for\" is null) = (\"refused_at\" is null) and (\"refused_for\" is null or (\"audience\" is not null and \"refused_for\" in ('audience', 'parent-trashed', 'held', 'changed')))",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

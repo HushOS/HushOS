@@ -234,6 +234,10 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     },
     // Wraps the content key again, under keys the request doesn't name.
     attachUpload: whole,
+    // A phone's backup sends these; the web has no use for them.
+    beginUploads: whole,
+    completeUploads: whole,
+    attachUploads: whole,
     allocateEpochs: {
         kind: 'exempt',
         why: 'takes unused key numbers and nothing else; what is sealed and sent with them is asked of the gate itself',

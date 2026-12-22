@@ -372,6 +372,11 @@ export const driveOriginDrops = pgTable(
     ],
 );
 
+/*
+ * Why an upload with an audience was refused as it finished: more or fewer people can open the folder,
+ * the folder is in the Trash, a manager paused its uploader, or the file or its keys changed.
+ */
+export type UploadRefusal = 'audience' | 'parent-trashed' | 'held' | 'changed';
 export const driveUploads = pgTable(
     'drive_uploads',
     {
@@ -444,6 +449,16 @@ export const driveUploads = pgTable(
         nameEnvelope: bytea('name_envelope'),
         nameSignature: bytea('name_signature'),
         nameChangeSeq: bigint('name_change_seq', { mode: 'number' }),
+        /*
+         * Who the person who began it said may open the folder it lands in, as a digest
+         * (audienceDigest in drive.ts; docs/photos-design.md 3.3), for an upload that finishes with
+         * nobody watching. Publishing it asks again. When that is refused, the upload is kept as
+         * `conflicted` with why and since when, for its uploader to finish. Null for every other
+         * upload, and once it ended.
+         */
+        audience: bytea(),
+        refusedFor: text('refused_for').$type<UploadRefusal>(),
+        refusedAt: timestamp('refused_at', { withTimezone: true }),
     },
     (table) => [
         index('drive_uploads_expiry_idx')
@@ -458,6 +473,10 @@ export const driveUploads = pgTable(
         index('drive_uploads_named_idx')
             .on(table.id)
             .where(sql`name_version is not null`),
+        // What one account has waiting (dropOldestKept).
+        index('drive_uploads_refused_idx')
+            .on(table.refusedAt)
+            .where(sql`refused_at is not null`),
         // One live move per file: the bytes it frees are counted once, never by two moves at once.
         uniqueIndex('drive_uploads_one_move_idx')
             .on(table.moveNodeId)
@@ -472,6 +491,11 @@ export const driveUploads = pgTable(
         check(
             'drive_uploads_name_whole',
             sql`(${table.nameVersion} is null and ${table.nameKeyEpoch} is null and ${table.nameEnvelope} is null and ${table.nameSignature} is null and ${table.nameChangeSeq} is null) or (${table.nameVersion} is not null and ${table.nameKeyEpoch} is not null and ${table.nameEnvelope} is not null and ${table.nameSignature} is not null and ${table.nameVersion} >= 1 and ${table.nameKeyEpoch} >= 1 and octet_length(${table.nameEnvelope}) between 42 and 4136 and octet_length(${table.nameSignature}) = ${bytes(SIZES.writerSignature[1])})`,
+        ),
+        // Nothing of the status here either: a server from before these columns leaves them behind too.
+        check(
+            'drive_uploads_audience_whole',
+            sql`(${table.audience} is null or octet_length(${table.audience}) = 32) and (${table.refusedFor} is null) = (${table.refusedAt} is null) and (${table.refusedFor} is null or (${table.audience} is not null and ${table.refusedFor} in ('audience', 'parent-trashed', 'held', 'changed')))`,
         ),
         check(
             'drive_uploads_edit_session_whole',
