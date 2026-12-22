@@ -16,7 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
-import { endAddLinks, endAddLinksInside } from './add-links-end';
+import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -159,6 +159,8 @@ export type Walk = {
     /* The ancestors with a trashed_at of their own, root first; the node is not among them. */
     trashedAncestors: string[];
     purged: boolean;
+    /* An operator removed it, or a folder above it (removeNodeIn). */
+    removed: boolean;
     rootId: string;
 };
 
@@ -233,6 +235,7 @@ function chainWalk(rows: ChainRow[]): Walk | null {
             .map((row) => row.id)
             .reverse(),
         purged: rows.some((row) => row.purged_at !== null),
+        removed: rows.some((row) => row.removed_at !== null),
         rootId: top.id,
     };
 }
@@ -1739,15 +1742,10 @@ export async function trashNodes(input: {
 }
 
 /*
- * Restores a node. If its parent is itself effectively trashed the caller must
- * supply a new home: a rewrapped envelope for the root, applied as a move and a
- * restore in one transaction.
- */
-/*
- * An operator's removal on a report: trashed like the owner would, marked so the
- * owner cannot restore it, and every live share and link on the node revoked.
- * Anything shared or linked beneath it is cut by the trashed ancestor; links that let people add
- * files end there too, and are emptied.
+ * An operator's removal on a report: trashed like the owner would, and marked. The mark covers the
+ * node and everything in it, by the walk: none of it can be restored, and nobody reaches it through
+ * a share or a link (accessFor, authorizeLink). Every live share and link on any of it ends here,
+ * for good: a link that lets people add files is emptied as it does (add-links-end.ts).
  */
 export async function removeNode(input: { workspaceId: string; nodeId: string }) {
     return db.transaction((tx) => removeNodeIn(tx, input));
@@ -1769,28 +1767,64 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
             updatedAt: now,
         })
         .where(eq(driveNodes.id, input.nodeId));
+    const held = await openedWithin(tx, input.workspaceId, input.nodeId);
+    if (!held.length) return { status: 'ok' as const, shares: 0, links: 0 };
     const shares = await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
-        .where(and(eq(driveShares.nodeId, input.nodeId), isNull(driveShares.revokedAt)))
+        .where(and(inArray(driveShares.nodeId, held), isNull(driveShares.revokedAt)))
         .returning({ id: driveShares.id });
     const links = await tx
         .update(driveLinks)
         .set({ revokedAt: now })
-        .where(and(eq(driveLinks.nodeId, input.nodeId), isNull(driveLinks.revokedAt)))
+        .where(and(inArray(driveLinks.nodeId, held), isNull(driveLinks.revokedAt)))
         .returning({ id: driveLinks.id });
-    const added = await endAddLinksInside(tx, input.workspaceId, input.nodeId);
+    const added = await endAddLinks(tx, inArray(driveAddLinks.nodeId, held));
     return { status: 'ok' as const, shares: shares.length, links: links.length + added };
+}
+
+/*
+ * The node and those in it, at any depth and in the Trash too, that have a live share or a link of
+ * either kind. It walks up from the drive's live ones, not down through the folder, which can hold
+ * any number of items. Under the drive's lock, so none is made and nothing moves meanwhile.
+ */
+async function openedWithin(tx: Tx, workspaceId: string, nodeId: string) {
+    const { rows } = await tx.execute<{ held: string }>(sql`
+        with recursive held as (
+            select node_id from drive_shares
+            where workspace_id = ${workspaceId} and revoked_at is null
+            union
+            select node_id from drive_links
+            where workspace_id = ${workspaceId} and revoked_at is null
+            union
+            select node_id from drive_add_links
+            where workspace_id = ${workspaceId} and revoked_at is null
+        ),
+        up as (
+            select node_id as held, node_id as id from held
+            union
+            select u.held, n.parent_id from up u join drive_nodes n on n.id = u.id
+            where u.id <> ${nodeId} and n.parent_id is not null
+        )
+        select held from up where id = ${nodeId}
+    `);
+    return rows.map(({ held }) => held);
 }
 
 /* Why a node may not come back from the trash, by its walk; null when it may. */
 function restoreRefusal(chain: Walk | null, workspaceId: string) {
     if (!changeable(chain, workspaceId)) return 'not-found' as const;
+    // Before anything else: what a removed folder holds stays with it, wherever it would go.
+    if (chain.removed) return 'removed' as const;
     if (chain.node.trashed_at === null) return 'not-trashed' as const;
-    if (chain.node.removed_at) return 'removed' as const;
     return null;
 }
 
+/*
+ * Restores a node. If its parent is itself effectively trashed the caller must
+ * supply a new home: a rewrapped envelope for the root, applied as a move and a
+ * restore in one transaction.
+ */
 export async function restoreNode(input: {
     workspaceId: string;
     /* The account writing: in a group area, checked again under the lock. */
@@ -5460,11 +5494,13 @@ export function atLeast(role: Role, needed: Role) {
 /*
  * Authorization is the walk: a member of the workspace (membership.ts) owns everything in it;
  * anyone else needs a live share on the node or an ancestor, and the nearest
- * one sets the role. No access and no node are the same answer.
+ * one sets the role. No access and no node are the same answer. What an operator removed, with
+ * all it holds, no share opens.
  */
 async function accessFor(tx: Tx, userId: string, chain: Walk): Promise<Access | null> {
     if (await holdsWorkspace(tx, userId, chain.node.workspace_id))
         return { role: 'owner', shareId: null, shareRootId: null };
+    if (chain.removed) return null;
     // Nearest first: the node, its parent, and so on up to the root.
     const ids = [chain.node.id, ...chain.ancestors.map((a) => a.id).reverse()];
     const shares = await tx
