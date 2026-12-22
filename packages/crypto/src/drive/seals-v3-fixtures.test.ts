@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { decode } from '../primitives/keys';
-import { openReportKeyV3, type ReportContextV3 } from './reports-v3';
+import type { ReportContext } from './reports';
+import { openReportKeyV3 } from './reports-v3';
 import { openPerson, type SealsV3Fixture } from './seals-v3-testkit';
 import { openShareKeyV5 } from './shares-v3';
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const core = read('../__fixtures__/core-seals-v3.json') as SealsV3Fixture & {
-    report: { context: ReportContextV3; envelope: string };
+    report: { context: ReportContext; envelope: string };
 };
 const web = read('../../../../crates/hushos-core/fixtures/web-seals-v3.json') as SealsV3Fixture;
 
@@ -27,7 +28,7 @@ describe.each([
             const maya = await openPerson(fixture.people.maya, to);
             const opened = await openShareKeyV5(
                 decode(envelope),
-                jamie.pinned,
+                { ...jamie.pinned, keyVersion: context.granterKeyVersion },
                 maya.opener,
                 context,
             );

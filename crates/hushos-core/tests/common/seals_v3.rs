@@ -28,7 +28,7 @@ impl SealPerson {
     }
 }
 
-pub fn context_json(ctx: &ShareContextV5) -> Value {
+pub fn context_json(ctx: &ShareContextV5, granter_key_version: u64) -> Value {
     json!({
         "workspaceId": ctx.workspace_id,
         "nodeId": ctx.node_id,
@@ -36,6 +36,6 @@ pub fn context_json(ctx: &ShareContextV5) -> Value {
         "granteeUserId": ctx.grantee_user_id,
         "granteeKeyVersion": ctx.grantee_key_version,
         "granterUserId": ctx.granter_user_id,
-        "granterKeyVersion": ctx.granter_key_version,
+        "granterKeyVersion": granter_key_version,
     })
 }

@@ -1,35 +1,42 @@
 import { beforeAll, expect, it } from 'vitest';
 import sodium from 'libsodium-wrappers';
-import { kemKeypair } from '../primitives/pq';
-import { kem1024Decapsulate, kem1024Keypair } from '../primitives/pq-v3';
-import { openReportKey } from './reports';
-import { openReportKeyV3, sealReportKeyV3, type ReportContextV3 } from './reports-v3';
+import { createIdentity, publicIdentity } from '../account/identity';
+import { createIdentityV3, openIdentityV3, publicIdentityV3 } from '../account/identity-v3';
+import { decode } from '../primitives/keys';
+import { kem1024Decapsulate } from '../primitives/pq-v3';
+import { openReportKey, type ReportContext } from './reports';
+import { openReportKeyV3, sealReportKeyV3 } from './reports-v3';
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
-const ctx: ReportContextV3 = {
+const ctx: ReportContext = {
     workspaceId: 'WS',
     nodeId: 'Node',
     keyEpoch: 2,
     reportId: 'Report',
     operatorUserId: 'Op',
-    operatorKeyVersion: 3,
 };
-let keys: ReturnType<typeof operator>;
+let keys: Awaited<ReturnType<typeof operator>>;
 let nodeKey: Uint8Array;
 
-function operator() {
-    const x = sodium.crypto_box_keypair();
-    const kem = kem1024Keypair(random(64));
+/* An operator at key version 3, as the server serves them, and their own halves. */
+async function operator() {
+    const root = random(32);
+    const envelope = await createIdentityV3(root, 'op', 3);
+    const own = await openIdentityV3(root, 'op', envelope);
     return {
-        public: { encryptionPublicKey: x.publicKey, kemPublicKey: kem.publicKey },
-        secret: { privateKey: x.privateKey, kemSecretKey: kem.secretKey },
-        publicKey: x.publicKey,
+        public: publicIdentityV3(envelope),
+        secret: {
+            keyVersion: 3,
+            privateKey: own.encryptionPrivateKey,
+            kemSecretKey: own.kemSecretKey,
+        },
+        publicKey: decode(envelope.encryptionPublicKey, 32),
     };
 }
 
 beforeAll(async () => {
     await sodium.ready;
-    keys = operator();
+    keys = await operator();
     nodeKey = random(32);
 });
 
@@ -52,13 +59,15 @@ it('stays shut with a byte changed, for another report, or without either privat
         ['keyEpoch', 3],
         ['reportId', 'other'],
         ['operatorUserId', 'other'],
-        ['operatorKeyVersion', 4],
     ] as const)
         await expect(
             openReportKeyV3(envelope, keys.secret, { ...ctx, [field]: value }),
             field,
         ).rejects.toThrow();
-    const other = operator();
+    await expect(
+        openReportKeyV3(envelope, { ...keys.secret, keyVersion: 4 }, ctx),
+    ).rejects.toThrow();
+    const other = await operator();
     for (const key of ['privateKey', 'kemSecretKey'] as const)
         await expect(
             openReportKeyV3(envelope, { ...keys.secret, [key]: other.secret[key] }, ctx),
@@ -128,8 +137,32 @@ it('never passes for suite 2, and leaves an operator on version 2 to it', async 
         'Invalid report envelope.',
     );
     // Sealed with ML-KEM-768 it would have suite 2's length, and nobody could tell which it is.
-    const small = kemKeypair(random(64)).publicKey;
+    const old = publicIdentity(await createIdentity(random(32), 'op', 3));
+    const served = { ...old, kemPublicKey: old.kemPublicKey!, mlDsaPublicKey: old.mlDsaPublicKey! };
     await expect(
-        sealReportKeyV3(nodeKey, { ...keys.public, kemPublicKey: small }, ctx),
-    ).rejects.toThrow('Invalid identity key.');
+        sealReportKeyV3(nodeKey, { ...served, keysSignature: old.keysSignature! }, ctx),
+    ).rejects.toThrow(notTheirs);
+});
+
+const notTheirs = "An operator's key does not match their identity.";
+/* A server can serve an operator of its own making, but not one operator's key as another's. */
+it('is sealed to nobody whose keys don’t belong together', async () => {
+    const other = await operator();
+    const seal = (changed: object, at = ctx) =>
+        sealReportKeyV3(nodeKey, { ...keys.public, ...changed }, at);
+    for (const changed of [
+        { kemPublicKey: other.public.kemPublicKey },
+        { encryptionPublicKey: other.public.encryptionPublicKey },
+        { keyVersion: 4 },
+    ])
+        await expect(seal(changed), Object.keys(changed)[0]).rejects.toThrow(notTheirs);
+    await expect(seal({}, { ...ctx, operatorUserId: 'somebody' })).rejects.toThrow(notTheirs);
+});
+
+it('is the reporter’s fault, not the operator’s, when its point agrees on zeros', async () => {
+    const envelope = await sealReportKeyV3(nodeKey, keys.public, ctx);
+    envelope.fill(0, 0, 32);
+    await expect(openReportKeyV3(envelope, keys.secret, ctx)).rejects.toThrow(
+        'Invalid report envelope.',
+    );
 });

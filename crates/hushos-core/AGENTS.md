@@ -399,6 +399,7 @@ Design: docs/identity-pq-design.md.
 - Built ahead of their use, like the identities: nothing calls them, and they have no UniFFI export.
 - The envelope's length says which of the two is on version 3. Two people on version 2 have suite 4, and these refuse them.
 - A version 3 identity's seeds are as long as version 2's. What tells them apart is `IdentityKeys::identity_version`, so every seal and open checks it.
+- A share's granter version comes with the granter's keys and not from its context, so the two can't disagree.
 - `report_seal_key_v3` checks the operator's keys statement. An operator on version 2 has suite 2.
 
 ### Links (`links.rs`)

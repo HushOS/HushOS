@@ -14,7 +14,9 @@ use crate::primitives::signatures::{identifier, key_version, HybridPublicKey, MA
 use serde_json::{json, Value};
 
 /// What binds a share to its node, epoch and the two people, each at the
-/// version of their keys it was sealed with.
+/// version of their keys it was sealed with. The granter's version comes with
+/// the keys that sign or check it: told apart from them, a wrong one would make
+/// a share that opens for nobody.
 #[derive(Debug, Clone)]
 pub struct ShareContextV5 {
     pub workspace_id: String,
@@ -23,7 +25,6 @@ pub struct ShareContextV5 {
     pub grantee_user_id: String,
     pub grantee_key_version: u64,
     pub granter_user_id: String,
-    pub granter_key_version: u64,
 }
 
 /* 1 to 2^53 - 1, as the web counts epochs. */
@@ -38,7 +39,7 @@ pub(crate) fn key_epoch(value: u64) -> CoreResult<Value> {
  * ["hushos/drive/share",5,signer,kem,workspaceId,nodeId,keyEpoch,
  *  granteeUserId,granteeKeyVersion,granterUserId,granterKeyVersion]
  */
-fn share_kind(ctx: &ShareContextV5) -> CoreResult<SealKindV3<'static>> {
+fn share_kind(ctx: &ShareContextV5, granter_key_version: u64) -> CoreResult<SealKindV3<'static>> {
     Ok(SealKindV3 {
         info: b"hushos/drive/share-key/v5",
         domain: "hushos/drive/share",
@@ -50,7 +51,7 @@ fn share_kind(ctx: &ShareContextV5) -> CoreResult<SealKindV3<'static>> {
             json!(identifier(&ctx.grantee_user_id, "user id")?),
             json!(key_version(ctx.grantee_key_version)?),
             json!(identifier(&ctx.granter_user_id, "user id")?),
-            json!(key_version(ctx.granter_key_version)?),
+            json!(key_version(granter_key_version)?),
         ],
         invalid: "Invalid share envelope.",
         unsigned: "This share is not signed by the person who shared it.",
@@ -73,7 +74,7 @@ fn share_kind(ctx: &ShareContextV5) -> CoreResult<SealKindV3<'static>> {
 /// let ctx = ShareContextV5 {
 ///     workspace_id: "w".into(), node_id: "n".into(), key_epoch: 1,
 ///     grantee_user_id: "b".into(), grantee_key_version: 1,
-///     granter_user_id: "a".into(), granter_key_version: 1,
+///     granter_user_id: "a".into(),
 /// };
 /// let node_key = random_bytes(32)?;
 /// let envelope = share_seal_v5(ctx.clone(), node_key.clone(), granter.clone(),
@@ -83,7 +84,7 @@ fn share_kind(ctx: &ShareContextV5) -> CoreResult<SealKindV3<'static>> {
 ///     signing_public_key: base64url_decode(granter.signing_public_key.clone())?,
 ///     ml_dsa_public_key: base64url_decode(granter.ml_dsa_public_key.clone().unwrap())?,
 /// };
-/// assert_eq!(share_open_v5(envelope, pinned, grantee, ctx)?, node_key);
+/// assert_eq!(share_open_v5(envelope, pinned, granter.key_version, grantee, ctx)?, node_key);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 pub fn share_seal_v5(
@@ -94,19 +95,21 @@ pub fn share_seal_v5(
     grantee_kem_public_key: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
     expect_len("node key", &node_key, KEY_BYTES)?;
-    seal_v3(&node_key, &grantee_public_key, &grantee_kem_public_key, &granter, &share_kind(&ctx)?)
+    let kind = share_kind(&ctx, granter.key_version)?;
+    seal_v3(&node_key, &grantee_public_key, &grantee_kem_public_key, &granter, &kind)
 }
 
-/// The node key inside a suite 5 share. `granter` is the granter's keys at the
-/// version the share names, as a pin vouches for them, and `grantee` this
+/// The node key inside a suite 5 share. `granter` is the granter's keys at
+/// `granter_key_version`, as a pin vouches for them, and `grantee` this
 /// account's identity at the version it was sealed to.
 pub fn share_open_v5(
     envelope: Vec<u8>,
     granter: HybridPublicKey,
+    granter_key_version: u64,
     grantee: IdentityKeys,
     ctx: ShareContextV5,
 ) -> CoreResult<Vec<u8>> {
-    open_v3(&envelope, KEY_BYTES, &granter, &grantee, &share_kind(&ctx)?)
+    open_v3(&envelope, KEY_BYTES, &granter, &grantee, &share_kind(&ctx, granter_key_version)?)
 }
 
 #[cfg(test)]
@@ -132,17 +135,17 @@ mod tests {
             grantee_user_id: "Maya".into(),
             grantee_key_version: 4,
             granter_user_id: "Jamie".into(),
-            granter_key_version: 7,
         }
     }
 
+    /* At key version 7, whoever they are. */
     fn person(version: u32) -> IdentityKeys {
         let (user, root) = ("someone".to_string(), random(32));
         if version == 3 {
-            let envelope = identity_create_v3(user.clone(), root.clone(), 1).unwrap();
+            let envelope = identity_create_v3(user.clone(), root.clone(), 7).unwrap();
             identity_open_v3(user, root, envelope).unwrap()
         } else {
-            identity_open(user.clone(), root.clone(), identity_create(user, root, 1).unwrap()).unwrap()
+            identity_open(user.clone(), root.clone(), identity_create(user, root, 7).unwrap()).unwrap()
         }
     }
 
@@ -179,7 +182,8 @@ mod tests {
             let (jamie, maya, node_key) = (person(from), person(to), random(32));
             let envelope = seal(&jamie, &maya, &node_key, ctx());
             assert_eq!(envelope.len(), length);
-            let open = |envelope: Vec<u8>, ctx| share_open_v5(envelope, pinned(&jamie), maya.clone(), ctx);
+            let open = |envelope: Vec<u8>, ctx| share_open_v5(envelope, pinned(&jamie), 7, maya.clone(), ctx);
+            assert!(unsigned(share_open_v5(envelope.clone(), pinned(&jamie), 6, maya.clone(), ctx())));
             assert_eq!(open(envelope.clone(), ctx()).unwrap(), node_key, "{from} to {to}");
             // Any byte, and before anything is decapsulated.
             for at in [0, 32, 32 + ciphertext, 56 + ciphertext, length - signature, length - 1] {
@@ -194,7 +198,6 @@ mod tests {
                 ShareContextV5 { grantee_user_id: "other".into(), ..ctx() },
                 ShareContextV5 { grantee_key_version: 5, ..ctx() },
                 ShareContextV5 { granter_user_id: "other".into(), ..ctx() },
-                ShareContextV5 { granter_key_version: 6, ..ctx() },
             ];
             for ctx in elsewhere {
                 assert!(unsigned(open(envelope.clone(), ctx.clone())), "{from} to {to}, {ctx:?}");
@@ -211,7 +214,7 @@ mod tests {
                 HybridPublicKey { signing_public_key: pinned(&other.0).signing_public_key, ..pinned(&jamie) },
                 HybridPublicKey { ml_dsa_public_key: pinned(&other.0).ml_dsa_public_key, ..pinned(&jamie) },
             ] {
-                assert!(unsigned(share_open_v5(envelope.clone(), granter, maya.clone(), ctx())));
+                assert!(unsigned(share_open_v5(envelope.clone(), granter, 7, maya.clone(), ctx())));
             }
             let x25519 = IdentityKeys {
                 encryption_private_key: other.1.encryption_private_key.clone(),
@@ -220,7 +223,7 @@ mod tests {
             };
             let lattice = IdentityKeys { kem_seed: other.1.kem_seed.clone(), ..maya.clone() };
             for grantee in [x25519, lattice] {
-                assert!(share_open_v5(envelope.clone(), pinned(&jamie), grantee, ctx()).is_err());
+                assert!(share_open_v5(envelope.clone(), pinned(&jamie), 7, grantee, ctx()).is_err());
             }
         }
     }
@@ -241,7 +244,7 @@ mod tests {
             let sign = if from == 3 { sign_hybrid_v3 } else { sign_hybrid };
             envelope.extend(sign(&jamie.signing_seed, &jamie.ml_dsa_seed, message.as_bytes()).unwrap());
             let elsewhere = ShareContextV5 { node_id: "other".into(), ..ctx() };
-            let opened = share_open_v5(envelope, pinned(&jamie), maya, elsewhere);
+            let opened = share_open_v5(envelope, pinned(&jamie), 7, maya, elsewhere);
             assert!(opened.is_err() && !unsigned(opened));
         }
     }
@@ -279,7 +282,7 @@ mod tests {
     fn it_never_uses_the_keys_of_one_version_as_the_other_s() {
         let (jamie, maya, old) = (person(3), person(3), person(2));
         let envelope = seal(&jamie, &maya, &random(32), ctx());
-        let wrong = share_open_v5(envelope, pinned(&jamie), old.clone(), ctx());
+        let wrong = share_open_v5(envelope, pinned(&jamie), 7, old.clone(), ctx());
         assert!(matches!(wrong, Err(CoreError::Input(message)) if message == "Invalid identity key."));
         // Suite 4 sealed by somebody on version 3 would be signed by a key nobody has.
         let four = ShareContext {
@@ -309,7 +312,7 @@ mod tests {
         assert!(share_open(five, pinned(&old_jamie), old_maya.clone(), four.clone()).is_err());
         let sealed =
             share_seal(four, random(32), old_jamie.clone(), encryption(&old_maya), kem(&old_maya)).unwrap();
-        let opened = share_open_v5(sealed, pinned(&old_jamie), old_maya.clone(), ctx());
+        let opened = share_open_v5(sealed, pinned(&old_jamie), 7, old_maya.clone(), ctx());
         assert!(matches!(opened, Err(CoreError::Input(message)) if message == "Invalid share envelope."));
         let both = share_seal_v5(ctx(), random(32), old_jamie, encryption(&old_maya), kem(&old_maya));
         assert!(matches!(both, Err(CoreError::Input(message)) if message == "Invalid identity key."));
@@ -329,7 +332,6 @@ mod tests {
             for ctx in [
                 ShareContextV5 { key_epoch: value, ..ctx() },
                 ShareContextV5 { grantee_key_version: value, ..ctx() },
-                ShareContextV5 { granter_key_version: value, ..ctx() },
             ] {
                 assert!(seal(ctx, random(32), encryption(&maya), kem(&maya)));
             }

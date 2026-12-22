@@ -1,12 +1,17 @@
 import { writeFile } from 'node:fs/promises';
 import sodium from 'libsodium-wrappers';
 import { createIdentity } from '../src/account/identity';
-import { upgradeToV3 } from '../src/account/identity-v3';
+import { openHalf } from '../src/account/identity-halves';
+import {
+    createIdentityV3,
+    openIdentityV3,
+    publicIdentityV3,
+    upgradeToV3,
+} from '../src/account/identity-v3';
 import { sealReportKeyV3 } from '../src/drive/reports-v3';
 import { openPerson, type SealPerson, type SealsV3Fixture } from '../src/drive/seals-v3-testkit';
 import { sealShareKeyV5 } from '../src/drive/shares-v3';
-import { encode } from '../src/primitives/keys';
-import { kem1024Keypair } from '../src/primitives/pq-v3';
+import { decode, encode } from '../src/primitives/keys';
 
 /*
  * Share suite 5 and report suite 3 as the web seals them, for the Rust core to
@@ -54,26 +59,35 @@ for (const [from, to] of [
 }
 
 /* The core opens no report, so its test needs the operator's bare keys and what the seal is over. */
-const box = sodium.crypto_box_keypair();
-const kemSeed = random(64);
 const context = {
     ...place,
     reportId: crypto.randomUUID().toUpperCase(),
     operatorUserId: crypto.randomUUID().toUpperCase(),
     operatorKeyVersion: 5,
 };
-const operator = {
-    encryptionPublicKey: box.publicKey,
-    kemPublicKey: kem1024Keypair(kemSeed).publicKey,
-};
+const root = random(32);
+const operator = await createIdentityV3(root, context.operatorUserId, context.operatorKeyVersion);
+const own = await openIdentityV3(root, context.operatorUserId, operator);
+const kemSeed = await openHalf(
+    root,
+    decode(operator.wrappingSalt, 32),
+    context.operatorUserId,
+    operator.keyVersion,
+    'ml-kem-1024-seed-wrap',
+    {
+        publicKey: operator.kem.publicKey,
+        nonce: operator.kem.seedNonce,
+        encrypted: operator.kem.encryptedSeed,
+    },
+);
 const report = {
     context,
     operator: {
-        encryptionPublicKey: encode(box.publicKey),
-        encryptionPrivateKey: encode(box.privateKey),
+        encryptionPublicKey: operator.encryptionPublicKey,
+        encryptionPrivateKey: encode(own.encryptionPrivateKey),
         kemSeed: encode(kemSeed),
     },
-    envelope: encode(await sealReportKeyV3(nodeKey, operator, context)),
+    envelope: encode(await sealReportKeyV3(nodeKey, publicIdentityV3(operator), context)),
 };
 
 await writeFile(

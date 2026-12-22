@@ -307,7 +307,12 @@ export async function openAnonymousV3(
     let key: Uint8Array | undefined;
     let payload: Uint8Array | undefined;
     try {
-        dh = agreeX25519(opener.privateKey, ephemeralPublicKey);
+        try {
+            dh = agreeX25519(opener.privateKey, ephemeralPublicKey);
+        } catch {
+            // The point is the envelope's, by whoever made it, and never the opener's own key's fault.
+            throw new CryptoError(kind.invalid);
+        }
         sharedSecret = ANONYMOUS_KEM.decapsulate(ciphertext, opener.kemSecretKey);
         key = await sealBodyKey(
             dh,

@@ -48,8 +48,8 @@ fn main() {
                 grantee_user_id: maya.user_id.clone(),
                 grantee_key_version: grantee.key_version,
                 granter_user_id: jamie.user_id.clone(),
-                granter_key_version: granter.key_version,
             };
+            let granter_key_version = granter.key_version;
             let key = |value: String| base64url_decode(value).unwrap();
             let envelope = share_seal_v5(
                 ctx.clone(),
@@ -59,7 +59,7 @@ fn main() {
                 key(grantee.kem_public_key.clone().unwrap()),
             )
             .unwrap();
-            json!({ "from": from, "to": to, "context": context_json(&ctx), "envelope": base64url_encode(envelope) })
+            json!({ "from": from, "to": to, "context": context_json(&ctx, granter_key_version), "envelope": base64url_encode(envelope) })
         })
         .collect();
     let report = "5D1E0000-0000-4000-8000-00000000000C";

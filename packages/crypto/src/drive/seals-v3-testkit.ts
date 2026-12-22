@@ -24,7 +24,12 @@ export type SealsV3Fixture = {
     nodeKey: string;
     people: { jamie: SealPerson; maya: SealPerson };
     /* Jamie's shares with Maya, one for every pair of versions but two people on version 2. */
-    shares: { from: 2 | 3; to: 2 | 3; context: ShareContextV5; envelope: string }[];
+    shares: {
+        from: 2 | 3;
+        to: 2 | 3;
+        context: ShareContextV5 & { granterKeyVersion: number };
+        envelope: string;
+    }[];
 };
 
 /* The four keys of one of a person's identities, private and public. */
@@ -43,9 +48,18 @@ export async function openPerson(person: SealPerson, version: 2 | 3) {
               };
     return {
         keyVersion: envelope.keyVersion,
-        signer: { signingKey: mine.signingKey, mlDsaSecretKey: mine.mlDsaSecretKey },
-        opener: { privateKey: mine.encryptionPrivateKey, kemSecretKey: mine.kemSecretKey },
+        signer: {
+            keyVersion: envelope.keyVersion,
+            signingKey: mine.signingKey,
+            mlDsaSecretKey: mine.mlDsaSecretKey,
+        },
+        opener: {
+            keyVersion: envelope.keyVersion,
+            privateKey: mine.encryptionPrivateKey,
+            kemSecretKey: mine.kemSecretKey,
+        },
         pinned: {
+            keyVersion: envelope.keyVersion,
             signingPublicKey: decode(envelope.signingPublicKey, 32),
             mlDsaPublicKey: decode(envelope.mlDsa.publicKey),
         },

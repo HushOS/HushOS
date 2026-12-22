@@ -41,6 +41,7 @@ fn both_languages_shares_open_here_for_each_pair_of_versions() {
                 signing_public_key: base64url_decode(granter.signing_public_key).unwrap(),
                 ml_dsa_public_key: base64url_decode(granter.ml_dsa_public_key.unwrap()).unwrap(),
             };
+            let granter_key_version = number("granterKeyVersion");
             let ctx = ShareContextV5 {
                 workspace_id: text(ctx, "workspaceId"),
                 node_id: text(ctx, "nodeId"),
@@ -48,9 +49,9 @@ fn both_languages_shares_open_here_for_each_pair_of_versions() {
                 grantee_user_id: text(ctx, "granteeUserId"),
                 grantee_key_version: number("granteeKeyVersion"),
                 granter_user_id: text(ctx, "granterUserId"),
-                granter_key_version: number("granterKeyVersion"),
             };
-            let opened = share_open_v5(bytes(share, "envelope"), pinned, maya.open(to), ctx);
+            let opened =
+                share_open_v5(bytes(share, "envelope"), pinned, granter_key_version, maya.open(to), ctx);
             assert_eq!(opened.unwrap(), bytes(&fixture, "nodeKey"), "{made_by}, {from} to {to}");
         }
     }

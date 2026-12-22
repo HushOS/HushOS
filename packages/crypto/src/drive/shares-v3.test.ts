@@ -15,14 +15,13 @@ const ctx: ShareContextV5 = {
     granteeUserId: 'Maya',
     granteeKeyVersion: 4,
     granterUserId: 'Jamie',
-    granterKeyVersion: 7,
 };
 type Person = ReturnType<typeof person>;
 let jamie: Person;
 let maya: Person;
 let nodeKey: Uint8Array;
 
-/* One X25519 and Ed25519 pair with both versions' lattice keys, so a test can tell the halves apart. */
+/* One X25519 and Ed25519 pair with both versions' lattice keys, so a test can tell the halves apart. Who shares is at version 7. */
 function person() {
     const x = sodium.crypto_box_keypair();
     const ed = sodium.crypto_sign_keypair();
@@ -32,10 +31,14 @@ function person() {
     const kem768 = kemKeypair(random(64));
     const kem1024 = kem1024Keypair(random(64));
     return {
-        signer: { signingKey: ed.privateKey, mlDsaSecretKey: large.secretKey },
-        signerV2: { signingKey: ed.privateKey, mlDsaSecretKey: small.secretKey },
-        public: { signingPublicKey: ed.publicKey, mlDsaPublicKey: large.publicKey },
-        publicV2: { signingPublicKey: ed.publicKey, mlDsaPublicKey: small.publicKey },
+        signer: { keyVersion: 7, signingKey: ed.privateKey, mlDsaSecretKey: large.secretKey },
+        signerV2: { keyVersion: 7, signingKey: ed.privateKey, mlDsaSecretKey: small.secretKey },
+        public: { keyVersion: 7, signingPublicKey: ed.publicKey, mlDsaPublicKey: large.publicKey },
+        publicV2: {
+            keyVersion: 7,
+            signingPublicKey: ed.publicKey,
+            mlDsaPublicKey: small.publicKey,
+        },
         v3: { encryptionPublicKey: x.publicKey, kemPublicKey: kem1024.publicKey },
         v2: { encryptionPublicKey: x.publicKey, kemPublicKey: kem768.publicKey },
         openV3: { privateKey: x.privateKey, kemSecretKey: kem1024.secretKey },
@@ -92,10 +95,15 @@ describe.each([
         ['granteeUserId', 'other'],
         ['granteeKeyVersion', 5],
         ['granterUserId', 'other'],
-        ['granterKeyVersion', 6],
     ] as const)('is refused under another %s', async (field, value) => {
         await expect(
             openShareKeyV5(await seal(), jamie[from], maya[opens], { ...ctx, [field]: value }),
+        ).rejects.toThrow(unsigned);
+    });
+
+    it('is refused under the granter’s keys at another version', async () => {
+        await expect(
+            openShareKeyV5(await seal(), { ...jamie[from], keyVersion: 6 }, maya[opens], ctx),
         ).rejects.toThrow(unsigned);
     });
 
@@ -234,8 +242,11 @@ it('seals nothing to a key that is no key, or a node key that is none', async ()
     await expect(sealShareKeyV5(random(31), maya.v3, jamie.signer, ctx)).rejects.toThrow(
         'Invalid node key.',
     );
-    for (const field of ['granteeKeyVersion', 'granterKeyVersion', 'keyEpoch'] as const)
+    for (const field of ['granteeKeyVersion', 'keyEpoch'] as const)
         await expect(
             sealShareKeyV5(nodeKey, maya.v3, jamie.signer, { ...ctx, [field]: 0 }),
         ).rejects.toThrow();
+    await expect(
+        sealShareKeyV5(nodeKey, maya.v3, { ...jamie.signer, keyVersion: 0 }, ctx),
+    ).rejects.toThrow('key version');
 });

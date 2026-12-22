@@ -251,7 +251,8 @@ pub(crate) fn open_anonymous_v3(
     let (ephemeral_public, rest) = envelope.split_at(32);
     let (ciphertext, rest) = rest.split_at(ML_KEM_1024.ciphertext);
     let (nonce, body) = rest.split_at(NONCE_BYTES);
-    let dh = agree(private_key, ephemeral_public)?;
+    // A point that agrees on zeros is the envelope's, by whoever made it, and never the opener's own key's fault.
+    let dh = agree(private_key, ephemeral_public).map_err(|_| input(kind.invalid))?;
     let secret = kem_1024_decapsulate(kem_seed, ciphertext)?;
     let own = Zeroizing::new(<[u8; 32]>::try_from(private_key).map_err(|_| input(BAD_KEY))?);
     let key = hybrid_seal_key(

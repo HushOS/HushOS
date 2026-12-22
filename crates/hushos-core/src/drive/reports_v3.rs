@@ -151,6 +151,10 @@ mod tests {
             );
         }
         assert!(open(private, seed, &envelope, &ReportContextV3 { key_epoch: 3, ..ctx() }).is_err());
+        // A point that agrees on zeros is the sealer's fault, never the operator's.
+        let zeros = [&[0; 32], &envelope[32..]].concat();
+        let refused = open(private, seed, &zeros, &ctx());
+        assert!(matches!(refused, Err(CoreError::Input(message)) if message == "Invalid report envelope."));
         // Each half of the agreement is in the key, and every field in the seal.
         let (other, _) = operator();
         let x25519 =
