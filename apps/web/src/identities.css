@@ -324,6 +324,21 @@
     }
 }
 
+/* Home's lease, covered with dots from the top once it is seen (lease.tsx). */
+.covered {
+    animation: covered 240ms var(--ease-out-expo) calc(450ms + var(--i) * 32ms) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+    .covered {
+        animation: none;
+    }
+}
+@keyframes covered {
+    from {
+        opacity: 0;
+    }
+}
+
 /* A new set of dots, dealt a strip at a time from the top. Reduced motion shows them at once. */
 @media (prefers-reduced-motion: no-preference) {
     .dealt {
@@ -337,9 +352,8 @@
     }
 }
 
-/* The band's dithered wash goes with the band, and small dithered marks with it: none in high contrast. */
+/* Small dithered marks are decoration: none in high contrast. */
 @media (prefers-contrast: more) {
-    .id-wash,
     .dither-mark,
     .dither-panel {
         display: none !important;
@@ -354,7 +368,6 @@
         box-shadow: inset 0 0 0 1px var(--field);
     }
 }
-.hc .id-wash,
 .hc .dither-mark,
 .hc .dither-panel {
     display: none !important;

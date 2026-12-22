@@ -3,20 +3,21 @@ import { application, jsonLd, organization } from '@/lib/site/structured-data';
 import { Await, createFileRoute, Link } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
-import { ArrowRightIcon, CheckIcon, CopyIcon } from 'lucide-react';
+import { CheckIcon, CopyIcon } from 'lucide-react';
 import { Suspense, useEffect, useState } from 'react';
 import { preload } from 'react-dom';
-import { DitherGradient } from '@/components/dither-kit/gradient';
-import { Cover } from '@/components/site/cover';
-import { LockStory } from '@/components/site/lock-story';
-import { Scramble } from '@/components/site/scramble';
-import { PhoneShot, Phones, Shot } from '@/components/site/screenshot';
+import { OneLease } from '@/components/site/home/lease';
+import { Line } from '@/components/site/home/line';
+import { PhoneShot, Shot } from '@/components/site/screenshot';
 import {
     container,
     Faq,
     H1,
     H2,
-    Lede,
+    LastCall,
+    section,
+    sectionColumns,
+    sectionHeading,
     SitePage,
     StartFree,
     TextLink,
@@ -24,15 +25,13 @@ import {
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { StoreLinks } from '@/components/site/store-links';
 import { Button } from '@/components/ui/button';
-import { posts } from '@/lib/site/content';
-import { formatDate } from '@/lib/site/dates';
 import { catalogueQueryOptions, quoteStartingPrice } from '@/lib/billing/billing';
 import type { HomeQuote, StartingPrice } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';
 import { formatSpace } from '@/lib/platform/format';
 
 /* The price line's box, the same while it loads: two lines on a phone, where it wraps, one above. */
-const PRICE_LINE = 'min-h-[3em] text-[15px] leading-normal sm:min-h-[1.5em]';
+const PRICE_LINE = 'min-h-[3em] text-base leading-normal sm:min-h-[1.5em]';
 
 /* The questions as structured data, for answer engines; streamed in with the price. */
 function FaqData({ price }: { price: string | null | undefined }) {
@@ -73,11 +72,8 @@ const commands = [
     'docker compose up -d --build',
 ];
 
-/* Which apps the listings name, in the badges' order: "The iPhone and Android apps are on the App Store and Google Play". */
-function appsWhere(play: string | null, apple: string | null) {
-    if (play && apple) return 'The iPhone and Android apps are on the App Store and Google Play';
-    return apple ? 'The iPhone app is on the App Store' : 'The Android app is on Google Play';
-}
+const phones = ['ios', 'android'] as const;
+const moreLink = 'mt-5 min-h-8 text-[17px] pointer-coarse:min-h-11';
 
 /* Copies the commands as one block; the icon answers for a moment. */
 function CopyCommands() {
@@ -115,10 +111,10 @@ function CopyCommands() {
 
 /*
  * The front page, written for someone who has never thought about encryption
- * and does not want to. One promise, the product itself, three facts a person
- * can check, four steps, the self-hosting door, the questions people ask, and
- * the same single action again. The cryptography is one click away, on the
- * security page, for the people who want it.
+ * and does not want to. One promise, a folder to see it in from both sides, what we
+ * do know, the way a file goes, and then the drive itself, the family, the phones, the
+ * self-hosting door and the questions people ask. The cryptography is one click away, on
+ * the security page, for the people who want it.
  */
 
 /* The questions, the cost one with the price line when the server sells plans. */
@@ -176,7 +172,7 @@ const faq = [
     },
     {
         q: READ_QUESTION,
-        a: 'No. Your files and their names are locked on your device before they are uploaded, and only your devices hold the keys. What we can see is your email, how much space you use, and when.',
+        a: 'No. Your files and their names are locked on your device before they’re uploaded. What we can see is your email, roughly how much space you use, when things are saved, and which accounts you share with. If someone you shared a file with reports it, that one file is opened to us.',
     },
     {
         q: 'Can I share with people who don’t use HushOS?',
@@ -200,7 +196,7 @@ const faq = [
     },
     {
         q: 'Why should I care if I have nothing to hide?',
-        a: 'Because it isn’t about hiding. Your files are your medical letters, your children’s photos, your lease, your half-written plans. When a service can read them, they get read: by systems that sort and profile you, by whoever breaks in, by models trained on whatever they can reach. Privacy just means those things stay yours.',
+        a: 'Because it isn’t about hiding. Your files are your medical letters, your children’s photos, your lease, your half-written plans. Privacy just means those things stay yours.',
     },
     {
         q: COST_QUESTION,
@@ -208,56 +204,44 @@ const faq = [
     },
 ];
 
-/* What the product is like, then three facts a person can check: one grid of six. */
+/* What the product is like, then facts a person can check. */
 const facts = [
     {
-        title: 'On every screen',
-        art: { word: 'WEB', tone: 'quiet' as const },
-        body: 'Your drive in a browser and in the apps for iPhone and Android, the same everywhere.',
+        title: 'It opens things.',
+        body: 'Photos, PDFs, video and Office files open right there. You can edit text, tables, photos and PDF pages without leaving.',
     },
     {
-        title: 'Opens right there',
-        art: { word: 'PDF', tone: 'quiet' as const },
-        body: 'Photos, PDFs, video and Office files open right there in HushOS, and text, tables and images can be edited there too.',
+        title: 'It’s on every screen.',
+        body: 'In a browser and in the apps for iPhone and Android, the same everywhere.',
     },
     {
-        title: 'Nothing lost by accident',
-        art: { word: '30', tone: 'quiet' as const },
+        title: 'It forgives you.',
         body: 'Deleted things wait in the trash for 30 days, and replacing a file keeps the one before.',
     },
     {
-        title: 'You can see who has access',
-        art: { word: 'WHO', tone: 'quiet' as const },
-        body: 'Every file and folder says who can open it: only you, the people you chose, or anyone with the link. Stop sharing, and what you shared stops opening for them.',
+        title: 'It says who can open what.',
+        body: 'Only you, the people you chose, or anyone with the link. Stop sharing, and it stops opening for them.',
     },
     {
-        title: 'Kept in the EU',
-        art: { word: 'EU', tone: 'quiet' as const },
-        body: 'The service we run keeps its servers and your files in the European Union. Or run HushOS yourself and keep it wherever you like.',
+        title: 'It’s kept in the EU.',
+        body: 'The service we run keeps its servers and your files there.',
     },
     {
-        title: 'Open for anyone to check',
-        art: { word: 'AGPL', tone: 'quiet' as const },
-        body: 'All of HushOS is open source under the AGPL: the app and the server. Anyone can read how it works, and anyone can run their own.',
+        title: 'It’s open.',
+        body: 'The app and the server are open source under the AGPL. Anyone can read how it works, and anyone can run their own.',
     },
 ];
 
-const steps = [
+const known = [
+    { what: 'Your email address.', text: 'It’s how you sign in and how we reach you.' },
     {
-        title: 'You add a file',
-        body: 'Your phone or computer locks it before it goes anywhere. The key to that lock is made on your device and stays with you.',
+        what: 'Roughly how much you keep, and when you save it.',
+        text: 'Each file’s size is rounded up before it reaches us.',
     },
+    { what: 'Which accounts you share with.', text: 'That you share, not what.' },
     {
-        title: 'We keep it',
-        body: 'What reaches us is scrambled. We can store it and hand it back, but we can’t open it, and neither can anyone who breaks in.',
-    },
-    {
-        title: 'You open it, or someone you chose does',
-        body: 'It is unlocked on the screen in front of you and nowhere else. Sharing gives that one person their own key, from your device to theirs.',
-    },
-    {
-        title: 'If you forget your password',
-        body: 'The recovery kit you saved when you signed up gets you back in. Without it nobody can, including us. That is the one trade for real privacy.',
+        what: 'Never a file name, a folder name, or what’s inside.',
+        text: 'Or your password: signing in proves you know it without sending it.',
     },
 ];
 
@@ -309,57 +293,26 @@ export const Route = createFileRoute('/')({
 function LandingPage() {
     const { billingEnabled, familiesSold, playStoreUrl, appStoreUrl } = Route.useRouteContext();
     const { price } = Route.useLoaderData();
-    const latest = posts[0];
     return (
         <SitePage identity="home">
             <SiteHeader />
-            <main className="flex-1">
-                {/*
-                 * The band of Hush blue runs behind the hero and the top half of the screenshots,
-                 * which overlap its edge; the headline scrambles and settles when pointed at.
-                 */}
-                <div className="id-band relative overflow-hidden pb-24 md:pb-48 lg:pb-64">
-                    {/* dither-kit's ordered-dither wash, rising lighter from the band's foot. */}
-                    <DitherGradient
-                        from={227}
-                        direction="up"
-                        cell={4}
-                        opacity={0.45}
-                        // The band's lower part, behind the screenshots; on phones it reaches the copy, which still reads at 7:1.
-                        className="id-wash pointer-events-none top-[45%]"
-                    />
-                    <section className={cn(container, 'relative pt-10 pb-10 lg:pt-20 lg:pb-16')}>
-                        <div className="flex max-w-[900px] flex-col gap-6">
-                            {/* A plain link, not a pill: the announcement is news, not a badge. */}
-                            <Link
-                                to="/blog/$slug"
-                                params={{ slug: 'phone-apps' }}
-                                className="inline-flex w-fit items-center gap-1.5 text-[15px] font-semibold text-primary underline-offset-4 hover:text-primary-hover hover:underline"
-                            >
-                                Now on iPhone and Android
-                                <ArrowRightIcon className="size-4 shrink-0" aria-hidden="true" />
-                            </Link>
-                            <H1>
-                                <Scramble text="Nobody else can look inside." />
-                            </H1>
-                            {/* Full ink on the band and a short measure: muted text loses to the wash. */}
-                            <Lede className="max-w-[34em] text-foreground">
-                                HushOS Drive works like the drive you already use, except everything
-                                is locked on your device first. We can’t open it. Neither can anyone
-                                else.
-                            </Lede>
-                            <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center">
-                                <StartFree className="w-full sm:w-auto" />
-                                {billingEnabled && (
-                                    <TextLink to="/teams" className="max-sm:self-center">
-                                        HushOS for your team
-                                    </TextLink>
-                                )}
-                            </div>
-                            {/* What it costs, in one line, streamed in when the catalogue answers. */}
-                            {/* Its own boundary: Await makes one only with a truthy fallback, and
-                                without it a pending price would hold back the whole page. */}
-                            {/* The line's height is kept while it loads, so a late price moves nothing. */}
+            <main className="flex-1 text-[17px] leading-[1.6]">
+                <div className="id-band pt-9 pb-10 sm:pt-15">
+                    <div className={container}>
+                        <H1 className="text-[43px] lg:text-[72px]">Nobody else can look inside.</H1>
+                        <p className="mt-5 max-w-[34em] text-lg leading-normal text-pretty sm:text-[21px]">
+                            HushOS is a drive for your photos, your papers and the folders you
+                            share. It locks everything on your phone or computer first. See for
+                            yourself what’s left for us.
+                        </p>
+                        <div className="mt-6.5 flex flex-wrap items-center gap-x-5 gap-y-3">
+                            <StartFree className="max-sm:w-full" />
+                            {/*
+                             * What it costs, in one line, streamed in when the catalogue answers. Its
+                             * own boundary: Await makes one only with a truthy fallback, and without it
+                             * a pending price would hold back the whole page. The line's height is kept
+                             * while it loads, so a late price moves nothing.
+                             */}
                             <Suspense
                                 fallback={
                                     billingEnabled ? (
@@ -379,194 +332,191 @@ function LandingPage() {
                                 </Await>
                             </Suspense>
                         </div>
-                    </section>
+                    </div>
                 </div>
 
-                {/* The screenshots ride up over the band's foot, so the band frames them. */}
-                <section
-                    aria-label="What it looks like"
-                    className={cn(container, 'relative -mt-20 md:-mt-40 lg:-mt-56')}
-                >
-                    <figure className="relative flex flex-col gap-4">
-                        {/*
-                         * The same folder in the browser and in the two phone apps. The iPhone stands
-                         * over the browser's sidebar; the Android phone beside it, overlapping only the
-                         * window's margin, so no photo in the grid is hidden.
-                         */}
-                        <div className="relative max-md:hidden md:pr-[15.5%] md:pb-14 md:pl-20">
-                            <Shot
-                                name="drive-grid"
-                                priority
-                                width={2560}
-                                height={1600}
-                                sizes="(min-width: 72rem) 62rem, 88vw"
-                                className="block overflow-hidden rounded-xl border border-rule shadow-lg"
-                                alt="The Lisbon 2026 folder in a browser: twelve photos as a grid, with Jonas’s avatar and a link icon beside its name for who can open it."
-                            />
-                            <Phones
-                                screen="folder"
-                                sizes="12rem"
-                                priority
-                                alt="The same folder of photos as a grid, and who can open it"
-                                className="absolute inset-x-0 bottom-0 flex items-end justify-between"
-                                phoneClassName="w-[17%] max-w-52"
-                            />
-                        </div>
-                        <div className="flex justify-center rounded-xl bg-muted px-4 py-6 md:hidden">
-                            <Phones
-                                screen="folder"
-                                sizes="10rem"
-                                priority
-                                alt="The same folder of photos as a grid, and who can open it"
-                                phoneClassName="w-[44%] max-w-48"
-                            />
-                        </div>
-                    </figure>
-                </section>
+                {/* The band runs on behind the window and stops short of its foot, so the window stands on the page. */}
+                <div className="relative">
+                    <div
+                        aria-hidden="true"
+                        className="id-band absolute inset-x-0 top-0 bottom-72 md:bottom-68"
+                    />
+                    <div className={cn(container, 'relative')}>
+                        <Line />
+                    </div>
+                </div>
 
-                <section className={cn(container, 'py-14 lg:py-24')}>
-                    <div className="grid gap-8 lg:grid-cols-3 lg:gap-x-12 lg:gap-y-14">
-                        {facts.map((fact) => (
-                            <div key={fact.title} className="flex flex-col gap-2">
-                                {/* Each fact is a quiet cover: its word in dots, in the page's own fill. */}
-                                <div className="cover-wipe mb-3 overflow-hidden rounded-md">
-                                    <Cover
-                                        word={fact.art.word}
-                                        tone={fact.art.tone}
-                                        seed={fact.title}
-                                        cols={40}
-                                        rows={12}
-                                        dither
-                                    />
-                                </div>
-                                <h2 className="text-xl leading-snug font-bold text-balance">
-                                    {fact.title}
-                                </h2>
-                                <p className="text-base leading-[1.6] text-pretty text-muted-foreground">
-                                    {fact.body}
-                                </p>
-                            </div>
-                        ))}
+                <section aria-labelledby="known-title" className={section}>
+                    <div className={cn(container, sectionColumns)}>
+                        <div>
+                            <H2 id="known-title" className={sectionHeading}>
+                                What we do know.
+                            </H2>
+                            <p className="mt-4.5 text-pretty text-muted-foreground">
+                                Any service that says “nothing” is leaving something out. This is
+                                ours.{' '}
+                                <Link to="/security" hash="sees" className="text-link">
+                                    The full list
+                                </Link>
+                            </p>
+                        </div>
+                        <ul className="grid gap-5.5">
+                            {known.map(({ what, text }) => (
+                                <li key={what} className="text-pretty">
+                                    <b className="font-bold">{what}</b>{' '}
+                                    <span className="text-muted-foreground">{text}</span>
+                                </li>
+                            ))}
+                        </ul>
                     </div>
                 </section>
 
+                <OneLease />
+
+                <section aria-labelledby="drive-title" className={cn(section, 'bg-muted')}>
+                    <div className={container}>
+                        <H2 id="drive-title" className={sectionHeading}>
+                            After that, it’s just a drive.
+                        </H2>
+                        <ul className="mt-9 gap-x-16 md:columns-2">
+                            {facts.map(({ title, body }) => (
+                                <li
+                                    key={title}
+                                    className="break-inside-avoid pb-5.5 text-lg text-pretty"
+                                >
+                                    <b className="font-bold">{title}</b>{' '}
+                                    <span className="text-muted-foreground">{body}</span>
+                                </li>
+                            ))}
+                        </ul>
+                        <Shot
+                            name="share"
+                            alt="The Share dialog, Who can open this?: Jonas can view the Holidays folder, and a link lets anyone with it view."
+                            width={2560}
+                            height={2080}
+                            sizes="(min-width: 72rem) 68rem, 100vw"
+                            className="mt-7 block"
+                        />
+                    </div>
+                </section>
+
+                {familiesSold && (
+                    <section aria-labelledby="family-title" className={section}>
+                        <div
+                            className={cn(
+                                container,
+                                'grid items-center gap-x-18 gap-y-8 md:grid-cols-[7fr_5fr]',
+                            )}
+                        >
+                            <Shot
+                                name="family-folders"
+                                alt="The Lindqvist family’s folders in a browser: Car, Family, Household, Lisbon 2026, School, Summer house and Vaccination cards."
+                                width={2560}
+                                height={1600}
+                                sizes="(min-width: 72rem) 37rem, (min-width: 48rem) 54vw, 100vw"
+                            />
+                            <div>
+                                <H2 id="family-title" className={sectionHeading}>
+                                    Share the storage, not the diary.
+                                </H2>
+                                <p className="mt-4.5 text-pretty text-muted-foreground">
+                                    Up to 20 people on one plan, with folders everyone can open.
+                                    Your own files stay yours, even from whoever pays.
+                                </p>
+                                <TextLink to="/family-cloud-storage" className={moreLink}>
+                                    HushOS for a family
+                                </TextLink>
+                            </div>
+                        </div>
+                    </section>
+                )}
+
                 {/*
-                 * The phone apps, only where this server names their store listings (StoreLinks): the
-                 * words and the links in one column, and the Android app's own Home beside them, cut
-                 * off where the band below begins, so the phone stands on it.
+                 * The phone apps, only where this server names their store listings (StoreLinks). The
+                 * phones are cut off where the band below begins, so they stand on it.
                  */}
                 {(playStoreUrl || appStoreUrl) && (
                     <section
                         aria-labelledby="apps-title"
-                        className={cn(
-                            container,
-                            'grid gap-10 lg:grid-cols-[6fr_5fr] lg:items-end lg:gap-16',
-                        )}
+                        className={cn('pt-15 sm:pt-24', familiesSold && 'pt-0 sm:pt-0')}
                     >
-                        <div className="flex flex-col gap-4 lg:self-center lg:pb-16">
-                            <H2 id="apps-title">On your phone, too.</H2>
-                            <p className="max-w-[29.2em] text-[17px] leading-[1.6] text-muted-foreground">
-                                {appsWhere(playStoreUrl, appStoreUrl)}, with the same folders,
-                                sharing, links and families, files kept on the phone to open without
-                                a connection, and paper scanned straight to a PDF.
-                            </p>
-                            <StoreLinks className="pt-2" />
-                        </div>
-                        <div className="flex h-72 justify-center overflow-hidden px-6 pt-2 sm:h-80 lg:h-[23rem]">
-                            <PhoneShot
-                                platform="android"
-                                screen="home"
-                                crop
-                                sizes="(min-width: 64rem) 17rem, 15rem"
-                                alt="Home: search, the files kept on this phone, and recent folders and files with their tags"
-                                className="w-60 self-start lg:w-68"
-                            />
-                        </div>
-                    </section>
-                )}
-
-                <section aria-labelledby="how-title" className="bg-muted/60">
-                    <div className={cn(container, 'py-14 lg:py-24')}>
-                        <LockStory steps={steps}>
-                            <H2 id="how-title">How it works</H2>
-                            <p className="max-w-[29.2em] text-[17px] leading-[1.6] text-muted-foreground">
-                                You don’t have to take our word for it. The code is public, and the
-                                security page goes through every step, in plain words first.
-                            </p>
-                            <TextLink to="/security">How we protect your files</TextLink>
-                        </LockStory>
-                    </div>
-                </section>
-
-                <section
-                    aria-labelledby="self-host-title"
-                    className={cn(
-                        container,
-                        'grid items-start gap-8 py-14 lg:grid-cols-[5fr_7fr] lg:gap-16 lg:py-24',
-                    )}
-                >
-                    <div className="flex flex-col gap-4">
-                        <H2 id="self-host-title">Run it on your own server, for free.</H2>
-                        <p className="max-w-[29.2em] text-[17px] leading-[1.6] text-muted-foreground">
-                            The same HushOS that runs here can run on a machine you control, for
-                            you, your family or your team. It takes four commands, and the guide
-                            walks through each one.
-                        </p>
-                        <TextLink href="https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md">
-                            Read the self-hosting guide
-                        </TextLink>
-                    </div>
-                    <div className="min-w-0 overflow-hidden rounded-xl border border-rule bg-muted">
-                        <div className="flex h-12 items-center justify-between border-b border-rule pr-2 pl-4">
-                            <span className="text-sm font-semibold text-muted-foreground">
-                                Terminal
-                            </span>
-                            <CopyCommands />
-                        </div>
-                        <pre className="overflow-x-auto px-4 py-4 font-mono text-xs leading-[2] sm:text-sm">
-                            <code>
-                                {commands.map((command, index) => (
-                                    <span key={command}>
-                                        <span className="text-muted-foreground select-none">
-                                            ${' '}
-                                        </span>
-                                        {command}
-                                        {index < commands.length - 1 ? '\n' : ''}
-                                    </span>
+                        <div
+                            className={cn(
+                                container,
+                                'grid items-end gap-x-14 gap-y-9 md:grid-cols-[5fr_6fr]',
+                            )}
+                        >
+                            <div className="md:self-center md:pb-24">
+                                <H2 id="apps-title" className={sectionHeading}>
+                                    On your phone, too.
+                                </H2>
+                                <p className="mt-4.5 text-pretty text-muted-foreground">
+                                    The same folders, sharing, links and families. Keep a file on
+                                    the phone and it opens without a connection. Point the camera at
+                                    paper and it files a PDF.
+                                </p>
+                                <StoreLinks className="mt-5" />
+                                <TextLink to="/apps" className={moreLink}>
+                                    What the apps do
+                                </TextLink>
+                            </div>
+                            <div className="flex h-88 justify-center gap-4 overflow-hidden pt-2 sm:gap-7 lg:h-[460px]">
+                                {phones.map((platform) => (
+                                    <PhoneShot
+                                        key={platform}
+                                        platform={platform}
+                                        screen="home"
+                                        crop
+                                        sizes="(min-width: 64rem) 16rem, 45vw"
+                                        alt="Home: search, the files kept on this phone, and recent folders and files with their tags"
+                                        className="w-[47%] max-w-62.5 self-start"
+                                    />
                                 ))}
-                            </code>
-                        </pre>
-                    </div>
-                </section>
-
-                {latest && (
-                    <section aria-labelledby="blog-title" className="border-t border-rule">
-                        <div className={cn(container, 'flex flex-col gap-2 py-10 lg:py-14')}>
-                            <h2 id="blog-title" className="text-[15px] text-muted-foreground">
-                                From the blog · {formatDate(latest.meta.date)}
-                            </h2>
-                            <Link
-                                to="/blog/$slug"
-                                params={{ slug: latest.slug }}
-                                className="group inline-flex w-fit items-baseline gap-3 text-2xl font-bold tracking-tight text-balance hover:text-primary"
-                            >
-                                {latest.meta.title}
-                                <ArrowRightIcon
-                                    className="size-5 shrink-0 self-center text-primary transition-transform group-hover:translate-x-0.5"
-                                    aria-hidden="true"
-                                />
-                            </Link>
+                            </div>
                         </div>
                     </section>
                 )}
-                <section aria-labelledby="faq-title" className="border-t border-rule">
-                    <div
-                        className={cn(
-                            container,
-                            'grid items-start gap-6 py-14 lg:grid-cols-[5fr_7fr] lg:gap-16 lg:py-24',
-                        )}
-                    >
-                        <H2 id="faq-title">Questions people ask</H2>
+
+                <section aria-labelledby="self-host-title" className={cn(section, 'bg-muted')}>
+                    <div className={cn(container, sectionColumns, 'items-center')}>
+                        <div>
+                            <H2 id="self-host-title" className={sectionHeading}>
+                                Or run it yourself, for free.
+                            </H2>
+                            <p className="mt-4.5 text-pretty text-muted-foreground">
+                                The same HushOS that runs here can run on a machine you control, for
+                                you, your family or your team. Four commands, and a guide that walks
+                                through each one.
+                            </p>
+                            <TextLink
+                                href="https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md"
+                                className={moreLink}
+                            >
+                                Read the self-hosting guide
+                            </TextLink>
+                        </div>
+                        <div className="relative min-w-0 rounded-[14px] border border-rule bg-card">
+                            <span className="absolute top-2 right-2">
+                                <CopyCommands />
+                            </span>
+                            {/* A focusable region, so a keyboard can scroll the long line on a phone. */}
+                            <pre
+                                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                                tabIndex={0}
+                                aria-label="The four commands"
+                                className="overflow-x-auto px-5.5 pt-11 pb-4.5 font-mono text-sm leading-[2] outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+                            >
+                                <code>{commands.join('\n')}</code>
+                            </pre>
+                        </div>
+                    </div>
+                </section>
+
+                <section aria-labelledby="faq-title" className={section}>
+                    <div className={cn(container, sectionColumns)}>
+                        <H2 id="faq-title" className={sectionHeading}>
+                            Questions people ask
+                        </H2>
                         {/* One FAQ throughout: only the cost answer and the structured data stream. */}
                         <Faq
                             items={faq.map((item) =>
@@ -592,24 +542,11 @@ function LandingPage() {
                     </div>
                 </section>
 
-                <section className="border-t border-rule">
-                    <div
-                        className={cn(
-                            container,
-                            'flex flex-col gap-6 py-14 lg:flex-row lg:items-center lg:justify-between lg:py-20',
-                        )}
-                    >
-                        <div className="flex flex-col gap-3">
-                            <H2>Try it with your own files.</H2>
-                            <p className="text-[17px] text-muted-foreground">
-                                {billingEnabled
-                                    ? 'Free to start, no card needed. Pay only if you want more room.'
-                                    : 'Make an account and drop your first files in.'}
-                            </p>
-                        </div>
-                        <StartFree className="w-full lg:w-auto" />
-                    </div>
-                </section>
+                <LastCall title="Try it with your own files.">
+                    {billingEnabled
+                        ? 'Free to start, no card needed. Pay only if you want more room.'
+                        : 'Make an account and drop your first files in.'}
+                </LastCall>
             </main>
             <SiteFooter />
         </SitePage>
@@ -621,7 +558,7 @@ function PriceLine({ price }: { price: StartingPrice }) {
     for (const link of moneyFontLinks(price.currency))
         preload(link.href, { as: 'font', type: link.type, crossOrigin: link.crossOrigin });
     return (
-        <p className={cn(PRICE_LINE, 'text-foreground max-sm:text-center')}>
+        <p className={cn(PRICE_LINE, 'text-foreground')}>
             {price.paid}{' '}
             <Link
                 to="/pricing"
