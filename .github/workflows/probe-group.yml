@@ -1,0 +1,13 @@
+name: Probe group
+on:
+    pull_request:
+        types: [synchronize]
+permissions: {}
+concurrency:
+    group: probe-pr-${{ github.event.pull_request.number }}${{ github.run_attempt > 1 && format('-again-{0}', github.run_id) || '' }}
+    cancel-in-progress: true
+jobs:
+    wait:
+        runs-on: ubuntu-latest
+        steps:
+            - run: echo "attempt $GITHUB_RUN_ATTEMPT"; sleep 40; [ "$GITHUB_RUN_ATTEMPT" = 1 ] || sleep 120
