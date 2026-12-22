@@ -900,10 +900,10 @@ final class DriveStore {
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
-        guard touched != nil else { return }
+        guard touched != nil, current(session) else { return }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
-        Task { await session.vault.payOwedPhotos() }
+        Task { [vault] in await vault.payOwedPhotos() }
     }
 
     /*
