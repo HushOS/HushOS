@@ -1,0 +1,19 @@
+e2e/two-step.spec.ts
+  s_a66f6f50024f58::t_89f7a69c0bfc51 473-476
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9fb0805963b437cba5cc74158b533fbca0c3b770",
+  "prompts": {},
+  "sessions": {
+    "s_a66f6f50024f58": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a82a03ad22e8a2d1e",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
