@@ -831,7 +831,7 @@ final class DriveStore {
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
                 await catchUpCatalogue(pulling: pulling)
                 // What is kept, put right after a stop and sealed where it wasn't: behind the first screen, whatever it takes.
-                Task(priority: .utility) { [vault] in if (try? await vault.startKept()) != nil { self.offlineVersion += 1 } }
+                Task(priority: .utility) { [vault] in if await vault.checkKept() { self.offlineVersion += 1 } }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }

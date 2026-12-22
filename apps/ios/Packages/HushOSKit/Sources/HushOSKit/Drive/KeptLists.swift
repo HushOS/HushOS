@@ -163,6 +163,9 @@ extension Vault {
         }
     }
 
+    /* The same for the app to ask, behind its first screen: whether it could be done. */
+    public func checkKept() async -> Bool { (try? await startKept()) != nil }
+
     /* The kept store's writes for this vault: while its session stands, and under the copies' lock. */
     nonisolated var keptStore: KeptStore {
         let session = copySession
