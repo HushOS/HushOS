@@ -1,0 +1,71 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_69001ae2a75c9c 571,625-627,900,970,992-997,1049,1331,1353,1359-1361,1462,2997-2998,3002,3007-3018,3024-3026,3038-3042,3073-3075,3091-3092,3096-3097,3107-3108,3137-3138,3141,3147-3155,3157-3159,3161-3162,3165,3171
+apps/ios/App/Account/SignInView.swift
+  s_4677cab5ae2f49::t_f900eecc69fb00 195
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_4677cab5ae2f49::t_70812c04920572 168,187-188,190,192,203-205,229-230,242-251,261,263-264,271,275,312,314,320,341,347,349,371,380-384,395-404,411,413,417,470
+apps/macos/App/MacModel.swift
+  s_4677cab5ae2f49::t_a8fb571cae42dc 127,149,399,411-412,419-421
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/SignInBy.kt
+  s_4677cab5ae2f49::t_c2fcf09a226e87 1-26
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_4e47c7a5e82a63 359-360,362,369,391,565,572,623
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceApprovalTests.swift
+  s_4677cab5ae2f49::t_7c48f020bc9c3f 2198,2235,2250
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Keychain.swift
+  s_4677cab5ae2f49::t_96c10ddd0cfebf 131-143
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_20f627c87246b6 146-259
+apps/android/app/src/main/kotlin/com/hushos/app/data/FamilyWalkWork.kt
+  s_4677cab5ae2f49::t_db2c06261ea7bc 91
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_64ace6ccbe4943 736-737,744,755,938-939,1004,1019,1034-1035,1045
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountWipeTests.swift
+  s_4677cab5ae2f49::t_279a5ee3ef7ba0 50,150-152,175-246
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionVerdict.swift
+  s_4677cab5ae2f49::t_d8270f07bcd74b 75-82
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/SignOutTest.kt
+  s_4677cab5ae2f49::t_17fe26c572724c 101-102,111,147,159,177,184-308
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AccountStoreTest.kt
+  s_4677cab5ae2f49::t_640fc39e988147 90-91,94,98-103
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_f53a3e5c871c4d 730-732,734-735
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_7e77700ccdb052 44-45,53,57,69-79,82-83,124-129
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_2e777a9238fcf3 902,923-950,976,978-979
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_3c5ac5a4684228 74-80,92,118,127,142-143,145,147,149
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SignInBy.swift
+  s_4677cab5ae2f49::t_40607e848fb16d 1-26
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Recovery.swift
+  s_4677cab5ae2f49::t_e6b42eedbf4bc2 426,470,473,476,482,486-487
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_94f894856e3c69 199,208,210,603,757,761
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_5e98abb064c3cb 402,472,474,477,481,486-487,593,605-606,614-617,621,626-627,634-641,646-647,651-652,690-691,735-736,738,750-752,756-759,766-770,1221-1224,1227,1232,1236-1237,1374,1409,1421-1430,1437-1439,1441-1442,1445-1451,1454,1457-1467,1470-1474,1478,1480-1481,1494
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_84b373e9105665 96-98
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionLock.swift
+  s_4677cab5ae2f49::t_d1c8f5458d4bad 137-140,143-145
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountWipe.swift
+  s_4677cab5ae2f49::t_a70ddf8115452b 52-53,55,58-90,148
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_ec5dcfacd5bcd2 226-230
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ea37327703168108560945d44a48beaa9caeebe3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
