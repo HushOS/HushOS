@@ -240,10 +240,13 @@ object TransferQueue {
         val landed = LandedJobs.of(context)
         for (info in infos) {
             if (info.state != WorkInfo.State.FAILED || info.id in hidden || !sessionCurrent(context, info.tags)) continue
-            Reservations.whileAccount(generation) {
-                if (sessionCurrent(context, info.tags) && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
-                    records.record(FailedTransfer.fromWork(info, nameOf(info)))
-            }
+            // The panel's watch must go on when a row can't be written (a full disk, a list that can't be read): looked at again.
+            runCatching {
+                Reservations.whileAccount(generation) {
+                    if (sessionCurrent(context, info.tags) && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
+                        records.record(FailedTransfer.fromWork(info, nameOf(info)))
+                }
+            }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }
         }
     }
 
@@ -484,7 +487,8 @@ object TransferQueue {
                 family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
             else -> return Retry.GONE
         }
-        records.forget(failed.id)
+        // Under the wipe's lock: a sign-out meanwhile finds the list written already, never written back after it.
+        Reservations.whileAccount(generation) { records.forget(failed.id) }
         return Retry.SENT
     }
 
@@ -518,7 +522,8 @@ object TransferQueue {
         }
         else if (failed.kind == UPLOAD && failed.slot != null) WriteBacks.discard(context, failed.slot, failed.file)
         else if (failed.kind == UPLOAD) discard(context, failed.file)
-        FailedTransfers.of(context).forget(failed.id)
+        runCatching { FailedTransfers.of(context).forget(failed.id) }
+            .onFailure { android.util.Log.w("HushOS", "a dismissed transfer stayed listed: ${it.javaClass.name}") }
     }
 
     /* Removes the copy a failed upload kept for a retry; a reservation it left stays on record (Reservations) until settled. */
@@ -637,8 +642,8 @@ object TransferQueue {
         fun stillItsAccount(body: () -> Unit): Boolean = Reservations.whileAccount(generation) { body(); true } == true
         if (!stillItsAccount { LandedJobs.of(context).sweep(keep = known) }) return
         val cutoff = System.currentTimeMillis() - 10 * 60 * 1000
-        // A failed upload on the app's own record keeps its copy for Retry, however old its job.
-        val rows = FailedTransfers.of(context).all()
+        // A failed upload on the app's own record keeps its copy for Retry, however old its job. Unread, nothing is swept.
+        val rows = runCatching { FailedTransfers.of(context).stored() }.getOrElse { return }
         val recorded = rows.mapNotNull { it.file?.let { path -> File(path).parent } }.toSet()
         File(context.filesDir, "queue").listFiles()?.forEach { dir ->
             // A file's pending save is kept until it lands, is cancelled or dismissed; one left without a job or a row (a
@@ -749,11 +754,13 @@ object TransferQueue {
             val jobs = tags.flatMap { work.getWorkInfosByTag(it).get() }.filter { mine in it.tags && !it.state.isFinished }
             Reservations.whileAccount(generation) { jobs.forEach { work.cancelWorkById(it.id) } }
         }.onFailure { android.util.Log.w("HushOS", "a family's keeps didn't end: ${it.javaClass.name}") }
-        Reservations.whileAccount(generation) {
-            FailedTransfers.of(context).forgetWhere { row ->
-                row.kind == KEEP && row.family.equals(groupId, ignoreCase = true) && (workspaceIds == null || workspaceIds.any { it.equals(row.familyWorkspace, ignoreCase = true) })
+        runCatching {
+            Reservations.whileAccount(generation) {
+                FailedTransfers.of(context).forgetWhere { row ->
+                    row.kind == KEEP && row.family.equals(groupId, ignoreCase = true) && (workspaceIds == null || workspaceIds.any { it.equals(row.familyWorkspace, ignoreCase = true) })
+                }
             }
-        }
+        }.onFailure { android.util.Log.w("HushOS", "a family's failed keeps stayed listed: ${it.javaClass.name}") }
         FailedTransfers.changed()
     }
 
