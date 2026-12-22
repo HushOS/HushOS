@@ -1,0 +1,51 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_14e0722c58b184 203
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_b599b0dbe17fe5 687-694
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_2d946af477c40f 897-909
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_ddacd85ae8271f 57-73,84-128,208-217
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_6b3b629ed77da5 212-218
+crates/hushos-core/fuzz/fuzz_targets/replaced.rs
+  s_4677cab5ae2f49::t_49e85ba2f9ae00 1-3
+crates/hushos-core/fuzz/src/lib.rs
+  s_4677cab5ae2f49::t_8660fd92ec6436 41-45
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_a40d445cdefded 43,69,1848-1899
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_42204331603b75 35
+crates/hushos-core/tests/common/replaced.rs
+  s_4677cab5ae2f49::t_5b8be6d40a71b9 1-111
+crates/hushos-core/tests/replaced_cases.rs
+  s_4677cab5ae2f49::t_d7bc973ce2b2f7 7-9,11-12,14-15,44,71
+docs/drive-design.md
+  s_4677cab5ae2f49::t_dcfd8ea5d028f1 1804,1829
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_ec6a152348e772 58-59
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_e3665aabcd6522 40
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_858152b099a382 118-119
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_1fc497f13ac05f 18,858-861
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_e478585c28004f 66,194,2191-2192,2308-2317,2321,2459-2578
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b653f8b9c90e2d1e1d1608a597fa37473be3e3eb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
