@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
     createCryptoSession,
     type CryptoRequests,
@@ -6,14 +6,33 @@ import {
     type FamilySharesMark,
 } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
-import { createIdentity, publicIdentity } from '@hushos/crypto/identity';
-import { generateKey, openNodeKey, sealMetadata, wrapNodeKey } from '../../crypto/src/drive/drive';
+import { createIdentity, openIdentitySigningKey, publicIdentity } from '@hushos/crypto/identity';
+import {
+    chunkCount,
+    chunkPlaintextLength,
+    CONTENT_SUITE,
+    contentLength,
+    encryptChunk,
+    encryptThumbnail,
+    generateContentNonce,
+    generateKey,
+    openNodeKey,
+    openVersion,
+    sealMetadata,
+    sealVersion,
+    wrapNodeKey,
+} from '../../crypto/src/drive/drive';
 import { openAreaSelfGrant } from '../../crypto/src/drive/workspace';
-import { digest } from '../../crypto/src/primitives/signatures';
+import {
+    digest,
+    metadataStatementAs,
+    signStatement,
+    versionStatementAs,
+} from '../../crypto/src/primitives/signatures';
 import { driveRepository } from '@hushos/db';
 import { groupRosters } from '@hushos/db/schema';
 import { db } from '../../db/src/client';
-import { holdKey, rowOf } from '../../db/test/kept-device';
+import { holdKey, recordRowsOf, rowOf } from '../../db/test/kept-device';
 import { metadataStatement } from '../../db/src/signatures';
 import {
     createTestAccount,
@@ -220,6 +239,123 @@ export async function family() {
         return created.nodes[0] as NodeView;
     }
 
+    const signingKey = await openIdentitySigningKey(root, userId, identity);
+    /* What the store has, by the address the server gives for it (`objectKey` signed by the test's store). */
+    const stored = new Map<string, Uint8Array>();
+    /* A file of the manager's with one version, its bytes in the store, or one more version of `onto`. */
+    async function file(
+        parent: Placed,
+        name: string,
+        {
+            size = 1000,
+            thumbnail = 0,
+            onto,
+        }: { size?: number; thumbnail?: number; onto?: Placed } = {},
+    ) {
+        const { id } = onto ?? minted('node', ws);
+        const { keyEpoch: parentKeyEpoch } = await rowOf(parent.id);
+        const now = onto ? await rowOf(id) : null;
+        const key = now ? await keyOf(id) : generateKey();
+        const keyEpoch = now?.keyEpoch ?? 1;
+        const versionId = randomUUID();
+        const objectId = randomUUID();
+        const contentKey = generateKey();
+        const contentNonce = generateContentNonce();
+        const length = contentLength(CONTENT_SUITE, size, thumbnail);
+        const count = chunkCount(length);
+        const at = { workspaceId: ws, objectId, suite: CONTENT_SUITE, plaintextSize: size };
+        const bytes: Uint8Array[] = [];
+        for (let index = 0; index < count; index++)
+            bytes.push(
+                await encryptChunk(
+                    new Uint8Array(chunkPlaintextLength(length, index)),
+                    contentKey,
+                    contentNonce,
+                    { ...at, index, chunkCount: count, thumbnailBytes: thumbnail },
+                ),
+            );
+        if (thumbnail)
+            bytes.push(
+                await encryptThumbnail(new Uint8Array(thumbnail), contentKey, contentNonce, at),
+            );
+        const object = Buffer.concat(bytes);
+        const of = { workspaceId: ws, nodeId: id };
+        const contentKeyEnvelope = Buffer.from(
+            await sealVersion({ contentKey, plaintextSize: size, thumbnailBytes: thumbnail }, key, {
+                ...of,
+                versionId,
+                objectId,
+                suite: CONTENT_SUITE,
+            }),
+        );
+        const sign = async (statement: Uint8Array) =>
+            Buffer.from(await signStatement(statement, signingKey));
+        const metadataEnvelope = await sealName(id, name, 1, key);
+        const objectKey = `ws/${ws}/${objectId}`;
+        const begun = await driveRepository.beginUpload({
+            workspaceId: ws,
+            userId,
+            node: now
+                ? { existing: true, id, keyEpoch, expectedVersionId: now.currentVersionId }
+                : {
+                      existing: false,
+                      id,
+                      parentId: parent.id,
+                      envelopes: {
+                          keyEpoch,
+                          parentKeyEpoch,
+                          keyEnvelope: await wrapped(
+                              key,
+                              id,
+                              keyEpoch,
+                              { id: parent.id, keyEpoch: parentKeyEpoch },
+                              await keyOf(parent.id),
+                          ),
+                          metadataEnvelope,
+                          metadataSignature: await sign(
+                              await metadataStatementAs(
+                                  'ordinary',
+                                  { ...of, kind: 'file', metadataVersion: 1 },
+                                  metadataEnvelope,
+                              ),
+                          ),
+                      },
+                  },
+            version: {
+                id: versionId,
+                contentKeyEnvelope,
+                signature: await sign(
+                    await versionStatementAs(
+                        'ordinary',
+                        { ...of, versionId, objectId, contentSuite: CONTENT_SUITE },
+                        contentKeyEnvelope,
+                    ),
+                ),
+            },
+            object: {
+                id: objectId,
+                objectKey,
+                contentSuite: CONTENT_SUITE,
+                chunkSize: 8 * 1024 * 1024,
+                chunkCount: count,
+                contentNonce: Buffer.from(contentNonce),
+                ciphertextSize: BigInt(object.length),
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 3600_000),
+        });
+        if (begun.status !== 'ok') throw new Error(begun.status);
+        await driveRepository.startCompleting(ws, begun.uploadId);
+        const done = await driveRepository.finishCompleting(
+            ws,
+            begun.uploadId,
+            BigInt(object.length),
+        );
+        if (done.status !== 'published') throw new Error(done.status);
+        stored.set(objectKey, object);
+        return { id, keyEpoch, parentId: parent.id, versionId, objectKey, contentKey, size };
+    }
+
     /*
      * The manager's browser: the real client over the server's functions. `shares`: with the folder's
      * list of what is shared outside the family, as the web gives it.
@@ -256,6 +392,18 @@ export async function family() {
                 await hooks.beforeWork();
                 return asked('work', [id], server.rotationWork(by, ws, id, after));
             },
+            replaced: async (_ws: string, ask: { after?: string; items?: string[] }) => {
+                if (!hooks.holder) throw new DriveApiError('Not yours.', 'forbidden', 403);
+                return asked('replaced', ask.items ?? [], server.replaced(by, ws, ask));
+            },
+            confirmReplaced: (_ws: string, items: { id: string; changeSeq: number }[]) =>
+                asked(
+                    'compared',
+                    items.map((item) => item.id),
+                    server.confirmReplaced(by, ws, items),
+                ),
+            downloadUrls: (_ws: string, versions: string[]) =>
+                asked('urls', versions, server.downloadUrls(by, ws, versions)),
             confirmKept: (_ws: string, items: Parameters<typeof server.confirmKept>[2]) =>
                 asked('confirm', [], server.confirmKept(by, ws, items)),
             move: (_ws: string, id: string, input: Parameters<typeof server.moveNode>[3]) =>
@@ -321,6 +469,8 @@ export async function family() {
         const client = createDriveClient(rpc, api, {
             ...(shares ? { familyShares } : {}),
             signers: async () => ({}),
+            verify: async (workspaceId, nodes) =>
+                (await call('groupVerify', { groupId, workspaceId, writers: [], nodes })).nodes,
             rotationTrust: async () => ({ groupId, staged: null, writers: [] }),
             view: async () => ({
                 workspaceId: ws,
@@ -374,18 +524,26 @@ export async function family() {
     const theirs = {
         /*
          * One item in a batch of hers for the running change: `key` and its folder's key as she has
-         * them, or noise for either. Its name goes under the key, or is noise with it.
+         * them, or noise for either. Its name goes under the key, or is noise with it. So does the
+         * record of each version, which is `same` as before, says `other` than it did, or is `noise`: nothing opens it.
          */
         async rotates(
             nodeId: string,
             {
                 key,
                 under,
+                name = 'Hers',
+                versions = key ? 'same' : 'noise',
+                had,
                 shares = [],
                 links = [],
             }: {
                 key?: Uint8Array;
                 under?: Uint8Array;
+                name?: string;
+                versions?: 'same' | 'other' | 'noise';
+                /* The item's key before, where its folder has another by now. */
+                had?: Uint8Array;
                 shares?: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer }[];
                 links?: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
             } = {},
@@ -410,9 +568,9 @@ export async function family() {
                                 : garbage(),
                         rotated: {
                             metadataEnvelope: key
-                                ? await sealName(nodeId, 'Hers', row.metadataVersion, key)
+                                ? await sealName(nodeId, name, row.metadataVersion, key)
                                 : garbageName(),
-                            versions: [],
+                            versions: await recordsOf(nodeId, versions, key, had),
                             shares,
                             links,
                             unsealableLinks: [],
@@ -421,6 +579,24 @@ export async function family() {
                 ],
             });
             if (result!.status !== 'ok') throw new Error(result!.status);
+        },
+        /* Another name for an item, that nothing opens. */
+        async renames(nodeId: string) {
+            const { metadataVersion, keyEpoch } = await rowOf(nodeId);
+            const metadataEnvelope = garbageName();
+            const statement = metadataStatement({
+                workspaceId: ws,
+                nodeId,
+                kind: 'folder',
+                metadataVersion: metadataVersion + 1,
+                metadataEnvelope,
+            });
+            await server.renameNode(member.userId, ws, nodeId, {
+                metadataVersion,
+                keyEpoch,
+                metadataEnvelope: b64(metadataEnvelope),
+                metadataSignature: b64(signerFor(member.userId).sign(statement)),
+            });
         },
         /* A folder she makes in another, wrapped under a key of hers, or noise. */
         async makes(parentId: string, under?: Uint8Array, keyEpoch = 1) {
@@ -476,6 +652,53 @@ export async function family() {
             });
         },
     };
+    /* The content key the item's record has now, or the kept one of it. */
+    async function contentKeyOf(nodeId: string) {
+        const [{ id, objectId, suite, envelope }] = (await recordRowsOf(nodeId)) as [
+            Awaited<ReturnType<typeof recordRowsOf>>[number],
+        ];
+        const at = { workspaceId: ws, nodeId, versionId: id, objectId, suite };
+        return (await openVersion(envelope, await keyOf(nodeId), at)).contentKey;
+    }
+    /* A record under the item's key that says another content key than the file has. */
+    async function wrongRecord(nodeId: string, key: Uint8Array) {
+        const [{ id, objectId, suite }] = (await recordRowsOf(nodeId)) as [
+            Awaited<ReturnType<typeof recordRowsOf>>[number],
+        ];
+        return Buffer.from(
+            await sealVersion(
+                { contentKey: generateKey(), plaintextSize: 1000, thumbnailBytes: 0 },
+                key,
+                { workspaceId: ws, nodeId, versionId: id, objectId, suite },
+            ),
+        );
+    }
+    /* What a batch of hers has for the records of an item's versions. */
+    async function recordsOf(
+        nodeId: string,
+        as: 'same' | 'other' | 'noise',
+        key?: Uint8Array,
+        had?: Uint8Array,
+    ) {
+        const rows = await recordRowsOf(nodeId);
+        const old = rows.length && as !== 'noise' ? (had ?? (await keyOf(nodeId))) : null;
+        return Promise.all(
+            rows.map(async ({ id, objectId, suite, envelope }) => {
+                const at = { workspaceId: ws, nodeId, versionId: id, objectId, suite };
+                if (!old || !key || as === 'noise')
+                    return { id, contentKeyEnvelope: garbage(envelope.length) };
+                const record = (await openVersion(envelope, old, at)) as Parameters<
+                    typeof sealVersion
+                >[0];
+                const sealed = await sealVersion(
+                    as === 'other' ? { ...record, contentKey: generateKey() } : record,
+                    key,
+                    at,
+                );
+                return { id, contentKeyEnvelope: Buffer.from(sealed) };
+            }),
+        );
+    }
     async function sealName(
         nodeId: string,
         name: string,
@@ -507,6 +730,8 @@ export async function family() {
         member,
         top,
         folder,
+        file,
+        stored,
         browser,
         device,
         letsShare,
@@ -514,6 +739,9 @@ export async function family() {
         theirs,
         reads,
         keyOf,
+        contentKeyOf,
+        wrongRecord,
+        sealName,
     };
 }
 export type Family = Awaited<ReturnType<typeof family>>;

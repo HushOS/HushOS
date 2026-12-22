@@ -263,6 +263,7 @@ describe('a folder a member’s batch gave a dead key', () => {
     test('keeps the change open where no look can say, and isn’t set aside', async () => {
         const { side, inner, browser } = await deadInside();
         browser.hooks.answered = (operation, answer) => {
+            if (operation === 'driveJudgeReplaced') return [];
             if (operation !== 'driveLookNodes') return answer;
             const judged = answer as CryptoResults['driveLookNodes'];
             const looks = judged.looks.map(({ id, changeSeq }) => ({ id, changeSeq, do: 'wait' }));

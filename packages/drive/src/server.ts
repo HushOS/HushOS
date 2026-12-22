@@ -26,6 +26,7 @@ import type {
     KeptConfirmation,
     KeptPage,
     LookPage,
+    ReplacedPage,
     MadeNode,
     MoveOf,
     NameBeforeView,
@@ -1169,6 +1170,8 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
             throw notTrashedYet();
         case 'forbidden':
             throw notYoursToDelete();
+        case 'waits':
+            throw new Error('Only the clean-up of the Trash passes an item over.');
         case 'ok':
             return { purged: true };
     }
@@ -3750,6 +3753,8 @@ export type RotatedNodeWire = {
         metadataEnvelope?: string | null;
         /* The kept name that goes in its place, by its metadata version: sealed at the next one. */
         metadataFromKept?: number | null;
+        /* The name a member's batch replaced that goes in its place, by its metadata version. */
+        metadataFromReplaced?: number | null;
         /*
          * The rotating account's legacy signature over the node's unchanged metadata
          * version: optional beside a re-key, required without one.
@@ -3766,6 +3771,7 @@ export type RotatedNodeWire = {
             signature?: string | null;
             rekey?: RekeyWire | null;
             dropOrigin?: boolean;
+            fromReplaced?: boolean;
         }[];
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
@@ -3823,6 +3829,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       ? metadataEnvelope(node.rotated.metadataEnvelope)
                       : null,
                   metadataFromKept: node.rotated.metadataFromKept ?? null,
+                  metadataFromReplaced: node.rotated.metadataFromReplaced ?? null,
                   hold: node.rotated.hold === true,
                   againAt: node.rotated.againAt ?? null,
                   ...(node.rotated.prevKeyEnvelope
@@ -3842,6 +3849,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       signature: v.signature ? signature(v.signature) : null,
                       rekey: rekeyInput(v.rekey),
                       dropOrigin: v.dropOrigin === true,
+                      fromReplaced: v.fromReplaced === true,
                   })),
                   shares: node.rotated.shares.map((share) => ({
                       id: share.id,
@@ -3956,6 +3964,7 @@ export async function changes(userId: string, workspaceId: string, since: number
         droppedThrough: page.droppedThrough,
         // Read after the page: whatever a change on it left kept is in this answer.
         kept: await keptRepository.anyKept(workspaceId, userId),
+        replaced: await keptRepository.anyReplaced(workspaceId, userId),
     };
 }
 
@@ -3969,7 +3978,11 @@ export async function changes(userId: string, workspaceId: string, since: number
  */
 const notKeptHolder = () => forbidden('Only someone who manages the family can check these items.');
 
-async function limitKept(what: 'read' | 'confirm' | 'look', userId: string, most: number) {
+async function limitKept(
+    what: 'read' | 'confirm' | 'look' | 'replaced',
+    userId: string,
+    most: number,
+) {
     const key = hashToken(`drive:kept-${what}:user:${userId}`);
     if (!(await authRepository.consumeRateLimit(key, most, 60_000)))
         throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
@@ -4016,19 +4029,22 @@ function keptItemView(item: KeptRows['items'][number]) {
         })),
     };
 }
+function keptStepView(step: KeptRows['steps'][number]) {
+    return {
+        nodeId: step.node_id,
+        keyEpoch: step.key_epoch,
+        keyEnvelope: b64(step.key_envelope),
+        parentId: step.parent_id,
+        parentKeyEpoch: step.parent_key_epoch,
+        previous: step.previous,
+    };
+}
 function keptPageView(page: Pick<KeptRows, 'items' | 'above' | 'cut' | 'steps'>) {
     return {
         items: page.items.map(keptItemView),
         above: page.above.map(keptItemView),
         cut: page.cut,
-        steps: page.steps.map((step) => ({
-            nodeId: step.node_id,
-            keyEpoch: step.key_epoch,
-            keyEnvelope: b64(step.key_envelope),
-            parentId: step.parent_id,
-            parentKeyEpoch: step.parent_key_epoch,
-            previous: step.previous,
-        })),
+        steps: page.steps.map(keptStepView),
     };
 }
 
@@ -4110,6 +4126,94 @@ export async function confirmKept(userId: string, workspaceId: string, items: Ke
     await requireMember(userId, workspaceId);
     await limitKept('confirm', userId, KEPT_CONFIRMS_PER_MINUTE);
     const done = await busyAsConflict(keptRepository.confirmKept({ workspaceId, userId, items }));
+    if (done.status === 'not-holder') throw notKeptHolder();
+    return { results: done.results };
+}
+
+/* What a batch of a key change replaced in a family folder, for a manager's device to compare (ReplacedPage in api.ts). */
+export async function replaced(
+    userId: string,
+    workspaceId: string,
+    ask: { after?: string; items?: string[] } = {},
+) {
+    await requireMember(userId, workspaceId);
+    await limitKept('replaced', userId, KEPT_READS_PER_MINUTE);
+    const page = await keptRepository.listReplaced({ workspaceId, userId, ...ask });
+    if (page.status === 'not-holder') throw notKeptHolder();
+    const signed = (record: keptRepository.RecordRow) => ({
+        signer: signerOf(record.signer),
+        signature: record.signature ? b64(record.signature) : null,
+        rekey: rekeyView({
+            envelope: record.origin_envelope,
+            keyEnvelope: record.origin_key_envelope,
+            signerId: record.origin_signer,
+            signature: record.origin_signature,
+            rekeySignature: record.rekey_signature,
+        }),
+    });
+    const view = keptPageView(page);
+    return {
+        ...view,
+        items: view.items.map((item, at) => {
+            const { versions, replaced: was } = page.items[at]!;
+            return {
+                ...item,
+                versions: versions.map((version) => ({
+                    id: version.id,
+                    objectId: version.object_id,
+                    contentSuite: version.content_suite,
+                    contentKeyEnvelope: b64(version.envelope),
+                    plaintextSize: version.plaintext_size,
+                    contentNonce: b64(version.content_nonce),
+                    ...signed(version),
+                    ...(version.unopened ? { unopened: true as const } : {}),
+                })),
+                replaced: {
+                    keys: was.keys.map((key) => ({
+                        keyEpoch: key.key_epoch,
+                        keyEnvelope: b64(key.key_envelope),
+                        parentId: key.parent_id,
+                        parentKeyEpoch: key.parent_key_epoch,
+                    })),
+                    parts: was.parts.map((part) => ({
+                        metadataVersion: part.metadata_version,
+                        versionId: part.version_id,
+                        keyEpoch: part.key_epoch,
+                        envelope: b64(part.envelope),
+                        replacedBy: part.replaced_by.map((id) => ({ id })),
+                        ...signed(part),
+                    })),
+                },
+            };
+        }),
+        replacedSteps: page.replacedSteps.map(keptStepView),
+        grants: page.grants.map((grant) => ({
+            workspaceKeyVersion: grant.workspace_key_version,
+            granteeKeyVersion: grant.grantee_key_version,
+            granterUserId: grant.granter_user_id,
+            rosterVersion: grant.roster_version,
+            rosterDigest: b64(grant.roster_digest),
+            envelope: b64(grant.envelope),
+        })),
+        nextCursor: page.nextCursor,
+    } satisfies ReplacedPage;
+}
+
+/* A manager's device compared these items, and nothing of them is lost: what was kept goes. */
+export async function confirmReplaced(
+    userId: string,
+    workspaceId: string,
+    items: { id: string; changeSeq: number }[],
+) {
+    if (items.length < 1 || items.length > MAX_KEPT_CONFIRM)
+        throw new DriveError('invalid', `Send between 1 and ${MAX_KEPT_CONFIRM} items at a time.`);
+    if (new Set(items.map((item) => item.id)).size !== items.length)
+        throw new DriveError('invalid', 'An item is named twice.');
+    await requireMember(userId, workspaceId);
+    await limitKept('confirm', userId, KEPT_CONFIRMS_PER_MINUTE);
+    const done = await busyAsConflict(
+        keptRepository.confirmReplaced({ workspaceId, userId, items }),
+    );
     if (done.status === 'not-holder') throw notKeptHolder();
     return { results: done.results };
 }
