@@ -40,5 +40,6 @@ export const authClient = afterSignOut(
     ),
 );
 
-// A sign-out in another tab: this tab's own sessionStorage of the account goes too.
-watchSignOutElsewhere();
+// A sign-out in another tab: this tab's own sessionStorage of the account goes too. Never on the
+// server, which loads this module to render: an open channel would keep its process from ending.
+if (typeof window !== 'undefined') watchSignOutElsewhere();
