@@ -30,6 +30,12 @@
 //! one moved to another item or version doesn't open. Plaintext: the content key
 //! (32), the content nonce (16), then the rest as JSON, padded with spaces to
 //! 512-byte steps so the card's length says nothing of the name's.
+//!
+//! List: what is kept, as the app writes it down. The same envelope as a card's,
+//! under HKDF of the kept key with the info `["hushos/copies-list/v1",userId]` and
+//! bound to `["hushos/copies-list",1,userId]`. Plaintext: the length of the app's
+//! bytes (8, big-endian), the bytes, then zeros to a 512-byte step. It has no
+//! limit: a list that couldn't be written would lose what was kept last.
 
 use crate::drive::drive::{content_layout, Content};
 use crate::primitives::bytes::{
@@ -50,13 +56,17 @@ const KEY_DOMAIN: &str = "hushos/copies-key";
 const KEY_LABEL: &[u8] = b"hushos/copies-key/v1";
 const CARD_DOMAIN: &str = "hushos/copies-card";
 const CARD_LABEL: &str = "hushos/copies-card/v1";
+const LIST_DOMAIN: &str = "hushos/copies-list";
+const LIST_LABEL: &str = "hushos/copies-list/v1";
 const VERSION: u8 = 1;
 const CONTENT_NONCE_BYTES: usize = 16;
-const CARD_STEP: usize = 512;
+const PAD_STEP: usize = 512;
 /* Names are 255 characters at most; far past it, and small enough to read whole. */
 const CARD_MAX_BYTES: usize = 16 * 1024;
+const LENGTH_BYTES: usize = 8;
 const COMPARE_STEP: u64 = 1024 * 1024;
 const UNREADABLE: &str = "This kept file could not be opened. It may be damaged.";
+const LIST_UNREADABLE: &str = "The files kept on this phone could not be read.";
 
 fn refused() -> CoreError {
     CoreError::Sealed(UNREADABLE.into())
@@ -299,6 +309,17 @@ pub enum CopyCardOpening {
     Newer,
 }
 
+/// What the sealed list gave.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum KeptListOpening {
+    /// The bytes [`KeptFileKey::seal_list`] was given. They hold names, so they never print.
+    Opened { contents: SecretBytes },
+    /// A later app wrote it. As with an error, what is kept isn't known: nothing may be deleted for
+    /// it, and nothing written over it.
+    Newer,
+}
+
 /* The card but for the content key and nonce, which go before it as they are. */
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -328,6 +349,12 @@ impl KeptFileKey {
         let info = encode_statement(&[&[json!(CARD_LABEL)], ids.as_slice()].concat())?;
         let context = encode_statement(&[&[json!(CARD_DOMAIN), json!(VERSION)], ids.as_slice()].concat())?;
         Ok(Place { key: hkdf(&self.key, &info)?, context, workspace })
+    }
+
+    fn list(&self) -> CoreResult<(Zeroizing<[u8; KEY_BYTES]>, Vec<u8>)> {
+        let info = encode_statement(&[json!(LIST_LABEL), json!(self.user)])?;
+        let context = encode_statement(&[json!(LIST_DOMAIN), json!(VERSION), json!(self.user)])?;
+        Ok((hkdf(&self.key, &info)?, context))
     }
 }
 
@@ -379,7 +406,7 @@ impl KeptFileKey {
             })
             .map_err(|_| input("Invalid kept file."))?,
         );
-        let length = (KEY_BYTES + CONTENT_NONCE_BYTES + text.len()).next_multiple_of(CARD_STEP);
+        let length = (KEY_BYTES + CONTENT_NONCE_BYTES + text.len()).next_multiple_of(PAD_STEP);
         if length > CARD_MAX_BYTES {
             return Err(input("Invalid kept file."));
         }
@@ -429,6 +456,56 @@ impl KeptFileKey {
                 sealed_here: text.sealed_here,
             },
         })
+    }
+
+    /// The list of what is kept, sealed for its account: the app's own bytes, which come back as
+    /// they are. No bytes at all are refused, since no list is written as nothing.
+    ///
+    /// ```
+    /// use hushos_core::{kept_file_key_create, random_bytes, settings_key_create, KeptListOpening};
+    /// let user = "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b".to_string();
+    /// let account_key = random_bytes(32)?;
+    /// let settings = settings_key_create(user.clone(), account_key.clone())?.envelope;
+    /// let key = kept_file_key_create(user, account_key, settings)?.key;
+    /// let sealed = key.seal_list(b"[]".to_vec())?;
+    /// let KeptListOpening::Opened { contents } = key.open_list(sealed)? else { panic!() };
+    /// assert_eq!(contents.to_vec(), b"[]");
+    /// // A file cut to nothing is not an empty list.
+    /// assert!(key.open_list(vec![]).is_err());
+    /// # Ok::<(), hushos_core::CoreError>(())
+    /// ```
+    pub fn seal_list(&self, contents: Vec<u8>) -> CoreResult<Vec<u8>> {
+        let contents = Zeroizing::new(contents);
+        if contents.is_empty() {
+            return Err(input("Invalid list."));
+        }
+        let (key, context) = self.list()?;
+        let length = (LENGTH_BYTES + contents.len()).next_multiple_of(PAD_STEP);
+        let mut plaintext = Zeroizing::new(Vec::with_capacity(length));
+        plaintext.extend_from_slice(&(contents.len() as u64).to_be_bytes());
+        plaintext.extend_from_slice(&contents);
+        plaintext.resize(length, 0);
+        let mut out = vec![VERSION];
+        out.extend(seal(key.as_slice(), &plaintext, &context)?);
+        Ok(out)
+    }
+
+    /// The list opened. **An error is "can't tell", never "nothing is kept"**: the list is damaged or
+    /// another account's, and what it named may still be there. An older list put back is not noticed.
+    pub fn open_list(&self, sealed: Vec<u8>) -> CoreResult<KeptListOpening> {
+        let unreadable = || CoreError::Sealed(LIST_UNREADABLE.into());
+        match sealed.first() {
+            Some(&VERSION) => {}
+            Some(&version) if version > VERSION => return Ok(KeptListOpening::Newer),
+            _ => return Err(unreadable()),
+        }
+        let (key, context) = self.list()?;
+        let plaintext =
+            Zeroizing::new(open(key.as_slice(), &sealed[1..], &context).map_err(|_| unreadable())?);
+        let (length, rest) = plaintext.split_first_chunk::<LENGTH_BYTES>().ok_or_else(unreadable)?;
+        let length = usize::try_from(u64::from_be_bytes(*length)).map_err(|_| unreadable())?;
+        let contents = rest.get(..length).ok_or_else(unreadable)?;
+        Ok(KeptListOpening::Opened { contents: contents.to_vec().into() })
     }
 }
 
@@ -515,6 +592,19 @@ mod tests {
         "Ftoiu1sROQ5VFkMUGjfspCr-b1PkQHEygkeGhjfNSMbxfGvx4wqAHmlosHL5pJxWzcI61AT-zvRnhtQ-frNKI1QOlqSk0yzb",
         "wXzxAVAZJNAmxevZSafVqFBzGBKAelSHXX15VF3l4QYse3vU08n_JiBcIu5lkmcQ1g",
     );
+
+    /* The same way, under the same kept key, with a nonce of 9. */
+    const LIST: &str = concat!(
+        "AQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCUocdRb6-EVUG1D-Gb_B29mNeKxXWyOiMOkRGbYZYTcQCLdqCgQJJ1aP27Mp8xAa",
+        "4_aqc--5Bbd_-A3PCKoHx7J2LZQkIC38d4FqfXItRgjnGOV9dbAXL8BGI8gi3BenOEIFTAtnkfG4zaFd1kokOX69MZ7arVW7",
+        "SfeAL5CPgZdqZXdOyaBmmIwv7oYOHFowKvLMRjMGZJE9JgdpFOrwgsWWQOIm2_WS4ttACcGlIF_EyrEoVrhigEoGpRkKjtwK",
+        "WBdjsKYWjkMODqCd7PoXBH_K13dHe1j1lP5MbP22oZeLcUdOTIrb4ZMTnSzv6vA1Mfs9Yr0Qnx8xls1UTdo6wf9k-3zrASY3",
+        "oSKv1yFfCnBLb89PP28xqkQZWn1gYWBaPDyVmv2pXWRIaxVi2mVn7Lw4yG3pnP-npAw1sY087NsS0otxlda779uDtuGWzn7C",
+        "_0hd2rTstvQQKB2FR9UBZf66pRav1IwQ827fGAeYC-LdmHh-tL3n_0Qjo7lYCJBVk3U1T7FYFyJVDGjbnbMGrNDtf2-lywWC",
+        "5RvWCC3U-gtqI7BjenF8bW8jgoCqfs7fLJDDigumgWLYwE_QhYTq074gVCSJysMvWGAQtuEmOXCjT0IIsOBV4daX9yHsZq_r",
+        "VS-NAR5xSTnlC-nYvFZzKJQS2ALMEus3s0zP1wwEqrihbzhDaUvjsWkpP_DmPBRV4w",
+    );
+    const LISTED: &str = r#"{"files":[{"name":"Reisepass Zo\u00eb.pdf"}]}"#;
 
     fn place() -> CopyPlace {
         CopyPlace {
@@ -711,6 +801,64 @@ mod tests {
         assert_ne!(a.key, b.key);
         assert_ne!(a.nonce, b.nonce);
         assert_ne!(a.object_id, b.object_id);
+    }
+
+    fn listed(opening: CoreResult<KeptListOpening>) -> Vec<u8> {
+        match opening {
+            Ok(KeptListOpening::Opened { contents }) => contents.to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_list_another_library_sealed_opens() {
+        assert_eq!(listed(a_key().open_list(decode("list", LIST, None).unwrap())), LISTED.as_bytes());
+    }
+
+    /* What the app wrote comes back to the byte, at each side of a step and at a size no limit was thought of for. */
+    #[test]
+    fn a_list_of_any_length_comes_back_as_it_was() {
+        for length in [1, 503, 504, 505, 8 * 1024 * 1024] {
+            // It ends in zeros, as the padding does.
+            let mut contents = vec![7; length];
+            contents[length / 2..].fill(0);
+            let sealed = a_key().seal_list(contents.clone()).unwrap();
+            assert!(listed(a_key().open_list(sealed)) == contents, "{length} bytes");
+        }
+    }
+
+    /* Read as empty, a damaged list would be written over by the next file kept, and every copy it named lost. */
+    #[test]
+    fn a_list_that_is_damaged_or_another_account_s_is_an_error_and_never_an_empty_one() {
+        let sealed = decode("list", LIST, None).unwrap();
+        for index in [0, 1, NONCE_BYTES, NONCE_BYTES + 1, 500, sealed.len() - 1] {
+            let mut changed = sealed.clone();
+            changed[index] ^= 1;
+            assert!(matches!(a_key().open_list(changed), Err(CoreError::Sealed(_))), "byte {index}");
+        }
+        for length in [0, 1, NONCE_BYTES, sealed.len() - 1] {
+            let answer = a_key().open_list(sealed[..length].to_vec());
+            assert!(matches!(answer, Err(CoreError::Sealed(_))), "{length} bytes");
+        }
+        let theirs = KeptFileKey { user: OTHER.into(), key: vec![3; 32].into() };
+        assert!(theirs.open_list(sealed).is_err(), "the same key under another account");
+        assert!(a_key().seal_list(vec![]).is_err(), "a list that failed to be written down");
+    }
+
+    #[test]
+    fn a_later_app_s_list_is_said_to_be_that() {
+        for later in [vec![2], [vec![2], decode("list", LIST, None).unwrap()].concat()] {
+            assert!(matches!(a_key().open_list(later), Ok(KeptListOpening::Newer)));
+        }
+    }
+
+    #[test]
+    fn a_list_s_length_says_nothing_of_its_names_and_a_debug_print_shows_none() {
+        let length = |name: &str| a_key().seal_list(name.into()).unwrap().len();
+        assert_eq!(length("a.pdf"), length("Contract with a much longer name than that.pdf"));
+        let opening = a_key().open_list(decode("list", LIST, None).unwrap()).unwrap();
+        let printed = format!("{opening:?}");
+        assert!(!printed.contains("Reisepass") && !shows(&printed, LISTED.as_bytes()), "{printed}");
     }
 
     struct File(Vec<u8>);
