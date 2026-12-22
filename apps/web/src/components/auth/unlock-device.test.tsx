@@ -76,6 +76,22 @@ async function refusedOnce() {
     return { user, password };
 }
 
+/* What an unlock opens can take a while, and the form stays on screen meanwhile. */
+test('the password leaves the form with the unlock, not once what it opens is done', async () => {
+    login.mockReset();
+    login.mockResolvedValue(undefined);
+    let done!: () => void;
+    const onUnlocked = vi.fn(() => new Promise<void>((resolve) => (done = resolve)));
+    const user = userEvent.setup();
+    render(<UnlockDevice user={{ email: 'maya@example.com' }} onUnlocked={onUnlocked} />);
+    const password = screen.getByLabelText('Password');
+    await user.type(password, 'correct horse');
+    await user.click(screen.getByRole('button', { name: 'Unlock' }));
+    await vi.waitFor(() => expect(onUnlocked).toHaveBeenCalledWith('correct horse'));
+    expect(password).toHaveValue('');
+    done();
+});
+
 describe('unlocking when the device key could not be read', () => {
     test('a new-device press that fails validation does not make the next try a new device', async () => {
         const { user, password } = await refusedOnce();
@@ -164,6 +180,7 @@ describe('unlocking an account that asks for a second step', () => {
         answerStep.mockResolvedValueOnce(undefined);
         await user.type(code, '654321');
         await vi.waitFor(() => expect(onUnlocked).toHaveBeenCalledTimes(1));
+        expect(onUnlocked).toHaveBeenCalledWith('correct horse');
         expect(answerStep).toHaveBeenLastCalledWith({ kind: 'totp', code: '654321' });
     });
 

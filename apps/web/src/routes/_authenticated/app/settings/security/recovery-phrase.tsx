@@ -37,7 +37,6 @@ function RecoveryKeyPage() {
     const {
         unlocked,
         backup,
-        loadError,
         asks,
         asked,
         atOnce,
@@ -153,10 +152,6 @@ function RecoveryKeyPage() {
                     </div>
                 ) : asks === 'password' ? (
                     <AskForPhrase atOnce={atOnce} open={open} problem={problem} />
-                ) : loadError ? (
-                    <p role="alert" className="text-sm text-destructive">
-                        {loadError}
-                    </p>
                 ) : (
                     <output className="flex items-center gap-2 text-sm text-muted-foreground">
                         <Spinner />

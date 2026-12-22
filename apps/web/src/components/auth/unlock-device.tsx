@@ -62,10 +62,10 @@ export function UnlockDevice({
                     owner,
                 });
                 cue('success');
-                // Kept, and busy, while what unlocking opens takes over; emptied after,
-                // in case this form stays on screen.
-                await onUnlocked?.(value.password);
+                // Emptied before what unlocking opens takes over, which can take a while: this
+                // form stays on screen, busy, and a lock meanwhile would leave the password in it.
                 form.reset();
+                await onUnlocked?.(value.password);
             } catch (error) {
                 if (error instanceof TwoStepRequired) {
                     setOfferNewDevice(false);
@@ -94,9 +94,10 @@ export function UnlockDevice({
                             owner={owner}
                             size={onCancel ? 'default' : 'lg'}
                             onSignedIn={async () => {
-                                await onUnlocked?.(form.state.values.password);
-                                setStep(null);
+                                const { password } = form.state.values;
                                 form.reset();
+                                await onUnlocked?.(password);
+                                setStep(null);
                             }}
                             onOver={(reason) => {
                                 setStep(null);
