@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptStore.kt
+  s_4677cab5ae2f49::t_ba2b35b3ee1ec9 17-18,133,235-238,240-247,272,338,340,427-428,450-451,455,461,546-549
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptStoreTest.kt
+  s_4677cab5ae2f49::t_8b8800828fc621 5,259-302
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptStore.swift
+  s_4677cab5ae2f49::t_2ee6255173dc7f 216-219,223-230,260,280,344,348,460-461,479-480,484-487,494
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_d060f8121f4a51 302-351
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_3897d5947ccd6c 81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "34aebd27ee6ca849b727f604d1105b43e31359ef",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
