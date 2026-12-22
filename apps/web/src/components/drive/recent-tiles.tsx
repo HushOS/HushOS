@@ -9,6 +9,7 @@ import {
     type Modifiers,
 } from '@/components/drive/file-list';
 import { useHoldFirstPaint } from '@/components/drive/first-paint';
+import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
 import { NodeContextMenu, type MenuEntry } from '@/components/drive/node-actions';
 import { NodeFace } from '@/components/drive/node-face';
 import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
@@ -161,11 +162,13 @@ function Tile({
     onOpen: () => void;
 }) {
     const { restored, id: restoredId } = useRestoredLine(node);
+    const frozen = useFrozen(node);
+    const lineId = frozen ? `frozen-${node.id}` : restoredId;
     return (
         <button
             type="button"
             aria-label={node.name}
-            aria-describedby={restoredId}
+            aria-describedby={lineId}
             aria-pressed={selected}
             data-row-name
             className="flex w-full min-w-0 cursor-default flex-col gap-2 text-left outline-none"
@@ -180,7 +183,9 @@ function Tile({
             </span>
             <span className="flex w-full min-w-0 flex-col gap-0.5">
                 <span className="truncate text-sm font-semibold">{name}</span>
-                {restored ? (
+                {frozen ? (
+                    <FrozenLine id={lineId} />
+                ) : restored ? (
                     <RestoredLine restored={restored} id={restoredId} short />
                 ) : (
                     <span className="truncate text-[13px] text-muted-foreground tabular-nums">
