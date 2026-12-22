@@ -1,0 +1,21 @@
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_1356d416093b74 1029-1039,1041-1058,1060-1062,2004-2009,2017,2020,2038-2045,2048,2170,2173-2179,2191-2193,2206-2255
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_0f1070b8b63e6d 6632-6636,6638
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d872d9ae531fd6204fce0ee0b4657cafa70374c9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
