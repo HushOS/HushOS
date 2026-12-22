@@ -472,6 +472,8 @@ export function TrashView({
     const [said, setSaid] = useState(asking);
     if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
     const words = confirm ? asking : said;
+    // The empty Trash says how long things stay itself, so the header doesn't say it as well.
+    const empty = trash.data && rows.length === 0 && !trash.data.unopened;
 
     return (
         <div
@@ -486,7 +488,7 @@ export function TrashView({
             data-family-trash={place.kind === 'family' || undefined}
         >
             <MarqueeBox marquee={marquee} />
-            <PageHeader title="Trash" description={place.words.description}>
+            <PageHeader title="Trash" description={empty ? undefined : place.words.description}>
                 {plan.going.length > 0 && (
                     <Button
                         variant="outline"
@@ -535,9 +537,7 @@ export function TrashView({
                     </Button>
                 </EmptyState>
             )}
-            {trash.data && rows.length === 0 && !trash.data.unopened && (
-                <EmptyState title="Trash is empty" body={place.words.empty} />
-            )}
+            {empty && <EmptyState title="Trash is empty" body={place.words.empty} />}
             {rows.length > 0 && (
                 <table
                     aria-label={place.words.label}
