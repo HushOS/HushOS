@@ -43,7 +43,9 @@ export type FitPlan = {
 };
 
 /* A family plan: its cost is worked out for the people chosen, from its own prices. */
-export type FitFamilyPlan = Omit<FitPlan, 'cost'> & {
+export type FitFamilyPlan = Omit<FitPlan, 'cost' | 'action'> & {
+    /* Its button, which takes the people chosen on to the checkout. */
+    action?: (people: number) => ReactNode;
     maxMembers: number;
     price: FamilyPrice;
 };
@@ -266,6 +268,7 @@ export function FitPlanner({
         personal: plans,
         family: families.map((plan) => ({
             ...plan,
+            action: plan.action?.(party),
             cost: {
                 amount: familyCost(plan.price, party),
                 currency: plan.price.currency,
@@ -288,11 +291,9 @@ export function FitPlanner({
             : 'More than any plan holds.';
     const ask = 'Tell us how much you need, and we’ll find you a plan.';
     const about = party > 1 ? `About ${amount} for ${peopleWords(party)}.` : `About ${amount}.`;
-    // The dots are the plan it names, or the biggest one when nothing holds it all.
+    // The dots are the plan it names, the biggest one when nothing holds it all, none when empty.
     const room = Number(
-        named?.quotaBytes ??
-            (answer.kind === 'beyond' ? answer.largest?.quotaBytes : plans[0]?.quotaBytes) ??
-            0,
+        named?.quotaBytes ?? (answer.kind === 'beyond' ? answer.largest?.quotaBytes : 0) ?? 0,
     );
     const price = !named
         ? ''
@@ -414,8 +415,8 @@ export function FitPlanner({
                                 {named.action}
                                 <span className="text-pretty">
                                     {answer.kind === 'tight'
-                                        ? 'It’s the smallest plan that holds it, but versions and the trash use room too.'
-                                        : 'The smallest plan that holds it, with room left for versions and the trash.'}
+                                        ? 'Versions and the trash use room too.'
+                                        : 'Leaves at least a tenth for versions and the trash.'}
                                 </span>
                             </>
                         ) : (

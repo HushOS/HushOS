@@ -654,14 +654,17 @@ function PricingPage() {
                                             includedMembers: offer.plan.includedMembers,
                                             interval: offer.plan.interval,
                                         },
-                                        action: buyingFamily ? (
-                                            <FamilyTierAction
-                                                offer={offer}
-                                                signedOut={standing?.kind === 'signed-out'}
-                                                place="planner"
-                                                lead={!live}
-                                            />
-                                        ) : undefined,
+                                        action: buyingFamily
+                                            ? (people: number) => (
+                                                  <FamilyTierAction
+                                                      offer={offer}
+                                                      signedOut={standing?.kind === 'signed-out'}
+                                                      place="planner"
+                                                      lead={!live}
+                                                      people={people}
+                                                  />
+                                              )
+                                            : undefined,
                                     },
                                 ];
                             })}
@@ -756,11 +759,14 @@ function FamilyTierAction({
     signedOut,
     place = 'card',
     lead = false,
+    people,
 }: {
     offer: FamilyOffer;
     signedOut: boolean;
     place?: Place;
     lead?: boolean;
+    /* How many people the planner priced it for. */
+    people?: number;
 }) {
     const className = buttonVariants({
         variant: lead ? 'default' : 'tint',
@@ -770,7 +776,7 @@ function FamilyTierAction({
     return signedOut ? (
         <Link
             to="/register"
-            search={{ plan: offer.plan.id, currency: offer.currency }}
+            search={{ plan: offer.plan.id, currency: offer.currency, people }}
             className={className}
         >
             Start with {offer.name}
@@ -778,7 +784,7 @@ function FamilyTierAction({
     ) : (
         <Link
             to="/app/family"
-            search={{ create: offer.plan.id, currency: offer.currency }}
+            search={{ create: offer.plan.id, currency: offer.currency, people }}
             className={className}
         >
             Choose {offer.name}
@@ -816,8 +822,7 @@ function FamilySection({
                         Storage for up to {maxMembers} people, and folders you share.
                     </h2>
                     <p className="max-w-[40em] text-base leading-relaxed">
-                        Each plan includes {includedMembers} members, and every member can open the
-                        family folders. {FAMILY_POOL_LINE}
+                        Each plan includes {includedMembers} members. {FAMILY_POOL_LINE}
                     </p>
                 </div>
                 <StandingAction

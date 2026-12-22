@@ -316,6 +316,6 @@ export function pricingLede(family: readonly FamilyOffer[]) {
     const same = 'Every plan protects your files the same way.';
     const max = Math.max(0, ...family.map((offer) => offer.plan.maxMembers));
     return family.length
-        ? `${same} Paid plans add space; a family plan covers up to ${max} people, with folders you share.`
+        ? `${same} A family plan covers up to ${max} people, with folders you share.`
         : `${same} Paid plans add space, and nothing else.`;
 }
