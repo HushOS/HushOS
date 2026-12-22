@@ -148,6 +148,58 @@ describe('left, and come back to', () => {
         expect(page.checks[0]!.sent).toMatchObject({ handle: 'maya-3', code: '333333' });
     });
 
+    test('a further email that is refused does not cost the one that was sent', async () => {
+        // The third is on its way when the person leaves; back again, the fourth is one too many.
+        const before = open();
+        void before.flow.sendAgain();
+        before.flow.leave();
+        const page = open();
+        void page.flow.sendAgain();
+        page.emails[0]!.reject(Object.assign(new Error('Too many emails.'), { status: 429 }));
+        await settled();
+        expect(page.now().failed).toBe('Too many emails.');
+        before.emails[0]!.resolve({ message: '', handle: 'maya-3' });
+        await settled();
+        page.enter('333333');
+        expect(page.checks[0]!.sent).toMatchObject({ handle: 'maya-3' });
+    });
+
+    test('an answer older than the one kept is dropped', async () => {
+        const before = open();
+        void before.flow.sendAgain();
+        before.flow.leave();
+        const page = open();
+        void page.flow.sendAgain();
+        page.emails[0]!.resolve({ message: '', handle: 'maya-3' });
+        await settled();
+        before.emails[0]!.resolve({ message: '', handle: 'maya-2' });
+        await settled();
+        page.enter('333333');
+        expect(page.checks[0]!.sent).toMatchObject({ handle: 'maya-3' });
+    });
+
+    test('nor does an old answer reach a new sign-up for the same address', async () => {
+        const before = open();
+        void before.flow.sendAgain();
+        before.flow.leave();
+        rememberSent(joel);
+        const again = { ...maya, intent: { plan: 'plan-2' }, handle: 'maya-9' };
+        rememberSent(again);
+        before.emails[0]!.resolve({ message: '', handle: 'maya-2' });
+        await settled();
+        expect(readSent()).toBe(JSON.stringify(again));
+    });
+
+    test('a late answer brings nothing back once the address is gone, signed out or its link used', async () => {
+        const page = open();
+        void page.flow.sendAgain();
+        sessionStorage.clear();
+        page.emails[0]!.resolve({ message: '', handle: 'maya-2' });
+        await settled();
+        expect(readSent()).toBeNull();
+        expect(page.now().resent).toBe(false);
+    });
+
     test('an email asked for before leaving is the newest until another is asked for', async () => {
         const before = open();
         void before.flow.sendAgain();

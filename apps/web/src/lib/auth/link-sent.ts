@@ -45,7 +45,7 @@ export function dropSent() {
     changed();
 }
 
-export function rememberSent(value: Sent) {
+function store(value: Sent) {
     try {
         sessionStorage.setItem(LINK_SENT_KEY, JSON.stringify(value));
     } catch {
@@ -54,24 +54,38 @@ export function rememberSent(value: Sent) {
     changed();
 }
 
-/*
- * Another email was asked for: call with what is held now, then keep its answer with what this
- * returns. Only the last one asked for is kept, whichever answer comes last and wherever in the
- * tab it was asked: an older email's handle would make the newest code a wrong one.
- */
+/* Emails are numbered as they are asked for; `kept` is the one whose answer is stored. */
 let asked = 0;
-export function askingAgain(from: Sent) {
-    const mine = ++asked;
-    return (to: Sent) => mine === asked && replaceSent(from, to);
+let kept = 0;
+
+/* A sign-up or reset begun: whatever was asked for before it is over. */
+export function rememberSent(value: Sent) {
+    kept = ++asked;
+    store(value);
 }
 
 /*
- * Kept only while this tab still holds `from`: by the time an answer comes the person may have
- * gone on to another address.
+ * Another email was asked for: call with what is held now, then keep its answer with what this
+ * returns. The newest email that was sent is the one kept, whichever answer comes last and
+ * wherever in the tab it was asked: an older one's handle would make the newest code a wrong
+ * one, and a later request that was refused sent nothing to replace it with. Never after the
+ * person went on to another address.
  */
+export function askingAgain(from: Sent) {
+    const mine = ++asked;
+    return (to: Sent) => {
+        const now = sentIn(readSent(), from.purpose);
+        if (mine < kept || now?.email !== from.email) return false;
+        kept = mine;
+        store(to);
+        return true;
+    };
+}
+
+/* Kept only while this tab still holds exactly `from`. */
 export function replaceSent(from: Sent, to: Sent) {
     if (readSent() !== JSON.stringify(from)) return false;
-    rememberSent(to);
+    store(to);
     return true;
 }
 
