@@ -2585,7 +2585,7 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
-#### What a link allows (`20261222004244_link_roles`)
+#### What a link allows (`20261222021246_link_roles`)
 
 - Adds `role` to `drive_links`, `viewer` for every row there is, and a check that it is `viewer` or `editor`. Nothing is rewritten; the `ALTER`s hold an exclusive lock on the table while the check reads it once. It waits at most five seconds for the lock (`lock_timeout`). Run it again if it fails.
 - Every link stays a view link: no route makes another kind. The previous release never reads the column, and its links are view links by the default. Rolling back can leave it.
