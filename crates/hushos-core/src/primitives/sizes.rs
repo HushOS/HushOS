@@ -53,7 +53,7 @@ const fn sealed(payload: usize) -> usize {
 
 /// The hybrid seal (shares.rs): an ephemeral X25519 key, the KEM's ciphertext,
 /// the sealed payload, the sealer's signature.
-const fn hybrid_seal(kem: &MlKem, payload: usize, signature: usize) -> usize {
+pub(crate) const fn hybrid_seal(kem: &MlKem, payload: usize, signature: usize) -> usize {
     X25519_BYTES + kem.ciphertext + sealed(payload) + signature
 }
 
@@ -79,10 +79,20 @@ pub(crate) const fn hybrid_seal_65(payload: usize) -> usize {
 /// Share suite 4, the only one written or opened.
 pub(crate) const SHARE_4: usize = hybrid_seal_65(KEY_BYTES);
 
+/// Share suite 5 (docs/identity-v3-design.md 3), by the sender's ML-DSA key and the recipient's ML-KEM key.
+/// Apart from the suites of `share` in the table until the database's columns take these lengths.
+#[cfg(test)]
+pub(crate) const SHARE_5_87_1024: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES, IDENTITY_3_SIGNATURE);
+#[cfg(test)]
+pub(crate) const SHARE_5_87_768: usize = hybrid_seal(&ML_KEM_768, KEY_BYTES, IDENTITY_3_SIGNATURE);
+#[cfg(test)]
+pub(crate) const SHARE_5_65_1024: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES, IDENTITY_2_SIGNATURE);
+
 /// Report key envelopes: the node key and the context's digest. 1 is a libsodium sealed box, opened by the web alone.
 #[cfg(test)]
 pub(crate) const REPORT_1: usize = X25519_BYTES + TAG_BYTES + KEY_BYTES + DIGEST_BYTES;
 pub(crate) const REPORT_2: usize = hybrid_seal(&ML_KEM_768, KEY_BYTES + DIGEST_BYTES, 0);
+pub(crate) const REPORT_3: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_BYTES, 0);
 
 /// A node's or a link's key under another key, and an origin's opening key.
 pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
@@ -151,6 +161,12 @@ mod tests {
                     "4": SHARE_4,
                 },
                 "report": { "1": REPORT_1, "2": REPORT_2 },
+                "shareV5": {
+                    "87-1024": SHARE_5_87_1024,
+                    "87-768": SHARE_5_87_768,
+                    "65-1024": SHARE_5_65_1024,
+                },
+                "reportV3": REPORT_3,
                 "keyEnvelope": KEY_ENVELOPE,
                 "versionEnvelope": { "1": KEY_ENVELOPE, "2": VERSION_ENVELOPE, "3": VERSION_ENVELOPE },
                 "photo": { "1": PHOTO_1 },

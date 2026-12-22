@@ -57,6 +57,7 @@
         "fixtures:look": "bun scripts/look-cases.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/look-cases.json",
         "fixtures:device-approval": "bun scripts/device-approval-fixtures.ts",
         "fixtures:identity-v3": "bun scripts/identity-v3-fixtures.ts",
+        "fixtures:seals-v3": "bun scripts/seals-v3-fixtures.ts",
         "fixtures:groups": "bun scripts/group-fixtures.ts && bun scripts/area-ledger-fixtures.ts && bun scripts/join-fixtures.ts && bun scripts/roster-call-fixtures.ts && bun scripts/invitation-fixtures.ts && bun scripts/family-sharing-fixtures.ts && bun scripts/family-share-repair-fixtures.ts && cd ../.. && bun --bun oxfmt --write crates/hushos-core/fixtures/family-share-repair.json",
         "fuzz": "bun fuzz/run.ts",
         "fuzz:seeds": "bun fuzz/seeds.ts",

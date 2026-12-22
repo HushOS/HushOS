@@ -91,7 +91,7 @@ fn share_message(ctx: &ShareContext, sealed: &[u8]) -> CoreResult<Vec<u8>> {
 }
 
 /* Raw X25519, refusing a low-order key whose agreement says nothing. */
-fn agree(my_private: &[u8], their_public: &[u8]) -> CoreResult<Zeroizing<[u8; 32]>> {
+pub(crate) fn agree(my_private: &[u8], their_public: &[u8]) -> CoreResult<Zeroizing<[u8; 32]>> {
     let public: [u8; 32] = their_public.try_into().map_err(|_| input("Invalid identity key."))?;
     let secret =
         Zeroizing::new(<[u8; 32]>::try_from(my_private).map_err(|_| input("Invalid identity key."))?);
@@ -103,7 +103,7 @@ fn agree(my_private: &[u8], their_public: &[u8]) -> CoreResult<Zeroizing<[u8; 32
 }
 
 /* HKDF(salt = SHA-256(kemCt || eph || recipientPublic), ikm = dh || kemSs, info of the envelope's kind) */
-fn hybrid_seal_key(
+pub(crate) fn hybrid_seal_key(
     dh: &[u8],
     kem_secret: &[u8],
     kem_ciphertext: &[u8],
@@ -164,6 +164,10 @@ pub(crate) fn seal_hybrid(
 ) -> CoreResult<Vec<u8>> {
     if sealer.ml_dsa_seed.len() != ML_DSA_SEED_BYTES {
         return Err(input("Your keys need upgrading first. Unlock again and retry."));
+    }
+    // A version 3 identity's seeds are as long: signed here, it would be by an ML-DSA-65 key nobody has.
+    if sealer.identity_version > 2 {
+        return Err(input("Invalid identity key."));
     }
     expect_len("identity public key", recipient_public_key, 32)
         .map_err(|_| input("Invalid identity key."))?;

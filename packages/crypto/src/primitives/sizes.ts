@@ -108,6 +108,17 @@ export const SIZES = {
         1: X25519 + TAG + KEY + DIGEST,
         2: hybridSealLength(ML_KEM_768, KEY + DIGEST, 0),
     },
+    /*
+     * Share suite 5 (docs/identity-v3-design.md 3), by the sender's ML-DSA key and the recipient's ML-KEM key: every pair
+     * with at least one of the two on identity version 3. Apart from `share` above until the database's columns take
+     * these lengths, because its checks hold every row of that table; the same goes for report suite 3.
+     */
+    shareV5: {
+        '87-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_87)),
+        '87-768': hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_87)),
+        '65-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_65)),
+    },
+    reportV3: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
     /* A node's or a link's key under another key, and an origin's opening key. */
     keyEnvelope: sealed(KEY),
     /* A version's envelope by content suite: the content key, and from suite 2 on the file's size (8) and its thumbnail's (4). */

@@ -9,6 +9,7 @@ pub(crate) mod ids;
 mod kem_acvp;
 pub(crate) mod pq;
 pub(crate) mod pq_v3;
+pub(crate) mod sealing_v3;
 pub(crate) mod signatures;
 pub(crate) mod signatures_v3;
 pub(crate) mod sizes;
