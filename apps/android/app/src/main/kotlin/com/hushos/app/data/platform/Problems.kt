@@ -14,11 +14,17 @@ import com.hushos.app.data.drive.Unreachable
  * Nothing in it is an exception's own text: that is written for developers (a core error, a parser,
  * "The coroutine was canceled because it left the composition") and goes to the log, never on screen.
  */
-data class Problem(val title: String, val body: String)
+data class Problem(val title: String, val body: String, val way: Way? = null) {
+    /* What the alert's button does, when it isn't only OK. */
+    enum class Way { UPDATE, BROWSER }
+}
 
 object Problems {
     const val OFFLINE = "We couldn’t reach HushOS. Check your connection, then try again."
     const val SERVER = "Something went wrong on HushOS. Try again in a moment."
+    /* The server no longer serves this version (426): as on iPhone (AppUpdate). The person stays signed in. */
+    const val UPDATE = "Update HushOS to keep using it."
+    const val TOO_OLD = "Newer versions need Android 11. Use HushOS in your browser instead."
     const val ROOM = "This doesn’t fit in your storage. Free up space to upload it."
     /* The server's own words for a 409 `rotating` (packages/drive/src/server.ts), as the web says them. */
     const val KEY_CHANGE = "HushOS is finishing a key change for this folder. Try again in a moment."
@@ -36,6 +42,7 @@ object Problems {
             // A write refused because this drive couldn't be brought up to date: its own sentence, which says nothing changed.
             error is com.hushos.app.data.drive.NotCaughtUp -> raw?.let { Problem("That didn’t work", it) } ?: GENERIC
             error is ApiError -> when {
+                error.status == 426 -> outdated()
                 error.status == 404 || error.status == 410 -> GONE
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)
                 error.status == 403 -> Problem("You can’t do that here", "You don’t have permission for this. Ask whoever shared it.")
@@ -62,6 +69,10 @@ object Problems {
      * app's own sentence, or the server's chosen by signIn, so it is said as written.
      */
     fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.body }
+
+    /* Newer versions than this one need Android 11 (docs/phone-lock-design.md): on Android 10 the store has nothing to offer, and the web still works. */
+    fun outdated(sdk: Int = android.os.Build.VERSION.SDK_INT): Problem =
+        if (sdk < 30) Problem("This phone is too old", TOO_OLD, Problem.Way.BROWSER) else Problem("Update HushOS", UPDATE, Problem.Way.UPDATE)
 
     private val GONE = Problem("It’s no longer here", "It was moved, deleted, or isn’t shared with you any more.")
     private val GENERIC = Problem("That didn’t work", "Try again. If it keeps happening, sign out and back in.")

@@ -2379,7 +2379,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * A link the website should finish, in the phone's browser by name: an ordinary view of it would come back here,
      * since the app claims its path. A Custom Tab when no browser can be named.
      */
-    private fun openInBrowser(url: String) {
+    fun openInBrowser(url: String) {
         val uri = android.net.Uri.parse(url)
         val pm = context.packageManager
         val probe = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com")).addCategory(android.content.Intent.CATEGORY_BROWSABLE)
@@ -2391,6 +2391,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return
         }
         runCatching { androidx.browser.customtabs.CustomTabsIntent.Builder().build().apply { intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }.launchUrl(context, uri) }
+    }
+
+    /* HushOS's own page in Google Play, which shows Update; the browser where there is no Play. */
+    fun openStore() {
+        val page = android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.hushos.app")
+        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, page).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
     /* The token of the sign-up link last opened: the same link opened again doesn't spend it twice (openSignupLink). */

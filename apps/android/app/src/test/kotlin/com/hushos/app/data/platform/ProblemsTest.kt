@@ -43,6 +43,17 @@ class ProblemsTest {
             Problems.say(com.hushos.app.data.drive.NotCaughtUp(ApiError(503, "Service unavailable")), "This didn’t finish."))
     }
 
+    /* Fails if a version the server no longer serves is told to sign out and back in, or a phone that can't update is sent to the store. */
+    @Test
+    fun aVersionNoLongerServedIsToldWhatHelps() {
+        val refused = ApiError(426, "Update android to version 9.0.0 or later to keep using Drive.", "unsupported")
+        assertEquals(Problems.outdated(), Problems.of(refused))
+        assertEquals(Problem("Update HushOS", Problems.UPDATE, Problem.Way.UPDATE), Problems.outdated(sdk = 30))
+        assertEquals(Problem("This phone is too old", Problems.TOO_OLD, Problem.Way.BROWSER), Problems.outdated(sdk = 29))
+        // Under a transfer that stopped for it.
+        assertFalse(Problems.say(refused, "The transfer failed.") == "The transfer failed.")
+    }
+
     @Test
     fun aGoneItemAndAServerFaultEachHaveTheirOwnWords() {
         assertEquals("It’s no longer here", Problems.of(NotFound("This item no longer exists.")).title)

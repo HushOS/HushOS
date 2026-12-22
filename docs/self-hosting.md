@@ -1734,7 +1734,8 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 
 - Format: `web/1.0.0,ios/1.0.0,android/1.0.0`.
 - Every Drive request carries `HushOS-Client: name/version`.
-- A client below its minimum is refused with 426 and told to update. The web app tells the person to reload.
+- A client below its minimum is refused with 426 and told to update. The web app tells the person to reload. Nobody is signed out, and a phone's kept files still open.
+- **Before raising a phone's minimum:** what waits to upload on a phone below it waits for the update. A phone too old for the update can never send it.
 - Clients from before 1.0.0 sent a protocol number (`ios/3`). They count as older than any product-version minimum.
 - Clients with no entry are served whatever their version.
 - Whole-number minimums written before 1.0.0 (`web/3`) still work as they did for those old clients, and every product-version client passes them. The server logs a deprecation warning at startup: replace them with product versions.

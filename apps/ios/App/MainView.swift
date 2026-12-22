@@ -234,7 +234,13 @@ struct MainView: View {
                 .alert("That page is only on the web.", isPresented: $webOnly) {
                     Button("OK", role: .cancel) {}
                 }
-                .alert("That didn’t work", isPresented: Binding(get: { store.error != nil && store.error != DriveStore.sessionEnded }, set: { if !$0 { store.error = nil } })) {
+                .alert("Update HushOS", isPresented: Binding(get: { store.error == AppUpdate.words }, set: { if !$0 { store.error = nil } })) {
+                    Button("Not now", role: .cancel) { store.error = nil }
+                    Button("Update") { store.error = nil; UIApplication.shared.open(AppUpdate.store) }
+                } message: {
+                    Text(AppUpdate.words)
+                }
+                .alert("That didn’t work", isPresented: Binding(get: { store.error != nil && store.error != DriveStore.sessionEnded && store.error != AppUpdate.words }, set: { if !$0 { store.error = nil } })) {
                     Button("OK") { store.error = nil }
                 } message: {
                     Text(store.error ?? "")

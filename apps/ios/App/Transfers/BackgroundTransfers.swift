@@ -913,6 +913,9 @@ final class BackgroundTransfers {
     }
 
     private func fail(_ id: UUID, _ error: Error) {
+        // This version is no longer served: it waits where it was for the updated app. A sealed upload has only its parts
+        // left, which a failure deletes, and they may be the only copy. Not counted, so nothing asks again every half minute.
+        if AppUpdate.needed(error) { return }
         // No network yet: stays where it was, for the next pass. So does a late 401 of a session no longer in use (the
         // same account signed in again), and a 401 that only suspended the session: the transfer is this account's, and the
         // next pass that has a session in use runs it.
