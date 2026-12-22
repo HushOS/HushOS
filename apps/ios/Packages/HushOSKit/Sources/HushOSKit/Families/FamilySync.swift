@@ -255,6 +255,16 @@ public actor FamilySync: FamilyJudge {
     var vouched: [String: Bool] = [:]
     /* Each family's chain as this process last committed it. */
     private var chains: [String: AcceptedRosters] = [:]
+    /* Families whose departures this device is marking left now (finishDepartures), in their turn. */
+    var finishing: Set<String> = []
+    /*
+     * The family folders the chain this process last committed lists as live (every listed folder less its tombstones),
+     * lowercase: what marking someone left gives new keys, as the core reads them.
+     */
+    func liveAreas(_ groupId: String) -> [String] {
+        guard let chain = chains[groupId] else { return [] }
+        return Set(chain.areaKeys().keys).subtracting(chain.retiredAreas()).map { $0.lowercased() }.sorted()
+    }
     /* Families whose last refusal was a fork (lowercase): a later refusal keeps the core's fork. A commit clears it. */
     private var forked: Set<String> = []
     /*

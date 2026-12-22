@@ -431,7 +431,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - `deleteFolder` (route 30, `area_delete_body`).
 - `createFolder`: [New family folder](../../../docs/families-clients.md#new-family-folder), its ML-KEM keys from `stageCall`.
 - `replaceKeys` (route 24) and `markDepartedLeft`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
-- `runDue` runs on a manager's open, after `resumeOutbox`:
+- `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft` or `due.rotations` (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of landing):
     1. `due.markLeft`;
     2. `due.rotations`;
     3. `repairPreviousRoots` (route 28, `previous_root_repair`, from route 25's root).

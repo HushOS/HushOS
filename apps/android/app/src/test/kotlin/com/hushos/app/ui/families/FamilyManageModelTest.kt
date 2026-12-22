@@ -120,6 +120,32 @@ class FamilyManageModelTest {
     }
 
     /*
+     * Someone who was let in leaves on their own device: the next check of the family (the app open anywhere, no family page)
+     * marks them left and gives the folder new keys, once. Fails if it waits for a manager to open the family's page, or
+     * goes on replacing keys at every check of a server that still names them.
+     */
+    @Test
+    fun aFamilyCheckFinishesALeavingWithoutThePage() {
+        val grace = family.pendingRows.map(PendingPerson::from).single()
+        assertEquals(LetIn.Landed, host.vault.families.letIn(family.summary, grace))
+        family.dueMarkLeft = listOf(grace.userId.lowercase())
+        settled { model.refreshFamilies(force = true) }
+        val calls = family.rotatingCalls.map { it.first }
+        assertEquals(listOf("rosters"), calls)
+        assertTrue(family.dueMarkLeft.isEmpty())
+        family.dueRotations = listOf(family.workspaceId)
+        settled { model.refreshFamilies(force = true) }
+        assertEquals("new keys again right after", calls, family.rotatingCalls.map { it.first })
+        assertEquals(emptyList<String>(), host.read())
+    }
+
+    /* `work`, then everything it left running in the families' scope. */
+    private fun settled(work: suspend () -> Unit) = runBlocking {
+        work()
+        kotlinx.coroutines.withTimeout(20_000) { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() } }
+    }
+
+    /*
      * At the page's open, what the kept sends came to is said: an entry this phone can no longer open (sealed before a
      * master-key change) is deleted and said lost, in the web's words; a kept Let them in the server refuses says why,
      * naming the person. Both reach the person, one after the other, through the app's single notice. Fails if either is

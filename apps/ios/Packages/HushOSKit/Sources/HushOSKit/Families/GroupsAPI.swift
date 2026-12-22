@@ -105,8 +105,8 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         public let limit: Int
     }
     /*
-     * Route 3's due work, of which the phone reads the grants owed (any member holding a folder's key fills them) and who
-     * has left without the member list saying so yet (marked left on the web or Android).
+     * Route 3's due work: the grants owed (any member holding a folder's key fills them) and, told to managers only, who
+     * has left without the member list saying so yet and the folders owed new keys (FamilyDue.swift).
      */
     public struct Due: Codable, Sendable, Equatable {
         public struct Owed: Codable, Sendable, Equatable {
@@ -115,6 +115,7 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         }
         public let grants: [Owed]?
         public let markLeft: [String]?
+        public var rotations: [String]? = nil
     }
     /* The member list's version as the server has it now. */
     public struct Head: Codable, Sendable, Equatable {

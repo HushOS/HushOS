@@ -559,6 +559,19 @@ extension FamilySync {
                     try await drop(.stale, route)
                     await syncInTurn(groupId)
                     return .stale
+                case .membershipMoved where answer.code == "left-due":
+                    // Someone left and isn't marked left yet: this manager's device does that now, and the change is made again
+                    // over it by whoever asked for it, as over any other change that landed first.
+                    try await drop(.stale, route)
+                    // Being done already: this is the marking itself, overtaken by one more leaving, or a call kept from before.
+                    if finishing.contains(groupId) { return .stale }
+                    switch try await finishDepartures(groupId) {
+                    case nil: return .stale
+                    case .wiped?: return .wiped
+                    // This call is gone, so neither is said as kept.
+                    case .pending(let words)?, .refused(let words)?: return .refused(words)
+                    default: return .stale
+                    }
                 case .membershipMoved:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
                     try await drop(end, route)

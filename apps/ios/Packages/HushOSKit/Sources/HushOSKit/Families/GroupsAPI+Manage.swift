@@ -244,7 +244,7 @@ extension GroupsAPI {
             guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
             (path, method) = (try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/rotations", "POST")
         case .rosters:
-            // Route 7: a roster that changes no entry, such as the family's settings (docs/family-sharing-design.md 1).
+            // Route 7: the family's settings (docs/family-sharing-design.md 1), and the departed marked left.
             (path, method) = (try groupPath(groupId) + "/rosters", "POST")
         case .delete(let workspaceId):
             guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
@@ -253,6 +253,16 @@ extension GroupsAPI {
             return CallAnswer(status: 400, code: "unsupported")
         }
         return try await answer(method, path, body: Data(body.utf8))
+    }
+
+    /* 28: a folder's previous top-folder key that opens with its current key, for the run `rotationId` that walks it. */
+    func putPreviousRoot(_ groupId: String, workspaceId: String, rotationId: String, envelope: Data) async throws {
+        guard FamilyRecords.valid(workspaceId.lowercased()), FamilyRecords.valid(rotationId.lowercased()) else {
+            throw GroupsAPIError(status: 400, code: "invalid", message: "Please try again.")
+        }
+        struct Reply: Decodable {}
+        _ = try await call("PUT", try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/previous-root",
+                           body: ["rotationId": rotationId, "previousRootKeyEnvelope": base64urlEncode(bytes: envelope)], as: Reply.self)
     }
 
     /* 22: a folder's owed grants, as the core made them. */

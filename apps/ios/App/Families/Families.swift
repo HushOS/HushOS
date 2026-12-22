@@ -122,6 +122,9 @@ extension DriveStore {
         // The family folders' rows in search and Recent were the ended session's index: the new vault indexes them again.
         dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
         familySyncing = []
+        dueRunning = []
+        dueLanded = [:]
+        dueSaid = []
         familyBook.reset()
         familyCheckedAt = [:]
         familyToOpen = nil
@@ -954,13 +957,16 @@ extension DriveStore {
     /*
      * After a family check (`rekeyDueItems`): on a manager's device, items whose share or link ended get new keys
      * (docs/family-sharing-design.md 4), each writable folder's in turn; on every member's, an item's key change it
-     * started goes on, and each folder's list of shares is read, so what is on it now outlives whoever made it. One pass
+     * started goes on, and each folder's list of shares is read, so what is on it now outlives whoever made it. Before all
+     * of that, a manager's phone finishes what someone who left leaves to do (`finishDue`). One pass
      * per family at a time; asked for while one runs, the latest runs after it (FamilyPasses).
      */
     func startRekeys(_ view: FamilyView, summary: GroupSummary, session: Session) {
         // Removals from a folder's list an earlier end still owes, for anyone (FamilySharesPending).
         FamilySync.taskOutsidePass { [vault] in _ = try? await vault.retryPendingRemovals(view) }
         familyPasses.ask(summary.id, while: { [weak self] in self?.current(session) ?? false }) { [self] in
+            // Something landed: the family was read again, and that check asked for the rest.
+            guard await !finishDue(view, summary: summary, session: session), current(session) else { return }
             let done: [String: [FamilyRekey]]?
             do {
                 done = try await inFamily(session) { families in try await families.rekeyDueItems(view) }
@@ -975,6 +981,34 @@ extension DriveStore {
                 await refreshFamily(summary, session: session)
             }
         }
+    }
+
+    /*
+     * What is due in the family (`FamilySync.runDue`), after a check that found any: the departed marked left, folders
+     * given the new keys they are owed. Quiet but for a refusal, said once a session; what got no answer goes on at the
+     * next check. Whether something landed, the family read again.
+     */
+    private func finishDue(_ view: HushOSKit.FamilyView, summary: GroupSummary, session: Session) async -> Bool {
+        let groupId = summary.id
+        // Just done: a server still saying so is asked again at a later check, never key change after key change.
+        if let at = dueLanded[groupId], Date().timeIntervalSince(at) < 30 { return false }
+        let detail = familyDetails[groupId]
+        guard (try? await inFamily(session) { await $0.hasDue(view, detail) }) == true, current(session) else { return false }
+        dueRunning.insert(groupId)
+        defer { if current(session) { dueRunning.remove(groupId) } }
+        var landed = false
+        do {
+            guard let done = try await inFamily(session, { try await $0.runDue(summary) }), current(session) else { return false }
+            for words in done.said where dueSaid.insert(words).inserted { manageNotices.untilRead(words) }
+            landed = done.changed
+        } catch {
+            if endsSession(error) { report(error) }
+        }
+        await sayKeptEnds(session)
+        guard landed, current(session) else { return false }
+        dueLanded[groupId] = Date()
+        await refreshFamily(summary, session: session)
+        return true
     }
 
     /* Why a walk stopped, in the web's words. */
@@ -1312,6 +1346,7 @@ struct FamilyPage: View {
             // The join screen takes the page's place (body).
             EmptyView()
         case .accepted(let view):
+            departures
             keyChanges(view)
             if view.ownEntryWrong {
                 // The web's words (family-page.tsx), in the warning colours.
@@ -1337,6 +1372,20 @@ struct FamilyPage: View {
             }
         case nil:
             EmptyView()
+        }
+    }
+
+    /* Someone left (or their account went) and isn't marked left yet: a manager's phone finishes it. Named whatever their state now, as route 3 does. */
+    @ViewBuilder private var departures: some View {
+        let detail = store.familyDetails[groupId]
+        let gone = detail?.due?.markLeft ?? []
+        if store.manages(groupId), !gone.isEmpty {
+            let who = gone.map { id in detail?.members.first { $0.userId.lowercased() == id.lowercased() }.map { firstName($0.name) } ?? "Someone" }
+            let names = who.count > 1 ? who.dropLast().joined(separator: ", ") + " and " + who.last! : who[0]
+            notice(title: "\(names) left the family. A manager needs to finish that before anyone can join or roles change.",
+                   message: store.dueRunning.contains(groupId) ? "HushOS is finishing it on this device now."
+                       : "HushOS finishes it on this device the next time it checks the family.",
+                   danger: false) { EmptyView() }
         }
     }
 

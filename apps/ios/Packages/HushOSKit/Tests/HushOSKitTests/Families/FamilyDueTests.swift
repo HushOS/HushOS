@@ -1,0 +1,258 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * A manager's phone finishes what someone who left leaves to do (Android's runDue, the web's removal.ts), against the stub
+ * server with real member lists and the core's ledger: they are marked left, every folder gets new keys they aren't given,
+ * and the family can be changed again on the same phone.
+ */
+extension OnFakeDrive {
+    @Suite struct FamilyDueTests {
+        typealias Managed = FamilyManageTests.Managed
+
+        /* Grace was let in, then left on her own device: route 3 names her, the member list still has her active. */
+        private static func left() async throws -> Managed {
+            let m = try await FamilyManageTests.managed()
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            m.server.lock.withLock {
+                m.server.manage.landsKeys = true
+                m.server.manage.callBodies = []
+                m.server.departed = [m.grace.userId.lowercased()]
+                m.server.dueMarkLeft = [m.grace.userId.lowercased()]
+            }
+            return m
+        }
+
+        private static func due(_ m: Managed, on phone: FamilyFixture.Phone? = nil) async throws -> FamilySync.DueDone {
+            let phone = phone ?? m.phone
+            return try await FamilyManageTests.quickly { try await phone.sync.runDue(m.summary) }
+        }
+
+        private static func marked(_ m: Managed) throws -> [String] {
+            try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.filter { $0.status == .left }.map { $0.userId.lowercased() }.sorted()
+        }
+
+        private static func length(_ m: Managed) -> Int { m.server.lock.withLock { m.server.chain.count } }
+
+        private static func calls(_ m: Managed) throws -> [[String: Any]] {
+            try m.server.callBodies.map { try #require(try JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        }
+
+        private static func view(_ m: Managed, on phone: FamilyFixture.Phone? = nil) async throws -> FamilyView {
+            guard case .accepted(let view) = await (phone ?? m.phone).sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+            return view
+        }
+
+        private static func script(_ m: Managed, _ answers: [@Sendable () -> (Int, Any)?]) {
+            m.server.lock.withLock { m.server.manage.rosterAnswers = answers }
+        }
+
+        private static let noAnswer: @Sendable () -> (Int, Any)? = { (503, ["message": "HushOS is temporarily unavailable."]) }
+
+        private static func person(_ m: Managed, _ email: String, _ name: String) async throws -> FamilyPerson {
+            let person = try await onLargeStack { try FamilyPerson() }
+            m.server.waiting(person, email: email, name: name)
+            return person
+        }
+
+        /*
+         * One call marks her left and gives the folder new keys, which go to everyone but her; the folder opens under them
+         * here, and nothing is due or kept after. Fails if she stays on the list, is given the new key, or keeps the old one
+         * in use.
+         */
+        @Test func someoneWhoLeftIsMarkedLeftAndEveryFolderGetsNewKeys() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let grace = m.grace.userId.lowercased()
+            #expect(await m.phone.sync.hasDue(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            #expect(try Self.marked(m) == [grace])
+            let calls = try Self.calls(m)
+            try #require(calls.count == 1)
+            #expect((calls[0]["rotations"] as? [[String: Any]])?.map { $0["workspaceId"] as? String } == [m.family.workspaceId.lowercased()])
+            let given = (calls[0]["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
+            #expect(!given.isEmpty && !given.contains(grace), "she was given the new key")
+            let view = try await Self.view(m)
+            #expect(view.areas.first?.opened == true && view.areas.first?.rootListed == true)
+            #expect(try m.kept.isEmpty)
+            #expect(await !m.phone.sync.hasDue(view, try await m.phone.sync.members(m.family.groupId)))
+        }
+
+        /*
+         * Let them in, asked for while someone's leaving waits: this phone finishes the leaving first, then lets them in, and a
+         * role changes after it. Fails if a manager is told "A manager needs to finish that", or the admission is lost.
+         */
+        @Test func lettingSomeoneInFinishesTheLeavingFirst() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let henry = try await Self.person(m, "henry@example.com", "Henry Vale")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == henry.userId.lowercased() })
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+            #expect(try Self.marked(m) == [m.grace.userId.lowercased()])
+            let members = try await Self.view(m).members
+            #expect(members.contains { $0.userId.lowercased() == henry.userId.lowercased() })
+            #expect(try m.kept.isEmpty)
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+        }
+
+        /*
+         * Another manager's device marks her left first: this one reads the family again and says nothing. Fails if the one who
+         * lost is told a refusal, or marks her again over it.
+         */
+        @Test func anotherManagersMarkingFirstIsQuiet() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, m.grace.userId.lowercased())
+            Self.script(m, [{
+                _ = try? server.replaceKeys(leaving: grace)
+                server.lock.withLock { server.dueMarkLeft = [] }
+                return (409, ["code": "stale", "message": "Another change to the family landed first."])
+            }])
+            let before = Self.length(m)
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            #expect(Self.length(m) == before + 1)
+            #expect(try Self.marked(m) == [grace])
+            #expect(try Self.calls(m).count == 1 && m.kept.isEmpty)
+        }
+
+        /*
+         * Stopped anywhere: before it was sent, with no answer, or landed with its answer lost. The next process carries on from
+         * the one kept call. Fails if a second list marking her is signed beside the first, or the leaving never ends.
+         */
+        @Test(arguments: ["before sending", "no answer", "answer lost"])
+        func aMarkingStoppedPartWayIsCarriedOn(how: String) async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let before = Self.length(m)
+            let server = m.server
+            switch how {
+            case "before sending":
+                struct Stopped: Error {}
+                await #expect(throws: Stopped.self) { try await FamilySync.$afterKeeping.withValue({ throw Stopped() }) { try await Self.due(m) } }
+            case "no answer":
+                Self.script(m, Array(repeating: Self.noAnswer, count: 12))
+                #expect(try await Self.due(m) == FamilySync.DueDone())
+            default:
+                Self.script(m, [{
+                    server.lock.withLock {
+                        let sent = (try? JSONSerialization.jsonObject(with: server.manage.rosterCalls.last ?? Data())) as? [String: Any] ?? [:]
+                        _ = server.apply(sent, userId: "")
+                    }
+                    return Self.noAnswer()
+                }] + Array(repeating: Self.noAnswer, count: 12))
+                _ = try await Self.due(m)
+            }
+            Self.script(m, [])
+            let next = try await m.family.phone(server, records: m.phone.records, guards: m.phone.guards)
+            defer { next.done() }
+            _ = try await Self.view(m, on: next)
+            #expect(try await Self.due(m, on: next).said.isEmpty)
+            #expect(try Self.marked(m) == [m.grace.userId.lowercased()])
+            #expect(Self.length(m) == before + 1, "marked by more than one list")
+            #expect(Set(try Self.calls(m).map { try JSONSerialization.data(withJSONObject: $0["roster"] ?? [:], options: .sortedKeys) }).count == 1, "signed again beside the kept one")
+            #expect(try m.kept.isEmpty)
+        }
+
+        /*
+         * Someone else leaves while the first is being marked: the server refuses a list that marks only one, and both are
+         * marked on the next. Fails if the phone stops at its own refusal and tells the manager a manager is needed.
+         */
+        @Test func oneMoreLeavingMeanwhileIsMarkedToo() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, m.grace.userId.lowercased())
+            server.lock.withLock { server.dueMarkLeft = [] }
+            let henry = try await Self.person(m, "henry@example.com", "Henry Vale")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == henry.userId.lowercased() })
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+            let both = [grace, henry.userId.lowercased()].sorted()
+            server.lock.withLock { server.dueMarkLeft = [grace] }
+            Self.script(m, [{ server.lock.withLock { server.dueMarkLeft = both }; return nil }])
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            #expect(try Self.marked(m) == both)
+        }
+
+        /*
+         * A folder deleted from the family owes nobody new keys: only the live ones are gathered. Fails if a deleted folder is
+         * asked for, which the server no longer serves, and the leaving can never be finished.
+         */
+        @Test func aDeletedFolderIsNotGathered() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let grace = m.grace.userId.lowercased()
+            m.server.lock.withLock { m.server.dueMarkLeft = [] }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.deleteFolder(m.summary, workspaceId: m.family.workspaceId) } == .landed)
+            m.server.lock.withLock { m.server.dueMarkLeft = [grace] }
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            #expect(try Self.marked(m) == [grace])
+            #expect((try Self.calls(m).last?["rotations"] as? [Any])?.isEmpty != false)
+        }
+
+        /*
+         * A refusal is said while someone is still due, and not once somebody else finished it. Fails if a phone that can't
+         * finish it is silent, or one that needn't says so.
+         */
+        @Test(arguments: [true, false]) func aRefusalIsSaidOnlyWhileItIsStillDue(stillDue: Bool) async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            let server = m.server
+            Self.script(m, [{
+                if !stillDue { server.lock.withLock { server.dueMarkLeft = [] } }
+                return (400, ["code": "invalid", "message": "The change was refused.", "data": ["reason": "roster-chain"]])
+            }])
+            let done = try await Self.due(m)
+            #expect(done.said.isEmpty == !stillDue)
+            #expect(try m.kept.isEmpty)
+        }
+
+        /*
+         * A folder owed new keys (a share or link stopped in it) gets them once. Fails if a manager's phone leaves it to another
+         * device, or goes on replacing keys the server no longer asks for.
+         */
+        @Test func aFolderOwedNewKeysGetsThemOnce() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            m.server.lock.withLock { m.server.manage.landsKeys = true; m.server.dueRotations = [m.family.workspaceId] }
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+            #expect(m.server.lock.withLock { m.server.manage.areaRotationCalls.count } == 1)
+            #expect(try await Self.view(m).areas.first?.opened == true)
+        }
+
+        /*
+         * The server serves a previous top-folder key that doesn't open while the walk runs: put again for that run, from the key
+         * this phone held itself, and asked for no more. Fails if someone given only the new key can't read what the walk hasn't
+         * reached, or the phone puts it again at every check.
+         */
+        @Test func aPreviousTopFolderKeyThatDoesNotOpenIsPutAgain() async throws {
+            let m = try await Self.left()
+            defer { m.phone.done() }
+            #expect(try await Self.due(m).changed)
+            let (server, root) = (m.server, m.family.rootId)
+            let good = try #require(server.node(root)?.prevKeyEnvelope)
+            let run = try #require(server.lock.withLock { server.rotations.runs[root]?.id })
+            let junk = base64urlEncode(bytes: Data(repeating: 7, count: try base64urlDecode(value: good).count))
+            server.lock.withLock { server.change(root) { $0["prevKeyEnvelope"] = junk } }
+            #expect(await m.phone.sync.hasDue(try await Self.view(m), nil))
+            _ = try await Self.due(m)
+            #expect(server.lock.withLock { server.manage.previousRoots } == [run])
+            #expect(server.node(root)?.prevKeyEnvelope != junk)
+            #expect(await !m.phone.sync.hasDue(try await Self.view(m), nil), "still doesn't open")
+        }
+
+        /* Someone who doesn't manage the family has nothing due, whatever a server names. Fails if a member's phone signs lists. */
+        @Test func aPlainMemberHasNothingDue() async throws {
+            let family = try await onLargeStack { try FamilyFixture() }
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted(let view) = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            server.lock.withLock { server.dueMarkLeft = [family.creator.userId.lowercased()]; server.dueRotations = [family.workspaceId] }
+            #expect(await !phone.sync.hasDue(view, try await phone.sync.members(family.groupId)))
+            #expect(try await phone.sync.runDue(family.summary).changed == false)
+            #expect(server.callBodies.isEmpty)
+        }
+    }
+}

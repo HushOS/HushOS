@@ -1259,6 +1259,8 @@ final class FamilyServer: @unchecked Sendable {
     var dueGrants: [[String: String]] = []
     /* Who left without the member list saying so yet (route 3's `due.markLeft`). */
     var dueMarkLeft: [String] = []
+    /* The folders a manager owes new keys (route 3's `due.rotations`). */
+    var dueRotations: [String] = []
     /* People who left, whom route 3 no longer lists as active whatever the member list still says. */
     var departed: Set<String> = []
     /* Runs as route 3 is asked (counted from 1), before it answers; and one that gets no answer. */
@@ -1674,7 +1676,7 @@ final class FamilyServer: @unchecked Sendable {
             if lock.withLock({ detailFails }) { return (503, ["message": "HushOS is temporarily unavailable."]) }
             return (200, ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
                           "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
-                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }]])
+                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }]])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
@@ -1700,7 +1702,7 @@ final class FamilyServer: @unchecked Sendable {
                     ["space": ["kind": "group", "groupId": f.groupId, "name": "Lindqvist family"], "areas": !areaListed ? [] : [[
                         "workspaceId": f.workspaceId, "idSeed": f.workspaceSeed, "workspaceKeyVersion": areaVersion, "changeSeq": areaChangeSeq,
                         "root": tree[servedRootId ?? f.rootId].map(json) ?? NSNull(), "rotation": rotationJSON(),
-                        "grant": ["workspaceKeyVersion": areaVersion, "granteeKeyVersion": f.member.keys.keyVersion, "granterUserId": f.creator.userId,
+                        "grant": ["workspaceKeyVersion": areaVersion, "granteeKeyVersion": f.member.keys.keyVersion, "granterUserId": manage.granter ?? f.creator.userId,
                                   "rosterVersion": areaGrant.rosterVersion, "rosterDigest": areaGrant.rosterDigest,
                                   "envelope": malformedGrant ? "not base64url!" : base64urlEncode(bytes: areaGrant.envelope)],
                         "selfGrant": (selfGrant as Any?) ?? NSNull(),
