@@ -917,6 +917,8 @@ final class DriveStore {
             }
             touched = pulled
             await dropWithdrawnCatalogue()
+            // A tool's new version that landed without its record gets it now.
+            await session.vault.payOwedPhotos()
         } catch {
             // A session that ended is the one failure the feed reports: the app checks why at once
             // (this phone may have been removed) and the polling stops.

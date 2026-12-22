@@ -159,11 +159,147 @@ extension OnFakeDrive {
         #expect(record.name == photo.metadata.name && record.mime == photo.metadata.mime && record.size == photo.metadata.size && record.modified == photo.metadata.modified)
         #expect(record.attributes.filter { $0.key != photoAttribute() } == photo.metadata.attributes.filter { $0.key != photoAttribute() })
 
-        // A session's later save brings none.
-        let current = try #require(after.currentVersion?.id)
-        _ = try await vault.uploadResult(Data("later".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: saved, startedFrom: current,
+    }
+
+    @Test func aSessionsLaterSaveTakesAPicturesRecordAlongAndADocumentsNot() async throws {
+        let server = try FakeDrive()
+        let vault = try await ready(server)
+        // Cropped first, the place still in it; then its details removed, before the editor closes.
+        let g = try #require(await vault.item(server.g))
+        let cropped = try await vault.uploadResult(try Data(contentsOf: Self.photo), name: g.name, mime: "image/jpeg", in: server.b, replacing: g,
+                                                   startedFrom: g.node.currentVersion?.id, signing: (.own, .own), editSession: EditSessionSave(id: "session-1", amends: nil))
+        #expect(try await said(server.g, server, vault)?.place == Self.place)
+        let clean = Data("the place is gone".utf8)
+        let current = try #require(cropped.node.currentVersion?.id)
+        _ = try await vault.uploadResult(clean, name: g.name, mime: "image/jpeg", in: server.b, replacing: cropped, startedFrom: current,
                                          signing: (.own, .own), editSession: EditSessionSave(id: "session-1", amends: current))
-        #expect(server.completedNames.count == 1 && server.nodes[server.g]?.metadataVersion == after.metadataVersion)
+        let now = try #require(try await said(server.g, server, vault), "the crop's value, its place in it, is still in the record")
+        #expect(now.fingerprint == Self.hash(clean) && now.place != Self.place)
+
+        // A text file, saved every few seconds while somebody types.
+        let f = try #require(await vault.item(server.f))
+        let typed = try await vault.uploadResult(Data("a".utf8), name: f.name, mime: "text/plain", in: server.a, replacing: f, startedFrom: f.node.currentVersion?.id,
+                                                 signing: (.own, .own), editSession: EditSessionSave(id: "session-2", amends: nil))
+        let records = server.completedNames.count
+        let version = try #require(typed.node.currentVersion?.id)
+        _ = try await vault.uploadResult(Data("ab".utf8), name: f.name, mime: "text/plain", in: server.a, replacing: typed, startedFrom: version,
+                                         signing: (.own, .own), editSession: EditSessionSave(id: "session-2", amends: version))
+        #expect(server.completedNames.count == records)
+    }
+
+    /* A vault that keeps what it owes, over a photo with a place in `server.g`. */
+    private func keeping() async throws -> (server: FakeDrive, vault: Vault, photo: Opened) {
+        let feed = try FeedServer()
+        let server = feed.drive
+        FakeDrive.current = server
+        FeedServer.current = feed
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: CopyEpoch())
+        await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
+        await vault.adopt(identity: server.identity)
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.adopt(accountKey: try randomBytes(length: 32))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        await vault.useMirror(try #require(Mirror(url: file)), page: 100)
+        #expect(await vault.buildCatalogue())
+        let g = try #require(try await vault.children(of: server.b).first { $0.id == server.g })
+        return (server, vault, try await vault.upload(fileURL: Self.photo, name: "g.txt", mime: "image/jpeg", in: server.b, replacing: g))
+    }
+
+    @Test func removingDetailsWithoutKnowingWhomToTrustChangesNothing() async throws {
+        let (server, vault, photo) = try await keeping()
+        let before = try #require(server.nodes[server.g])
+        let begins = server.begins.count
+        await vault.forgetSigners()
+        await #expect(throws: DriveAPIError.self) {
+            _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
+                                             startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        }
+        #expect(server.begins.count == begins, "sent, the place still in the file's record")
+        #expect(server.nodes[server.g]?.currentVersion?.id == before.currentVersion?.id)
+        #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /* `newer`: another version landed before the record could follow, and what is owed speaks of bytes that are gone. */
+    @Test(arguments: [false, true]) func aVersionThatWentWithoutItsRecordGetsItOnceTheTrustIsBack(newer: Bool) async throws {
+        let (server, vault, photo) = try await keeping()
+        // Turned by a quarter, say: other bytes, the same time and place.
+        let turned = try Data(contentsOf: Self.photo) + Data([0])
+        await vault.forgetSigners()
+        let saved = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
+                                                 startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        #expect(server.completedNames.isEmpty && saved.node.metadataVersion == photo.node.metadataVersion)
+        #expect(try await said(server.g, server, vault) == nil)
+        // Its details removed next: whether the value there says a place can't be told, so nothing is sent either.
+        await #expect(throws: DriveAPIError.self) {
+            _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: saved,
+                                             startedFrom: saved.node.currentVersion?.id, signing: (.own, .own))
+        }
+        #expect(server.nodes[server.g]?.currentVersion?.id == saved.node.currentVersion?.id)
+        await vault.payOwedPhotos()
+        #expect(await vault.owedPhotos().count == 1, "forgotten while it couldn't be sealed")
+
+        await vault.adopt(signers: try server.ownerTrusts())
+        var last = turned
+        if newer {
+            last = turned + Data([0])
+            _ = try await vault.upload(fileURL: try file("g.jpg", last), name: photo.name, mime: "image/jpeg", in: server.b, replacing: saved)
+        }
+        await vault.payOwedPhotos()
+        let now = try #require(try await said(server.g, server, vault))
+        #expect(now.fingerprint == Self.hash(last) && now.place == Self.place)
+        #expect(try await fixtures.record(server.g, server, vault).name == photo.name)
+        #expect(await vault.owedPhotos().isEmpty)
+        // Paid once.
+        let version = server.nodes[server.g]?.metadataVersion
+        await vault.payOwedPhotos()
+        #expect(server.nodes[server.g]?.metadataVersion == version)
+    }
+
+    /* A text file's first save went without its record: the next of the session, which brings none otherwise, takes it along. */
+    @Test func aRecordStillOwedGoesWithTheSessionsNextSave() async throws {
+        let (server, vault, _) = try await keeping()
+        let f = try #require(try await vault.children(of: server.a).first { $0.id == server.f })
+        await vault.forgetSigners()
+        let typed = try await vault.uploadResult(Data("a".utf8), name: f.name, mime: "text/plain", in: server.a, replacing: f, startedFrom: f.node.currentVersion?.id,
+                                                 signing: (.own, .own), editSession: EditSessionSave(id: "session-1", amends: nil))
+        #expect(server.completedNames.isEmpty)
+        await vault.adopt(signers: try server.ownerTrusts())
+        let version = try #require(typed.node.currentVersion?.id)
+        _ = try await vault.uploadResult(Data("ab".utf8), name: f.name, mime: "text/plain", in: server.a, replacing: typed, startedFrom: version,
+                                         signing: (.own, .own), editSession: EditSessionSave(id: "session-1", amends: version))
+        #expect(try await said(server.f, server, vault)?.fingerprint == Self.hash(Data("ab".utf8)))
+    }
+
+    /* Removed with its record in one step: nothing is owed, so no second record goes out. */
+    @Test func aRecordThatLandedIsNotSentAgain() async throws {
+        let (server, vault, photo) = try await keeping()
+        _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
+                                         startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        let version = server.nodes[server.g]?.metadataVersion
+        await vault.payOwedPhotos()
+        #expect(server.nodes[server.g]?.metadataVersion == version)
+        #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /*
+     * Somebody else's file in a family, whose record a completion may not replace: a rename may, and what was taken out goes.
+     * Paused by a manager it waits; and where this person may no longer write, it is given up, not asked again at every sync.
+     */
+    @Test(arguments: ["held", "forbidden"]) func detailsTheServerLeftInTheRecordGoWithTheNextSync(refusal: String) async throws {
+        let (server, vault, photo) = try await keeping()
+        server.keepsNames = true
+        let clean = Data("the place is gone".utf8)
+        _ = try await vault.uploadResult(clean, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
+                                         startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        #expect(server.nodes[server.g]?.metadataVersion == photo.node.metadataVersion)
+        server.intercept = { _, path, _ in path.last == "metadata" ? (403, ["code": refusal, "message": "No."]) : nil }
+        await vault.payOwedPhotos()
+        #expect(await vault.owedPhotos().count == (refusal == "held" ? 1 : 0))
+        server.intercept = nil
+        guard refusal == "held" else { return }
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(clean))
+        #expect(await vault.owedPhotos().isEmpty)
     }
 
     @Test func aRecordTheServerLeavesAloneIsNotTakenForTheOneSent() async throws {

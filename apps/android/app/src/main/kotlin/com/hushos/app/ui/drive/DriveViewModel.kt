@@ -1799,6 +1799,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Null: the server was not asked (no network, or the tree opened from the phone), so the offline line stays.
         val touched = if (quiet) quietly { it.sync() } else io { it.sync() }
         if (touched != null) {
+            // A tool's new version that landed without its record gets it now.
+            quietly { it.payOwedPhotos() }
             if (vault === from) pendingUploads.pulled(asked)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }

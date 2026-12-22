@@ -90,6 +90,66 @@ extension Vault {
         else { return nil }
         return details
     }
+
+    /*
+     * Whether `item`'s record says when or where its photo was taken and `said`, of the bytes that are to replace it, doesn't:
+     * "Remove details". Its value may be one that doesn't open (OwedPhoto): then it is for any photo or video that has neither.
+     */
+    func takesOut(_ said: PhotoSaid, of item: Opened) -> Bool {
+        guard let value = item.metadata.attributes[photoAttribute()] else { return false }
+        if let content = try? openVersion(item).content,
+           case .open(let old, _) = try? photoOpen(value: value, contentKey: content.key,
+                                                   ctx: PhotoContext(workspaceId: item.node.workspaceId, objectId: content.objectId), owner: nil) {
+            return old.hasPlace && old.place != said.place || old.hasTime && old.taken != said.taken
+        }
+        return (said.kind == .picture || said.kind == .video) && !said.hasPlace && !said.hasTime
+    }
+
+    // MARK: Owed
+
+    private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
+    func owedPhotos() -> [OwedPhoto] { mirror?.document(owedPhotosKey).flatMap { try? JSONDecoder().decode([OwedPhoto].self, from: $0) } ?? [] }
+    private func keep(owedPhotos: [OwedPhoto]) {
+        if let data = try? JSONEncoder().encode(owedPhotos) { try? mirror?.putDocument(owedPhotosKey, data, gate: copyGate(familyWorkspace: nil)) }
+    }
+    func owe(_ photo: OwedPhoto) { keep(owedPhotos: owedPhotos().filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo]) }
+
+    /*
+     * The records owed, sealed now: after each sync, of the files this vault holds. One that landed after all, or whose version
+     * was replaced since, owes nothing, nor does one this person may no longer write to; one that can't be sealed yet, or whose
+     * file isn't here, waits on.
+     */
+    public func payOwedPhotos() async {
+        for owed in owedPhotos() {
+            let ref = NodeRef(workspaceId: owed.workspaceId, nodeId: owed.nodeId)
+            guard trustedRow(ref) != nil else { continue }
+            do {
+                try await writing {
+                    let item = try await exactRow(ref)
+                    let old = item.metadata
+                    guard item.node.currentVersion?.id == owed.versionId, old.attributes[photoAttribute()] != owed.value else { return }
+                    _ = try await reseal(item, NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: old.attributes.with(photo: owed.value)))
+                }
+            } catch DriveAPIError.forbidden {} catch { continue }
+            keep(owedPhotos: owedPhotos().filter { $0 != owed })
+        }
+    }
+}
+
+/*
+ * What a tool's new version is owed where it may land without its record, since the phone couldn't tell right then whose
+ * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
+ */
+struct OwedPhoto: Codable, Equatable {
+    let workspaceId: String
+    let nodeId: String
+    let versionId: String
+    let value: String
+}
+
+extension PhotoSaid {
+    var hasPlace: Bool { if case .at = place { true } else { false } }
+    var hasTime: Bool { taken != .unknown && taken != .none }
 }
 
 extension [String: String] {

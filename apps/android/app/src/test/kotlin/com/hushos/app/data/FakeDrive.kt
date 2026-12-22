@@ -635,6 +635,8 @@ class FakeDrive : AutoCloseable {
     /* The records completions brought along, taken or not; and whether the server leaves the one there (someone else's file). */
     val completedNames = ArrayList<JSONObject>()
     @Volatile var keepsNames = false
+    /* What every rename is refused with, when set. */
+    @Volatile var refusesRenames: Pair<Int, JSONObject>? = null
     /* When begin says an upload expires (packages/drive/src/protocol.ts UPLOAD_TTL_HOURS). */
     @Volatile var uploadExpiresAt: () -> java.time.Instant = { java.time.Instant.now().plusSeconds(24 * 3600) }
     private class Rotation(val ws: String, val target: Long, val applied: HashSet<String> = HashSet(), var finished: Boolean = false, var frozen: Boolean = false)
@@ -1094,6 +1096,7 @@ class FakeDrive : AutoCloseable {
             }
             post && at("drive", "nodes", "*", "metadata") -> {
                 val node = node(segments[2])
+                refusesRenames?.let { return it }
                 if (body.getLong("metadataVersion") != node.metadataVersion) return conflict("Changed since you read it")
                 if (body.getLong("keyEpoch") != node.keyEpoch) return conflict("Wrong key epoch")
                 val seen = asSeen(node, body) ?: return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")

@@ -136,6 +136,8 @@ import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeMetadata
 import com.hushos.core.PhotoDetails
+import com.hushos.core.PhotoKind
+import com.hushos.core.photoAttribute
 import com.hushos.core.withFolderColour
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
@@ -3063,6 +3065,30 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return reseal(item) { it.copy(attributes = attributes) }
     }
 
+    internal val owedPhotos by lazy { OwedPhotos(this) }
+
+    /*
+     * The records owed, sealed now: after each sync, of the files this vault holds. One that landed after all, or whose version
+     * was replaced since, owes nothing, nor does one this person may no longer write to; one that can't be sealed yet, or whose
+     * file isn't here, waits on.
+     */
+    fun payOwedPhotos() {
+        for (owed in owedPhotos.all()) {
+            if (item(owed.workspaceId, owed.nodeId) == null) continue
+            try {
+                writing {
+                    val item = exactRow(owed.workspaceId, owed.nodeId)
+                    if (item.node.currentVersion?.id == owed.versionId && item.metadata.attributes[photoAttribute()] != owed.value)
+                        reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
+                }
+            } catch (error: Exception) {
+                error.rethrowIfCancelled()
+                if ((error as? ApiError)?.let { it.status == 403 && it.code != null && !it.held } != true) continue
+            }
+            owedPhotos.drop(owed)
+        }
+    }
+
     /* A node's record sealed again in place with `change` applied: the path a rename and a colour share. */
     private fun reseal(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened = try { sealRecord(item, change) } catch (stale: ApiError) {
         if (stale.status != 409 || stale.code != "stale") throw stale
@@ -3727,6 +3753,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val nodeInput: JSONObject
         val metadata: NodeMetadata
         var landingName: LandingName? = null
+        var owedPhoto: OwedPhoto? = null
         if (replacing != null) {
             nodeId = replacing.id
             // In a family folder the version goes under the ledger's writable key only, at the epoch it was opened at.
@@ -3746,15 +3773,25 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // it took out of the photo is not to stay in the file's record.
             val now = replacing.metadata.copy(attributes = replacing.metadata.attributes.withPhoto(photoValue))
             metadata = if (result) replacing.metadata else now
-            // A tool's lands with the version, in one step. Not for a session's later save (`amends`), as on the web: the session's
-            // first took the old value out, and a document saved every few seconds would get a record each time. Not for a record
-            // this key doesn't open, whose name would be lost. Where it can't be sealed the version goes without: the value there
-            // is the version's before, and doesn't open with this one's key.
-            if (result && editSession?.amends == null && opens(replacing.node, nodeKey)) landingName = try {
-                LandingName(sealedName(replacing, now, nodeKey, family), now)
-            } catch (error: Exception) {
-                error.rethrowIfCancelled()
-                null
+            // A tool's lands with the version, in one step. Not for a document's later save in a session (`amends`): the session's
+            // first took the old value out, no document's says a place, and one saved every few seconds would get a record each
+            // time. A picture's says a new one at each save, and one the save before is still owed goes with this one.
+            if (result && (editSession?.amends == null || photo.kind == PhotoKind.PICTURE || owedPhotos.all().any { it.nodeId == nodeId })) {
+                val removed = takesOut(photo, replacing)
+                landingName = try {
+                    // Not over a record this key doesn't open, whose name would be lost.
+                    if (!opens(replacing.node, nodeKey)) throw ApiError(409, "This item changed. Refresh and try again.", "stale")
+                    LandingName(sealedName(replacing, now, nodeKey, family), now)
+                } catch (error: Exception) {
+                    // What the person took out of the photo would stay in the record: nothing is sent. Any other version goes
+                    // without its record, which follows (`payOwedPhotos`).
+                    error.rethrowIfCancelled()
+                    if (removed) throw if (error !is TrustUnavailable) error
+                        else Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+                    null
+                }
+                // A server that leaves the record out is made good for as well, where something was taken out.
+                if (removed || landingName == null) owedPhoto = OwedPhoto(ws, nodeId, versionId, photoValue)
             }
         } else {
             val parent = destination()
@@ -3830,7 +3867,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
                 throw error
             }
-            return uploadReserved(plain, photo.fingerprint, mime, ws, nodeId, versionId, nodeKey, metadata, landingName, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
+            return uploadReserved(plain, photo.fingerprint, mime, ws, nodeId, versionId, nodeKey, metadata, landingName, owedPhoto, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
                 family, job, moveOf != null, progress, result, onCompleting)
         } finally {
             Reservations.idle(begun.uploadId)
@@ -3842,7 +3879,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * record names, which the bytes sent must have (null: it names none).
      */
     private fun uploadReserved(plain: Plain, fingerprint: String?, mime: String?, ws: String, nodeId: String, versionId: String, nodeKey: ByteArray,
-                               metadata: NodeMetadata, landingName: LandingName?, replacing: Opened?,
+                               metadata: NodeMetadata, landingName: LandingName?, owedPhoto: OwedPhoto?, replacing: Opened?,
                                keptName: Integrity?, madeKey: String?, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
                                thumbnail: ByteArray?, thumbnailBytes: UInt, size: ULong, modified: String, family: Boolean, job: String,
                                moved: Boolean, progress: (Float) -> Unit, result: Boolean = false, onCompleting: (String) -> Unit = {}): Opened {
@@ -3888,6 +3925,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
             throw error
         }
+        // On record before it can land, so an app that ends right after still pays it.
+        owedPhoto?.let(owedPhotos::add)
         // Each send after the first is asked of the run again: one that stopped during a retry's pause sends nothing more (the
         // first send may have landed, so nothing is aborted blind either: UploadFinish throws such a refusal on).
         var sends = 0

@@ -167,7 +167,7 @@ extension Vault {
     }
 
     /* A node's record sealed again in place as `metadata`: the path a rename and a colour share. */
-    private func reseal(_ item: Opened, _ metadata: NodeMetadata) async throws -> Opened {
+    func reseal(_ item: Opened, _ metadata: NodeMetadata) async throws -> Opened {
         do { return try await sealRecord(item, metadata) } catch DriveAPIError.stale {
             // Moved or saved to since it was listed, its name the one this was made from: sent again over it as it is now. Not to be
             // found (Files has no feed of its own), it goes naming no number: the server still refuses another name or key than
@@ -940,6 +940,8 @@ extension Vault {
         let keepName: Bool
         /* A tool's new version: the record that lands with it, and what it says. Nil where none is sent (`begin`), and `final` stands. */
         let name: LandingName?
+        /* The photo value a tool's new version is owed, should it land without its record. */
+        let owedPhoto: OwedPhoto?
         /* What a replacement's name record may be re-signed against once it lands (`Landing`). */
         let landing: Landing?
         let expiresAt: Date?
@@ -1107,6 +1109,7 @@ extension Vault {
         var nodeInput: [String: Any]
         let final: NodeMetadata
         var landingName: LandingName?
+        var owedPhoto: OwedPhoto?
         // A new node's key the ledger made: dropped unless the server takes the begin (the web's forgetNodeKey).
         var madeKey: String?
         var begunHere = false
@@ -1142,13 +1145,26 @@ extension Vault {
             let attributes = old.attributes.with(photo: photoValue)
             if keepName {
                 final = old
-                // It lands with the version, in one step. Not for a session's later save (`amends`), as on the web: the
-                // session's first took the old value out, and a document saved every few seconds would get a record each time.
-                // Not for a record this key doesn't open, whose name would be lost. Where it can't be sealed the version goes
-                // without: the value there is the version's before, and doesn't open with this one's key.
-                if editSession?.amends == nil, replacing.node.opens(under: nodeKey) {
+                // It lands with the version, in one step. Not for a document's later save in a session (`amends`): the session's
+                // first took the old value out, no document's says a place, and one saved every few seconds would get a record
+                // each time. A picture's says a new one at each save, and one the save before is still owed goes with this one.
+                if editSession?.amends == nil || photo.kind == .picture || owedPhotos().contains(where: { $0.nodeId == nodeId }) {
                     let now = NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: attributes)
-                    landingName = (try? await sealedName(of: replacing, as: now, key: nodeKey, family: family)).map { LandingName(sent: $0, metadata: now) }
+                    let removed = takesOut(photo, of: replacing)
+                    do {
+                        // Not over a record this key doesn't open, whose name would be lost.
+                        guard replacing.node.opens(under: nodeKey) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
+                        landingName = LandingName(sent: try await sealedName(of: replacing, as: now, key: nodeKey, family: family), metadata: now)
+                    } catch {
+                        // What the person took out of the photo would stay in the record: nothing is sent. Any other version goes
+                        // without its record, which follows (`payOwedPhotos`).
+                        try Task.checkCancellation()
+                        if removed { throw error }
+                    }
+                    // A server that leaves the record out is made good for as well, where something was taken out.
+                    if removed || landingName == nil {
+                        owedPhoto = OwedPhoto(workspaceId: workspace.workspaceId, nodeId: nodeId, versionId: versionId, value: photoValue)
+                    }
                 }
             } else {
                 final = NodeMetadata(name: old.name, mime: mime ?? old.mime, size: plaintextSize, modified: modified, attributes: attributes)
@@ -1204,7 +1220,7 @@ extension Vault {
         return Begun(
             workspaceId: workspace.workspaceId, uploadId: begun.upload.id, nodeId: nodeId, parentId: parentId, nodeKey: nodeKey, keyEpoch: replacing?.node.keyEpoch ?? 1,
             content: content, chunkCount: layout.chunkCount, chunkBytes: layout.chunkBytes, plaintextSize: plaintextSize,
-            urls: urls, final: final, replacing: replacing != nil, versionId: versionId, keepName: keepName, name: landingName,
+            urls: urls, final: final, replacing: replacing != nil, versionId: versionId, keepName: keepName, name: landingName, owedPhoto: owedPhoto,
             landing: replacing.map { Landing(versionId: versionId, metadataVersion: $0.node.metadataVersion) },
             expiresAt: parseDate(begun.upload.expiresAt)
         )
@@ -1426,6 +1442,8 @@ extension Vault {
             // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
             // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
             var attempt = 0
+            // On record before it can land, so an app that ends right after still pays it.
+            if let owed = begun.owedPhoto { owe(owed) }
             while true {
                 do {
                     return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,

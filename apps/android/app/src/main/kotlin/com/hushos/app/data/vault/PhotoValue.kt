@@ -9,6 +9,8 @@ import com.hushos.core.PhotoContext
 import com.hushos.core.PhotoDetails
 import com.hushos.core.PhotoKind
 import com.hushos.core.PhotoOwner
+import com.hushos.core.PhotoSpot
+import com.hushos.core.PhotoTaken
 import com.hushos.core.RunControl
 import com.hushos.core.base64urlEncode
 import com.hushos.core.photoAttribute
@@ -18,6 +20,8 @@ import com.hushos.core.photoSeal
 import com.hushos.core.photoUnread
 import com.hushos.core.toolWatchdogMillis
 import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
 
 /*
  * The sealed `photo` value of a file's record (docs/photos-design.md 5.2): what its bytes say of themselves, so that every
@@ -124,6 +128,50 @@ internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
         return null
     }
     return (opened as? OpenedPhoto.Open)?.takeIf { it.own }?.details
+}
+
+/*
+ * Whether `item`'s record says when or where its photo was taken and `said`, of the bytes that are to replace it, doesn't:
+ * "Remove details". Its value may be one that doesn't open (OwedPhotos): then it is for any photo or video that has neither.
+ */
+internal fun Vault.takesOut(said: PhotoDetails, item: Opened): Boolean {
+    val value = item.metadata.attributes[photoAttribute()] ?: return false
+    val old = try {
+        val content = openVersion(item).content
+        (photoOpen(value, content.key, PhotoContext(item.node.workspaceId, content.objectId), null) as? OpenedPhoto.Open)?.details
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        null
+    } ?: return (said.kind == PhotoKind.PICTURE || said.kind == PhotoKind.VIDEO) && !said.hasPlace && !said.hasTime
+    return old.hasPlace && old.place != said.place || old.hasTime && old.taken != said.taken
+}
+
+private val PhotoDetails.hasPlace get() = place is PhotoSpot.At
+private val PhotoDetails.hasTime get() = taken != PhotoTaken.Unknown && taken != PhotoTaken.None
+
+/*
+ * What a tool's new version is owed where it may land without its record, since the phone couldn't tell right then whose
+ * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
+ */
+internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String)
+
+/* Kept with the account's other documents: a wipe takes them, and nothing is kept after one. */
+internal class OwedPhotos(private val vault: Vault) {
+    private val key = "photo-owed:${vault.api.session.userId}"
+
+    fun all(): List<OwedPhoto> = vault.mirror.document(key)?.let { json ->
+        val rows = JSONArray(json)
+        (0 until rows.length()).map(rows::getJSONObject).map { OwedPhoto(it.getString("space"), it.getString("node"), it.getString("version"), it.getString("value")) }
+    }.orEmpty()
+
+    private fun keep(owed: List<OwedPhoto>) {
+        vault.keepDocument(key, JSONArray(owed.map {
+            JSONObject().put("space", it.workspaceId).put("node", it.nodeId).put("version", it.versionId).put("value", it.value)
+        }).toString())
+    }
+
+    @Synchronized fun add(photo: OwedPhoto) = keep(all().filter { it.nodeId != photo.nodeId }.takeLast(99) + photo)
+    @Synchronized fun drop(photo: OwedPhoto) = keep(all() - photo)
 }
 
 /* With `value` for the one there was, which was of other bytes or another object. */
