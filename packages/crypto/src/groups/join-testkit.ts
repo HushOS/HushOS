@@ -440,7 +440,7 @@ function caseJson(spec: Spec): Json {
 /* Every case and what it runs over, as this twin signed and sealed it. */
 export async function previewDoc(): Promise<Json> {
     const f = await family();
-    const made = await groupKeyPair(pattern(64, 150));
+    const made = await groupKeyPair(pattern(64, 150), 'ml-dsa-65');
     const remade = await Promise.all(
         f.main.rosters.slice(0, 3).map(async (signed) => ({
             ...signed,

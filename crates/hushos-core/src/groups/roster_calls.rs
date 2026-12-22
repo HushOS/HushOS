@@ -42,10 +42,10 @@ use crate::groups::group_trust::{
     accept_rosters, roster_entry_new, roster_next, AcceptedRosters, OwnIdentities, RosterChain,
 };
 use crate::groups::groups::{
-    area_grant_seal, group_key_open, group_key_seal, group_public_key, group_succession_sign,
-    member_recipient, parse_roster, roster_digest, roster_sign, AreaGrantContext, AreaKey,
-    GroupKeySealContext, GroupKeySuccession, GroupRole, MemberStatus, RosterMember, SignedGroupStatement,
-    SignerHistory,
+    area_grant_seal, group_key_open, group_key_seal, group_public_key_of, group_succession_sign,
+    member_recipient, parse_roster, roster_digest, roster_sign_as, AreaGrantContext, AreaKey,
+    GroupKeySealContext, GroupKeySet, GroupKeySuccession, GroupRole, MemberStatus, RosterMember,
+    SignedGroupStatement, SignerHistory,
 };
 use crate::groups::invitation::{
     invited_roles_on, sign_invitation, AdmitInvitation, GroupInvitation, SignedInvitation,
@@ -488,7 +488,7 @@ fn entry_json(
  * commitment exactly when the pin it came from held them. `keys` present but
  * not a string is none, never a fall back to `fingerprint`.
  */
-fn admitted_keys(admits: &serde_json::Map<String, Value>) -> Option<&str> {
+pub(crate) fn admitted_keys(admits: &serde_json::Map<String, Value>) -> Option<&str> {
     match admits.get("keys") {
         Some(keys) => keys.as_str(),
         None => admits.get("fingerprint")?.as_str(),
@@ -940,7 +940,7 @@ impl AreaLedger {
                 // not hold gives none, a plain member. A new manager's seal goes in this same call.
                 let roles = invitation
                     .as_ref()
-                    .and_then(|given| invited_roles_on(&chain.roster, given))
+                    .and_then(|given| invited_roles_on(&chain.roster, given, None))
                     .unwrap_or_default();
                 // Let in over a first-seen pin as over a verified one (docs/optional-verification.md
                 // 3.2, the worker's groupStage since #231): roster_entry_new builds from either, never
@@ -1049,7 +1049,8 @@ impl AreaLedger {
         if fresh.iter().any(|(workspace_id, _)| held(workspace_id).is_none()) {
             return Ok(RosterCall::OpenFoldersFirst);
         }
-        let signed = roster_sign(roster.clone(), seed.to_vec(), keys.clone())?;
+        let set = GroupKeySet::of(&chain.group_key)?;
+        let signed = roster_sign_as(&roster, &seed, set, &keys)?;
         // A roster that takes a holder away is the last under its key: the succession rides with it.
         let drops = chain.roster.members.iter().any(|entry| {
             entry.active_with(Some(GroupRole::Members))
@@ -1061,8 +1062,8 @@ impl AreaLedger {
         let mut succession: Option<SignedGroupStatement> = None;
         if drops {
             let fresh = Zeroizing::new(random(64));
-            let old = group_public_key(seed.to_vec())?;
-            let new = group_public_key(fresh.to_vec())?;
+            let old = group_public_key_of(&seed, set)?;
+            let new = group_public_key_of(&fresh, new_group_key_set(&keys, set))?;
             succession = Some(group_succession_sign(
                 GroupKeySuccession {
                     group_id: chain.group_id.clone(),
@@ -1319,6 +1320,20 @@ impl AreaLedger {
         let plaintext = Zeroizing::new(entry.to_string().into_bytes());
         let entry = seal_bytes(&store_key, &user_id, &chain.group_id, OUTBOX, &plaintext)?;
         Ok(RosterCall::Staged { call: StagedCall { outbox_id, route, body, entry, replaced, carries } })
+    }
+}
+
+/*
+ * The set of a family key this device makes: the larger one once its own
+ * identity has it, and never a smaller one than the key it replaces
+ * (docs/identity-v3-design.md 3). It waits for no other manager: each gets it
+ * sealed to the keys they have.
+ */
+fn new_group_key_set(own: &IdentityKeys, replaced: GroupKeySet) -> GroupKeySet {
+    if own.identity_version == 3 {
+        GroupKeySet::MlDsa87
+    } else {
+        replaced
     }
 }
 
@@ -1634,7 +1649,7 @@ impl AreaLedger {
     /// is committed here. [`AreaLedger::admit_body`] checks it again.
     pub fn invited_roles(&self, group_id: String, invitation: AdmitInvitation) -> Option<Vec<GroupRole>> {
         let chain = self.call_state(&group_id).chain?;
-        invited_roles_on(&chain.roster, &invitation)
+        invited_roles_on(&chain.roster, &invitation, None)
     }
 
     /// Invite someone (the worker's `groupInviteSign`): the invitation

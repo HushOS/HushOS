@@ -8,7 +8,8 @@
 //! accepts as a chain of rosters, and what it shows for a record, is
 //! `group_trust.rs`.
 
-use crate::account::identity::{IdentityKeys, PinnedKeys, ServedKeys, SuccessionLink, KEM_PUBLIC_KEY_BYTES};
+use crate::account::identity::{IdentityKeys, PinnedKeys, ServedKeys, SuccessionLink};
+use crate::account::identity_v3::IdentityLink;
 use crate::drive::shares::{open_hybrid, open_hybrid_known, seal_hybrid, SealKind};
 use crate::groups::group_trust::{version_index, AcceptedRosters};
 use crate::groups::policies::{policy_parts, RosterPolicy};
@@ -19,13 +20,18 @@ use crate::primitives::canonical::{
     text, uuid,
 };
 use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::identity_signatures::{
+    decode_ml_dsa_public_key, identity_ml_dsa_public_key, is_kem_public_key, is_ml_dsa_public_key,
+    sign_identity, verify_identity,
+};
 use crate::primitives::ids::{check_id, IdKind};
-use crate::primitives::pq::{
-    ml_dsa_public_key, ml_dsa_sign, ml_dsa_verify, ML_DSA_PUBLIC_KEY_BYTES, ML_DSA_SIGNATURE_BYTES,
-};
+use crate::primitives::pq::{ml_dsa_public_key, ml_dsa_sign, ml_dsa_verify};
+use crate::primitives::pq_v3::{ml_dsa_87_public_key, ml_dsa_87_sign, ml_dsa_87_verify};
+use crate::primitives::sealing_v3::{open_v3, open_v3_known, seal_v3, SealKindV3};
 use crate::primitives::signatures::{
-    digest, sign, sign_hybrid, signing_public_key, verify, verify_hybrid, HybridPublicKey, SIGNATURE_BYTES,
+    digest, sign, signing_public_key, verify, HybridPublicKey, SIGNATURE_BYTES,
 };
+use crate::primitives::sizes::{ML_DSA_87, ML_KEM_768};
 use crate::trust::contacts::digest_hex;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -41,6 +47,8 @@ pub(crate) const GROUP_SEED_BYTES: usize = crate::primitives::sizes::GROUP_1_SEE
  * for the other's.
  */
 pub(crate) const GROUP_SIGNATURE_CONTEXT: &[u8] = b"hushos/group/v1";
+/* The same for a group key with ML-DSA-87. */
+pub(crate) const GROUP_SIGNATURE_CONTEXT_V2: &[u8] = b"hushos/group/v2";
 
 /// The group key's public halves, base64url as statements and the server carry them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,18 +64,54 @@ pub struct GroupPublicKey {
 pub struct GroupSignature {
     /// 64 bytes.
     pub ed25519: Vec<u8>,
-    /// 3309 bytes, under the context `hushos/group/v1`.
+    /// 3309 bytes under the context `hushos/group/v1`, or 4627 of ML-DSA-87 under `hushos/group/v2`.
     pub ml_dsa: Vec<u8>,
 }
 
 /// A roster or succession as the server stores it: its statement, the group
-/// signature, and the signer's hybrid identity signature (3373 bytes).
+/// signature, and the signer's hybrid identity signature (3373 bytes, or 4691
+/// by a member on identity version 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SignedGroupStatement {
     pub statement: Vec<u8>,
     pub signature: GroupSignature,
     pub signer_signature: Vec<u8>,
+}
+
+/*
+ * The parameter set of a group key's ML-DSA half (docs/identity-v3-design.md 3,
+ * "The family key"). The seed is 64 bytes for either, so whoever holds it takes
+ * the set from the published key, by its length.
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GroupKeySet {
+    MlDsa65,
+    MlDsa87,
+}
+
+impl GroupKeySet {
+    /* The set of a published group key, or a refusal of anything that is none. */
+    pub(crate) fn of(key: &GroupPublicKey) -> CoreResult<GroupKeySet> {
+        Self::of_ml_dsa(&key.ml_dsa_public_key)
+    }
+
+    fn of_ml_dsa(public_key: &str) -> CoreResult<GroupKeySet> {
+        let larger = group_ml_dsa_key(public_key)?.len() == ML_DSA_87.public_key;
+        Ok(if larger { GroupKeySet::MlDsa87 } else { GroupKeySet::MlDsa65 })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            GroupKeySet::MlDsa65 => "ml-dsa-65",
+            GroupKeySet::MlDsa87 => "ml-dsa-87",
+        }
+    }
+}
+
+/* A group key's ML-DSA half, of either set. */
+pub(crate) fn group_ml_dsa_key(public_key: &str) -> CoreResult<Vec<u8>> {
+    decode_ml_dsa_public_key(public_key).map_err(|_| input("Invalid group key."))
 }
 
 fn group_seed(seed: &[u8]) -> CoreResult<()> {
@@ -84,7 +128,8 @@ pub fn group_seed_create() -> SecretBytes {
 }
 
 /// The group key a 64-byte seed expands to: Ed25519 from its first half,
-/// ML-DSA-65 from its second.
+/// ML-DSA-65 from its second. A family whose published key is ML-DSA-87 has
+/// `group_public_key_of`: nothing outside the core makes such a key yet.
 ///
 /// ```
 /// use hushos_core::*;
@@ -101,10 +146,19 @@ pub fn group_seed_create() -> SecretBytes {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn group_public_key(seed: Vec<u8>) -> CoreResult<GroupPublicKey> {
     let seed = Zeroizing::new(seed);
-    group_seed(&seed)?;
+    group_public_key_of(&seed, GroupKeySet::MlDsa65)
+}
+
+/* The group key a seed expands to in either set. */
+pub(crate) fn group_public_key_of(seed: &[u8], set: GroupKeySet) -> CoreResult<GroupPublicKey> {
+    group_seed(seed)?;
+    let ml_dsa = match set {
+        GroupKeySet::MlDsa65 => ml_dsa_public_key,
+        GroupKeySet::MlDsa87 => ml_dsa_87_public_key,
+    };
     Ok(GroupPublicKey {
         ed25519_public_key: encode(&signing_public_key(seed[..32].to_vec())?),
-        ml_dsa_public_key: encode(&ml_dsa_public_key(&seed[32..])?),
+        ml_dsa_public_key: encode(&ml_dsa(&seed[32..])?),
     })
 }
 
@@ -113,10 +167,18 @@ pub fn group_public_key(seed: Vec<u8>) -> CoreResult<GroupPublicKey> {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn group_sign(seed: Vec<u8>, message: Vec<u8>) -> CoreResult<GroupSignature> {
     let seed = Zeroizing::new(seed);
-    group_seed(&seed)?;
+    group_sign_as(&seed, GroupKeySet::MlDsa65, &message)
+}
+
+/* The group key's signature in either set, each under a context of its own. */
+pub(crate) fn group_sign_as(seed: &[u8], set: GroupKeySet, message: &[u8]) -> CoreResult<GroupSignature> {
+    group_seed(seed)?;
     Ok(GroupSignature {
-        ed25519: sign(&seed[..32], &message)?,
-        ml_dsa: ml_dsa_sign(&seed[32..], &message, GROUP_SIGNATURE_CONTEXT)?,
+        ed25519: sign(&seed[..32], message)?,
+        ml_dsa: match set {
+            GroupKeySet::MlDsa65 => ml_dsa_sign(&seed[32..], message, GROUP_SIGNATURE_CONTEXT)?,
+            GroupKeySet::MlDsa87 => ml_dsa_87_sign(&seed[32..], message, GROUP_SIGNATURE_CONTEXT_V2)?,
+        },
     })
 }
 
@@ -128,7 +190,7 @@ pub fn group_verify(key: GroupPublicKey, message: Vec<u8>, signature: GroupSigna
     verify_group(&key, &message, &signature)
 }
 
-/// `SHA-256(ed25519PublicKey (32) || mlDsaPublicKey (1952))`, base64url: what
+/// `SHA-256(ed25519PublicKey (32) || mlDsaPublicKey)`, base64url: what
 /// a group pin keeps of the group key at its key version, so a device joining
 /// at the pin is never handed another key there.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -138,26 +200,31 @@ pub fn group_key_digest(key: GroupPublicKey) -> CoreResult<String> {
 
 pub(crate) fn group_key_digest_of(key: &GroupPublicKey) -> CoreResult<String> {
     let mut bytes = decode("group key", bytes_of(&key.ed25519_public_key, 32, "group key")?, None)?;
-    bytes.extend(decode(
-        "group key",
-        bytes_of(&key.ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, "group key")?,
-        None,
-    )?);
+    bytes.extend(group_ml_dsa_key(&key.ml_dsa_public_key)?);
     Ok(digest(&bytes))
 }
 
 pub(crate) fn verify_group(key: &GroupPublicKey, message: &[u8], signature: &GroupSignature) -> bool {
-    if signature.ed25519.len() != SIGNATURE_BYTES || signature.ml_dsa.len() != ML_DSA_SIGNATURE_BYTES {
+    if signature.ed25519.len() != SIGNATURE_BYTES {
         return false;
     }
-    let (Ok(ed25519), Ok(ml_dsa)) = (
+    let (Ok(ed25519), Ok(ml_dsa), Ok(set)) = (
         decode("group key", &key.ed25519_public_key, Some(32)),
-        decode("group key", &key.ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)),
+        group_ml_dsa_key(&key.ml_dsa_public_key),
+        GroupKeySet::of(key),
     ) else {
         return false;
     };
+    // A signature of the other set's length is false too.
     verify(&ed25519, message, &signature.ed25519)
-        && ml_dsa_verify(&ml_dsa, message, &signature.ml_dsa, GROUP_SIGNATURE_CONTEXT)
+        && match set {
+            GroupKeySet::MlDsa65 => {
+                ml_dsa_verify(&ml_dsa, message, &signature.ml_dsa, GROUP_SIGNATURE_CONTEXT)
+            }
+            GroupKeySet::MlDsa87 => {
+                ml_dsa_87_verify(&ml_dsa, message, &signature.ml_dsa, GROUP_SIGNATURE_CONTEXT_V2)
+            }
+        }
 }
 
 /// What a newcomer and the admitting admin compare (2.3):
@@ -176,8 +243,7 @@ pub(crate) fn verify_group(key: &GroupPublicKey, message: &[u8], signature: &Gro
 pub fn group_fingerprint(group_id: String, key: GroupPublicKey) -> CoreResult<String> {
     uuid(&group_id, "group id")?;
     let ed25519 = decode("group key", bytes_of(&key.ed25519_public_key, 32, "group key")?, None)?;
-    let ml_dsa =
-        decode("group key", bytes_of(&key.ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, "group key")?, None)?;
+    let ml_dsa = group_ml_dsa_key(&key.ml_dsa_public_key)?;
     let hash = Sha256::new()
         .chain_update(b"hushos/group/fingerprint/v1")
         .chain_update(group_id.as_bytes())
@@ -701,21 +767,42 @@ pub fn roster_sign(
     group_seed: Vec<u8>,
     signer: IdentityKeys,
 ) -> CoreResult<SignedGroupStatement> {
-    let statement = roster_bytes(&roster)?;
-    sign_group_statement(statement, group_seed, &signer)
+    let group_seed = Zeroizing::new(group_seed);
+    roster_sign_as(&roster, &group_seed, GroupKeySet::MlDsa65, &signer)
+}
+
+/* `roster_sign` under a group key of either set: the published one's (`GroupKeySet::of`). */
+pub(crate) fn roster_sign_as(
+    roster: &Roster,
+    group_seed: &[u8],
+    set: GroupKeySet,
+    signer: &IdentityKeys,
+) -> CoreResult<SignedGroupStatement> {
+    sign_group_statement(roster_bytes(roster)?, group_seed, set, signer)
+}
+
+/// `roster_sign` under a family key of ML-DSA-87, for the shared fixtures. No app makes such a key yet.
+#[cfg(feature = "fixtures")]
+#[doc(hidden)]
+pub fn roster_sign_87(
+    roster: Roster,
+    group_seed: Vec<u8>,
+    signer: IdentityKeys,
+) -> CoreResult<SignedGroupStatement> {
+    let group_seed = Zeroizing::new(group_seed);
+    roster_sign_as(&roster, &group_seed, GroupKeySet::MlDsa87, &signer)
 }
 
 fn sign_group_statement(
     statement: Vec<u8>,
-    group_seed: Vec<u8>,
+    group_seed: &[u8],
+    set: GroupKeySet,
     signer: &IdentityKeys,
 ) -> CoreResult<SignedGroupStatement> {
-    if signer.ml_dsa_seed.len() != crate::primitives::pq::ML_DSA_SEED_BYTES {
-        return Err(input("Your keys need upgrading first. Unlock again and retry."));
-    }
+    let signer_signature = sign_identity(signer, &statement)?;
     Ok(SignedGroupStatement {
-        signature: group_sign(group_seed, statement.clone())?,
-        signer_signature: sign_hybrid(&signer.signing_seed, &signer.ml_dsa_seed, &statement)?,
+        signature: group_sign_as(group_seed, set, &statement)?,
+        signer_signature,
         statement,
     })
 }
@@ -738,9 +825,7 @@ const NOT_LISTED: &str = "This person’s keys are not the ones on the group’s
 fn member_signer(roster: &Roster, user_id: &str, served_ml_dsa: &[u8]) -> CoreResult<HybridPublicKey> {
     let entry =
         roster.entry(user_id).ok_or_else(|| input("This person is not on the group’s member list."))?;
-    if served_ml_dsa.len() != ML_DSA_PUBLIC_KEY_BYTES
-        || digest(served_ml_dsa) != entry.ml_dsa_public_key_digest
-    {
+    if !is_ml_dsa_public_key(served_ml_dsa) || digest(served_ml_dsa) != entry.ml_dsa_public_key_digest {
         return Err(input(NOT_LISTED));
     }
     Ok(HybridPublicKey {
@@ -757,6 +842,20 @@ fn member_signer(roster: &Roster, user_id: &str, served_ml_dsa: &[u8]) -> CoreRe
 pub struct SignerHistory {
     pub served: ServedKeys,
     pub links: Vec<SuccessionLink>,
+}
+
+/* The same with every kind of link: what the openers take, and the apps will hand them once people upgrade. */
+#[derive(Debug, Clone)]
+pub(crate) struct MemberHistory {
+    pub(crate) served: ServedKeys,
+    pub(crate) links: Vec<IdentityLink>,
+}
+
+impl From<SignerHistory> for MemberHistory {
+    fn from(history: SignerHistory) -> MemberHistory {
+        let links = history.links.into_iter().map(IdentityLink::from).collect();
+        MemberHistory { served: history.served, links }
+    }
 }
 
 /*
@@ -777,13 +876,13 @@ fn signers_through(
     chain: &AcceptedRosters,
     user_id: &str,
     served_ml_dsa: Option<&[u8]>,
-    history: Option<&SignerHistory>,
+    history: Option<&MemberHistory>,
 ) -> CoreResult<Vec<HybridPublicKey>> {
     let entry =
         chain.roster.entry(user_id).ok_or_else(|| input("This person is not on the group’s member list."))?;
     let mut signers = vec![];
-    if let Some(served_ml_dsa) = served_ml_dsa
-        .filter(|key| key.len() == ML_DSA_PUBLIC_KEY_BYTES && digest(key) == entry.ml_dsa_public_key_digest)
+    if let Some(served_ml_dsa) =
+        served_ml_dsa.filter(|key| is_ml_dsa_public_key(key) && digest(key) == entry.ml_dsa_public_key_digest)
     {
         signers.push(HybridPublicKey {
             signing_public_key: decode("signingPublicKey", &entry.signing_public_key, Some(32))?,
@@ -804,7 +903,7 @@ fn signers_through(
         let is_entry = |encryption: &str, signing: &str, ml_dsa: &str| {
             encryption == entry.encryption_public_key
                 && signing == entry.signing_public_key
-                && decode("mlDsaPublicKey", ml_dsa, Some(ML_DSA_PUBLIC_KEY_BYTES))
+                && decode_ml_dsa_public_key(ml_dsa)
                     .is_ok_and(|key| digest(&key) == entry.ml_dsa_public_key_digest)
         };
         let mut reached = false;
@@ -834,19 +933,15 @@ fn signers_through(
                 Some(&until),
                 &[],
             ) {
-                for link in &path {
+                for [old, _] in path.iter().map(IdentityLink::ends) {
                     if let (Ok(signing_public_key), Ok(ml_dsa_public_key)) = (
-                        decode("signingPublicKey", &link.old_signing_public_key, Some(32)),
-                        decode("mlDsaPublicKey", &link.old_ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)),
+                        decode("signingPublicKey", old.signing, Some(32)),
+                        decode_ml_dsa_public_key(old.ml_dsa),
                     ) {
                         signers.push(HybridPublicKey { signing_public_key, ml_dsa_public_key });
                     }
                     // Up to the entry's own keys, never past them.
-                    reached = is_entry(
-                        &link.old_encryption_public_key,
-                        &link.old_signing_public_key,
-                        &link.old_ml_dsa_public_key,
-                    );
+                    reached = is_entry(old.encryption, old.signing, old.ml_dsa);
                     if reached {
                         break;
                     }
@@ -880,7 +975,7 @@ fn sealer_holds(chain: &AcceptedRosters, user_id: &str, sealer: &IdentityKeys) -
     let refused = || input("These are not the sealer’s keys on the group’s member list.");
     let entry = chain.roster.entry(user_id).ok_or_else(refused)?;
     let ed25519 = signing_public_key(sealer.signing_seed.to_vec()).map_err(|_| refused())?;
-    let ml_dsa = ml_dsa_public_key(&sealer.ml_dsa_seed).map_err(|_| refused())?;
+    let ml_dsa = identity_ml_dsa_public_key(sealer).map_err(|_| refused())?;
     if entry.signing_public_key != encode(&ed25519) || entry.ml_dsa_public_key_digest != digest(&ml_dsa) {
         return Err(refused());
     }
@@ -898,12 +993,12 @@ pub fn roster_member_verify(
     signature: Vec<u8>,
 ) -> bool {
     member_signer(&chain.roster, &user_id, &served_ml_dsa_public_key)
-        .is_ok_and(|keys| verify_hybrid(&keys, &message, &signature))
+        .is_ok_and(|keys| verify_identity(&keys, &message, &signature))
 }
 
 /* What a seal is sealed to: the entry's X25519 key, and the served ML-KEM key only if the entry names it. */
 pub(crate) fn member_recipient(entry: &RosterMember, kem_public_key: &[u8]) -> CoreResult<Vec<u8>> {
-    if kem_public_key.len() != KEM_PUBLIC_KEY_BYTES || digest(kem_public_key) != entry.kem_public_key_digest {
+    if !is_kem_public_key(kem_public_key) || digest(kem_public_key) != entry.kem_public_key_digest {
         return Err(input(NOT_LISTED));
     }
     decode("encryptionPublicKey", &entry.encryption_public_key, Some(32))
@@ -947,7 +1042,10 @@ impl GroupKeySuccession {
 const SUCCESSION_DOMAIN: &str = "hushos/group/key-succession";
 
 /// `["hushos/group/key-succession",1,groupId,oldVersion,newVersion,oldEd25519PublicKey,oldMlDsaPublicKey,newEd25519PublicKey,newMlDsaPublicKey,lastRosterVersion,lastRosterDigest,signerUserId]`;
-/// `new_version` is always `old_version + 1`.
+/// `new_version` is always `old_version + 1`. A key of ML-DSA-87 is taken over
+/// by version 2, which names both sets before the keys:
+/// `["hushos/group/key-succession",2,groupId,oldVersion,newVersion,oldSet,newSet,oldEd25519PublicKey,...]`.
+/// It is never replaced by one of ML-DSA-65.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn group_succession_statement(succession: GroupKeySuccession) -> CoreResult<Vec<u8>> {
     succession_bytes(&succession)
@@ -958,20 +1056,32 @@ pub(crate) fn succession_bytes(succession: &GroupKeySuccession) -> CoreResult<Ve
     if integer(succession.new_version, "group key version")? != old_version + 1 {
         return Err(input("Invalid group key version."));
     }
-    encode_statement(&[
+    let old_set = GroupKeySet::of_ml_dsa(&succession.old_ml_dsa_public_key)?;
+    let new_set = GroupKeySet::of_ml_dsa(&succession.new_ml_dsa_public_key)?;
+    if old_set == GroupKeySet::MlDsa87 && new_set == GroupKeySet::MlDsa65 {
+        return Err(input("A group key is never replaced by a smaller one."));
+    }
+    let larger = new_set == GroupKeySet::MlDsa87;
+    let mut parts = vec![
         json!(SUCCESSION_DOMAIN),
-        json!(1),
+        json!(if larger { 2 } else { 1 }),
         json!(uuid(&succession.group_id, "group id")?),
         json!(old_version),
         json!(succession.new_version),
+    ];
+    if larger {
+        parts.extend([json!(old_set.name()), json!(new_set.name())]);
+    }
+    parts.extend([
         json!(bytes_of(&succession.old_ed25519_public_key, 32, "group key")?),
-        json!(bytes_of(&succession.old_ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, "group key")?),
+        json!(succession.old_ml_dsa_public_key),
         json!(bytes_of(&succession.new_ed25519_public_key, 32, "group key")?),
-        json!(bytes_of(&succession.new_ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, "group key")?),
+        json!(succession.new_ml_dsa_public_key),
         json!(integer(succession.last_roster_version, "roster version")?),
         json!(digest_of(&succession.last_roster_digest, "roster digest")?),
         json!(uuid(&succession.signer_user_id, "user id")?),
-    ])
+    ]);
+    encode_statement(&parts)
 }
 
 /// The succession a statement's bytes hold, refused unless the bytes are its canonical encoding.
@@ -981,9 +1091,14 @@ pub fn group_succession_parse(statement: Vec<u8>) -> CoreResult<GroupKeySuccessi
 }
 
 pub(crate) fn parse_succession(statement: &[u8]) -> CoreResult<GroupKeySuccession> {
-    let parts = parse_statement(statement, "group key succession")?;
-    if parts.len() != 12 || parts[0] != json!(SUCCESSION_DOMAIN) || parts[1] != json!(1) {
+    let mut parts = parse_statement(statement, "group key succession")?;
+    let larger = parts.get(1) == Some(&json!(2));
+    if parts.len() != if larger { 14 } else { 12 } || parts[0] != json!(SUCCESSION_DOMAIN) {
         return Err(input("Invalid group key succession."));
+    }
+    // The sets a version 2 statement names are held to the keys by the encoding below, as its version is.
+    if larger {
+        parts.drain(5..7);
     }
     let succession = GroupKeySuccession {
         group_id: text(&parts[2], "group id")?.into(),
@@ -1009,11 +1124,13 @@ pub fn group_succession_sign(
     old_seed: Vec<u8>,
     signer: IdentityKeys,
 ) -> CoreResult<SignedGroupStatement> {
+    let old_seed = Zeroizing::new(old_seed);
     let statement = succession_bytes(&succession)?;
-    if group_public_key(old_seed.clone())? != succession.old_key() {
+    let set = GroupKeySet::of(&succession.old_key())?;
+    if group_public_key_of(&old_seed, set)? != succession.old_key() {
         return Err(input("This is not the group key being replaced."));
     }
-    sign_group_statement(statement, old_seed, &signer)
+    sign_group_statement(statement, &old_seed, set, &signer)
 }
 
 /* Seals (2.3, 2.6; guardian seals, 2.9, are not in milestone 1) */
@@ -1022,9 +1139,20 @@ pub fn group_succession_sign(
  * Each seal is the share suite 4 construction under its own HKDF `info`, with
  * associated data equal to its statement without the final digest, so a seal
  * of one kind, version or context opens as nothing as another.
+ *
+ * With a sealer or a recipient on identity version 3 it is version 2 of the
+ * same: suite 5's construction (`primitives/sealing_v3.rs`), the statement
+ * naming both parameter sets after its version. The sealer's keys decide the
+ * signature and the recipient's the KEM, both as the roster has them; the
+ * envelope's length says which pair it is. Two people on version 2 stay on
+ * version 1.
  */
 const KEY_SEAL_INFO: &[u8] = b"hushos/group/key-seal/v1";
 const AREA_GRANT_INFO: &[u8] = b"hushos/group/area-grant/v1";
+const KEY_SEAL_INFO_V2: &[u8] = b"hushos/group/key-seal/v2";
+const AREA_GRANT_INFO_V2: &[u8] = b"hushos/group/area-grant/v2";
+const KEY_SEAL_DOMAIN: &str = "hushos/group/key-seal";
+const AREA_GRANT_DOMAIN: &str = "hushos/group/area-grant";
 
 #[cfg(test)]
 const GROUP_KEY_SEAL_BYTES: usize = crate::drive::shares::hybrid_seal_bytes(GROUP_SEED_BYTES);
@@ -1063,10 +1191,9 @@ pub struct AreaGrantContext {
     pub roster_digest: String,
 }
 
-fn key_seal_parts(ctx: &GroupKeySealContext) -> CoreResult<Vec<Value>> {
+/* What a key seal names after its domain and version (and, in version 2, the two sets). */
+fn key_seal_fields(ctx: &GroupKeySealContext) -> CoreResult<Vec<Value>> {
     Ok(vec![
-        json!("hushos/group/key-seal"),
-        json!(1),
         json!(uuid(&ctx.group_id, "group id")?),
         json!(integer(ctx.group_key_version, "group key version")?),
         json!(uuid(&ctx.holder_user_id, "user id")?),
@@ -1077,10 +1204,9 @@ fn key_seal_parts(ctx: &GroupKeySealContext) -> CoreResult<Vec<Value>> {
     ])
 }
 
-fn area_grant_parts(ctx: &AreaGrantContext) -> CoreResult<Vec<Value>> {
+/* The same of an area grant. */
+fn area_grant_fields(ctx: &AreaGrantContext) -> CoreResult<Vec<Value>> {
     Ok(vec![
-        json!("hushos/group/area-grant"),
-        json!(1),
         json!(uuid(&ctx.group_id, "group id")?),
         json!(uuid(&ctx.workspace_id, "workspace id")?),
         json!(integer(ctx.workspace_key_version, "workspace key version")?),
@@ -1090,6 +1216,14 @@ fn area_grant_parts(ctx: &AreaGrantContext) -> CoreResult<Vec<Value>> {
         json!(integer(ctx.roster_version, "roster version")?),
         json!(digest_of(&ctx.roster_digest, "roster digest")?),
     ])
+}
+
+fn key_seal_parts(ctx: &GroupKeySealContext) -> CoreResult<Vec<Value>> {
+    Ok([vec![json!(KEY_SEAL_DOMAIN), json!(1)], key_seal_fields(ctx)?].concat())
+}
+
+fn area_grant_parts(ctx: &AreaGrantContext) -> CoreResult<Vec<Value>> {
+    Ok([vec![json!(AREA_GRANT_DOMAIN), json!(1)], area_grant_fields(ctx)?].concat())
 }
 
 fn with_digest(mut parts: Vec<Value>, sealed: &[u8]) -> CoreResult<Vec<u8>> {
@@ -1187,8 +1321,74 @@ pub fn group_key_seal(
         .ok_or_else(|| input("The group key is sealed only to members who hold it."))?;
     let recipient = member_recipient(holder, &holder_kem_public_key)?;
     let statement = |sealed: &[u8]| group_key_seal_statement(ctx.clone(), sealed.to_vec());
-    seal_hybrid(&seed, &recipient, &holder_kem_public_key, &sealer, &key_seal_kind(&ctx, &statement)?)
+    let kind = GroupSealKind { v1: key_seal_kind(&ctx, &statement)?, v2: key_seal_kind_v2(&ctx)? };
+    seal_in_group(&seed, &recipient, &holder_kem_public_key, &sealer, &kind)
 }
+
+/* A seal's two versions: one of them is made or opened. */
+struct GroupSealKind<'a> {
+    v1: SealKind<'a>,
+    v2: SealKindV3<'a>,
+}
+
+/* Seals under the version the two people's keys ask for: 1 when both are on identity version 2. */
+fn seal_in_group(
+    payload: &[u8],
+    recipient_public_key: &[u8],
+    recipient_kem_public_key: &[u8],
+    sealer: &IdentityKeys,
+    kind: &GroupSealKind,
+) -> CoreResult<Vec<u8>> {
+    if sealer.identity_version != 3 && recipient_kem_public_key.len() == ML_KEM_768.public_key {
+        seal_hybrid(payload, recipient_public_key, recipient_kem_public_key, sealer, &kind.v1)
+    } else {
+        seal_v3(payload, recipient_public_key, recipient_kem_public_key, sealer, &kind.v2)
+    }
+}
+
+/* Opens either version, by the envelope's length. */
+fn open_in_group(
+    envelope: &[u8],
+    payload_len: usize,
+    sealers: &[HybridPublicKey],
+    recipient: &IdentityKeys,
+    kind: &GroupSealKind,
+) -> CoreResult<Vec<u8>> {
+    if envelope.len() == crate::drive::shares::hybrid_seal_bytes(payload_len) {
+        open_hybrid(envelope, payload_len, sealers, recipient, &kind.v1)
+    } else {
+        open_v3(envelope, payload_len, sealers, recipient, &kind.v2)
+    }
+}
+
+/* `["hushos/group/key-seal",2,signer,kem,groupId,...]`: version 1's fields after the two sets. */
+fn key_seal_kind_v2(ctx: &GroupKeySealContext) -> CoreResult<SealKindV3<'static>> {
+    Ok(SealKindV3 {
+        info: KEY_SEAL_INFO_V2,
+        domain: KEY_SEAL_DOMAIN,
+        version: 2,
+        context: key_seal_fields(ctx)?,
+        invalid: KEY_SEAL_INVALID,
+        unsigned: KEY_SEAL_UNSIGNED,
+    })
+}
+
+/* `["hushos/group/area-grant",2,signer,kem,groupId,...]`, the same way. */
+pub(crate) fn area_grant_kind_v2(ctx: &AreaGrantContext) -> CoreResult<SealKindV3<'static>> {
+    Ok(SealKindV3 {
+        info: AREA_GRANT_INFO_V2,
+        domain: AREA_GRANT_DOMAIN,
+        version: 2,
+        context: area_grant_fields(ctx)?,
+        invalid: AREA_GRANT_INVALID,
+        unsigned: AREA_GRANT_UNSIGNED,
+    })
+}
+
+const KEY_SEAL_INVALID: &str = "Invalid group key seal.";
+const KEY_SEAL_UNSIGNED: &str = "This group key was not sealed by a member who holds it.";
+const AREA_GRANT_INVALID: &str = "Invalid area grant.";
+const AREA_GRANT_UNSIGNED: &str = "This grant is not signed by the member who made it.";
 
 fn key_seal_kind<'a>(
     ctx: &GroupKeySealContext,
@@ -1199,8 +1399,8 @@ fn key_seal_kind<'a>(
         associated_data: key_seal_context(ctx)?,
         statement,
         noun: "group key",
-        invalid: "Invalid group key seal.",
-        unsigned: "This group key was not sealed by a member who holds it.",
+        invalid: KEY_SEAL_INVALID,
+        unsigned: KEY_SEAL_UNSIGNED,
     })
 }
 
@@ -1213,8 +1413,8 @@ fn area_grant_kind<'a>(
         associated_data: area_grant_context(ctx)?,
         statement,
         noun: "grant",
-        invalid: "Invalid area grant.",
-        unsigned: "This grant is not signed by the member who made it.",
+        invalid: AREA_GRANT_INVALID,
+        unsigned: AREA_GRANT_UNSIGNED,
     })
 }
 
@@ -1236,9 +1436,31 @@ pub fn group_key_open(
     reader_key_version: u64,
     holder: IdentityKeys,
 ) -> CoreResult<SecretBytes> {
-    same_group(&chain, &ctx.group_id)?;
-    sealed_on_chain(&chain, ctx.roster_version, &ctx.roster_digest)?;
-    if ctx.holder_user_id != reader || ctx.holder_key_version != reader_key_version {
+    let sealer = SealedBy {
+        ml_dsa_public_key: &sealer_ml_dsa_public_key,
+        history: sealer_history.map(MemberHistory::from),
+    };
+    open_group_key(&envelope, &ctx, &chain, &sealer, (&reader, reader_key_version), &holder)
+}
+
+/* Who a seal says made it: their served ML-DSA key and, for one from before their entry's keys, their history. */
+pub(crate) struct SealedBy<'a> {
+    pub(crate) ml_dsa_public_key: &'a [u8],
+    pub(crate) history: Option<MemberHistory>,
+}
+
+/* [`group_key_open`] with every kind of link in the sealer's history. `reader` is the account and its key version. */
+pub(crate) fn open_group_key(
+    envelope: &[u8],
+    ctx: &GroupKeySealContext,
+    chain: &Arc<AcceptedRosters>,
+    by: &SealedBy,
+    reader: (&str, u64),
+    holder: &IdentityKeys,
+) -> CoreResult<SecretBytes> {
+    same_group(chain, &ctx.group_id)?;
+    sealed_on_chain(chain, ctx.roster_version, &ctx.roster_digest)?;
+    if (ctx.holder_user_id.as_str(), ctx.holder_key_version) != reader {
         return Err(input("This group key was not sealed to this account’s keys."));
     }
     let group_key = usize::try_from(ctx.group_key_version)
@@ -1253,21 +1475,12 @@ pub fn group_key_open(
     if !sealer.is_some_and(|e| e.active_with(Some(GroupRole::Members))) && !creator {
         return Err(input("This group key was not sealed by a member who holds it."));
     }
-    let signers = signers_through(
-        &chain,
-        &ctx.sealer_user_id,
-        Some(&sealer_ml_dsa_public_key),
-        sealer_history.as_ref(),
-    )?;
+    let signers =
+        signers_through(chain, &ctx.sealer_user_id, Some(by.ml_dsa_public_key), by.history.as_ref())?;
     let statement = |sealed: &[u8]| group_key_seal_statement(ctx.clone(), sealed.to_vec());
-    let seed = SecretBytes::new(open_hybrid(
-        &envelope,
-        GROUP_SEED_BYTES,
-        &signers,
-        &holder,
-        &key_seal_kind(&ctx, &statement)?,
-    )?);
-    if group_public_key(seed.to_vec())? != *group_key {
+    let kind = GroupSealKind { v1: key_seal_kind(ctx, &statement)?, v2: key_seal_kind_v2(ctx)? };
+    let seed = SecretBytes::new(open_in_group(envelope, GROUP_SEED_BYTES, &signers, holder, &kind)?);
+    if group_public_key_of(&Zeroizing::new(seed.to_vec()), GroupKeySet::of(group_key)?)? != *group_key {
         return Err(CoreError::Sealed("This group key is not the group’s published key.".into()));
     }
     Ok(seed)
@@ -1312,13 +1525,8 @@ pub fn area_grant_seal(
         .ok_or_else(|| input("Areas are granted only to active members."))?;
     let recipient = member_recipient(grantee, &grantee_kem_public_key)?;
     let statement = |sealed: &[u8]| area_grant_statement(ctx.clone(), sealed.to_vec());
-    seal_hybrid(
-        &workspace_key,
-        &recipient,
-        &grantee_kem_public_key,
-        &granter,
-        &area_grant_kind(&ctx, &statement)?,
-    )
+    let kind = GroupSealKind { v1: area_grant_kind(&ctx, &statement)?, v2: area_grant_kind_v2(&ctx)? };
+    seal_in_group(&workspace_key, &recipient, &grantee_kem_public_key, &granter, &kind)
 }
 
 /// Opens an area grant: the workspace key. Refused unless it names this group
@@ -1344,27 +1552,41 @@ pub fn area_grant_open(
     reader_key_version: u64,
     grantee: IdentityKeys,
 ) -> CoreResult<Vec<u8>> {
-    same_group(&chain, &ctx.group_id)?;
-    sealed_on_chain(&chain, ctx.roster_version, &ctx.roster_digest)?;
-    area_of(&ctx.group_id, &ctx.workspace_id, &area_id_seed)?;
-    if ctx.grantee_user_id != reader || ctx.grantee_key_version != reader_key_version {
+    let granter = SealedBy {
+        ml_dsa_public_key: &granter_ml_dsa_public_key,
+        history: granter_history.map(MemberHistory::from),
+    };
+    let reader = (reader.as_str(), reader_key_version);
+    open_area_grant(&envelope, &ctx, &chain, &area_id_seed, &granter, reader, &grantee)
+}
+
+/* [`area_grant_open`] with every kind of link in the granter's history. `reader` is the account and its key version. */
+pub(crate) fn open_area_grant(
+    envelope: &[u8],
+    ctx: &AreaGrantContext,
+    chain: &Arc<AcceptedRosters>,
+    area_id_seed: &str,
+    by: &SealedBy,
+    reader: (&str, u64),
+    grantee: &IdentityKeys,
+) -> CoreResult<Vec<u8>> {
+    same_group(chain, &ctx.group_id)?;
+    sealed_on_chain(chain, ctx.roster_version, &ctx.roster_digest)?;
+    area_of(&ctx.group_id, &ctx.workspace_id, area_id_seed)?;
+    if (ctx.grantee_user_id.as_str(), ctx.grantee_key_version) != reader {
         return Err(input("This grant is not for this account’s keys."));
     }
     if !chain.roster.entry(&ctx.granter_user_id).is_some_and(|e| e.active_with(None)) {
         return Err(input("This grant is not from an active member of the group."));
     }
-    let signers = signers_through(
-        &chain,
-        &ctx.granter_user_id,
-        Some(&granter_ml_dsa_public_key),
-        granter_history.as_ref(),
-    )?;
-    let listed = listed_area(&chain, &ctx.workspace_id, ctx.workspace_key_version)
+    let signers =
+        signers_through(chain, &ctx.granter_user_id, Some(by.ml_dsa_public_key), by.history.as_ref())?;
+    let listed = listed_area(chain, &ctx.workspace_id, ctx.workspace_key_version)
         .ok_or_else(|| input("This area key version is not on the group’s member list."))?
         .to_string();
     let statement = |sealed: &[u8]| area_grant_statement(ctx.clone(), sealed.to_vec());
-    let workspace_key =
-        Zeroizing::new(open_hybrid(&envelope, 32, &signers, &grantee, &area_grant_kind(&ctx, &statement)?)?);
+    let kind = GroupSealKind { v1: area_grant_kind(ctx, &statement)?, v2: area_grant_kind_v2(ctx)? };
+    let workspace_key = Zeroizing::new(open_in_group(envelope, 32, &signers, grantee, &kind)?);
     // The key itself, not only its sealer: a granter cannot deliver another key under a listed version.
     if area_key_commitment(&workspace_key)? != listed {
         return Err(input(NOT_LISTED_KEY));
@@ -1411,14 +1633,13 @@ pub fn area_grant_open_earlier(
         return Err(input("This is the area’s present key, not an earlier one."));
     }
     let statement = |sealed: &[u8]| area_grant_statement(ctx.clone(), sealed.to_vec());
-    open_hybrid_known(
-        &envelope,
-        32,
-        grantee,
-        &area_grant_kind(&ctx, &statement)?,
-        |key| Ok(area_key_commitment(key)? == listed),
-        NOT_LISTED_KEY,
-    )
+    let is_listed = |key: &[u8]| Ok(area_key_commitment(key)? == listed);
+    if envelope.len() == crate::drive::shares::hybrid_seal_bytes(32) {
+        let kind = area_grant_kind(&ctx, &statement)?;
+        open_hybrid_known(&envelope, 32, grantee, &kind, is_listed, NOT_LISTED_KEY)
+    } else {
+        open_v3_known(&envelope, 32, grantee, &area_grant_kind_v2(&ctx)?, is_listed, NOT_LISTED_KEY)
+    }
 }
 
 const NOT_LISTED_KEY: &str = "This area key is not the one the group’s member list names.";
@@ -1670,6 +1891,7 @@ pub(crate) mod tests {
     use crate::account::identity::{identity_create, identity_open};
     use crate::groups::group_trust::GroupAnchor;
     use crate::primitives::bytes::random;
+    use crate::primitives::signatures::{sign_hybrid, verify_hybrid};
 
     pub(crate) const GROUP: &str = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a";
     pub(crate) const OTHER_GROUP: &str = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b";
@@ -1704,7 +1926,39 @@ pub(crate) mod tests {
 
         /* Their identity as the server serves it, with its keys statement's signature. */
         pub(crate) fn served(&self) -> crate::account::identity::PublicIdentity {
+            if self.keys.identity_version == 3 {
+                return crate::account::identity_v3::public_identity_v3(self.envelope.clone()).unwrap();
+            }
             crate::account::identity::public_identity(self.envelope.clone()).unwrap()
+        }
+
+        /* Them with another identity, of version 3. */
+        fn with(&self, envelope: crate::account::identity::IdentityEnvelope) -> Person {
+            let open = crate::account::identity_v3::identity_open_v3;
+            let keys = open(self.user_id.clone(), self.root.clone(), envelope.clone()).unwrap();
+            Person { user_id: self.user_id.clone(), keys, root: self.root.clone(), envelope }
+        }
+
+        /* Their identity after the upgrade to version 3, and the link both identities sign. */
+        pub(crate) fn upgrade(&self) -> (Person, crate::account::identity_v3::UpgradeLink) {
+            let next = crate::account::identity_v3::identity_upgrade_v3(
+                self.user_id.clone(),
+                self.root.clone(),
+                self.envelope.clone(),
+            )
+            .unwrap();
+            (self.with(next.identity), next.link)
+        }
+
+        /* Their next version 3 identity, with keys made anew, and the link both sign. */
+        pub(crate) fn replace(&self) -> (Person, IdentityLink) {
+            let next = crate::account::identity_v3::identity_replace_v3(
+                self.user_id.clone(),
+                self.root.clone(),
+                self.envelope.clone(),
+            )
+            .unwrap();
+            (self.with(next.identity), IdentityLink::Replacement(next.link))
         }
 
         /* Their next identity, and the version 2 succession link the current one signs. */
@@ -2000,6 +2254,8 @@ pub(crate) mod tests {
         pub(crate) format: u8,
         /* The policies a format 3 roster lists (docs/family-sharing-design.md 1). */
         pub(crate) policies: Vec<RosterPolicy>,
+        /* The first key version that is ML-DSA-87, if any is. */
+        pub(crate) larger_from: Option<u64>,
     }
 
     impl History {
@@ -2016,11 +2272,19 @@ pub(crate) mod tests {
                 kind,
                 format: 1,
                 policies: vec![],
+                larger_from: None,
+            }
+        }
+
+        fn set(&self, version: u64) -> GroupKeySet {
+            match self.larger_from {
+                Some(from) if version >= from => GroupKeySet::MlDsa87,
+                _ => GroupKeySet::MlDsa65,
             }
         }
 
         pub(crate) fn key(&self, version: u64) -> GroupPublicKey {
-            group_public_key(self.seeds[(version - 1) as usize].clone()).unwrap()
+            group_public_key_of(&self.seeds[(version - 1) as usize], self.set(version)).unwrap()
         }
 
         /* Signs the next roster with `members` (each entry's since-version as roster_next sets it). */
@@ -2152,10 +2416,11 @@ pub(crate) mod tests {
                     }
                 }
             };
-            let signed = roster_sign(
-                roster.clone(),
-                self.seeds[(key_version - 1) as usize].clone(),
-                signer.keys.clone(),
+            let signed = roster_sign_as(
+                &roster,
+                &self.seeds[(key_version - 1) as usize],
+                self.set(key_version),
+                &signer.keys,
             )
             .unwrap();
             self.rosters.push(signed);
@@ -2166,7 +2431,7 @@ pub(crate) mod tests {
         pub(crate) fn succession(&mut self, signer: &Person) {
             let from = self.seeds.len() as u64;
             let next = group_seed_at(from + 1);
-            let (old, new) = (self.key(from), group_public_key(next.clone()).unwrap());
+            let (old, new) = (self.key(from), group_public_key_of(&next, self.set(from + 1)).unwrap());
             let succession = GroupKeySuccession {
                 group_id: GROUP.into(),
                 old_version: from,

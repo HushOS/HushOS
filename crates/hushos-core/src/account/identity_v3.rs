@@ -594,17 +594,23 @@ pub fn replacement_verify(user_id: String, link: ReplacementLink, signer: Succes
 }
 
 /* The keys on one side of a link. A reader knows no KEM key for the side before: a pin holds none. */
-struct End<'a> {
-    key_version: u64,
-    encryption: &'a str,
-    signing: &'a str,
-    ml_dsa: &'a str,
-    kem: &'a str,
+pub(crate) struct End<'a> {
+    pub(crate) key_version: u64,
+    pub(crate) encryption: &'a str,
+    pub(crate) signing: &'a str,
+    pub(crate) ml_dsa: &'a str,
+    pub(crate) kem: &'a str,
+}
+
+impl From<SuccessionLink> for IdentityLink {
+    fn from(link: SuccessionLink) -> IdentityLink {
+        IdentityLink::Succession(link)
+    }
 }
 
 impl IdentityLink {
     /* Each kind of link read as the same thing: the keys before it, and the keys after. */
-    fn ends(&self) -> [End<'_>; 2] {
+    pub(crate) fn ends(&self) -> [End<'_>; 2] {
         let end = |key_version, encryption, signing, ml_dsa, kem| End {
             key_version,
             encryption,
@@ -671,7 +677,8 @@ impl IdentityLink {
         }
     }
 
-    fn verify(&self, user_id: &str, signing: &str, ml_dsa: &str) -> bool {
+    /* Whether the link holds, signed by the keys it starts from. */
+    pub(crate) fn verify(&self, user_id: &str, signing: &str, ml_dsa: &str) -> bool {
         let user_id = user_id.to_string();
         let signer = SuccessionSigner {
             signing_public_key: signing.to_string(),
@@ -744,7 +751,7 @@ pub fn follow_identity_links(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::primitives::pq::ml_dsa_sign;
     use crate::primitives::pq_v3::ml_dsa_87_sign;
@@ -777,6 +784,16 @@ mod tests {
             signing_public_key: identity.signing_public_key.clone(),
             ml_dsa_public_key: identity.ml_dsa_public_key.clone(),
         }
+    }
+
+    /* The keys of `envelope` said to be of another version: what no client makes, and a link must not start from. */
+    pub(crate) fn at_version(
+        user_id: &str,
+        root: &[u8],
+        envelope: &IdentityEnvelope,
+        version: u64,
+    ) -> IdentityEnvelope {
+        seal_seeds(root, user_id, version, &open_seeds(root, user_id, envelope).unwrap()).unwrap()
     }
 
     /* A version 2 identity at key version 3 and its upgrade, under one root. */

@@ -54,6 +54,12 @@ export function mlDsa87Keypair(seed: Uint8Array) {
     };
 }
 
+/* The public key a secret key carries: what a sealer's own key is held to. */
+export function mlDsa87PublicKeyOf(secretKey: Uint8Array) {
+    if (secretKey.length !== DSA.secretKey) throw new CryptoError('Invalid signing key.');
+    return ml_dsa87.getPublicKey(secretKey) as Uint8Array<ArrayBuffer>;
+}
+
 export function mlDsa87Sign(message: Uint8Array, secretKey: Uint8Array, context: string) {
     if (secretKey.length !== DSA.secretKey) throw new CryptoError('Invalid signing key.');
     return ml_dsa87.sign(message, secretKey, {
