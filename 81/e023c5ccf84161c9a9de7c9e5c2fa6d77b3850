@@ -1,0 +1,21 @@
+apps/web/src/components/marks/folder-mark.tsx
+  s_4677cab5ae2f49::t_6a812fa66b49ce 1
+packages/drive/package.json
+  s_4677cab5ae2f49::t_5e8eca2e061c76 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "81e023c5ccf84161c9a9de7c9e5c2fa6d77b3850",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
