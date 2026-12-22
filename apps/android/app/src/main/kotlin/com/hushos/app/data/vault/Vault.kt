@@ -2800,15 +2800,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         // The index is one file, written whole: once for them all, not once a row.
         rememberParents(latest.values.mapNotNull { node -> node.parentId?.takeIf { parents[node.id] != it }?.let { node.id to it } }.toMap())
+        /*
+         * What each folder holds, listed in this read: once, however many of its rows changed. A row held from before never
+         * stands in for it: the feed says nothing of what is in a folder put in the Trash, and its listing is refused.
+         */
+        val there = HashMap<String, Map<String, Opened>>()
         val items = ArrayList<Opened>()
         for (node in latest.values) {
-            // Held as of this change or a later one, as the listing of an earlier row's folder leaves it: not read again. Forgotten
-            // and resolved, every file of a folder listed the whole folder once more.
-            val held = nodes.row(node.workspaceId, node.id)
-            val (at, said) = held?.node?.changeSeq to node.changeSeq
-            if (held != null && held.node.trashedAt == null && at != null && said != null && at >= said) { items.add(held); continue }
-            forget(node.workspaceId, node.id)
-            runCatching { resolve(node.id) }.onSuccess { items.add(it) }
+            // Its folder by the change itself, or by a row held here that is newer; never by the index, which a listing that was
+            // late may have set back meanwhile.
+            val folder = nodes.row(node.workspaceId, node.id)?.node?.takeIf { node.olderThan(it) }?.parentId ?: node.parentId ?: continue
+            val rows = there[folder] ?: try {
+                list(folder, view.workspaceId, fresh = true).rows.associateBy { it.id }
+            } catch (_: Unreachable) {
+                // No answer: its next row asks again.
+                continue
+            } catch (_: Exception) {
+                emptyMap()
+            }.also { there[folder] = it }
+            // A row held from before that the listing couldn't replace is not what changed.
+            val row = rows[node.id]?.takeIf { !it.node.olderThan(node) } ?: continue
+            if (row.node.trashedAt != null || (!row.isFolder && row.node.currentVersion == null)) continue
+            if (row.node.changeSeq == node.changeSeq && row.node.currentVersion?.id != node.currentVersion?.id) continue
+            items.add(row)
         }
         return Recents(items, limit, keep) { nodes.find(it)?.node?.parentId ?: parents[it] }
     }

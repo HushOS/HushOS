@@ -981,7 +981,7 @@ extension OnFakeDrive {
     /* An index of where rows sit, of a test's own, and each write of it. */
     static func newIndex() -> (index: ParentIndex, writes: HookLog<Int>) {
         let writes = HookLog<Int>()
-        var index = ParentIndex(file: FileManager.default.temporaryDirectory.appendingPathComponent("parents-\(UUID().uuidString).json"))
+        var index = ParentIndex(file: AppGroup.temporary.appendingPathComponent("parents-\(UUID().uuidString).json"))
         index.wrote = { writes.add(1) }
         return (index, writes)
     }
