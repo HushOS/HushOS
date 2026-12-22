@@ -1,0 +1,123 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "276eedb1-2721-4410-88bc-536ad6909344",
+    "prevIds": ["f3661c10-c3c1-471c-9713-5149fd36eee7"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "writer_link"],
+            "writes": [
+                "s|col|public.file_versions.writer_link",
+                "n|col|public.file_versions.writer_link",
+                "e|col|public.file_versions.writer_link"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_add_links",
+                "drive_add_links_maker_waiting_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_add_links_maker_waiting_idx",
+                "n|idx|public.drive_add_links_maker_waiting_idx",
+                "e|idx|public.drive_add_links_maker_waiting_idx",
+                "n|rel|public.drive_add_links_maker_waiting_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_add_links",
+                "n|sch|public",
+                "n|col|public.drive_add_links.maker_user_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "file_versions",
+                "file_versions_writer_link_idx"
+            ],
+            "writes": [
+                "s|idx|public.file_versions_writer_link_idx",
+                "n|idx|public.file_versions_writer_link_idx",
+                "e|idx|public.file_versions_writer_link_idx",
+                "n|rel|public.file_versions_writer_link_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.writer_link"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "writer_link",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_add_links",
+                "name": "drive_add_links_maker_waiting_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "maker_user_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "waiting > 0",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_writer_link_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "writer_link",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "writer_link is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        }
+    ]
+}

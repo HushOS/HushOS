@@ -127,7 +127,7 @@ test.each(Array.from({ length: 40 }, (_, seed) => seed))(
                 };
                 expect((await drive.trashNode(of)).status).toBe('ok');
                 expect((await drive.purgeNode(of)).status).toBe('ok');
-                while (await drive.deleteExpiredTombstones(0));
+                while (await drive.deleteExpiredTombstones(-1));
                 model.remove(node);
                 gone.add(name);
                 continue;

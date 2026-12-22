@@ -1,6 +1,6 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first part of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, step 1 (#705), step 2 (#820) and the first three parts of step 3 are built. Nobody can make such a link yet. The formats of "Can add files" are in section 17. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
@@ -555,7 +555,7 @@ Each fails on something a person, an operator or an attacker would notice.
 2. **Add files, keys:** the box, the secret, the pass, the maker's record, the title, the drop and the sender's name, in TypeScript and Rust, with fixtures (section 17). It needs the pieces of report suite 3 from the identity work (ML-KEM-1024, `agreeX25519`, `sealBodyKey`), which turn nothing on.
 3. **Add files, server:** the link's kind, tickets, waiting files, space, the reserve and its notices, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
 
-    In four PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), and the notices, reports and what operators do (3d).
+    In five PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), undoing it (`created_link`, `others_seq`, section 8), and the notices, reports and what operators do (3d).
 
     **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until step 4. While it is off its routes aren't there.
     - The table is `drive_add_links`. A trigger empties a row in the statement that ends it, whatever ends it: box, title, salt, the token's and the pass's hashes, the maker's record, the space, the end date and the counts. What stays is which link it was, where, whose, and when it ended.
@@ -578,9 +578,21 @@ Each fails on something a person, an operator or an attacker would notice.
     - Files begun are counted by the hour, 300 for a visit and 600 for the link, and only those that did begin. A refusal says when the hour is over, in words and in seconds. Tries that begin nothing are counted for the address instead, 120 a minute.
     - **What is counted for a visit binds nobody who has the pass**: another visit is one request. It keeps one page from using up the link by accident. What protects the owner is the link's own: 20 uploads at once, 600 files an hour, 1,000 files and its space, besides the tenth no link takes. So somebody with the address can fill a link and shut it for the others, for as long as an upload may stay open. The maker's answer is a new password or a new link.
     - Deleting an account leaves its families first, as leaving does, and that lets go of what its links brought there. In its own drive everything goes.
-    - Space counts what is here now: files that wait and uploads on their way. The files taken in, their earlier versions and the Trash join it with 3c.
 
-    **3c, taking in**, has to show the maker what waits by who made the link, not by whether it is live: files that outlived theirs, stopped by hand, by its date or by a family's setting, are still theirs to take in.
+    **3c, taking in**, as built, behind the same switch.
+    - The maker's device asks what waits in every drive at once, 50 files at a time: each link that has something, with the record that opens it, and the files. It goes by **who made the link**, not by whether it is live, so what outlived a link stopped by hand, by its date or by a family's setting is there too. Nobody else is shown any of it, a family's manager included.
+    - Pages go by the object's id, not by date: a file that can't be taken in stays, and must not keep those after it out of reach.
+    - Up to 50 files a request, each in its own transaction, so one that is refused holds up none beside it. The server asks again, as the file goes in: that the link is this maker's, that they may still write there, that the folder is there, outside the Trash, not frozen or in a key change, and has the key the device sealed under. Whatever the refusal, the file goes on waiting. The device names a folder, so it can name another one in the same drive.
+    - Both records are signed as saved from a link, and the server takes no other form, so nobody in the folder reads the file as the maker's own writing. Nor can a copy of it, a move to another drive, a new name or a key change be signed as somebody's own (docs/integrity-design.md, "What the server enforces").
+    - **Who can open the folder** is part of the request, as for an upload. If somebody the device didn't know of can, it is refused with the list, and the device asks its person.
+    - Of two devices the second hears `gone`. The first, asking again because the answer was lost, hears what it was told before, known by the version's id.
+    - No byte moves and none is charged: they have counted since the file was sent. So a full drive can still take in what waits.
+    - `file_versions.writer_link` says which link a version came through. The account beside it is the maker's, whose device signed. A copy of the file, and what a person saves on top, is a person's and has none.
+    - **The link's space and its 1,000 files count everything it brought that is stored**: on its way, waiting, taken in, an earlier version, in the Trash. Only deleting it for good gives room again.
+    - Deleting one that waits is the maker's alone too, for good, without the Trash.
+    - The device gets an address for each object with the list, to read the last piece and check the sizes the sender gave (section 17). The server can't.
+
+    Not in it: `created_link`, `others_seq` and the check of section 8. They serve only "Turn off and undo", and come in a PR of their own before step 4.
 
     What is there to start from since this note was written:
     - **#788** (uploads in batches) has the shape taking in needs: up to 50 files a request, each in its own transaction and safe to repeat. Sent files still need their own table. They are left out of the 72 hours after which a refused upload is dropped, since the sender is gone and can't send again. The store drops unfinished uploads after 3 days, which is longer than a visit.

@@ -82,19 +82,15 @@ function addLinkView(row: Row): AddLinkView {
             salt: b64(row.maker.salt),
             title: b64(row.maker.title),
             record: b64(row.maker.makerRecord),
+            waiting: row.maker.waiting,
+            files: row.maker.files,
+            bytes: row.maker.bytes,
         },
     };
 }
 /* A link as its maker has it, who alone makes and changes one. */
-function makersView({
-    generation,
-    salt,
-    title,
-    makerRecord,
-    ...row
-}: Omit<Row, 'maker'> & NonNullable<Row['maker']>) {
-    return addLinkView({ ...row, maker: { generation, salt, title, makerRecord } });
-}
+const makersView = (row: Omit<Row, 'maker'> & NonNullable<Row['maker']>) =>
+    addLinkView({ ...row, maker: row });
 
 const linkEnded = () => new DriveError('not-found', 'This link no longer exists.', 404);
 

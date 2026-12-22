@@ -1469,7 +1469,11 @@ describe('a legacy signature beside a re-key over one’s own origin', () => {
     const key = signingKeyFromSeed(Buffer.alloc(32, 9));
     const origin = randomBytes(100);
     const next = randomBytes(100);
-    const check = (originForm: StatementForm, legacy: StatementForm) => {
+    const check = (
+        originForm: StatementForm,
+        legacy: StatementForm,
+        { rekeys = true, fromLink = false } = {},
+    ) => {
         const originSignature = key.sign(
             metadataStatement({ ...fields, metadataEnvelope: origin }, originForm),
         );
@@ -1488,22 +1492,25 @@ describe('a legacy signature beside a re-key over one’s own origin', () => {
                 signature: key.sign(
                     metadataStatement({ ...fields, metadataEnvelope: next }, legacy),
                 ),
-                rekey: {
-                    originKeyEnvelope: keyEnvelope,
-                    signature: key.sign(
-                        metadataRekeyedStatement(
-                            { ...fields, metadataEnvelope: next, keyEpoch: 9 },
-                            {
-                                envelope: origin,
-                                signerId: ROTATOR,
-                                signature: originSignature,
-                                keyEnvelope,
-                            },
-                        ),
-                    ),
-                },
+                rekey: rekeys
+                    ? {
+                          originKeyEnvelope: keyEnvelope,
+                          signature: key.sign(
+                              metadataRekeyedStatement(
+                                  { ...fields, metadataEnvelope: next, keyEpoch: 9 },
+                                  {
+                                      envelope: origin,
+                                      signerId: ROTATOR,
+                                      signature: originSignature,
+                                      keyEnvelope,
+                                  },
+                              ),
+                          ),
+                      }
+                    : null,
             },
             key: key.publicKey,
+            fromLink,
             rotator: ROTATOR,
             inScope: true,
             group: false,
@@ -1516,6 +1523,16 @@ describe('a legacy signature beside a re-key over one’s own origin', () => {
     };
     const status = (result: ReturnType<typeof check>) =>
         typeof result === 'string' ? result : 'ok';
+
+    test('a file sent through a link never comes back ordinary, re-keyed or not', () => {
+        for (const rekeys of [true, false]) {
+            const of = (form: StatementForm, fromLink: boolean) =>
+                status(check(form, form, { rekeys, fromLink }));
+            expect(of('ordinary', true)).toBe('unsupported');
+            expect(of('ordinary', false)).toBe('ok');
+            expect(of('saved', true)).toBe('ok');
+        }
+    });
 
     test('a re-sealed origin of one’s own (after a drop) never comes back ordinary or saved', () => {
         expect(status(check('resealed', 'ordinary'))).toBe('unsupported');

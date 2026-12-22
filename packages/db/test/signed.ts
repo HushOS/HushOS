@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
 import * as rotations from '../src/rotations';
+import { takeInSentFile } from '../src/take-in';
 import {
     driveNodes,
     driveObjects,
@@ -16,6 +17,7 @@ import {
     metadataStatement,
     versionRekeyedStatement,
     versionStatement,
+    type StatementForm,
 } from '../src/signatures';
 import { signerFor } from './helpers';
 
@@ -36,23 +38,36 @@ function sealNode(
     kind: 'folder' | 'file',
     envelopes: Unsigned,
     metadataVersion = 1,
+    form: StatementForm = 'ordinary',
 ): drive.NodeEnvelopes {
     return {
         ...envelopes,
         metadataSignature: signerFor(userId).sign(
-            metadataStatement({
-                workspaceId,
-                nodeId,
-                kind,
-                metadataVersion,
-                metadataEnvelope: envelopes.metadataEnvelope,
-            }),
+            metadataStatement(
+                {
+                    workspaceId,
+                    nodeId,
+                    kind,
+                    metadataVersion,
+                    metadataEnvelope: envelopes.metadataEnvelope,
+                },
+                form,
+            ),
         ),
     };
 }
 
-function sealVersion(userId: string, input: Parameters<typeof versionStatement>[0]) {
-    return signerFor(userId).sign(versionStatement(input));
+/* Which statement each record is signed over: as the writer's own, unless a test says otherwise. */
+export type Forms = { name?: StatementForm; version?: StatementForm };
+/* As every app signs what is made of a file that was saved from a link or sent through one. */
+export const SAVED = { name: 'saved', version: 'saved' } satisfies Forms;
+
+function sealVersion(
+    userId: string,
+    input: Parameters<typeof versionStatement>[0],
+    form: StatementForm = 'ordinary',
+) {
+    return signerFor(userId).sign(versionStatement(input, form));
 }
 
 async function objectOfVersion(versionId: string) {
@@ -95,6 +110,7 @@ export function createFolders(input: {
 
 export async function renameNode(
     input: Omit<Parameters<typeof drive.renameNode>[0], 'metadataSignature'>,
+    forms: Forms = {},
 ) {
     const [node] = await db
         .select({ kind: driveNodes.kind })
@@ -103,13 +119,16 @@ export async function renameNode(
     return drive.renameNode({
         ...input,
         metadataSignature: signerFor(input.userId).sign(
-            metadataStatement({
-                workspaceId: input.workspaceId,
-                nodeId: input.nodeId,
-                kind: node?.kind ?? 'folder',
-                metadataVersion: input.metadataVersion + 1,
-                metadataEnvelope: input.metadataEnvelope,
-            }),
+            metadataStatement(
+                {
+                    workspaceId: input.workspaceId,
+                    nodeId: input.nodeId,
+                    kind: node?.kind ?? 'folder',
+                    metadataVersion: input.metadataVersion + 1,
+                    metadataEnvelope: input.metadataEnvelope,
+                },
+                forms.name,
+            ),
         ),
     });
 }
@@ -128,6 +147,7 @@ export function beginUpload(
               };
         version: { id: string; contentKeyEnvelope: Buffer };
     },
+    forms: Forms = {},
 ) {
     const node = input.node.existing
         ? input.node
@@ -139,6 +159,8 @@ export function beginUpload(
                   input.node.id,
                   'file',
                   input.node.envelopes,
+                  1,
+                  forms.name,
               ),
           };
     return drive.beginUpload({
@@ -146,14 +168,18 @@ export function beginUpload(
         node,
         version: {
             ...input.version,
-            signature: sealVersion(input.userId, {
-                workspaceId: input.workspaceId,
-                nodeId: input.node.id,
-                versionId: input.version.id,
-                objectId: input.object.id,
-                contentSuite: input.object.contentSuite,
-                contentKeyEnvelope: input.version.contentKeyEnvelope,
-            }),
+            signature: sealVersion(
+                input.userId,
+                {
+                    workspaceId: input.workspaceId,
+                    nodeId: input.node.id,
+                    versionId: input.version.id,
+                    objectId: input.object.id,
+                    contentSuite: input.object.contentSuite,
+                    contentKeyEnvelope: input.version.contentKeyEnvelope,
+                },
+                forms.version,
+            ),
         },
     });
 }
@@ -163,6 +189,7 @@ export async function completedName(
     userId: string,
     uploadId: string,
     name: Omit<drive.CompletedName, 'metadataSignature'>,
+    form?: StatementForm,
 ): Promise<drive.CompletedName> {
     const [upload] = await db
         .select({ workspaceId: driveUploads.workspaceId, nodeId: driveUploads.nodeId })
@@ -171,13 +198,16 @@ export async function completedName(
     return {
         ...name,
         metadataSignature: signerFor(userId).sign(
-            metadataStatement({
-                workspaceId: upload!.workspaceId,
-                nodeId: upload!.nodeId,
-                kind: 'file',
-                metadataVersion: name.metadataVersion + 1,
-                metadataEnvelope: name.metadataEnvelope,
-            }),
+            metadataStatement(
+                {
+                    workspaceId: upload!.workspaceId,
+                    nodeId: upload!.nodeId,
+                    kind: 'file',
+                    metadataVersion: name.metadataVersion + 1,
+                    metadataEnvelope: name.metadataEnvelope,
+                },
+                form,
+            ),
         ),
     };
 }
@@ -187,6 +217,7 @@ export async function copyFile(
         node: { id: string; parentId: string; envelopes: Unsigned };
         version: { id: string; contentKeyEnvelope: Buffer };
     },
+    forms: Forms = {},
 ) {
     const source = await objectOfVersion(input.sourceVersionId);
     return drive.copyFile({
@@ -199,18 +230,67 @@ export async function copyFile(
                 input.node.id,
                 'file',
                 input.node.envelopes,
+                1,
+                forms.name,
             ),
         },
         version: {
             ...input.version,
-            signature: sealVersion(input.userId, {
-                workspaceId: input.workspaceId,
-                nodeId: input.node.id,
-                versionId: input.version.id,
-                objectId: source?.objectId ?? input.version.id,
-                contentSuite: source?.contentSuite ?? 0,
-                contentKeyEnvelope: input.version.contentKeyEnvelope,
-            }),
+            signature: sealVersion(
+                input.userId,
+                {
+                    workspaceId: input.workspaceId,
+                    nodeId: input.node.id,
+                    versionId: input.version.id,
+                    objectId: source?.objectId ?? input.version.id,
+                    contentSuite: source?.contentSuite ?? 0,
+                    contentKeyEnvelope: input.version.contentKeyEnvelope,
+                },
+                forms.version,
+            ),
+        },
+    });
+}
+
+/* A file sent through a link, taken in as its maker's device does. */
+export function takeIn(
+    input: Omit<Parameters<typeof takeInSentFile>[0], 'node' | 'version'> & {
+        objectId: string;
+        node: { id: string; parentId: string; envelopes: Unsigned };
+        version: { id: string; contentKeyEnvelope: Buffer };
+    },
+    forms: Forms = {},
+) {
+    const { objectId, node, version, ...rest } = input;
+    const { userId, workspaceId } = input;
+    return takeInSentFile({
+        ...rest,
+        node: {
+            ...node,
+            envelopes: sealNode(
+                userId,
+                workspaceId,
+                node.id,
+                'file',
+                node.envelopes,
+                1,
+                forms.name ?? 'saved',
+            ),
+        },
+        version: {
+            ...version,
+            signature: sealVersion(
+                userId,
+                {
+                    workspaceId,
+                    nodeId: node.id,
+                    versionId: version.id,
+                    objectId,
+                    contentSuite: 3,
+                    contentKeyEnvelope: version.contentKeyEnvelope,
+                },
+                forms.version ?? 'saved',
+            ),
         },
     });
 }
@@ -230,21 +310,30 @@ type UnsignedAttach = { userId: string; contentKeyEnvelope: Buffer } & (
       }
 );
 
-export async function attachUpload(workspaceId: string, uploadId: string, input: UnsignedAttach) {
+export async function attachUpload(
+    workspaceId: string,
+    uploadId: string,
+    input: UnsignedAttach,
+    forms: Forms = {},
+) {
     const [upload] = await db
         .select({ nodeId: driveUploads.nodeId, versionId: driveUploads.versionId })
         .from(driveUploads)
         .where(eq(driveUploads.id, uploadId));
     const object = upload ? await objectOfVersion(upload.versionId) : undefined;
     const nodeId = input.mode === 'same-node' ? (upload?.nodeId ?? uploadId) : input.node.id;
-    const versionSignature = sealVersion(input.userId, {
-        workspaceId,
-        nodeId,
-        versionId: upload?.versionId ?? uploadId,
-        objectId: object?.objectId ?? uploadId,
-        contentSuite: object?.contentSuite ?? 0,
-        contentKeyEnvelope: input.contentKeyEnvelope,
-    });
+    const versionSignature = sealVersion(
+        input.userId,
+        {
+            workspaceId,
+            nodeId,
+            versionId: upload?.versionId ?? uploadId,
+            objectId: object?.objectId ?? uploadId,
+            contentSuite: object?.contentSuite ?? 0,
+            contentKeyEnvelope: input.contentKeyEnvelope,
+        },
+        forms.version,
+    );
     return drive.attachUpload(
         workspaceId,
         uploadId,
@@ -255,9 +344,17 @@ export async function attachUpload(workspaceId: string, uploadId: string, input:
                   versionSignature,
                   node: {
                       ...input.node,
-                      metadataSignature: sealNode(input.userId, workspaceId, nodeId, 'file', {
-                          ...input.node,
-                      }).metadataSignature,
+                      metadataSignature: sealNode(
+                          input.userId,
+                          workspaceId,
+                          nodeId,
+                          'file',
+                          {
+                              ...input.node,
+                          },
+                          1,
+                          forms.name,
+                      ).metadataSignature,
                   },
               },
     );
@@ -420,6 +517,8 @@ export async function rotateNodes(
     input: Omit<Parameters<typeof rotations.rotateNodes>[0], 'nodes'> & {
         nodes: UnsignedRotated[];
     },
+    /* A personal drive's: a family's are signed re-sealed. */
+    forms: Forms = {},
 ) {
     const [workspace] = await db
         .select({ ownerKind: workspaces.ownerKind })
@@ -473,7 +572,7 @@ export async function rotateNodes(
                                   contentSuite: object?.contentSuite ?? 0,
                                   contentKeyEnvelope,
                               },
-                              group ? 'resealed' : 'ordinary',
+                              group ? 'resealed' : forms.version,
                           ),
                       ),
             });
@@ -513,7 +612,7 @@ export async function rotateNodes(
                                           (node?.metadataVersion ?? 1) + (renames ? 1 : 0),
                                       metadataEnvelope,
                                   },
-                                  group ? 'resealed' : 'ordinary',
+                                  group ? 'resealed' : forms.name,
                               ),
                           ),
             },
