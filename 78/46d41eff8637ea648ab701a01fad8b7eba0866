@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/FamilyWalkWork.kt
+  s_4677cab5ae2f49::t_eb643b8af625e6 149-152
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_d11042fa8e4204 419-428,432
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_cf5ae5b2b84eb5 68-72,105-106,116,215-229,231,234-237,298-309,326-327,329,354,356,364-365,405-406,409,413,417,429,459-461,463,465-466,470,473,482,487,489-490,494-529,539,548-549,552-553,555,560,596-599,602-603,618-619,701,829-831,842-845,854-862,1036-1037,1039,1069,1114
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_26802caca842f6 268-273,1156-1157,1159,1161-1168,1888
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_33c9bb5b10ab9d 38-40
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_f7cc4f22fdbe4a 1141-1142,1170,1174-1179,1194,1201-1304,1307-1375,1393,1431,1523,1528,1545,1548
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyWorkScheduleTest.kt
+  s_4677cab5ae2f49::t_0ba11040bd6dd8 179-214
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_f4c9c31b718f9a 185,192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7846d41eff8637ea648ab701a01fad8b7eba0866",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
