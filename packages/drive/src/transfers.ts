@@ -886,8 +886,19 @@ export function createTransferManager(options: TransferManagerOptions) {
      * batch, so a thousand small files cost one round trip for their epochs
      * rather than a thousand. An epoch is only a unique number; the ones a
      * cancelled batch leaves unused are simply never used.
+     *
+     * Nor are the ones drawn before a key change: a file made with one inside a folder the change
+     * has already reached counts as not reached itself, so its next version waits (409 rotating)
+     * until the whole change is over. `dropEpochs` lets a range go, and one still on its way.
      */
-    const epochPools = new Map<string, { next: number; end: number }>();
+    const epochPools = new Map<string, { from: number; next: number; end: number }>();
+    /* How many times each workspace's range was let go of, by which one asked for before is told. */
+    const epochDrops = new Map<string, number>();
+    function dropEpochs(workspaceId: string) {
+        epochPools.delete(workspaceId);
+        epochFills.delete(workspaceId);
+        epochDrops.set(workspaceId, (epochDrops.get(workspaceId) ?? 0) + 1);
+    }
     // Files that begin together share one fetch of the range rather than each fetching their own.
     const epochFills = new Map<string, Promise<void>>();
     async function takeEpoch(workspaceId: string): Promise<number> {
@@ -903,9 +914,13 @@ export function createTransferManager(options: TransferManagerOptions) {
                             workspaceOf(u) === workspaceId,
                     ).length;
                     const count = Math.max(1, Math.min(200, waiting));
+                    const drops = epochDrops.get(workspaceId);
                     const { from } = await api.allocateEpochs(workspaceId, count);
-                    epochPools.set(workspaceId, { next: from, end: from + count });
-                })().finally(() => epochFills.delete(workspaceId));
+                    if (epochDrops.get(workspaceId) === drops)
+                        epochPools.set(workspaceId, { from, next: from, end: from + count });
+                })().finally(() => {
+                    if (epochFills.get(workspaceId) === fill) epochFills.delete(workspaceId);
+                });
                 epochFills.set(workspaceId, fill);
             }
             await fill;
@@ -1612,6 +1627,11 @@ export function createTransferManager(options: TransferManagerOptions) {
         target: DriveNode,
     ) {
         set(u, { waitingFor: error.message });
+        // The range this upload's epoch came from was drawn before the change, most likely: once for
+        // each range, however many files of it are refused.
+        const pool = epochPools.get(target.workspaceId);
+        if (pool && u.keyEpoch >= pool.from && u.keyEpoch < pool.end)
+            dropEpochs(target.workspaceId);
         if (!(await pauseForKeyChange(u, generation, target))) return false;
         if (u.item.status === 'cancelled') return false;
         u.lookAgain = true;
@@ -3853,6 +3873,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     async function forgetWorkspace(workspaceId: string) {
         const stopped = stopInto(workspaceId);
+        dropEpochs(workspaceId);
         if (journal) {
             const rows = [
                 ...(await journal.list(workspaceId)),
@@ -3966,6 +3987,7 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     return {
         enqueue,
+        dropEpochs,
         forgetWorkspace,
         forgetAll,
         invalidate,

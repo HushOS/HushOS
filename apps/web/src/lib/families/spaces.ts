@@ -41,7 +41,7 @@ import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-st
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { unopenedWords, type UnopenedWords } from '@/lib/drive/unopened-items';
 import { restoredSeen } from '@/lib/drive/restored';
-import { restoreTransfers } from '@/lib/drive/transfers/transfers';
+import { restoreTransfers, transfers } from '@/lib/drive/transfers/transfers';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { groupsApi } from '@/lib/groups/api';
 import { provideRotations } from '@/lib/groups/client';
@@ -144,7 +144,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     const workspaceId = state.workspaceId;
     const held = areas.get(workspaceId);
     if (held && held.userId === userId && held.groupId === groupId) {
-        held.state = state;
+        follow(held, state);
         // Registered again: a sync may have pruned it meanwhile, and the folder is back.
         register(held);
         return held.client;
@@ -199,6 +199,17 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     areas.set(workspaceId, area);
     register(area);
     return client;
+}
+/* The folder as the latest sync left it. A key change begun or over is one uploads draw new epochs after. */
+function follow(area: Area, state: AreaState) {
+    const was = area.state.view;
+    const now = state.view;
+    if (
+        was.workspaceKeyVersion !== now.workspaceKeyVersion ||
+        was.rotation?.id !== now.rotation?.id
+    )
+        transfers.dropEpochs(state.workspaceId);
+    area.state = state;
 }
 function register(area: Area) {
     const workspaceId = area.state.workspaceId;
@@ -406,7 +417,7 @@ onFamilySynced((groupId, result) => {
     for (const state of result.areas) {
         const held = areas.get(state.workspaceId);
         if (held?.groupId !== groupId) continue;
-        held.state = state;
+        follow(held, state);
         held.gone.mirror = false;
     }
     pruneAreas(
