@@ -76,6 +76,9 @@ final class RotationStub: @unchecked Sendable {
     var namesBefore: [String: NodeView] = [:]
     /* What other members' batches replaced, which a manager's phone may put back. */
     var replaced: ReplacedShelf?
+    /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
+    var refusesBack: String?
+    var refusedBack = 0
     /* Runs as each page of work is asked for (counted from 1), before it is answered. */
     var beforeWork: (@Sendable (Int) -> Void)?
     var workRequests = 0
@@ -439,6 +442,13 @@ extension FamilyServer {
                     continue
                 }
                 let rotated = wire["rotated"] as? [String: Any]
+                let putsBack = rotated?["metadataFromReplaced"] is NSNumber
+                    || (rotated?["versions"] as? [[String: Any]])?.contains { $0["fromReplaced"] as? Bool == true } == true
+                if putsBack, let refusal = rotations.refusesBack {
+                    rotations.refusedBack += 1
+                    results.append(["id": id, "status": refusal])
+                    continue
+                }
                 let again = (rotated?["againAt"] as? NSNumber)?.uint64Value
                 if let again, node.keyEpoch < run.target || again <= node.keyEpoch || node.prevKeyEnvelope == nil {
                     results.append(["id": id, "status": "unsupported"])

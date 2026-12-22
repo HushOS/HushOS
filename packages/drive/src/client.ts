@@ -921,6 +921,20 @@ function accessRefused(error: unknown) {
     if (!(error instanceof DriveApiError)) return false;
     return error.status === 401 || (error.status === 404 && error.code === 'not-found');
 }
+/*
+ * Whether a key change goes on with nothing compared, by what the server said when asked for what batches
+ * replaced: that this isn't the account's to see (what anyone who doesn't manage the family is told, and
+ * their device finishes a change too), that there is nothing of that name, or that it has no such route.
+ * Each only in the server's own words. After anything else, a proxy's page with the same status included,
+ * the walk stops and is tried again. A server that says one of these falsely gains delay and nothing more:
+ * what was replaced stays until a manager's device has compared it.
+ */
+const UNCOMPARED: Partial<Record<DriveApiError['code'], number>> = {
+    forbidden: 403,
+    'not-found': 404,
+    unsupported: 501,
+};
+const goesUncompared = ({ code, status }: DriveApiError) => UNCOMPARED[code] === status;
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
 export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
@@ -5371,6 +5385,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let canCompare = true;
         /* Items put back from it, at the change number of each: not tried again as they are. */
         const triedBack = new Set<string>();
+        /* Those of them the server didn't take so: they go on as if nothing were kept, which a later look finds. */
+        const refusedBack = new Set<string>();
         /* Those of them that go in the batches after this look: what is in them goes back with them. */
         const goingBack = new Set<string>();
         /* Whether the server has served this walk a look: it does only for the drive's holder. */
@@ -5460,7 +5476,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     page = await api.lookAt(ws, { items: batch, had: single ? [] : had });
                 } catch (error) {
                     // Not this account's to look at (a member of a family), or a server from before.
-                    if (error instanceof DriveApiError && [403, 404].includes(error.status)) {
+                    if (error instanceof DriveApiError && [403, 404, 501].includes(error.status)) {
                         canLook = false;
                         return moved;
                     }
@@ -5608,8 +5624,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         await new Promise((done) => setTimeout(done, LOOK_REST_MS));
                         continue;
                     }
-                    // Not this account's to see, or a server from before it.
-                    if (![403, 404].includes(error.status)) throw error;
+                    if (!goesUncompared(error)) throw error;
                     canCompare = false;
                     break;
                 }
@@ -5975,6 +5990,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         changeSeq: n.changeSeq ?? 0,
                         ...(n.metadataUnopened ? { metadataUnopened: true } : {}),
                         ...(putBackAs.has(n.id) ? { putBackAs: putBackAs.get(n.id)! } : {}),
+                        ...(refusedBack.has(`${n.id}:${n.changeSeq ?? 0}`)
+                            ? { nothingBack: true }
+                            : {}),
                         metadataVersion: n.metadataVersion,
                         metadataEnvelope: n.metadataEnvelope,
                         metadataSigner: n.metadataSigner?.id ?? null,
@@ -6050,6 +6068,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // whatever stops this batch, every other key it made is dropped, so a retry in this
             // tab walks those nodes again instead of finding them pending.
             const kept = new Set<string>();
+            const refused = new Set<string>();
+            // Those of this batch that something goes back of.
+            const putting = new Set<string>();
             // From the first fresh key to the last one committed or dropped, no write in this tab
             // derives a key under these nodes (walk-holds.ts): the worker hands their pending keys
             // to whatever it wraps under them at the target, and the server may refuse them yet.
@@ -6119,6 +6140,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         wants(source, true);
                         continue;
                     }
+                    if (
+                        result.metadataFromReplaced ||
+                        result.versions.some((version) => version.fromReplaced)
+                    )
+                        putting.add(source.id);
                     const signed = result.metadataSignature || result.metadataRekey;
                     if (!result.rewrap && !signed && !result.metadataCarried)
                         throw new Error('The rotation could not sign what it sealed. Try again.');
@@ -6192,6 +6218,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     const { results } = await rotating;
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
+                        else refused.add(r.id);
                     applied = kept.size;
                 }
             } catch (error) {
@@ -6261,6 +6288,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
+            // One that was to go back and wasn't taken has its look now, as any other: tried so again,
+            // it would be refused again, and the change would never end.
+            for (const n of sending) {
+                if (!refused.has(n.id) || !putting.has(n.id)) continue;
+                const at = `${n.id}:${n.changeSeq ?? 0}`;
+                if (refusedBack.has(at)) continue;
+                triedBack.add(at);
+                refusedBack.add(at);
+                if (againAt.has(n.id)) continue;
+                lookedAt.delete(at);
+                wants(n);
+            }
             letGo(giving);
             if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);

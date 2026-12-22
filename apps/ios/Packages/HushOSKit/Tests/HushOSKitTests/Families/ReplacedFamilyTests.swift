@@ -82,6 +82,8 @@ extension OnFakeDrive {
             let deep: NodeView
             /* Every answer but a page's is this one, for the paths that end so. */
             let refusing = Switch<[String: Int]>([:])
+            /* The code beside it; none for a page of something in front of the server. */
+            let refusingCode = Switch<String?>("forbidden")
             /* Another key change runs. */
             let busy = Switch(false)
             /* Run as each key change here ends. */
@@ -93,13 +95,13 @@ extension OnFakeDrive {
             let under = try await kept.bench()
             let b = Bench(kept: kept, family: under.family, server: under.server, phone: under.phone, shelf: ReplacedShelf(), deep: under.deep)
             let (server, shelf, ws, route) = (b.server, b.shelf, b.family.workspaceId, b.server.keptRoute)
-            let (refusing, busy, changes) = (b.refusing, b.busy, Switch(0))
+            let (refusing, code, busy, changes) = (b.refusing, b.refusingCode, b.busy, Switch(0))
             server.rotations.replaced = shelf
             await b.phone.vault.fetches(at: false)
             server.keptRoute = { [unowned server] method, rest, sent, query in
                 if let path = rest.last, let status = refusing.value[path] {
                     shelf.note(path, sent)
-                    return (status, ["message": "Not now."])
+                    return (status, code.value.map { ["code": $0, "message": "Not now."] } ?? ["message": "Not now."])
                 }
                 switch (method, rest) {
                 case ("GET", ["workspaces", ws, "replaced"]):
@@ -298,10 +300,7 @@ extension OnFakeDrive {
             let b = try await bench()
             defer { b.phone.done() }
             let (server, id) = (b.server, b.deep.id)
-            try batch(b, id)
-            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
-            server.lock.withLock { server.change(id) { $0["keyEnvelope"] = dead } }
-            try server.replaceKeys(target: 100)
+            let dead = try deadKeyDue(b)
             if !manager { b.refusing.value = ["look": 403] }
             let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
             let walked = try? await b.phone.sync.walk(b.family.groupId, target)
@@ -313,6 +312,90 @@ extension OnFakeDrive {
                 #expect(server.node(id)?.keyEnvelope == dead && b.shelf.asked("look").count == 2)
             }
             #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
+        }
+
+        /* The family's keys change, and the file has a dead one from another member's batch, which is returned. */
+        func deadKeyDue(_ b: Bench) throws -> String {
+            try batch(b, b.deep.id)
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            b.server.lock.withLock { b.server.change(b.deep.id) { $0["keyEnvelope"] = dead } }
+            try b.server.replaceKeys(target: 100)
+            return dead
+        }
+
+        /*
+         * The server doesn't take what goes back, with the file as it was: it is looked at as if nothing of it were kept, so the change
+         * ends around it, and what is kept stays for a later pass. Fails if it is put back again and again, or never looked at.
+         */
+        @Test func whatTheServerDoesNotTakeBackHoldsNoChangeUp() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            _ = try deadKeyDue(b)
+            b.server.lock.withLock { b.server.rotations.refusesBack = "stale" }
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            #expect(try await b.phone.sync.walk(b.family.groupId, target) == .walked())
+            #expect(b.server.lock.withLock { b.server.rotations.refusedBack } == 1)
+            #expect(b.server.lock.withLock { b.server.rotations.freezes } == [[b.deep.id]])
+            #expect(!b.shelf.isEmpty)
+            #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
+        }
+
+        /* So too where the file's key opens and only its record doesn't: it goes along as it is. Fails if the kept one is sealed again after the look. */
+        @Test func whatItDoesNotTakeBackOfAFileThatOpensGoesAlongAsItIs() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let photo = b.family.photo.id
+            try batch(b, photo)
+            let noise = base64urlEncode(bytes: try randomBytes(length: 84))
+            try b.server.lock.withLock {
+                try b.server.change(photo) { row in
+                    var version = try #require(row["currentVersion"] as? [String: Any])
+                    version["contentKeyEnvelope"] = noise
+                    row["currentVersion"] = version
+                }
+                b.server.rotations.refusesBack = "stale"
+            }
+            try b.server.replaceKeys(target: 100)
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            #expect(try await b.phone.sync.walk(b.family.groupId, target) == .walked())
+            #expect(b.server.lock.withLock { b.server.rotations.refusedBack } == 1)
+            #expect(b.server.lock.withLock { b.server.rotations.freezes.isEmpty })
+            #expect(b.server.node(photo)?.keyEpoch == 100 && b.server.node(photo)?.currentVersion?.contentKeyEnvelope == noise)
+            #expect(!b.shelf.isEmpty)
+        }
+
+        /*
+         * Which answers a walk goes on without comparing for: that it isn't this account's to see (above), and that the server has no
+         * such thing, in its own words. After any other it stops, with nothing set aside, and the next one puts the file's key back.
+         */
+        @Test(arguments: [(404, "not-found"), (501, "unsupported")]) func aServerWithoutItHoldsNoChangeUp(status: Int, code: String) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let dead = try deadKeyDue(b)
+            b.refusingCode.value = code
+            b.refusing.value = ["look": status]
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            // Past the file, which nothing here opens: never the answer itself.
+            do { _ = try await b.phone.sync.walk(b.family.groupId, target) } catch { #expect(!(error is DriveAPIError), "\(error)") }
+            #expect(b.server.node(b.deep.id)?.keyEnvelope == dead && b.server.node(b.family.docs.id)?.keyEpoch == 100)
+            // What it was asked for of the file after that: the look.
+            #expect(b.shelf.asked("look").count >= 2)
+        }
+        @Test(arguments: [(400, "invalid"), (403, "held"), (403, nil), (404, nil), (501, nil)] as [(Int, String?)])
+        func anyOtherAnswerStopsTheWalkAndTheNextOnePutsItBack(status: Int, code: String?) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            _ = try deadKeyDue(b)
+            b.refusingCode.value = code
+            b.refusing.value = ["look": status]
+            await #expect(throws: (any Error).self) {
+                try await b.phone.sync.walk(b.family.groupId, FamilyWalkTests.dueWalk(b.phone, b.family))
+            }
+            #expect(b.shelf.asked("look").count == 1 && b.server.lock.withLock { b.server.rotations.freezes.isEmpty })
+            b.refusing.value = [:]
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            #expect(try await b.phone.sync.walk(b.family.groupId, target) == .walked())
+            #expect(b.server.name(of: b.deep.id) == "Packing.txt" && b.server.node(b.deep.id)?.keyEpoch == 100)
         }
     }
 }

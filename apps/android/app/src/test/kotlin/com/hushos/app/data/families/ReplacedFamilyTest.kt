@@ -5,6 +5,8 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.ReplacedShelf
 import com.hushos.app.data.batchedBy
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
@@ -43,6 +45,7 @@ class ReplacedFamilyTest {
     private val sam get() = family.creator.id
     /* Answers instead of the server's own, by the last part of the path, with the times each was given. */
     private val refusing = HashMap<String, Int>()
+    private var refusingCode: String? = "forbidden"
     private val refused = ArrayList<String>()
     private var busy = false
 
@@ -62,7 +65,7 @@ class ReplacedFamilyTest {
         server.extraRoutes = { method, path, query, body ->
             val status = refusing[path.last()]
             when {
-                status != null -> { refused.add(path.last()); status to JSONObject().put("message", "Not now.") }
+                status != null -> { refused.add(path.last()); status to JSONObject().put("message", "Not now.").apply { refusingCode?.let { put("code", it) } } }
                 busy && method == "POST" && path.last() == "rotation" -> 409 to JSONObject().put("code", "rotating").put("message", "Keys are being rotated.")
                 else -> routes?.invoke(method, path, query, body)
             }
@@ -208,15 +211,21 @@ class ReplacedFamilyTest {
      */
     @Test fun aKeyThatOpensForNobodyGoesBackInTheChangeThatMeetsIt() = deadKeyMet(manager = true)
     @Test fun aWalkThatMayNotCompareGoesByIt() = deadKeyMet(manager = false)
-    private fun deadKeyMet(manager: Boolean) {
+    /* Its keys change, and the file has a dead one from another member's batch, which is returned. */
+    private fun deadKeyDue(): String {
         server.batchedBy(family.creator, deep)
         val dead = base64urlEncode(randomBytes(72u))
         server.node(deep).keyEnvelope = dead
         server.touch(deep)
         family.replaceKeys()
         server.epochsPast(server.node(family.rootId).keyEpoch)
+        return dead
+    }
+    private fun walk() = phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!)
+    private fun deadKeyMet(manager: Boolean) {
+        val dead = deadKeyDue()
         if (!manager) refusing["look"] = 403
-        val walked = runCatching { phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!) }.getOrNull()
+        val walked = runCatching { walk() }.getOrNull()
         assertEquals(emptyList<List<String>>(), server.freezes)
         assertEquals(server.node(family.rootId).keyEpoch, server.node(sub).keyEpoch)
         if (manager) {
@@ -224,5 +233,71 @@ class ReplacedFamilyTest {
             assertEquals("Packing.txt" to server.node(sub).keyEpoch, server.record(deep).name to server.node(deep).keyEpoch)
         } else assertEquals(dead to 2, server.node(deep).keyEnvelope to refused.size)
         assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /*
+     * The server doesn't take what goes back, with the file as it was: it is looked at as if nothing of it were kept, so the change
+     * ends around it, and what is kept stays for a later pass. Fails if it is put back again and again, or never looked at.
+     */
+    @Test fun whatTheServerDoesNotTakeBackHoldsNoChangeUp() = refusedBack("stale")
+    @Test fun norWhereItSaysTheSignatureIsNotOurs() = refusedBack("bad-signature")
+    private fun refusedBack(status: String) {
+        server.shelf = com.hushos.app.data.KeptShelf()
+        deadKeyDue()
+        server.refusesBack = status
+        assertEquals(WalkEnd.WALKED, walk())
+        assertEquals(1, server.refusedBack.get())
+        assertEquals(listOf(listOf(deep)), server.freezes)
+        assertFalse(shelf.isEmpty)
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /* So too where the file's key opens and only its record doesn't: it goes along as it is. Fails if the kept one is sealed again after the look. */
+    @Test
+    fun whatItDoesNotTakeBackOfAFileThatOpensGoesAlongAsItIs() {
+        server.shelf = com.hushos.app.data.KeptShelf()
+        server.batchedBy(family.creator, deep)
+        val noise = base64urlEncode(randomBytes(84u))
+        server.node(deep).version!!.contentKeyEnvelope = noise
+        server.touch(deep)
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.refusesBack = "stale"
+        assertEquals(WalkEnd.WALKED, walk())
+        assertEquals(1 to 0, server.refusedBack.get() to server.freezes.size)
+        assertEquals(server.node(sub).keyEpoch to noise, server.node(deep).keyEpoch to server.node(deep).version!!.contentKeyEnvelope)
+        assertFalse(shelf.isEmpty)
+    }
+
+    /*
+     * Which answers a walk goes on without comparing for: that it isn't this account's to see, and that the server has no such
+     * thing, in its own words. After any other it stops, with nothing set aside, and the next one puts the file's key back.
+     */
+    @Test fun aServerWithoutItHoldsNoChangeUp() = goesWithout(404, "not-found")
+    @Test fun norOneThatDoesNotKnowTheRoute() = goesWithout(501, "unsupported")
+    private fun goesWithout(status: Int, code: String) {
+        val dead = deadKeyDue()
+        refusingCode = code
+        refusing["look"] = status
+        // Past the file, which nothing here opens: never the answer itself.
+        val stopped = runCatching { walk() }.exceptionOrNull()
+        assertFalse("$stopped", stopped is ApiError || stopped is NotFound)
+        assertEquals(dead to server.node(family.rootId).keyEpoch, server.node(deep).keyEnvelope to server.node(sub).keyEpoch)
+        assertTrue("$refused", refused.size >= 2)
+    }
+    @Test fun aPauseStopsTheWalkAndTheNextOnePutsItBack() = stops(403, "held")
+    @Test fun aRefusedRequestStopsTheWalkAndTheNextOnePutsItBack() = stops(400, "invalid")
+    @Test fun aProxysRefusalStopsTheWalkAndTheNextOnePutsItBack() = stops(403, null)
+    @Test fun aProxysNotFoundStopsTheWalkAndTheNextOnePutsItBack() = stops(404, null)
+    @Test fun aProxysNotImplementedStopsTheWalkAndTheNextOnePutsItBack() = stops(501, null)
+    private fun stops(status: Int, code: String?) {
+        deadKeyDue()
+        refusingCode = code
+        refusing["look"] = status
+        assertTrue(runCatching { walk() }.isFailure)
+        assertEquals(1 to 0, refused.size to server.freezes.size)
+        refusing.clear()
+        assertEquals(WalkEnd.WALKED, walk())
+        assertEquals("Packing.txt" to server.node(sub).keyEpoch, server.record(deep).name to server.node(deep).keyEpoch)
     }
 }

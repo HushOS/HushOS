@@ -181,7 +181,7 @@ extension Vault {
     /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
     private static func cannotLook(_ error: Error) -> Bool {
         switch error {
-        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(403, _), DriveAPIError.server(404, _), is KeptUnjudged: true
+        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(403, _), DriveAPIError.server(404, _), DriveAPIError.server(501, _), is KeptUnjudged: true
         default: false
         }
     }

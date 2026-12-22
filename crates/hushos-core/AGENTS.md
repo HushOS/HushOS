@@ -233,7 +233,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 - What goes back stays in the ledger, at the change number it was compared at, and is sealed by the key change's own functions. It opens before any key the item has now. A lock, the folder's going or the next look at the item drops it.
 - The person's grants of the folder's earlier keys come with the page (`area_grant_open_earlier`): each opened with the secrets of the account's own keys at that grant's version. One that doesn't open is passed over for the next of the same key. None is kept as the folder's.
 - `replaced_reach` is a word for what this device can open and check of the folder. While it stays the same, a look at an item that hasn't changed would find the same.
-- `WalkLooks` asks to have an item compared before it is looked at (`ask_compared`), so nothing is set aside that a kept record opens.
+- `WalkLooks` asks to have an item compared before it is looked at (`ask_compared`), so nothing is set aside that a kept record opens. What the server didn't take back is given to `back_refused` with the change number it was sent at. From then on `puts_back` is false of it, so its row goes without a change number and has its look instead.
 
 ### Items that don't open in a key change (`look.rs`, `walk_looks.rs`)
 

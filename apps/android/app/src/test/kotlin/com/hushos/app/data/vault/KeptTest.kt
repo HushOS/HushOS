@@ -561,7 +561,7 @@ class KeptTest {
         var refused = false
         listening { _, path, _ ->
             // A server from before looks: what is kept is all there is to go by.
-            if (path.last() == "look") 404 to JSONObject().put("message", "Not found")
+            if (path.last() == "look") 501 to JSONObject().put("code", "unsupported").put("message", "This server needs an update first.")
             else if (!refused && path.last() == "kept" && shelf.asked.isNotEmpty()) { refused = true; 429 to JSONObject().put("message", "Too many requests") } else null
         }
         vault.rotate(vault.item(a)!!)

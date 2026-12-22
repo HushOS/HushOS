@@ -843,6 +843,9 @@ class FakeDrive : AutoCloseable {
     @Volatile var replaced: ReplacedShelf? = null
     /* The items of the key changes started to put something of it back, in order. */
     val repairs = java.util.Collections.synchronizedList(ArrayList<String>())
+    /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
+    @Volatile var refusesBack: String? = null
+    val refusedBack = java.util.concurrent.atomic.AtomicInteger()
     /* Whether the account may look at and set aside items (the drive's owner, or a manager of the family). */
     @Volatile var holds: (ws: String) -> Boolean = { true }
     private fun notHolder() = 403 to JSONObject().put("code", "forbidden").put("message", "Only the owner can do this.")
@@ -1026,7 +1029,7 @@ class FakeDrive : AutoCloseable {
                 ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
             post && at("drive", "workspaces", "*", "replaced", "look") -> replaced?.let { kept ->
                 ok(kept.page(nodes::get, ::above, body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }))
-            } ?: (404 to JSONObject().put("message", "Not found"))
+            } ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
             post && at("drive", "workspaces", "*", "replaced", "confirm") -> replaced?.let { ok(it.confirm(body, nodes::get)) }
             get && at("drive", "workspaces", "*", "kept") -> shelf?.let { ok(it.page(::node, ::above, query["after"], query["item"])) }
                 ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
@@ -1034,7 +1037,7 @@ class FakeDrive : AutoCloseable {
                 val items = body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }
                 looks.add(items)
                 if (!holds(segments[2])) notHolder() else ok(kept.look(items.mapNotNull { nodes[it] }, ::node, ::above))
-            } ?: (404 to JSONObject().put("message", "Not found"))
+            } ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
             post && at("drive", "workspaces", "*", "kept", "confirm") -> shelf?.let { ok(it.confirm(body) { id -> nodes[id] }) }
             post && at("drive", "nodes", "*", "parent") -> {
                 val node = node(segments[2])
@@ -1315,6 +1318,9 @@ class FakeDrive : AutoCloseable {
                     if (inFrozen(node, segments[2].takeIf { rotation.frozen })) { answer("stale"); continue }
                     val rotated = wire.optJSONObject("rotated")
                     val sentVersions = rotated?.getJSONArray("versions")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
+                    val putsBack = rotated != null && (!rotated.isNull("metadataFromReplaced") || sentVersions.any { it.optBoolean("fromReplaced") })
+                    val refusal = refusesBack
+                    if (putsBack && refusal != null) { refusedBack.incrementAndGet(); answer(refusal); continue }
                     val again = rotated?.takeUnless { it.isNull("againAt") }?.getLong("againAt")
                     val fromKept = rotated?.takeUnless { it.isNull("metadataFromKept") }?.getLong("metadataFromKept")
                     // Only a holder says that something new doesn't open, or puts an earlier name back; and only a key that is dead is given again.

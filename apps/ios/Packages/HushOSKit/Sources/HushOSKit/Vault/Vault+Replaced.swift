@@ -91,7 +91,8 @@ extension DriveAPI {
 
     /* The same of these items alone, at most two hundred; a key change that runs asks so too. */
     func replaced(workspaceId: String, items: [String]) async throws -> Data {
-        try await performDataPublic(try mutationPublic("/workspaces/\(workspaceId)/replaced/look", body: ["items": items]))
+        // `certain`: a key change goes on without what it asked for on the server's own no alone.
+        try await performDataPublic(try mutationPublic("/workspaces/\(workspaceId)/replaced/look", body: ["items": items]), certain: true)
     }
 
     /* Compared at these change numbers, and nothing of the items is lost. The server drops what it kept. */
@@ -379,6 +380,20 @@ extension Vault {
     }
 
     /*
+     * Whether a walk goes on with nothing compared, by what the server said: that this isn't the account's to see (what anyone who
+     * doesn't manage the family is told, and their phone finishes a change too), that there is nothing of that name, or that it has no
+     * such route. Each only in the server's own words. After any other answer, or none, the walk is tried again. A server that says
+     * one of these falsely gains delay and nothing more: what was replaced stays until a manager's device has compared it.
+     */
+    private func goesUncompared(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.forbidden, DriveAPIError.notFound, DriveAPIError.server(501, _): true
+        case is DriveAPIError, is GroupsAPIError: false
+        default: !endsPass(error) && !FamilySync.transient(error)
+        }
+    }
+
+    /*
      * In a family's key change: what a member's batch replaced of the items the next look is for goes back first, and then nothing is
      * given up on. Whether they were compared, so that the look is asked for anew.
      */
@@ -402,7 +417,7 @@ extension Vault {
                 let rest = lookRest
                 try await outsideWriteTurn { try await Task.sleep(for: rest) }
             } catch {
-                if endsPass(error) || FamilySync.transient(error) { throw error }
+                if !goesUncompared(error) { throw error }
                 _ = try await familyTarget(ws)
                 // Not this account's to see, a server from before it, or nothing this device can compare: the walk goes on without.
                 look.walk.refuseCompared()

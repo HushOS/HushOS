@@ -6,6 +6,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.families.FamilySync
+import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.families.Rekey
 import com.hushos.app.data.families.WalkStopped
 import com.hushos.app.data.families.rekeyFamilyItem
@@ -347,6 +348,19 @@ private fun Vault.putBack(pass: Comparison, restored: (RestoredItem) -> Unit): B
 }
 
 /*
+ * Whether a walk goes on with nothing compared, by what the server said: that this isn't the account's to see (what anyone who
+ * doesn't manage the family is told, and their phone finishes a change too), that there is nothing of that name, or that it has no
+ * such route. Each only in the server's own words. After any other answer, or none, the walk is tried again. A server that says
+ * one of these falsely gains delay and nothing more: what was replaced stays until a manager's device has compared it.
+ */
+private fun goesUncompared(error: Exception) = when (error) {
+    is NotFound -> error.answered()
+    is ApiError -> (error.status == 403 && error.code == "forbidden") || (error.status == 501 && error.code == "unsupported")
+    is NotAuthenticated, is GroupsApiError -> false
+    else -> !endsPass(error) && !FamilySync.transient(error)
+}
+
+/*
  * In a family's key change: what a member's batch replaced of the items the next look is for goes back first, and then nothing is
  * given up on. Whether they were compared, so that the look is asked for anew.
  */
@@ -368,7 +382,7 @@ internal fun Vault.compareFirst(look: WalkLook, checkStop: () -> Unit): Boolean 
             error.rethrowIfCancelled()
             if (error is ApiError && error.status == 429) { lookRest(LOOK_REST_MS); continue }
             if (closed) throw SessionEnded()
-            if (error is NotAuthenticated || endsPass(error) || FamilySync.transient(error)) throw error
+            if (!goesUncompared(error)) throw error
             familyTarget(ws)
             // Not this account's to see, a server from before it, or nothing this device can compare: the walk goes on without.
             look.walk.refuseCompared()

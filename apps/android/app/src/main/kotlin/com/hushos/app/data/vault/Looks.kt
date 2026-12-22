@@ -158,7 +158,7 @@ internal fun topsFirst(rows: List<NodeView>): List<NodeView> {
 }
 
 /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
-private fun cannotLook(error: Exception) = error is KeptUnjudged || error is NotFound || (error is ApiError && error.status in listOf(403, 404))
+private fun cannotLook(error: Exception) = error is KeptUnjudged || error is NotFound || (error is ApiError && error.status in listOf(403, 404, 501))
 
 /* The key that opens the own drive's envelopes, or none for a family folder's, which its ledger has. */
 private fun Vault.lookKey(ws: String): KeptWorkspaceKey? {

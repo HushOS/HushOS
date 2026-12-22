@@ -2304,7 +2304,8 @@ export function createCryptoSession() {
     }
     /* What goes back in this change of what a member's batch replaced, with a key of its own to go under. */
     function putBackOf(workspaceId: string, node: RotateNodeInput, targetEpoch: number) {
-        return node.keyEpoch < targetEpoch ? replaced.of(workspaceId, node) : null;
+        if (node.nothingBack || node.keyEpoch >= targetEpoch) return null;
+        return replaced.of(workspaceId, node);
     }
     async function rotateOne(
         workspaceId: string,

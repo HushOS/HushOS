@@ -153,6 +153,8 @@ struct State {
     compared: bool,
     /* Items put back, at the change number of each: not tried again as they are. */
     tried_back: HashSet<(String, u64)>,
+    /* Those the server didn't take so: they go on as if nothing of them were kept. */
+    refused_back: HashSet<(String, u64)>,
     /* Those that go in the batches after these looks: what is in them goes back with them. */
     going_back: HashSet<String>,
     /* Those of them to be given another key, at that number. */
@@ -529,7 +531,11 @@ impl WalkLooks {
         (!items.is_empty()).then_some(items)
     }
 
-    /// Not this account's to see (403), or a server from before it (404).
+    /// The server said, in its own words, that this isn't this account's to see
+    /// (403 `forbidden`) or that it has no such thing (404 `not-found`, 501
+    /// `unsupported`), or nothing it sent can be compared here. For any other
+    /// answer the walk is tried again. Said falsely, it is delay and nothing
+    /// more: what was replaced stays until a manager's device has compared it.
     pub fn refuse_compared(&self) {
         let mut state = self.lock();
         (state.no_compare, state.comparing) = (true, None);
@@ -640,7 +646,39 @@ impl WalkLooks {
         ComparedStep { again, confirm: fine }
     }
 
-    /// Not this account's to look at (403), a server without looks (404), or
+    /// Whether what is found to be put back of an item may go in this walk: its
+    /// row is sent with its change number then ([`crate::RotatingNode`]).
+    pub fn puts_back(&self, id: String, change_seq: u64) -> bool {
+        !self.lock().refused_back.contains(&(id, change_seq))
+    }
+
+    /// These were sent with something put back, each at this change number, and
+    /// the server took none. Sent so again they would be refused again, and the
+    /// change would never end: each goes on as if nothing of it were kept, and
+    /// is looked at now. What is kept stays, for a later pass. Those of which
+    /// this is the first refusal.
+    pub fn back_refused(&self, items: Vec<ItemAt>) -> Vec<String> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let mut first = vec![];
+        for ItemAt { id, change_seq } in items {
+            if !state.refused_back.insert((id.clone(), change_seq)) {
+                continue;
+            }
+            state.tried_back.insert((id.clone(), change_seq));
+            // One given another key is looked at again as such ([`WalkLooks::not_given`]).
+            if !state.again.contains_key(&id) {
+                state.looked_at.remove(&id);
+                if !state.refused && !state.asking.contains(&id) && !state.in_flight.contains(&id) {
+                    state.asking.push(id.clone());
+                }
+            }
+            first.push(id);
+        }
+        first
+    }
+
+    /// Not this account's to look at (403), a server without looks (404, 501), or
     /// an answer the core refuses: the walk goes past what doesn't open.
     pub fn refuse(&self) {
         let mut state = self.lock();
@@ -878,6 +916,42 @@ mod tests {
         walk.ask();
         walk.ask_compared();
         walk.compared(rows(), vec![back("file", 5, false)], vec![]).unwrap();
+        walk.settle_compared();
+        assert_eq!(asked(&walk), ["file"]);
+    }
+
+    #[test]
+    fn one_the_server_did_not_take_back_has_its_look_and_goes_on_without() {
+        let walk = walk(&["file"]);
+        let rows = || page(&[("file", "root", 1)], &[("root", "ws")], None);
+        walk.ask_compared();
+        walk.compared(rows(), vec![back("file", 5, false)], vec![]).unwrap();
+        walk.settle_compared();
+        assert!(asked(&walk).is_empty() && walk.settle());
+        assert!(walk.puts_back("file".into(), 5) && !walk.wanted());
+        let sent = || vec![ItemAt { id: "file".into(), change_seq: 5 }];
+        assert_eq!(walk.back_refused(sent()), ["file"]);
+        // Looked at as it is, with nothing found to go back of it, at that number alone.
+        assert!(!walk.puts_back("file".into(), 5) && walk.puts_back("file".into(), 6));
+        assert_eq!(asked(&walk), ["file"]);
+        walk.ask_compared();
+        walk.compared(rows(), vec![back("file", 5, false)], vec![]).unwrap();
+        walk.settle_compared();
+        assert_eq!(asked(&walk), ["file"]);
+        // Refused as anything else after that: once, or the walk would never end.
+        walk.refuse();
+        assert!(walk.back_refused(sent()).is_empty() && !walk.wanted());
+    }
+
+    #[test]
+    fn one_refused_in_a_change_of_its_own_is_not_compared_into_going_back() {
+        // Put back by a pass, which compared it before this walk began.
+        let walk = WalkLooks::new("ws".into(), "root".into(), TARGET);
+        walk.back_refused(vec![ItemAt { id: "file".into(), change_seq: 5 }]);
+        assert_eq!(asked(&walk), ["file"]);
+        walk.ask_compared();
+        let rows = page(&[("file", "root", 1)], &[("root", "ws")], None);
+        walk.compared(rows, vec![back("file", 5, false)], vec![]).unwrap();
         walk.settle_compared();
         assert_eq!(asked(&walk), ["file"]);
     }
