@@ -137,6 +137,10 @@ export function harness(
         inShare?: TransferManagerOptions['inShare'];
         readPhoto?: TransferManagerOptions['readPhoto'];
         sealPhotoRecord?: TransferManagerOptions['sealPhotoRecord'];
+        takesOut?: TransferManagerOptions['takesOut'];
+        owedPhotos?: TransferManagerOptions['owedPhotos'];
+        /* The server leaves the record sent with a completion out, as for a name somebody else sealed. */
+        leavesRecord?: boolean;
         /* The server refuses the record sent with a completion, by this code. */
         refuseRecord?: 'bad-signature';
         failureWords?: TransferManagerOptions['failureWords'];
@@ -610,7 +614,12 @@ export function harness(
             server.uploads.get(id)!.status = 'completed';
             return {
                 status: 'completed' as const,
-                node: { id: 'n', parentId: 'root' } as NodeView,
+                node: {
+                    id: 'n',
+                    parentId: 'root',
+                    ...(record &&
+                        !options.leavesRecord && { metadataEnvelope: record.metadataEnvelope }),
+                } as NodeView,
             };
         },
         attachUpload: async (
@@ -646,6 +655,8 @@ export function harness(
         inShare: options.inShare,
         readPhoto: options.readPhoto,
         sealPhotoRecord: options.sealPhotoRecord,
+        takesOut: options.takesOut,
+        owedPhotos: options.owedPhotos,
         failureWords: options.failureWords,
         askReplace: options.askReplace,
         childrenNow: options.childrenNow,

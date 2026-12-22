@@ -16,6 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
@@ -58,7 +59,9 @@ import {
 } from './signatures';
 import {
     accountIdentities,
+    accountIdentityHistory,
     driveAddLinks,
+    driveKeptNames,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -80,7 +83,7 @@ import {
     workspaceDocuments,
 } from './schema';
 import type { UploadRefusal } from './schema/drive';
-import { bytes } from './schema/bytes';
+import { bytes, oneOf } from './schema/bytes';
 
 /*
  * The Drive tree, as docs/drive-design.md fixes it. Every write is one
@@ -1033,27 +1036,169 @@ export async function currentSigningKey(tx: Tx, userId: string) {
     return identity.signingPublicKey;
 }
 /*
- * Whether `userId` signed `sent`, made from what `from` names, as their own writing although a
- * stranger sent that through a link (docs/integrity-design.md, "What the server enforces"): their
- * signature would have everyone in the folder read it as written by whoever copied, moved or renamed
- * it. The name is the link's in a file that a link brought, whatever was saved into it since.
+ * Whether `userId` signed `sent`, made from what `from` names, as their own writing although the
+ * record there is nobody's (docs/integrity-design.md, "What the server enforces"): one that was saved
+ * from a link or sent through one, or locked again by somebody who couldn't check it. Their signature
+ * would have everyone in the folder read it as written by whoever copied, moved or renamed it. The
+ * name is the link's in a file that a link brought, whatever was saved into it since.
  */
-async function claimsSent(
+async function overclaims(
     tx: Tx,
     userId: string,
     sent: { name?: SignedStatement; version?: SignedStatement },
-    from: { nodeId: string; versionId?: string },
+    /* `metadataVersion`, `keyEpoch`: the name's as the app saw it. With another there now, the write is stale. */
+    from: { nodeId: string; versionId?: string; metadataVersion?: number; keyEpoch?: number },
 ) {
     const key = await currentSigningKey(tx, userId);
     const claimed = (signed?: SignedStatement) =>
         !!key && !!signed && signedForm(key, signed) === 'ordinary';
-    if (claimed(sent.name) && (await broughtByLink(tx, [from.nodeId])).size) return true;
-    if (!from.versionId || !claimed(sent.version)) return false;
+    if (claimed(sent.name)) {
+        if ((await broughtByLink(tx, [from.nodeId])).size) return true;
+        if (!(await nameVouchedFor(tx, from))) return true;
+    }
+    return (
+        claimed(sent.version) && !!from.versionId && !(await versionVouchedFor(tx, from.versionId))
+    );
+}
+export type StoredSignature = {
+    signerId: string | null;
+    envelope: Buffer | null;
+    signature: Buffer | null;
+    originSignerId: string | null;
+    originEnvelope: Buffer | null;
+    originSignature: Buffer | null;
+};
+/* A signer's keys, the present one first; those they replaced once they were needed. */
+export type SignerKeys = Map<string, { present: Uint8Array | null; earlier?: Uint8Array[] }>;
+async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, known: SignerKeys) {
+    let keys = known.get(signerId);
+    if (!keys) {
+        const [signer] = await tx
+            .select({ key: accountIdentities.signingPublicKey })
+            .from(accountIdentities)
+            .where(eq(accountIdentities.userId, signerId));
+        keys = { present: signer?.key ?? null };
+        known.set(signerId, keys);
+    }
+    const form = keys.present && signedForm(keys.present, signed);
+    if (form) return form;
+    keys.earlier ??= (
+        await tx
+            .selectDistinct({ key: accountIdentityHistory.signingPublicKey })
+            .from(accountIdentityHistory)
+            .where(eq(accountIdentityHistory.userId, signerId))
+    ).map(({ key }) => key);
+    for (const key of keys.earlier) {
+        const held = signedForm(key, signed);
+        if (held) return held;
+    }
+    return null;
+}
+/*
+ * Whether its signer wrote it, for all the server can tell: by the record a key change kept of the
+ * writer's, if one did, and under the signer's earlier keys as well. Only what can be told is held
+ * against it.
+ */
+export async function vouchedFor(
+    tx: Tx,
+    record: StoredSignature,
+    signed: (envelope: Buffer, signature: Buffer) => SignedStatement,
+    known: SignerKeys = new Map(),
+) {
+    const [signerId, envelope, signature] = record.originSignature
+        ? [record.originSignerId, record.originEnvelope, record.originSignature]
+        : [record.signerId, record.envelope, record.signature];
+    if (!signerId || !envelope || !signature) return true;
+    const form = await formBySigner(tx, signerId, signed(envelope, signature), known);
+    return form === null || form === 'ordinary';
+}
+/*
+ * The name an item has, or one that is kept of it (kept.ts): an app puts such a one back by a rename
+ * and signs it by what that one was, whatever the name in its place is.
+ */
+async function nameVouchedFor(
+    tx: Tx,
+    { nodeId, ...seen }: { nodeId: string; metadataVersion?: number; keyEpoch?: number },
+) {
+    const [node] = await tx
+        .select({
+            workspaceId: driveNodes.workspaceId,
+            kind: driveNodes.kind,
+            metadataVersion: driveNodes.metadataVersion,
+            keyEpoch: driveNodes.keyEpoch,
+            signerId: driveNodes.metadataSignerId,
+            envelope: driveNodes.metadataEnvelope,
+            signature: driveNodes.metadataSignature,
+            originSignerId: driveNodes.metadataOriginSignerId,
+            originEnvelope: driveNodes.metadataOriginEnvelope,
+            originSignature: driveNodes.metadataOriginSignature,
+        })
+        .from(driveNodes)
+        .where(eq(driveNodes.id, nodeId));
+    if (!node) return true;
+    const { metadataVersion = node.metadataVersion, keyEpoch = node.keyEpoch } = seen;
+    if (metadataVersion !== node.metadataVersion || keyEpoch !== node.keyEpoch) return true;
+    const { workspaceId, kind } = node;
+    const known: SignerKeys = new Map();
+    const vouched = (name: StoredSignature & { metadataVersion: number }) =>
+        vouchedFor(
+            tx,
+            name,
+            (metadataEnvelope, metadataSignature) =>
+                metadataSigned(workspaceId, nodeId, kind, name.metadataVersion, {
+                    metadataEnvelope,
+                    metadataSignature,
+                }),
+            known,
+        );
+    if (await vouched(node)) return true;
+    const kept = await tx
+        .select({
+            metadataVersion: driveKeptNames.metadataVersion,
+            signerId: driveKeptNames.metadataSignerId,
+            envelope: driveKeptNames.metadataEnvelope,
+            signature: driveKeptNames.metadataSignature,
+            originSignerId: driveKeptNames.metadataOriginSignerId,
+            originEnvelope: driveKeptNames.metadataOriginEnvelope,
+            originSignature: driveKeptNames.metadataOriginSignature,
+        })
+        .from(driveKeptNames)
+        .where(eq(driveKeptNames.nodeId, nodeId));
+    for (const name of kept) if (await vouched(name)) return true;
+    return false;
+}
+async function versionVouchedFor(tx: Tx, versionId: string) {
     const [version] = await tx
-        .select({ link: fileVersions.writerLink })
+        .select({
+            workspaceId: fileVersions.workspaceId,
+            nodeId: fileVersions.nodeId,
+            objectId: fileVersions.objectId,
+            contentSuite: driveObjects.contentSuite,
+            writerLink: fileVersions.writerLink,
+            signerId: fileVersions.signerId,
+            envelope: fileVersions.contentKeyEnvelope,
+            signature: fileVersions.signature,
+            originSignerId: fileVersions.originSignerId,
+            originEnvelope: fileVersions.originEnvelope,
+            originSignature: fileVersions.originSignature,
+        })
         .from(fileVersions)
-        .where(eq(fileVersions.id, from.versionId));
-    return !!version?.link;
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(eq(fileVersions.id, versionId));
+    if (!version) return true;
+    if (version.writerLink) return false;
+    const { workspaceId, nodeId, contentSuite } = version;
+    return vouchedFor(tx, version, (contentKeyEnvelope, signature) =>
+        versionSigned({
+            workspaceId,
+            nodeId,
+            versionId,
+            objectId: version.objectId!,
+            contentSuite,
+            contentKeyEnvelope,
+            signature,
+        }),
+    );
 }
 /*
  * Which of these a link brought. Any version of theirs says so, since only taking in sets it and
@@ -1402,8 +1547,13 @@ export async function renameNode(input: {
             return { status: 'stale' as const, node: current! };
         }
         if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
-        if (await claimsSent(tx, input.userId, { name }, input))
-            return { status: 'bad-signature' as const };
+        if (await overclaims(tx, input.userId, { name }, input)) {
+            // An app that put back a kept name, and named the change it saw: that name can be settled
+            // meanwhile without a new number (kept-repair.ts, confirmKept), so it looks again.
+            if (input.changeSeq === undefined) return { status: 'bad-signature' as const };
+            const [current] = await selectNodes(tx, [input.nodeId]);
+            return { status: 'stale' as const, node: current! };
+        }
         const { workspaceId, nodeId, userId: writer } = input;
         if (
             !(await keepName(tx, {
@@ -2554,8 +2704,11 @@ async function beginUploadOnce(input: UploadBegin) {
             const source = await moveSourceAtBegin(tx, { ...input, moveOf: input.moveOf });
             if ('status' in source) return { status: source.status };
             const [version, name] = statements;
-            if (await claimsSent(tx, input.userId, { name, version }, source))
-                return { status: 'bad-signature' as const };
+            // Named by its version alone, it may have been signed anew since the app read it.
+            if (await overclaims(tx, input.userId, { name, version }, source))
+                return {
+                    status: input.moveOf.changeSeq === undefined ? 'move-stale' : 'bad-signature',
+                } as const;
             move = source;
         }
         const storage = await freeBytes(tx, input.workspaceId);
@@ -2847,7 +3000,12 @@ export async function startCompleting(
                     !by ||
                     by !== writer ||
                     !(await signedBy(tx, by, [statement])) ||
-                    (await claimsSent(tx, by, { name: statement }, upload))
+                    (await overclaims(
+                        tx,
+                        by,
+                        { name: statement },
+                        { ...name, nodeId: upload.nodeId },
+                    ))
                 )
                     return { status: 'bad-signature' as const };
             }
@@ -3631,7 +3789,7 @@ async function attachUploadOnce(
         const [version, name] = statements;
         if (
             !(await signedBy(tx, input.userId, statements)) ||
-            (move && (await claimsSent(tx, input.userId, { name, version }, move)))
+            (move && (await overclaims(tx, input.userId, { name, version }, move)))
         )
             return { status: 'bad-signature' as const };
         const signed = {
@@ -4334,11 +4492,12 @@ async function copyFileOnce(input: CopyFile) {
             return { status: 'invalid' as const };
         const statements = fileStatements(input, version.objectId, version.contentSuite);
         const from = { nodeId: input.sourceNodeId, versionId: version.id };
-        if (
-            !(await signedBy(tx, input.userId, [statements.name, statements.version])) ||
-            (await claimsSent(tx, input.userId, statements, from))
-        )
+        if (!(await signedBy(tx, input.userId, [statements.name, statements.version])))
             return { status: 'bad-signature' as const };
+        // The source is named by its version alone: its records may have been signed anew since the
+        // app read them. Every app says that it changed, and copying it again works.
+        if (await overclaims(tx, input.userId, statements, from))
+            return { status: 'stale' as const };
         const cost = version.ciphertextSize;
         const storage = await freeBytes(tx, input.workspaceId);
         if (!storage) return { status: 'not-found' as const };
@@ -5717,12 +5876,55 @@ export async function authorizeUpload(userId: string, workspaceId: string, uploa
 }
 
 /*
- * A suite 4 share envelope, 4565 bytes (the granter's hybrid signature,
- * docs/identity-pq-design.md), the only kind written or served: a row of suite
- * 1, 2 or 3 left from before grants nothing and is shown to nobody but its
- * granter, whose next upgrade pass re-seals it, or who revokes it.
+ * A share envelope of suite 4 (docs/identity-pq-design.md), between two people on version 2 keys,
+ * and of suite 5, between two of whom one or both are on version 3 (docs/identity-v3-design.md 3).
+ * Nothing else is written or served: a row of suite 1, 2 or 3 left from before grants nothing and
+ * is shown to nobody but its granter, whose next upgrade pass re-seals it, or who revokes it.
  */
 export const SHARE_ENVELOPE_BYTES = SIZES.share[4];
+export const SHARE_ENVELOPE_LENGTHS: readonly number[] = [
+    SIZES.share[4],
+    ...Object.values(SIZES.shareV5),
+];
+
+/*
+ * The length a share between these two has to have, by the identity version each is on: the ML-DSA
+ * key the granter signs with, and the ML-KEM key the grantee is sealed to. A share made just before
+ * one of them upgraded has another, and is made again.
+ */
+function shareEnvelopeBytes(granterVersion: number, granteeVersion: number) {
+    if (granterVersion < 3) return granteeVersion < 3 ? SIZES.share[4] : SIZES.shareV5['65-1024'];
+    return SIZES.shareV5[granteeVersion < 3 ? '87-768' : '87-1024'];
+}
+/* The identity version each of these people is on; whoever has no identity is left out. */
+async function identityVersions(tx: Tx, userIds: string[]) {
+    const rows = await tx
+        .select({ userId: accountIdentities.userId, version: accountIdentities.version })
+        .from(accountIdentities)
+        .where(inArray(accountIdentities.userId, userIds));
+    return new Map(rows.map((row) => [row.userId, row.version]));
+}
+/* Whether each envelope is of the form its granter's and grantee's present keys ask for. */
+export async function shareFormsHold(
+    tx: Tx,
+    granterUserId: string,
+    shares: { granteeUserId: string; shareEnvelope: Buffer }[],
+) {
+    if (!shares.length) return true;
+    const versions = await identityVersions(tx, [
+        granterUserId,
+        ...new Set(shares.map((share) => share.granteeUserId)),
+    ]);
+    const granter = versions.get(granterUserId);
+    return shares.every((share) => {
+        const grantee = versions.get(share.granteeUserId);
+        return (
+            granter !== undefined &&
+            grantee !== undefined &&
+            share.shareEnvelope.length === shareEnvelopeBytes(granter, grantee)
+        );
+    });
+}
 
 /*
  * The most shares, and links, not yet ended that one item may have: what a key change
@@ -5736,10 +5938,15 @@ export const SHARE_ENVELOPE_BYTES = SIZES.share[4];
  */
 export const MAX_SHARES_PER_NODE = 1000;
 export const MAX_LINKS_PER_NODE = 1000;
-const servedShare = sql`octet_length(${driveShares.shareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`;
+export const ofServedLength = (envelope: AnyPgColumn) =>
+    sql`octet_length(${envelope}) ${oneOf(...SHARE_ENVELOPE_LENGTHS)}`;
+const servedShare = ofServedLength(driveShares.shareEnvelope);
 
-/* A share's suite, told apart by length (SIZES.share): 2 is hybrid, 3 signed, 4 has the hybrid signature. */
-const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when ${bytes(SIZES.share[1])} then 1 when ${bytes(SIZES.share[2])} then 2 when ${bytes(SIZES.share[3])} then 3 else 4 end`;
+/*
+ * A share's suite, told apart by length: 2 is hybrid, 3 signed, 4 has the hybrid signature, and 5
+ * is the three lengths with a version 3 identity on either side.
+ */
+const shareSuite = sql<number>`case octet_length(${driveShares.shareEnvelope}) when ${bytes(SIZES.share[1])} then 1 when ${bytes(SIZES.share[2])} then 2 when ${bytes(SIZES.share[3])} then 3 when ${bytes(SIZES.share[4])} then 4 else 5 end`;
 
 /*
  * Someone's public identity as a share shows it (docs/identity-pq-design.md):
@@ -5852,7 +6059,7 @@ async function versionMoved(tx: Tx, nodeId: string, expected: string | null | un
  * or a fresh seal), never duplicated. Refused for a node in the trash.
  */
 export async function createShare(input: CreateShare) {
-    if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
+    if (!SHARE_ENVELOPE_LENGTHS.includes(input.shareEnvelope.length))
         return { status: 'unsupported' as const };
     return transactionKeeping(['ok'], async (tx) => {
         const family = await familySharing(tx, input.workspaceId, input.granterUserId);
@@ -5870,6 +6077,8 @@ export async function createShare(input: CreateShare) {
         // membership, and a key change walked by them could not seal it to themselves.
         if (family.kind === 'family' && (await inFamily(tx, family.groupId, input.granteeUserId)))
             return { status: 'member' as const };
+        if (!(await shareFormsHold(tx, input.granterUserId, [input])))
+            return { status: 'stale' as const };
         if (
             family.kind === 'family' &&
             (!input.record ||
@@ -6033,21 +6242,21 @@ export async function listSharesForGrantee(userId: string) {
                 role: driveShares.role,
                 keyEpoch: driveShares.keyEpoch,
                 shareEnvelope: driveShares.shareEnvelope,
-                // The envelope a rotation in flight replaced, served only when it is suite 3
-                // too: a rotation that re-seals a row left from before keeps its suite 1 or 2
-                // envelope here, which opens on no client now.
+                // The envelope a rotation in flight replaced, served only when it is of a suite
+                // that opens too: a rotation that re-seals a row left from before keeps its suite
+                // 1, 2 or 3 envelope here, which opens on no client now.
                 prevShareEnvelope:
-                    sql<Buffer | null>`case when octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES} then ${driveShares.prevShareEnvelope} end`.mapWith(
+                    sql<Buffer | null>`case when ${ofServedLength(driveShares.prevShareEnvelope)} then ${driveShares.prevShareEnvelope} end`.mapWith(
                         driveShares.prevShareEnvelope,
                     ),
                 prevKeyEpoch: sql<
                     number | null
-                >`case when octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES} then ${driveShares.prevKeyEpoch} end`.mapWith(
+                >`case when ${ofServedLength(driveShares.prevShareEnvelope)} then ${driveShares.prevKeyEpoch} end`.mapWith(
                     driveShares.prevKeyEpoch,
                 ),
                 createdAt: driveShares.createdAt,
                 changeSeq: workspaces.changeSeq,
-                // A suite 4 share is signed by the granter: the grantee checks both halves
+                // A share is signed by the granter: the grantee checks both halves
                 // against the pin, and after a succession asks for the chain from the pinned version.
                 granter: {
                     id: users.id,
@@ -6139,7 +6348,7 @@ export async function listSharesByGranter(userId: string) {
                 suite: shareSuite,
                 grantee: { id: users.id, name: users.name, email: users.email },
                 // The grantee's served identity, for the owner to check against the pin
-                // before re-sealing an older share in suite 4.
+                // before re-sealing an older share.
                 granteeIdentity: publicIdentityColumns,
                 sharedById: driveShares.sharedBy,
                 record: driveShares.record,
@@ -6169,9 +6378,9 @@ export async function listSharesByGranter(userId: string) {
 }
 
 /*
- * Replaces a live share's envelope under the node's current key epoch with a
- * suite 3 one: how a share is sealed to a grantee's new keys, or a suite 1 or
- * 2 row left from before is brought back into service. Only the granter,
+ * Replaces a live share's envelope under the node's current key epoch: how a
+ * share is sealed to a grantee's new keys, or a row of suite 1, 2 or 3 left
+ * from before is brought back into service. Only the granter,
  * only the current epoch (a rotation in flight re-seals on its own), and
  * never a share that is revoked or on a purged node.
  */
@@ -6182,7 +6391,7 @@ export async function resealShare(input: {
     keyEpoch: number;
     shareEnvelope: Buffer;
 }) {
-    if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
+    if (!SHARE_ENVELOPE_LENGTHS.includes(input.shareEnvelope.length))
         return { status: 'unsupported' as const };
     return transactionKeeping(['ok'], async (tx) => {
         // A family share is sealed again only by a key change, which checks its record.
@@ -6193,6 +6402,7 @@ export async function resealShare(input: {
                 id: driveShares.id,
                 nodeId: driveShares.nodeId,
                 granterUserId: driveShares.granterUserId,
+                granteeUserId: driveShares.granteeUserId,
             })
             .from(driveShares)
             .where(
@@ -6209,6 +6419,9 @@ export async function resealShare(input: {
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (await inFrozen(tx, share.nodeId)) return { status: 'frozen' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        const sealed = { ...share, shareEnvelope: input.shareEnvelope };
+        if (!(await shareFormsHold(tx, input.granterUserId, [sealed])))
+            return { status: 'stale' as const };
         await sealedOnNode(tx, share.nodeId, changeSeq);
         await tx
             .update(driveShares)

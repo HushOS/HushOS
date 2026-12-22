@@ -1,9 +1,12 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { log } from '@hushos/logging';
 import { db } from './client';
 import {
     LINK_KDF_VERSION,
     LOW_EPOCH_MAX,
-    SHARE_ENVELOPE_BYTES,
+    SHARE_ENVELOPE_LENGTHS,
+    ofServedLength,
+    shareFormsHold,
     activeRotation,
     inRepair,
     REPAIR_MS,
@@ -25,8 +28,11 @@ import {
     type NodeRow,
     type Signer,
     type SignedStatement,
+    type SignerKeys,
     type Tx,
+    type StoredSignature,
     type VersionRow,
+    vouchedFor,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
 import {
@@ -692,13 +698,7 @@ export type RotateOutcome =
     | 'repair';
 
 /* A record as the row holds it now: its envelope's signer and signature, and any origin kept. */
-type StoredRecord = {
-    envelope: Buffer | null;
-    signerId: string | null;
-    signature: Buffer | null;
-    originEnvelope: Buffer | null;
-    originSignerId: string | null;
-    originSignature: Buffer | null;
+type StoredRecord = StoredSignature & {
     /* The kept origin's wrap and the binding its re-keyer (`signerId`) signed: a drop's evidence. */
     originKeyEnvelope?: Buffer | null;
     rekeySignature?: Buffer | null;
@@ -706,6 +706,8 @@ type StoredRecord = {
 /* What one checked record writes: its signer and legacy signature, and its origin columns. */
 export type SignedRecord = {
     signature: Buffer | null;
+    /* Signed as this account's own writing, by the legacy signature alone. */
+    own?: true;
     origin: {
         envelope: Buffer;
         signerId: string;
@@ -749,7 +751,8 @@ export type SignedRecord = {
  * the ordinary legacy form, which would make it the rotating account's own writing.
  * Outside the re-keyed scope (`inScope` false: rekeyedFor, personal
  * workspaces until native clients read origins) a re-key is refused and the
- * legacy form is taken exactly as before, writing no origin.
+ * legacy form is taken exactly as before, writing no origin. One that claims as
+ * its own what is nobody's is taken too, and counted (overclaimed, below).
  */
 export function checkRotatedRecord(input: {
     stored: StoredRecord;
@@ -776,7 +779,8 @@ export function checkRotatedRecord(input: {
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
         if (!sent.signature || legacyForm === null) return 'bad-signature';
-        return { signature: sent.signature, origin: null, dropped: null };
+        const own = legacyForm === 'ordinary' ? { own: true as const } : {};
+        return { signature: sent.signature, origin: null, dropped: null, ...own };
     }
     const kept =
         stored.originEnvelope && stored.originSignature
@@ -847,6 +851,24 @@ export function checkRotatedRecord(input: {
                   }
                 : null,
     };
+}
+
+/*
+ * How many records of one item were signed as this account's own writing although what they are made
+ * from is nobody's (drive.ts, vouchedFor): a copy, a move or a rename is refused for it. A key change
+ * isn't, since a refused item stops the change for good and leaves what somebody lost still open to
+ * them. No released app signs one so. Once the log has shown none for a while, this can refuse too.
+ */
+type Claim = {
+    stored: StoredSignature;
+    signed: (envelope: Buffer, signature: Buffer) => SignedStatement;
+};
+async function overclaimed(tx: Tx, claims: Claim[], by: { userId: string; key: Uint8Array }) {
+    const known: SignerKeys = new Map([[by.userId, { present: by.key }]]);
+    let records = 0;
+    for (const { stored, signed } of claims)
+        if (!(await vouchedFor(tx, stored, signed, known))) records++;
+    return records;
 }
 
 /*
@@ -1036,6 +1058,37 @@ export async function rotateNodeIn(
         ready.some((row) => !submitted.has(row.id))
     )
         return 'stale';
+    // Sealed for keys that somebody has replaced since by upgrading: read and sealed again. Left to
+    // the share's own row below, the share would end with nobody having asked for it.
+    const sealed = rotated.shares.filter((share) =>
+        SHARE_ENVELOPE_LENGTHS.includes(share.shareEnvelope.length),
+    );
+    const held = sealed.length
+        ? await tx
+              .select({ id: driveShares.id, granteeUserId: driveShares.granteeUserId })
+              .from(driveShares)
+              .where(
+                  and(
+                      inArray(
+                          driveShares.id,
+                          sealed.map((share) => share.id),
+                      ),
+                      eq(driveShares.nodeId, item.id),
+                      isNull(driveShares.revokedAt),
+                  ),
+              )
+        : [];
+    const grantees = new Map(held.map((row) => [row.id, row.granteeUserId]));
+    const forms = sealed.flatMap((share) => {
+        const granteeUserId = grantees.get(share.id);
+        if (!granteeUserId) return [];
+        return [share.shareEnvelope, share.prevShareEnvelope].flatMap((shareEnvelope) =>
+            shareEnvelope && SHARE_ENVELOPE_LENGTHS.includes(shareEnvelope.length)
+                ? [{ granteeUserId, shareEnvelope }]
+                : [],
+        );
+    });
+    if (!(await shareFormsHold(tx, input.userId, forms))) return 'stale';
     const key = await currentSigningKey(tx, input.userId);
     if (!key) return 'bad-signature';
     // Every record is checked before anything is written. Signed over what is stored: the
@@ -1079,12 +1132,27 @@ export async function rotateNodeIn(
         !!rotated.metadataFromKept ||
         (nameBack !== null && nameBack.metadataVersion !== node.metadataVersion);
     let metadata: SignedRecord | 'bad-signature' | 'unsupported';
+    /* What is signed as this account's own writing, and what each was made from. */
+    const claims: Claim[] = [];
+    const nameAt = (metadataVersion: number) => (envelope: Buffer, signature: Buffer) =>
+        metadataSigned(
+            { ...metadataFields, metadataVersion, metadataEnvelope: envelope },
+            signature,
+        );
     if (nameCarried) metadata = { signature: null, origin: null, dropped: null };
     else if (renames) {
         // As renameNode takes a name, at the next version and in the sender's own words.
         const [from] = rotated.metadataFromKept
             ? await tx
-                  .select({ version: driveKeptNames.metadataVersion })
+                  .select({
+                      metadataVersion: driveKeptNames.metadataVersion,
+                      signerId: driveKeptNames.metadataSignerId,
+                      envelope: driveKeptNames.metadataEnvelope,
+                      signature: driveKeptNames.metadataSignature,
+                      originSignerId: driveKeptNames.metadataOriginSignerId,
+                      originEnvelope: driveKeptNames.metadataOriginEnvelope,
+                      originSignature: driveKeptNames.metadataOriginSignature,
+                  })
                   .from(driveKeptNames)
                   .where(
                       and(
@@ -1101,6 +1169,8 @@ export async function rotateNodeIn(
         const form = signature && signedForm(key, metadataSigned(fields, signature));
         if (!form) return 'bad-signature';
         if (form === 'ordinary' && fromLink) return 'unsupported';
+        if (form === 'ordinary')
+            claims.push({ stored: from, signed: nameAt(from.metadataVersion!) });
         metadata = { signature, origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
@@ -1116,8 +1186,7 @@ export async function rotateNodeIn(
                 fromLink,
                 inScope,
                 group,
-                legacy: (envelope, signature) =>
-                    metadataSigned({ ...metadataFields, metadataEnvelope: envelope }, signature),
+                legacy: nameAt(node.metadataVersion),
                 envelope: metadataFields.metadataEnvelope,
                 rekeyed: (origin) =>
                     metadataRekeyedStatement({ ...metadataFields, keyEpoch: epoch }, origin),
@@ -1154,6 +1223,18 @@ export async function rotateNodeIn(
             });
     }
     if (typeof metadata === 'string') return metadata;
+    if (metadata.own)
+        claims.push({
+            stored: {
+                signerId: node.metadataSignerId,
+                envelope: node.metadataEnvelope,
+                signature: node.metadataSignature,
+                originSignerId: node.metadataOriginSignerId,
+                originEnvelope: node.metadataOriginEnvelope,
+                originSignature: node.metadataOriginSignature,
+            },
+            signed: nameAt(node.metadataVersion),
+        });
     const versions: {
         id: string;
         contentKeyEnvelope: Buffer;
@@ -1181,6 +1262,8 @@ export async function rotateNodeIn(
             ? replaced.find((part) => part.versionId === version.id)
             : null;
         if (back === undefined || back?.unopened) return 'stale';
+        const legacy = (envelope: Buffer, signature: Buffer) =>
+            versionSigned({ ...fields, contentKeyEnvelope: envelope }, signature);
         const signed = checkRotatedRecord({
             stored: back ?? row,
             sent: version,
@@ -1189,12 +1272,12 @@ export async function rotateNodeIn(
             fromLink: row.writerLink !== null,
             inScope,
             group,
-            legacy: (envelope, signature) =>
-                versionSigned({ ...fields, contentKeyEnvelope: envelope }, signature),
+            legacy,
             envelope: contentKeyEnvelope,
             rekeyed: (origin) => versionRekeyedStatement({ ...fields, keyEpoch: epoch }, origin),
         });
         if (typeof signed === 'string') return signed;
+        if (signed.own) claims.push({ stored: row, signed: legacy });
         versions.push({
             id: version.id,
             contentKeyEnvelope,
@@ -1204,6 +1287,13 @@ export async function rotateNodeIn(
             undropped: !!back?.originEnvelope && signed.origin !== null,
         });
     }
+    const records = await overclaimed(tx, claims, { userId: input.userId, key });
+    // Without ids: how many, and never whose or of what.
+    if (records)
+        log.warn({
+            message: 'A key change signed what is nobody’s as written by its account',
+            keyChange: { records },
+        });
     /*
      * New keys for an item whose family share ended (family-shares.ts, rekeyDue): no longer due.
      * Only here, once every check passed: a refused node is answered and its transaction
@@ -1358,18 +1448,17 @@ export async function rotateNodeIn(
             })),
         );
     /*
-     * Only suite 3 is written; anything else is left unsealed and revoked below. In a family folder
+     * Only suites 4 and 5 are written; anything else is left unsealed and revoked below. In a family folder
      * a share to the walker is left too: they open the item as a member, and the walker becomes
      * every share's granter, which no share to oneself may have (drive_shares_not_self), so
      * sealing it would roll the whole node back. One made before they joined ends here.
      */
-    for (const share of rotated.shares.filter(
-        (entry) => entry.shareEnvelope.length === SHARE_ENVELOPE_BYTES,
-    )) {
+    for (const share of sealed) {
         // The walker's own previous envelope, sealed at the node's current epoch: taken only in
-        // suite 4 and only where the share's row stands at that epoch (what it was sealed for).
+        // suite 4 or 5 and only where the share's row stands at that epoch (what it was sealed for).
         const resealed =
-            share.prevShareEnvelope?.length === SHARE_ENVELOPE_BYTES
+            share.prevShareEnvelope &&
+            SHARE_ENVELOPE_LENGTHS.includes(share.prevShareEnvelope.length)
                 ? share.prevShareEnvelope
                 : null;
         const theirs = resealed
@@ -1620,7 +1709,7 @@ async function freezeNodeIn(
                     eq(driveShares.nodeId, nodeId),
                     isNull(driveShares.revokedAt),
                     eq(driveShares.prevKeyEpoch, before!.prevKeyEpoch!),
-                    sql`octet_length(${driveShares.prevShareEnvelope}) = ${SHARE_ENVELOPE_BYTES}`,
+                    ofServedLength(driveShares.prevShareEnvelope),
                 ),
             );
         // Apart, as a name that went back changes the envelope, which clears the mark by itself.

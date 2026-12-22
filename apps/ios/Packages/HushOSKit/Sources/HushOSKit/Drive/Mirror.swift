@@ -92,6 +92,30 @@ final class Mirror {
         }
     }
 
+    /*
+     * The workspace that opens the drive's rows. Not kept once the drive was refused, whichever process heard it, since the
+     * answer was asked for: `asked` is `driveRefusals` from before that.
+     */
+    func putWorkspace(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
+        try gate.perform {
+            try writing {
+                guard let asked, driveRefusals == asked else { return false }
+                return run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json])
+            }
+        }
+    }
+
+    /*
+     * How often the server refused the drive kept here, counted for every process in the transaction that takes the copy away
+     * (`forgetDrive`); nil when it couldn't be read. Kept as a document: a table of its own could be missing, where another
+     * process's long write refused making it.
+     */
+    var driveRefusals: Int? {
+        guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [Self.refusalsKey], row: { blob($0, 0) }) else { return nil }
+        return kept.first.map { Int(String(decoding: $0, as: UTF8.self)) } ?? 0
+    }
+    private static let refusalsKey = "drive-refusals"
+
     /* A number kept in the database's header, which a transaction reads and moves with its rows; nil when it couldn't be read. */
     private func number(_ pragma: String) -> Int? { checkedQuery("PRAGMA \(pragma)") { Int(sqlite3_column_int64($0, 0)) }?.first }
 
@@ -222,9 +246,10 @@ final class Mirror {
     /*
      * One batch in one transaction, only if the mirror stands where it expects: another process (the Files extension, a
      * second session) may have written first, and its rows are never written over. `failed`: the disk refused it, and
-     * nothing of it is kept.
+     * nothing of it is kept. `asked`: `driveRefusals` from before the batch was asked for; the drive refused since, whichever
+     * process heard it, the mirror has moved, though one that was empty looks as it did.
      */
-    func commit(_ workspaceId: String, _ batch: MirrorBatch) -> Committed {
+    func commit(_ workspaceId: String, _ batch: MirrorBatch, asked: Int? = nil) -> Committed {
         // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
         guard exec("BEGIN IMMEDIATE") else { return .failed }
         // And nothing once another process wiped the store: no feed of the session that ended fills it again.
@@ -232,7 +257,7 @@ final class Mirror {
             exec("ROLLBACK")
             return .failed
         }
-        guard held == batch.expect else {
+        guard held == batch.expect, asked == nil || asked == driveRefusals else {
             exec("ROLLBACK")
             return .moved
         }
@@ -375,6 +400,29 @@ final class Mirror {
         run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId])
         run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [workspaceId])
         exec("COMMIT")
+    }
+
+    /*
+     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
+     * none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays when it is of
+     * another by now; nil is whichever drive the document names. Counted (`driveRefusals`), so that what any process asked for
+     * before isn't written after. Nothing of it is left where another process wiped the store.
+     */
+    func forgetDrive(_ workspaceId: String?, document key: String) -> Bool {
+        transaction {
+            guard let unwiped = unwiped() else { return false }
+            guard unwiped else { return true }
+            guard let refusals = driveRefusals,
+                  run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [Self.refusalsKey, Data(String(refusals + 1).utf8)]) else { return false }
+            guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [key], row: { blob($0, 0) }) else { return false }
+            let named = kept.first.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["workspaceId"] as? String
+            if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
+                guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
+            }
+            guard let drive = workspaceId ?? named else { return true }
+            return run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+                && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+        }
     }
 
     /*

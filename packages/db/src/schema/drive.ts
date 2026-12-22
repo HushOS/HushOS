@@ -18,8 +18,9 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
-import { bytes, personSignature } from './bytes';
+import { bytes, oneOf, personSignature } from './bytes';
 import { bytea, users } from './auth';
+import type { LinkNotice } from './notifications';
 import { workspaces } from './workspaces';
 
 /*
@@ -568,6 +569,15 @@ export const driveSweeps = pgTable('drive_sweeps', {
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/* A share's envelope of any suite: 1 to 4, and 5 by the versions of the two people's keys. */
+const SHARE_ENVELOPES = oneOf(
+    SIZES.share[1],
+    SIZES.share[2],
+    SIZES.share[3],
+    SIZES.share[4],
+    ...Object.values(SIZES.shareV5),
+);
+
 /*
  * A share: one node's key sealed to one grantee, with a role. The envelope's
  * length names its suite: 72 bytes sealed between the two identities' X25519
@@ -629,7 +639,7 @@ export const driveShares = pgTable(
         ),
         check(
             'drive_shares_envelopes_valid',
-            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) in (${bytes(SIZES.share[1])}, ${bytes(SIZES.share[2])}, ${bytes(SIZES.share[3])}, ${bytes(SIZES.share[4])}) and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) in (${bytes(SIZES.share[1])}, ${bytes(SIZES.share[2])}, ${bytes(SIZES.share[3])}, ${bytes(SIZES.share[4])}))`,
+            sql`${table.keyEpoch} >= 1 and octet_length(${table.shareEnvelope}) ${SHARE_ENVELOPES} and (${table.prevShareEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevShareEnvelope} is null or octet_length(${table.prevShareEnvelope}) ${SHARE_ENVELOPES})`,
         ),
     ],
 );
@@ -707,8 +717,12 @@ export const driveLinks = pgTable(
  * neither a live row that lacks something nor an ended one that kept it. `created_at` then says when
  * it ended too.
  *
+ * `notices_due` names what is still to be said about it (NOTIFICATION_KINDS), `notices_told` what is
+ * said once, and `files_told_at` when new files last were (link-notices.ts).
+ *
  * But for what was sent and is still to be taken in: only `maker_record` opens it, bound to its
- * `generation`. While `waiting` counts any, an ended row keeps those two. The trigger of
+ * `generation`. While `waiting` counts any, an ended row keeps those two, and what is still to be
+ * said: that the files came is news to whoever is to take them in. The trigger of
  * `drive_sent_files` keeps the count, and as the last one goes the row is cleared of them too.
  */
 export const driveAddLinks = pgTable(
@@ -739,6 +753,9 @@ export const driveAddLinks = pgTable(
         lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
         // Files received and not yet taken in. Written by the trigger of drive_sent_files alone.
         waiting: integer().notNull().default(0),
+        noticesDue: text('notices_due').$type<LinkNotice>().array().notNull().default([]),
+        noticesTold: text('notices_told').$type<LinkNotice>().array().notNull().default([]),
+        filesToldAt: timestamp('files_told_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
     },
@@ -750,6 +767,9 @@ export const driveAddLinks = pgTable(
         index('drive_add_links_maker_waiting_idx')
             .on(table.makerUserId)
             .where(sql`waiting > 0`),
+        index('drive_add_links_notices_idx')
+            .on(table.id)
+            .where(sql`notices_due <> '{}'`),
         index('drive_add_links_expiry_idx')
             .on(table.expiresAt)
             .where(sql`revoked_at is null`),
@@ -759,7 +779,7 @@ export const driveAddLinks = pgTable(
         ),
         check(
             'drive_add_links_ended_empty',
-            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}) = 0 and cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1 and cardinality(${table.noticesDue}) = 0) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
         ),
         check('drive_add_links_waiting', sql`${table.waiting} >= 0`),
     ],
@@ -1195,7 +1215,7 @@ export const driveReports = pgTable(
     ],
 );
 
-/* The node key sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it. */
+/* The node key sealed to one operator, opened only under that operator's identity: a sealed box (112 bytes) or, since the hybrid suite, 1224 bytes with an ML-KEM-768 ciphertext beside it, 1704 with an ML-KEM-1024 one for an operator on version 3 keys. */
 export const driveReportKeys = pgTable(
     'drive_report_keys',
     {
@@ -1211,7 +1231,7 @@ export const driveReportKeys = pgTable(
         primaryKey({ columns: [table.reportId, table.operatorUserId] }),
         check(
             'drive_report_keys_envelope_valid',
-            sql`octet_length(${table.keyEnvelope}) in (${bytes(SIZES.report[1])}, ${bytes(SIZES.report[2])})`,
+            sql`octet_length(${table.keyEnvelope}) ${oneOf(SIZES.report[1], SIZES.report[2], SIZES.reportV3)}`,
         ),
     ],
 );

@@ -51,11 +51,20 @@ export const NOTIFICATION_KINDS = {
     shared: 'other',
     'family-invitation': 'other',
     'family-waiting': 'other',
+    // Links that let people add files (docs/editable-links-design.md 7 and 10).
+    'link-files': 'other',
+    'link-quarter': 'other',
+    'link-half': 'other',
+    'link-full': 'other',
 } as const;
 export type NotificationKind = keyof typeof NOTIFICATION_KINDS;
 export type NotificationClass = (typeof NOTIFICATION_KINDS)[NotificationKind];
 
 /* What each kind records: only facts the server already holds, never a name it cannot read. */
+/* What is said about a link that lets people add files. */
+export type LinkNotice = Extract<NotificationKind, `link-${string}`>;
+/* The link, and the folder it is on, for the device to name from what it can open. */
+export type LinkNoticeData = { workspaceId: string; nodeId: string; linkId: string };
 export type NotificationData = {
     'new-device': Record<string, never>;
     'device-removed': Record<string, never>;
@@ -86,12 +95,20 @@ export type NotificationData = {
     'family-invitation': { groupId: string; invitationId: string };
     /* `waitingUserId`: who waits, so a tap opens Let them in for them (absent on older events). */
     'family-waiting': { groupId: string; waitingUserId?: string };
+    'link-files': LinkNoticeData;
+    /* What it brought takes a quarter of the storage it draws from, or half of it. */
+    'link-quarter': LinkNoticeData;
+    'link-half': LinkNoticeData;
+    /* A file was refused for want of room. */
+    'link-full': LinkNoticeData;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isUuid = (value: unknown) => typeof value === 'string' && UUID.test(value);
 const isCount = (value: unknown, least: number, most: number) =>
     typeof value === 'number' && Number.isInteger(value) && value >= least && value <= most;
+
+const linkNotice = { workspaceId: isUuid, nodeId: isUuid, linkId: isUuid };
 
 /* What each kind's data must be, field by field. A kind with no entry records nothing. */
 const DATA_FIELDS: Partial<Record<NotificationKind, Record<string, (value: unknown) => boolean>>> =
@@ -106,6 +123,10 @@ const DATA_FIELDS: Partial<Record<NotificationKind, Record<string, (value: unkno
         },
         'family-invitation': { groupId: isUuid, invitationId: isUuid },
         'family-waiting': { groupId: isUuid, waitingUserId: isUuid },
+        'link-files': linkNotice,
+        'link-quarter': linkNotice,
+        'link-half': linkNotice,
+        'link-full': linkNotice,
     };
 
 /*
@@ -246,8 +267,9 @@ export const notificationEvents = pgTable(
 );
 
 /*
- * The toggles a person can change (docs/devices-design.md 5, Settings). Security notices are not
- * here: they cannot be turned off. No row means the defaults, both on.
+ * The toggles a person can change (docs/devices-design.md 5, Settings). Security notices, and those of
+ * a link that fills the storage, are not here: they cannot be turned off. No row means the defaults,
+ * both on.
  */
 export const notificationSettings = pgTable('notification_settings', {
     userId: uuid('user_id')

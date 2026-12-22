@@ -110,7 +110,7 @@ Opening a file for editing starts a session: a random id held by the editor, the
 
 ### Signatures and integrity
 
-A saved edit signs the new version with the ordinary version statement: the person wrote those bytes. The file's name record keeps its name, type, size and date. Only its `photo` value is replaced (`docs/drive-design.md`), so that a place taken out of a photo doesn't stay there; an editing session's later saves don't touch it at all. A file whose name is Unverified keeps its mark. An image edit's thumbnail is regenerated and sealed in the object as today (content suite 3).
+A saved edit signs the new version with the ordinary version statement: the person wrote those bytes. The file's name record keeps its name, type, size and date. Only its `photo` value is replaced (`docs/drive-design.md`), so that a place taken out of a photo doesn't stay there; a document's later saves in a session don't touch it at all. A file whose name is Unverified keeps its mark. An image edit's thumbnail is regenerated and sealed in the object as today (content suite 3).
 
 ### Thumbnails, search and the feed
 

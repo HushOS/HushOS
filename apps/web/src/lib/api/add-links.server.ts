@@ -1,4 +1,5 @@
 import '@/lib/server-only';
+import * as auth from '@hushos/auth/server';
 import { SIZES } from '@hushos/crypto/sizes';
 import { ADD_TICKET_LENGTH } from '@hushos/db';
 import * as addLinks from '@hushos/drive/add-links';
@@ -6,6 +7,7 @@ import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
 import * as sentFiles from '@hushos/drive/sent-files';
 import * as takingIn from '@hushos/drive/take-in';
 import { storageEnv } from '@hushos/env/storage';
+import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import {
     addLinkResponse,
@@ -26,6 +28,7 @@ import {
     audienceSchema,
     bytesSchema,
     cursorSchema,
+    describeFailure,
     epochSchema,
     guards,
     idSeedSchema,
@@ -59,6 +62,23 @@ const ticketSchema = t.String({
 });
 /* 340 to 4,180 bytes in steps; the service checks the steps (DROP_BODY). */
 const dropBodySchema = t.String({ minLength: 454, maxLength: 5574, pattern: '^[A-Za-z0-9_-]+$' });
+
+/*
+ * Once `sent` is over, taken or refused, the maker hears of what it gave rise to, after the reply. A
+ * push that fails is the operator's to see.
+ */
+async function thenNotices<T>(sent: Promise<T>) {
+    try {
+        return await sent;
+    } finally {
+        auth.afterReply(auth.notifyAboutLinks(), (error: unknown) =>
+            serverLog.error({
+                message: 'A notice about a link failed.',
+                link: { failure: describeFailure(error) },
+            }),
+        );
+    }
+}
 
 /* Links that let people add files to a folder (/api/drive/add-links, @hushos/drive/add-links). */
 const routes = new Elysia()
@@ -110,10 +130,8 @@ const routes = new Elysia()
         },
         ({ request, headers, body }) => {
             requireClient(request);
-            return sentFiles.beginSentFile(
-                headers[LINK_TOKEN_HEADER],
-                requestAddress(request),
-                body,
+            return thenNotices(
+                sentFiles.beginSentFile(headers[LINK_TOKEN_HEADER], requestAddress(request), body),
             );
         },
     )
@@ -150,10 +168,12 @@ const routes = new Elysia()
         },
         ({ request, headers, params, body }) => {
             requireClient(request);
-            return sentFiles.completeSentFile(headers[LINK_TOKEN_HEADER], requestAddress(request), {
-                ...body,
-                id: params.id,
-            });
+            return thenNotices(
+                sentFiles.completeSentFile(headers[LINK_TOKEN_HEADER], requestAddress(request), {
+                    ...body,
+                    id: params.id,
+                }),
+            );
         },
     )
     .delete(
