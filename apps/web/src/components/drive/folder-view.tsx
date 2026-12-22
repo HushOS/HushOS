@@ -1523,8 +1523,8 @@ export function FolderView({ folderId }: { folderId: string }) {
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    {/* Nothing to sort or see another way in an empty folder. */}
-                    {!empty && (
+                    {/* Nothing to sort or see another way in an empty folder, or one that couldn’t open. */}
+                    {!empty && (!listing.isError || listing.data) && (
                         <>
                             <SortMenu
                                 order={order}
