@@ -1,0 +1,37 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_948d0452c12322 518-522,1734-1736,1745-1746,1932-1934,1957,1962-1963,1969,2112-2115,2624-2627,2644-2645,2965-2968,2970
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_4677cab5ae2f49::t_46288caecc3b80 211,313-314,318,320
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TagsScreen.kt
+  s_4677cab5ae2f49::t_fda6b5de9a7da1 231-232,279-280,296,338
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_7b8c7624b38720 124-125,325,345,356-360,372
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/TaggedTest.kt
+  s_4677cab5ae2f49::t_f0e5c24a9f8f10 61
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_9d538af40f2756 2324-2329,2353,2355-2360,2389-2390,3228
+apps/ios/App/Drive/TagsView.swift
+  s_4677cab5ae2f49::t_72faafe2092bd6 428-429,432-436
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_060fd68aa31b7e 38-39,352,390,402-403,426,436
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_ee3bb1f9747159 527-530,554-558,560,563,578-579,587,604-605,648-651,654,659
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_3f1daa67f4c321 165-167,170,172,175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f272c92f10145ebd580be3e196ed8d3ca2716f2b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
